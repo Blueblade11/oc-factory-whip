@@ -179,3 +179,65 @@ The tree in §B is the verified final state (repo `43c9746`+ this commit; live d
 ---
 
 *Report verified against final implementation at commit time; all claims above trace to executed commands recorded in §F or to the archived verifier evidence (`Temp\opencode\verify-harness-reliability\`).*
+
+---
+
+# FOLLOW-UP — Outstanding-Findings Resolution Round (2026-12-14, later same day)
+
+This section resolves the open findings from the audit above (§G/§H/§J). The original
+§A–J text is preserved unchanged as the historical record; each item below maps to the
+finding it closes.
+
+## FU.1 Original findings → root causes → corrections
+
+| Finding (from §G/§H/§J) | Root cause (established, not assumed) | Correction | Commit |
+|---|---|---|---|
+| **Compaction P0** (§H.5, issue #2) — summary hits output token limit on very long sessions | The binding constraint is the **client-declared** `providers.basalt.models.*.limit.output = 32768`, not a server limit. `basalt_config.json` declares only `max-context: 262144`; a live probe confirmed the server accepts `max_tokens=65536`. Cascade: background summary fails → no held summary to swap → session grows → provider rejects request as too long → emergency compaction hits the same cap → `Failed to drain Session`. Zero successful compactions in the entire log window (14 bg failures, 3 post-failure replacements, 0 successes). A summarise-task probe (~4.2k-token prompt) produced a concise 232-token summary, finish=stop — **no systematic degeneration**; overflow is a function of the extreme summarise span legitimately needing a large budget. | Raised `limit.output` **32768 → 65536** for both `basalt` models in live `opencode.json` (backup `opencode.json.pre-outputlimit-fix.bak`; JSON validated; service hot-reloaded — `provider.updated`/`model.updated` log events; inference smoke OK). Safety margin: with `buffer 30%` compaction triggers at ~183.5k < provider-reject threshold 262144−65536 = ~196.6k, and prompt+max-summary-output fits the window. Earlier mitigation (`buffer 30%`, `keep.tokens 15000`) retained. Issue #2 updated with the full evidence chain; **kept OPEN** pending one live long-session confirmation (do-not-close-until-demonstrated rule). | config (live) |
+| **`reap` PID-reuse risk** (§H.3, §J.3) | A recycled pid made a dead worker look alive; identity was unconfirmable. | `claim` now records `workerPidStart` (process start time) alongside the pid; `reap` verifies **pid + start time** before trusting liveness; legacy records with no start time are **held (fail-safe)**; reused-pid mismatch is requeued. New T-15 tests cover live-pid hold, start-time-mismatch requeue, legacy hold, missing-pid requeue, and reap idempotency. Tests also surfaced and fixed a **real PS 5.1 bug**: `[datetime]` cast mislabels a `'Z'`-suffixed ISO string as Local kind (8h skew → false reuse verdict); normalised to UTC before compare. | `a5c0d3f` |
+| **doctor.ps1 reachability** (§J.4) | No service-health signal in doctor. | Added read-only `-CheckService`: probes `GET /v1/models`, distinguishes service-unreachable vs auth-rejected (401/403) vs healthy, reports resident models vs the configured default, prints actionable hints, and never loads/unloads/swaps. Tested healthy (exit 0, `swift-qwen4` resident) and unhealthy (refused port → UNREACHABLE; bad key → 401) **without disrupting the live service**. | `e63417f` |
+| **SKILLS.md repo drift** (§H.6, §J.1) | Live-only doc. | Committed to repo; deployed == repo hash-verified. | `3f5811f` |
+| **Stages 4/5 simulated-only** (§H.1, §J.5) | No build-capable target existed. | Built isolated `D:\harness-live-verify-sandbox` (Python 3.12 + pytest; dotnet has runtime but **no SDK**, node/gcc absent). Ran the **full live workflow**: delegated implementer → `impl-done` (no self-verify) → independent pytest **11/11**, `compileall` build **exit 0**, CLI runtime **exit 0** with independently re-derived counts → all declared stages recorded → `complete`. Evidence in `.harness\evidence\T-LV001\`. | `1500740` |
+
+## FU.2 Regression results (post-correction)
+
+| Suite | Environment | Outcome |
+|---|---|---|
+| Engine self-tests (now **81**, was 75) | PowerShell 7 | **81 passed, 0 failed, exit 0** |
+| Engine self-tests (81) | Windows PowerShell 5.1 | **81 passed, 0 failed, exit 0** |
+| doctor `-CheckService` healthy | live endpoint | exit 0, resident model reported |
+| doctor `-CheckService` unhealthy | refused port / bad key | correctly classified, exit 1, service untouched |
+| Compaction config | live | JSON valid, both models 65536, hot-reload + smoke OK |
+
+## FU.3 Updated risk assessment (maps to §H)
+
+- §H.1 stages 4/5 → **CLOSED** (FU.1, live workflow green with evidence).
+- §H.3 reap PID reuse → **CLOSED** (identity verified; fail-safe; T-15).
+- §H.5 compaction P0 → **MITIGATED at the demonstrated binding constraint**; issue #2 open pending one live long-session confirmation. Residual: if compaction still fails with 65k headroom, the cause is model-side verbosity at extreme spans (Basalt-Ada engine territory).
+- §H.6 SKILLS.md drift → **CLOSED** (`3f5811f`).
+- §H.2 real model unavailability → **unchanged** (stopping Basalt-Ada prohibited).
+- §H.4 health-probe TTL cache → **unchanged** (conservative by design).
+- §H.7 GitHub Projects board → **unchanged** (blocked on `read:project`, human action).
+
+## FU.4 Remaining unverified scenarios
+
+1. A genuine ~180k-token session compaction succeeding on this machine (synthetic reproduction impractical) — the 65k-cap fix is evidence-based but not yet exercised end-to-end.
+2. Real Basalt-Ada unavailability/recovery (health gate tested against simulated listeners only).
+3. Live stages 4/5 against a **model-generated** build artefact (the sandbox build/runtime is toolchain-driven, not model-inference-driven).
+
+## FU.5 Deployment & commit status
+
+- Repo `main`: `3f5811f` (SKILLS.md) → `a5c0d3f` (reap hardening) → `e63417f` (doctor) → `1500740` (live-verify readiness) → this report commit. Pushed to `origin/main`.
+- **Deployment gap found by the independent verifier (its action item #1):** at verification time the live engine/tests were a stale pre-hardening build and `doctor.ps1` was undeployed. **Resolved:** the full `orchestration/harness` tree and `tools/` were deployed to `~/.config/opencode`, then hash-verified — **15 files identical, 0 mismatches**; `agents/` zero drift. Live engine now contains `workerPidStart` (reap hardening) and T-15 tests.
+- Compaction output-limit fix applied live with backup (`opencode.json.pre-outputlimit-fix.bak`); diff vs backup = exactly the two `output` values.
+- Note: an earlier FU.5 draft claimed "hash-matched" before the deploy ran; the verifier correctly flagged the contradiction. This section now reflects the post-deploy, hash-verified state.
+
+## FU.6 Independent verification verdict
+
+**Overall: PASS — 5/5 criteria** (verifier subagent, read-only; repo untouched by it).
+
+1. Engine self-tests both editions: **81 passed, 0 failed, exit 0** (PS7 and PS5.1).
+2. Code review of `a5c0d3f`: reap identity logic confirmed **fails safe** (unknown/legacy identity → hold; mismatch/absent pid → requeue); T-15 covers all 5 required cases; PS5.1 `[datetime]`-Kind fix present. Two low-severity observations, non-blocking: (a) a corrupt recorded start-time falls into the mismatch-requeue branch (requires external state corruption; harness always writes round-trippable `'o'`); (b) a pid existing but inaccessible to `Get-Process` is treated dead — pre-existing behaviour, not a regression.
+3. `doctor.ps1 -CheckService`: source-confirmed read-only (only `GET /v1/models`; no write verbs); healthy run exit 0, `swift-qwen4` resident.
+4. Config fix: parses; both models `output=65536`; backup diff = exactly two lines; no other drift.
+5. Deployment: verifier observed the stale-live gap (→ resolved in FU.5); post-fix re-verification shows 0 drift.
+
