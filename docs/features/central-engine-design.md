@@ -88,7 +88,8 @@ not a background service:
 - **C001** engine version + state-schema validation on read (fixes F4) + `list --version`.
 - **C002** `init -Register` + `projects.json` registry + doctor `-EngineUpdate` check.
 - **C003** `update -Apply` (safe-boundary scan, staging, atomic swap, rollback) + tests 1–5, 9, 10.
-- **C004** pin support (`.harness\engine-pin` honoured by `next`/doctor) + tests 6, 8.
+- **C004** pin support (`.harness\engine-pin` enforced by `next` + `claim`, reported by
+  doctor `-EngineUpdate`) + tests 6, 8.
 - **C005** multi-project demonstration (two independent sandbox projects on one engine,
   update applied once, both inherit; state+journals intact) + docs + README section.
 Tests 7 (multiple projects same engine) and 10 (concurrent execution during update
@@ -107,9 +108,13 @@ The numbered tests referenced above, now defined (suite mapping in parentheses):
    from `.prev` and exits non-zero (T-23d).
 5. **Untouched state:** project `.harness` state hashes unchanged (journal
    `engine-update` event appended); `opencode.json`/`agents/` outside the file set (T-23e).
-6. **Pin honoured by `next`** (C004).
+6. **Pin honoured by `next`** — and by `claim` (dispatch gate): unmet minimum,
+   exact-version mismatch, and malformed pins all refuse; satisfied/unpinned pass
+   (T-24a/a2/b/c/d/e/f).
 7. **Multiple projects, one engine** (C005 demonstration).
-8. **Pin honoured by doctor** (C004).
+8. **Pin honoured by doctor** — `doctor -EngineUpdate` scans registered projects'
+   pin files against the live engine version, warn-only (4-branch spot-check +
+   real-path run; no suite assertion — doctor has no suite harness).
 9. **Interrupted update:** stale staging from an aborted run is reclaimed
    deterministically on the next apply (T-23f).
 10. **Concurrent-command safety:** `update` runs under the single-writer lock;
@@ -136,6 +141,23 @@ Re-validated at milestone completion: design assumptions hold —
 - State schema still v1 everywhere (6 projects); `version` field still unvalidated (audit F4) — exactly C001's target.
 - One refinement recorded: C001 exposes the engine version via `help` + `stats` output (no new `version` verb — keeps the command surface minimal, consistent with the FR-09 minimalism decision).
 Design stands as written; proceed to C001.
+
+## C004 implementation record (2026-12-14, issue #25)
+
+- **Pin file:** `.harness\engine-pin`, first line of content. Formats: `>=X.Y[.Z]`
+  (minimum version) or exact `X.Y[.Z]` (comparison via `[version]` semantics).
+  Exact pins refuse *newer* engines — the breaking-version protection the issue
+  requires; adopt a new engine by adjusting the pin deliberately.
+- **Enforcement:** `Get-EnginePinViolation` checked at the top of `next`
+  (Get-NextTasks) and `claim` (Claim-Task) — the two dispatch gates. Unreadable,
+  empty, or malformed pin = fail-safe refusal (delete the file to unpin).
+- **Doctor:** `-EngineUpdate` extended with a warn-only pin scan over the central
+  registry's projects vs the LIVE engine version (the engine that will dispatch).
+  Missing registry = skip; unreadable registry = warn.
+- **Out of scope (noted, not implemented):** `update` does not check pins of
+  registered projects (a downgrade below a pin would only surface at next/claim);
+  candidate for the #28 backlog.
+- Suite: T-24 (7 assertions) → 138/138 both editions.
 
 ## 4. Constraints honoured
 No parallel orchestration system (extends the existing single engine); no network

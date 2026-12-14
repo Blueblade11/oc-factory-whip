@@ -455,6 +455,9 @@ function Test-ServiceReachable {
 function Get-NextTasks {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
+    $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
+    if ($pinMsg) { throw $pinMsg }
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -522,9 +525,36 @@ function Get-NextTasks {
         Format-Table -AutoSize
 }
 
+function Get-EnginePinViolation {
+    # C004 (issue #25): .harness\engine-pin — '>=X.Y[.Z]' minimum or exact 'X.Y[.Z]'.
+    # Returns $null when satisfied (or unpinned); otherwise a refusal reason (fail-safe).
+    param([string]$HarnessDir)
+    $pinPath = Join-Path $HarnessDir 'engine-pin'
+    if (-not (Test-Path -LiteralPath $pinPath)) { return $null }
+    $pin = (Get-Content -LiteralPath $pinPath -Raw).Trim()
+    if (-not $pin) { return "engine-pin is empty — refusing dispatch (fail-safe; delete the file to unpin)" }
+    $engine = [version]$script:EngineVersion
+    if ($pin -match '^>=(\d+(?:\.\d+){0,2})$') {
+        $req = [version]$Matches[1]
+        if ($engine -lt $req) { return "engine-pin requires >= v$req but live engine is v$($script:EngineVersion)" }
+        return $null
+    }
+    if ($pin -match '^(\d+(?:\.\d+){0,2})$') {
+        $parts = $Matches[1].Split('.')
+        while ($parts.Length -lt 3) { $parts += '0' }
+        $req = [version]($parts -join '.')
+        if ($engine -ne $req) { return "engine-pin requires exact v$req but live engine is v$($script:EngineVersion) (newer/incompatible engines are refused; adjust the pin to adopt a new engine)" }
+        return $null
+    }
+    return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') — refusing dispatch (fail-safe)"
+}
+
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
+    $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
+    if ($pinMsg) { throw $pinMsg }
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -1308,8 +1338,8 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
             [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
   list      -Project <path> [-Status <s>] [-Json]       show task board
-  next      -Project <path> [-Count N] [-Json]          dispatchable tasks now
-  claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; -WorkerPid records worker process)
+  next      -Project <path> [-Count N] [-Json]          dispatchable tasks now (engine-pin gate)
+  claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; engine-pin gate; -WorkerPid records worker process)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..]         InProgress -> AwaitingVerification

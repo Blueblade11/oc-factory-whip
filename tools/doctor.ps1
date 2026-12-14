@@ -11,7 +11,9 @@
 #   -CompareLive  hash-compare deployed agents/ + orchestration/harness against the repo
 #                 copies and list any drift (missing / differing files)
 #   -EngineUpdate compare repo vs live engine version + hash (C002): report whether the
-#                 live deploy is current or an engine update is available (read-only)
+#                 live deploy is current or an engine update is available (read-only);
+#                 also scans registered projects' .harness\engine-pin files against the
+#                 live engine version (C004, mission test 8; warn-only)
 #   -CheckService probe the Basalt-Ada inference endpoint (read-only GET /v1/models):
 #                 distinguishes service unavailability from model unavailability,
 #                 reports which model is resident vs the configured default, and
@@ -341,6 +343,49 @@ if ($EngineUpdate) {
         }
         elseif ($filesIdentical) { Write-Ok "engine current: v$liveV (repo == live, hash-identical)." }
         else { Write-Ok "engine version current (v$liveV) but files differ — run tools/bootstrap.ps1 -Force to sync." }
+    }
+
+    # C004 (issue #25, mission test 8): engine-pin violations across registered projects,
+    # evaluated against the LIVE engine version (the engine that will dispatch them).
+    # Advisory (warn-only), mirroring this check's read-only design; the hard enforcement
+    # lives in the engine's next/claim gates.
+    $regPath = Join-Path $LiveDir 'orchestration\state\projects.json'
+    if (-not (Test-Path -LiteralPath $regPath)) {
+        Write-Info 'engine-pin scan: no central registry at the live path (skipped).'
+    }
+    else {
+        $lvForPin = $null
+        $lvParsed = [version]::TryParse([string]$liveV, [ref]$lvForPin)
+        $rj = $null
+        $regReadable = $true
+        try { $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+        catch { $regReadable = $false; Write-Warn2 "engine-pin scan: registry unreadable ($regPath): $($_.Exception.Message)" }
+        $pinViolations = 0
+        if ($rj) {
+            foreach ($pj in @($rj.projects)) {
+                if (-not $pj -or -not $pj.path) { continue }
+                $pinPath = Join-Path $pj.path '.harness\engine-pin'
+                if (-not (Test-Path -LiteralPath $pinPath)) { continue }
+                $pin = (Get-Content -LiteralPath $pinPath -Raw).Trim()
+                $why = $null
+                if (-not $pin) { $why = 'empty pin file (engine refuses dispatch fail-safe)' }
+                elseif ($pin -match '^>=(\d+(?:\.\d+){0,2})$') {
+                    $req = [version]$Matches[1]
+                    if (-not $lvParsed) { $why = "pin '>=$($Matches[1])' cannot be evaluated (live engine version unknown)" }
+                    elseif ($lvForPin -lt $req) { $why = "pin '>=$req' unmet by live engine v$liveV" }
+                }
+                elseif ($pin -match '^(\d+(?:\.\d+){0,2})$') {
+                    $parts = $Matches[1].Split('.')
+                    while ($parts.Length -lt 3) { $parts += '0' }
+                    $req = [version]($parts -join '.')
+                    if (-not $lvParsed) { $why = "pin '$pin' cannot be evaluated (live engine version unknown)" }
+                    elseif ($lvForPin -ne $req) { $why = "exact pin '$pin' != live engine v$liveV" }
+                }
+                else { $why = "malformed pin '$pin'" }
+                if ($why) { $pinViolations++; Write-Warn2 "engine-pin violation: $($pj.path) — $why (next/claim will refuse dispatch)" }
+            }
+        }
+        if ($regReadable -and $pinViolations -eq 0) { Write-Ok 'engine-pin scan: no violations across registered projects.' }
     }
 }
 

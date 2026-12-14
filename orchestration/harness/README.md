@@ -238,7 +238,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 131 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 138 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -289,3 +289,14 @@ on failure; 131 assertions, PS 5.1 + 7). Run after any engine change.
     templates\*); agents/ and opencode.json remain bootstrap's job.
   - `-Check` reports identical/differing/new without changing anything.
   - Runs under the single-writer lock (inherits the dispatcher lock on `-Project`).
+
+### Central engine: per-project engine pins (C004, 2026-12-14, issue #25)
+
+- **`.harness\engine-pin`** — one line: `>=X.Y[.Z]` (minimum) or exact `X.Y[.Z]`.
+  Exact pins refuse newer engines (breaking-version protection); adopt deliberately
+  by editing the pin.
+- **Enforced at dispatch:** `next` and `claim` refuse when the live engine
+  (`$script:EngineVersion`) violates the pin. Empty/malformed pin = fail-safe
+  refusal; delete the file to unpin. Unpinned projects unaffected.
+- **doctor:** `-EngineUpdate` scans registered projects' pins against the live
+  engine version (warn-only; missing registry = skip).
