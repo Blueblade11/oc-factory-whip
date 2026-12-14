@@ -1,0 +1,15 @@
+# Oscar activity log (append-only)
+# Format: timestamp | objective | action | component | result | ref
+
+2026-12-14 ~00:20 | audit follow-up | registered W001-W006 on project board | harness board | 6 tasks created | D:\opencode-harness\.harness
+2026-12-14 ~00:25 | SKILLS.md drift | reviewed live doc, committed to repo, hash-verified deploy | docs | commit 3f5811f | W002
+2026-12-14 ~00:30 | reap PID-reuse hardening | workerPidStart identity at claim; fail-safe hold; T-15 tests; found+fixed PS5.1 [datetime]-Kind UTC bug via test failure | engine | commit a5c0d3f; 81/81 both editions | W003
+2026-12-14 ~00:40 | doctor reachability | -CheckService read-only probe; service-vs-auth-vs-healthy classification; tested healthy/unhealthy non-disruptively | tools/doctor.ps1 | commit e63417f | W004
+2026-12-14 ~01:00 | compaction P0 investigation | log analysis (17 cap-hits, 3 provider-rejects, 0 successes ever); server probes (max_tokens=65536 accepted; summarise task concise, no degeneration); root cause = client-declared limit.output 32768 binding | live opencode.json | output 32768->65536 both models; backup; hot-reload confirmed; smoke OK; issue #2 updated (kept OPEN) | W001
+2026-12-14 ~01:30 | stages 4/5 live verification | isolated sandbox (Python 3.12+pytest); delegated implementer; independent tests 11/11, compileall exit 0, CLI runtime exit 0 with re-derived counts | D:\harness-live-verify-sandbox | full workflow green; audit H.1 closed; commit 1500740 | W005
+2026-12-14 ~02:00 | regression + independent verify | 81/81 both editions fresh; verifier subagent PASS 5/5; caught real deploy gap (stale live engine) -> deployed + re-verified 15 files 0 drift; report FU section reconciled | all | commit b0748d5 pushed | W006
+2026-12-14 ~02:30 | mission start | continuous-evolution mission received; logging structure created (this file, OSCAR_STATUS.md, backlog, research journal, experiments/) | repo | structure established | mission
+2026-12-14 ~03:00 | research cycle 1 | investigated 6 external projects (OpenHands condenser/event-sourcing, Claude Code compaction pipeline + subagent isolation, LangGraph checkpointers, Letta/MemGPT memory hierarchy, resilient-multi-agent-orchestrator failure taxonomy, deep-agents-on-render) | docs/research/RESEARCH_JOURNAL.md | R-001..R-006 recorded; decisions: IMP-001/002 accepted, IMP-005/006 deferred, 3 rejected | journal
+2026-12-14 ~03:20 | IMP-001 implemented | reap: unparseable recorded start time -> identity unknown -> hold (fail-safe); T-15f/f2 tests | engine | 83/83 both editions | commit f5dc5b8
+2026-12-14 ~03:25 | IMP-002 implemented | doctor -CheckCompaction read-only log scan + output-limit correlation; fixtures tested (failures/clean/real log: 17 historical signatures) | tools/doctor.ps1 | verified vs fixtures | commit 28222e0
+2026-12-14 ~03:40 | IMP-001/002 independently verified | verifier subagent PASS 4/4 (diff review, 83/83 both editions, own fixture, no regression); its null-guard observation fixed in aa2616c | engine+doctor | deployed live, 0 hash drift | evidence .harness\evidence\verify-imp-001-002\

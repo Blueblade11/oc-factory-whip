@@ -28,6 +28,7 @@ __pycache__/
 venv/
 node_modules/
 *.log
+!logs/oscar_activity.log
 opencode.db
 opencode.db-shm
 opencode.db-wal
