@@ -1,0 +1,75 @@
+# Issue & Backlog Policy
+
+GitHub (`Blueblade11/opencode-harness`, private) is the canonical backlog for
+harness development. This policy tells Oscar (the orchestrator) how to classify,
+create, update and close issues — and why GitHub is never a hard dependency for
+running the harness locally.
+
+## Classification
+
+Classify every incoming request automatically (do not ask the human to classify):
+
+| Class | Meaning |
+|---|---|
+| **Epic** | Large initiative, multiple deliverables |
+| **Feature** | New functionality |
+| **Bug** | Existing functionality behaving incorrectly |
+| **Improvement** | Enhancement to existing functionality |
+| **Task** | Specific implementation or maintenance work |
+
+Priority: **P0** critical reliability/security/correctness · **P1** high-value
+core · **P2** workflow efficiency/capability · **P3** optional/experimental.
+
+## Triage (on every new request)
+
+1. Understand the intended outcome.
+2. Search existing issues for duplicates/related work (`gh issue list --search`).
+3. Determine classification + priority.
+4. Decide: standalone issue, parent issue, or sub-issue.
+5. Identify dependencies and scope implications.
+6. Create/update the issue (labels: class + `P<n>`).
+7. Ask the human only when requirements or key design decisions are genuinely
+   ambiguous.
+
+## Decomposition
+
+- Small, self-contained changes → standalone issue.
+- Large features → parent issue with independently implementable sub-issues.
+- Minor steps → checklists inside the parent issue (avoid deep hierarchies).
+- Independently delegable work → its own sub-issue.
+- Never create duplicate issues; never silently discard a request.
+
+## Execution & tracking
+
+- Only move work into implementation when requirements are clear and
+  dependencies are satisfied.
+- Coding subagents receive isolated git worktrees/branches (this harness).
+- Oscar reviews, tests and integrates completed work; GitHub must reflect the
+  real implementation state.
+- Link each issue to its harness task id (`Txxx`) and branch when relevant.
+- Close issues with a short evidence note (what was verified, where).
+
+## GitHub is not a hard dependency
+
+Local orchestration (`.harness/` task board, agents, worktrees, engine) works
+fully offline. If GitHub is unavailable:
+- continue local work; queue issue sync;
+- reconcile when connectivity returns (create/update/close to match reality);
+- never block a local task on a GitHub call.
+
+## Projects board (deferred)
+
+GitHub Projects v2 needs the `read:project` token scope
+(`gh auth refresh -s read:project` — interactive, human action). Until granted,
+Issues + labels are the backlog; the Projects board is an optional view layered
+on top. Do not treat the missing board as a blocker.
+
+## Current backlog seeds
+
+- **P0** Compaction reliability ("Compaction summary reached the output token
+  limit") — tracked by task T009 / issue to be filed with evidence.
+- **P1** GitHub Projects scope grant (human action).
+- **P1** Branch naming with task ids — accepted as-is for now (D-003);
+  reconsider only if upstream `opencode-worktrees` adds it.
+- **P2** Sandbox archival decisions (human approval; see
+  `docs/SANDBOX_INVENTORY.md`).
