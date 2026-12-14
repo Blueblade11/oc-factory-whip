@@ -112,9 +112,9 @@ Assert-Status 'T-02e T002 persisted Pending' $p 'T002' 'Pending'
 Assert-Throws 'T-03a complete before verification refused' $p @('complete', '-Id', 'T001')
 Assert-Ok 'T-03b claim T001' $p @('claim', '-Id', 'T001', '-Agent', 'implementer') 'T001 -> Assigned'
 Assert-Throws 'T-03c claim twice refused' $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
-Assert-Throws 'T-03d impl-done before start refused' $p @('impl-done', '-Id', 'T001')
+Assert-Throws 'T-03d impl-done before start refused' $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Assert-Ok 'T-03e start T001' $p @('start', '-Id', 'T001') 'T001 -> InProgress'
-Assert-Ok 'T-03f impl-done T001' $p @('impl-done', '-Id', 'T001') 'T001 -> AwaitingVerification'
+Assert-Ok 'T-03f impl-done T001' $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green') 'T001 -> AwaitingVerification'
 Assert-Ok 'T-03g verify stage 1 pass' $p @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass') 'stage 1 recorded'
 for ($s = 2; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
 Assert-Status 'T-03h all stages resolved -> Verified' $p 'T001' 'Verified'
@@ -131,7 +131,7 @@ Run-H $p @('init')
 Run-H $p @('add', '-Title', 'verify task', '-Verify', '1,3', '-Files', 'x.txt')   # T001 declares stages 1,3
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T001')
-Run-H $p @('impl-done', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Assert-Throws 'T-04a undeclared stage refused' $p @('verify', '-Id', 'T001', '-Stage', '5', '-Result', 'pass')
 Assert-Throws 'T-04b skip without justification refused' $p @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'skip')
 Assert-Ok 'T-04c skip with justification accepted' $p @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'skip', '-Note', 'no test framework in project') 'stage 3 recorded'
@@ -169,7 +169,7 @@ Run-H $p @('start', '-Id', 'T001')
 Assert-Throws 'T-06a claim overlapping file refused' $p @('claim', '-Id', 'T002', '-Agent', 'implementer')
 Assert-Throws 'T-06b claim overlapping directory refused' $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
 Assert-Ok 'T-06c disjoint file claim allowed' $p @('claim', '-Id', 'T004', '-Agent', 'documenter') 'T004 -> Assigned'
-Run-H $p @('impl-done', '-Id', 'T001')   # T001 releases claims (leaves InProgress window)
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')   # T001 releases claims (leaves InProgress window)
 Assert-Ok 'T-06d claim allowed after release' $p @('claim', '-Id', 'T002', '-Agent', 'implementer') 'T002 -> Assigned'
 Assert-Ok 'T-06e -Force override allowed (journalled)' $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Force') 'T003 -> Assigned'
 
@@ -184,7 +184,7 @@ Run-H $p @('start', '-Id', 'T001')
 $out = & $script:Harness next -Project $p 2>&1 | Out-String
 if ($out -like '*No dispatchable tasks*') { $script:Pass++; Write-Host 'PASS  T-07a maxParallel=1: no free slots' }
 else { $script:Fail++; $script:Failures += 'T-07a'; Write-Host "FAIL  T-07a — $out" }
-Run-H $p @('impl-done', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 $out = & $script:Harness next -Project $p 2>&1 | Out-String
 if ($out -like '*T002*' -and $out -notlike '*T003*') { $script:Pass++; Write-Host 'PASS  T-07b slot freed -> T002 dispatchable, T003 dep-blocked' }
 else { $script:Fail++; $script:Failures += 'T-07b'; Write-Host "FAIL  T-07b — $out" }
@@ -206,7 +206,7 @@ Run-H $p @('add', '-Title', 'r1', '-Files', 'a.txt')
 Run-H $p @('add', '-Title', 'r2', '-Deps', 'T001', '-Files', 'b.txt')
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T001')
-Run-H $p @('impl-done', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Run-H $p @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass')
 Run-H $p @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'skip', '-Note', 'no linter')
 Run-H $p @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'pass')
@@ -261,7 +261,7 @@ Run-H $p @('add', '-Title', 'reap E', '-Files', 'e.txt')
 # E: completed task must never be touched by reap
 Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T005')
-Run-H $p @('impl-done', '-Id', 'T005')
+Run-H $p @('impl-done', '-Id', 'T005', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T005', '-Stage', "$s", '-Result', 'pass') }
 Run-H $p @('complete', '-Id', 'T005')
 
@@ -388,7 +388,7 @@ Run-H $p @('add', '-Title', 'e2e failtask', '-Verify', '1', '-Files', 'f.txt')  
 # sequential: T002 blocked until T001 completes
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T001')
-Run-H $p @('impl-done', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
 Run-H $p @('complete', '-Id', 'T001')
 Assert-Status 'T-14a dependency released after completion' $p 'T002' 'Ready'
@@ -410,13 +410,13 @@ Assert-Status 'T-14c crashed worker task recovered to Ready' $p 'T005' 'Ready'
 # verification failure -> reopen -> clean pass
 Run-H $p @('claim', '-Id', 'T006', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T006')
-Run-H $p @('impl-done', '-Id', 'T006')
+Run-H $p @('impl-done', '-Id', 'T006', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Run-H $p @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'fail', '-Note', 'first attempt broken')
 Assert-Status 'T-14d verify failure blocks completion' $p 'T006' 'Failed'
 Run-H $p @('reopen', '-Id', 'T006')
 Run-H $p @('claim', '-Id', 'T006', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T006')
-Run-H $p @('impl-done', '-Id', 'T006')
+Run-H $p @('impl-done', '-Id', 'T006', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Run-H $p @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'pass')
 Run-H $p @('complete', '-Id', 'T006')
 Assert-Status 'T-14e recovery path completes cleanly' $p 'T006' 'Completed'
@@ -521,7 +521,7 @@ else { $script:Fail++; $script:Failures += 'T-16c'; Write-Host "FAIL  T-16c — 
 # d: verify-fail -Kind permanent recorded
 Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T003')
-Run-H $p @('impl-done', '-Id', 'T003')
+Run-H $p @('impl-done', '-Id', 'T003', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Run-H $p @('verify', '-Id', 'T003', '-Stage', '1', '-Result', 'fail', '-Kind', 'permanent')
 $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
 $t3 = $st.tasks | Where-Object { $_.id -eq 'T003' }
@@ -596,7 +596,7 @@ else { $script:Fail++; $script:Failures += 'T-17e'; Write-Host 'FAIL  T-17e — 
 Run-H $p @('add', '-Title', 'will complete')   # T002
 Run-H $p @('claim', '-Id', 'T002', '-Agent', 'a')
 Run-H $p @('start', '-Id', 'T002')
-Run-H $p @('impl-done', '-Id', 'T002')
+Run-H $p @('impl-done', '-Id', 'T002', '-Files', 'src/x.ps1', '-Tests', 'suite green')
 Run-H $p @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass')
 Run-H $p @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass')
 Run-H $p @('verify', '-Id', 'T002', '-Stage', '3', '-Result', 'pass')
@@ -640,6 +640,40 @@ else { $script:Fail++; $script:Failures += 'T-18c'; Write-Host 'FAIL  T-18c — 
 # D-1 regression: generated timestamp must actually render (guards $var_ interpolation trap)
 if ($cpText -match '_Generated: \d{4}-\d{2}-\d{2}T') { $script:Pass++; Write-Host 'PASS  T-18d checkpoint timestamp renders' }
 else { $script:Fail++; $script:Failures += 'T-18d'; Write-Host 'FAIL  T-18d — timestamp missing/malformed' }
+
+# ---------------------------------------------------------------- T-19 handoff contracts (FR-10, issue #18)
+$p = New-TestProject 'proj-handoff'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'handoff target')   # T001
+Run-H $p @('add', '-Title', 'verify by')        # T002
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+# a: structured handoff is required before acceptance
+Assert-Throws 'T-19a impl-done without -Files refused' $p @('impl-done', '-Id', 'T001')
+Assert-Throws 'T-19a2 impl-done without -Tests refused' $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1')
+# b: full handoff accepted, persisted on the task, journalled
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1,src/b.ps1', '-Tests', 'suite 104/104 both editions', '-Commands', 'pwsh harness-tests.ps1', '-Failures', 'none', '-Assumptions', 'PS5.1 BOM present', '-VerifyNeeds', 'stages 1-3')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$th = ($st.tasks | Where-Object { $_.id -eq 'T001' }).handoff
+if ($th -and $th.files -match 'src/a\.ps1' -and $th.tests -match '104/104' -and $th.verifyNeeds -match 'stages 1-3' -and $th.failures -eq 'none') { $script:Pass++; Write-Host 'PASS  T-19b handoff schema persisted on task' }
+else { $script:Fail++; $script:Failures += 'T-19b'; Write-Host 'FAIL  T-19b — handoff missing/incomplete' }
+$jrn = Get-Content (Join-Path $p '.harness\journal.jsonl')
+if (@($jrn | Where-Object { $_ -like '*"cmd":"impl-done"*' -and $_ -like '*handoff*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-19b2 impl-done journalled with handoff summary' }
+else { $script:Fail++; $script:Failures += 'T-19b2'; Write-Host 'FAIL  T-19b2 — journal' }
+# c: verify -By records verifier identity (L1 attribution)
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'verifier')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'indep-verifier-1')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$rec = (($st.tasks | Where-Object { $_.id -eq 'T002' }).verification | Where-Object { $_.stage -eq 1 })
+if ($rec.by -eq 'indep-verifier-1') { $script:Pass++; Write-Host 'PASS  T-19c verify -By identity recorded' }
+else { $script:Fail++; $script:Failures += 'T-19c'; Write-Host "FAIL  T-19c — by=$($rec.by)" }
+# d: backward compat — verify without -By still accepted, by stays null
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$rec2 = (($st.tasks | Where-Object { $_.id -eq 'T002' }).verification | Where-Object { $_.stage -eq 2 })
+if ($null -eq $rec2.by) { $script:Pass++; Write-Host 'PASS  T-19d verify without -By stays null (compat)' }
+else { $script:Fail++; $script:Failures += 'T-19d'; Write-Host 'FAIL  T-19d — by not null' }
 
 # ---------------------------------------------------------------- summary
 Write-Host ''

@@ -44,7 +44,14 @@ param(
     [switch]$Force,
     [switch]$Json,
     [switch]$Paused,
-    [string]$Objective
+    [string]$Objective,
+    # FR-10 handoff contract (impl-done) + verifier identity (verify)
+    [string]$Commands,
+    [string]$Tests,
+    [string]$Failures,
+    [string]$Assumptions,
+    [string]$VerifyNeeds,
+    [string]$By
 )
 
 $ErrorActionPreference = 'Stop'
@@ -331,6 +338,7 @@ function Add-Task {
         attempts     = 0
         maxAttempts  = 3
         verification = @()
+        handoff      = $null
         deliverables = @()
         blockReason  = $null
         paused       = [bool]$Paused
@@ -512,11 +520,27 @@ function Complete-Impl {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
+    # FR-10 (issue #18): structured completion report is REQUIRED before acceptance —
+    # an implementer must declare what changed, what was run, and what verification needs.
+    if (-not $Files) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
+    if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
     $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
-    Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' 'implementation complete; file claims released'
+    $t.handoff = [ordered]@{
+        files       = $Files
+        commands    = $Commands
+        tests       = $Tests
+        failures    = $Failures
+        assumptions = $Assumptions
+        verifyNeeds = $VerifyNeeds
+        at          = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests'"
+    if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
+    if ($Failures) { $hd += " failures='$Failures'" }
+    Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' $hd
     Write-Output "$Id -> AwaitingVerification"
 }
 
@@ -540,10 +564,11 @@ function Record-Verify {
         result   = $Result
         note     = $Note
         evidence = $Evidence
+        by       = $(if ($By) { $By } else { $null })   # FR-10 (L1 half): verifier identity attribution (optional; absent -> null)
         at       = (Get-Date).ToUniversalTime().ToString('o')
     }
     $t.verification += $rec
-    $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence'"
+    $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence' by='$By'"
 
     if ($Result -eq 'fail') {
         if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
@@ -1017,8 +1042,10 @@ harness.ps1 — task board engine for the OpenCode execution harness
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now
   claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; -WorkerPid records worker process)
   start     -Project <path> -Id ..                      Assigned -> InProgress
-  impl-done -Project <path> -Id ..                      InProgress -> AwaitingVerification
-  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent]
+  impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
+            [-Assumptions ..] [-VerifyNeeds ..]         InProgress -> AwaitingVerification
+            (FR-10: structured handoff required - files changed + what was run)
+  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] [-By <verifier>]
   complete  -Project <path> -Id .. [-Note ..]           Verified -> Completed (gated)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)

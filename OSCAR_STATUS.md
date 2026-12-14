@@ -4,7 +4,7 @@
 > Updated after meaningful work. History: `logs/oscar_activity.log`, audits in
 > `orchestration/harness/HARNESS_AUDIT_REPORT.md` (+ `docs/reports/`).
 
-- **Harness version:** engine v1 state schema; **104 assertions** green on PS 5.1 + PS 7 (post-H003; suite grows at H004/H005 gates). Engine hardening era: single-writer lock, pause/resume, checkpoint verb (FR-07).
+- **Harness version:** engine v1 state schema; **110 assertions** green on PS 5.1 + PS 7 (post-H004; suite grows at H005 gate). Engine hardening era: single-writer lock, pause/resume, checkpoint verb (FR-07).
 - **Current objective:** **Trusted Single-Writer Core milestone** H001–H005 + overnight mission (2026-12-14). H001 ✓ (lock/pause/exit/GC, #20 closed), H002 ✓ (docsync + live sync, #21 closed), H003 (checkpoint/FR-07, #15) verification re-check in flight; H004 (FR-10 handoff contracts, #18) and H005 (FR-09 telemetry, #17) next in dependency order.
 - **Overnight mission deliverables done:** external-architecture research (`docs/improvement/20261214-external-architecture-research.md`), self-improvement capability audit (`...-self-improvement-capability-audit.md`), continuous-improvement design (`...-continuous-improvement-design.md`), central-engine design + board tasks C001–C005 = T013–T017 (#22–#26), queued behind H005.
 - **Cycle-3 state:** PAUSED by user; Y001/Y002 now pause-protected (H001 pause verb — reap-proof holds at `d76165e`/`94c7e8e` worktrees); Y003 pending. Z002–Z007 parked under D-010 hold; V001 Blocked (D-009).
