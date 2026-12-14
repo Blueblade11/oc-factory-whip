@@ -4,13 +4,13 @@
 > Updated after meaningful work. History: `logs/oscar_activity.log`, audits in
 > `orchestration/harness/HARNESS_AUDIT_REPORT.md` (+ `docs/reports/`).
 
-- **Harness version:** engine v1 (post `aa2616c`); test suite 83 assertions, green on PS 5.1 + PS 7.
-- **Current objective:** continuous improvement loop (mission 2026-12-14): cycle 1 complete (research R-001..R-006; IMP-001/002 done+verified+deployed); next: IMP-006.
-- **Latest completed improvement:** IMP-001 reap fail-safe on corrupt identity (`f5dc5b8`) + IMP-002 doctor `-CheckCompaction` (`28222e0`, guard `aa2616c`); independent verifier PASS 4/4; deployed live, 0 hash drift.
-- **Current experiment:** none running.
-- **Latest successful verification:** verifier subagent PASS 4/4 on IMP-001/002 (diff review, both test editions 83/83, own fixture test, no regression); evidence `.harness\evidence\verify-imp-001-002\VERIFICATION.md`. Before that: PASS 5/5 on the audit follow-up round.
+- **Harness version:** engine v1 (post `0b3763d`); test suite 89 assertions, green on PS 5.1 + PS 7.
+- **Current objective:** continuous improvement loop (mission 2026-12-14) + new R&D mission: adaptive multilingual reasoning (X001–X005; research review in `docs/research/MULTILINGUAL-REASONING.md`).
+- **Latest completed improvement:** IMP-006 failure-kind annotation (`0b3763d`, verifier PASS 4/4) after IMP-001/002 (cycle 1).
+- **Current experiment:** multilingual reasoning benchmark (see X004).
+- **Latest successful verification:** verifier PASS 4/4 on IMP-006 (diff, both editions 89/89, own probes both editions, report render).
 - **Known defects:** none open. (Prior verifier observations 2a closed by IMP-001; 2b inaccessible-pid edge accepted as pre-existing fail-safe.)
 - **Outstanding risks:** compaction fix not yet exercised by a real ~180k-token session (issue #2 open; now monitorable via `doctor -CheckCompaction`); real model-unavailability untestable; health-probe TTL cache (by design); Projects board blocked on `read:project` (human).
-- **Latest GitHub commit:** `aa2616c` (origin/main, private Blueblade11/opencode-harness).
-- **Next planned task:** IMP-006 (failure-kind annotation on fail records; R-005) — then re-prioritise backlog.
+- **Latest GitHub commit:** `0b3763d` + docs (origin/main, private Blueblade11/opencode-harness).
+- **Next planned task:** X001 research review → X003 strategy module → X004 benchmark (multilingual reasoning mission). IMP-005 (journal-derived rebuild) remains the top engine backlog item.
 - **Deferred by user gate:** Vice Orchestrator (V001, issue #1) — needs explicit user decision.
