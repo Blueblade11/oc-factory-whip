@@ -34,7 +34,9 @@ closed**: no merge, escalate to the human with the evidence gap.
   evidence path present on disk (`.harness/evidence/<task>/`).
 - **G2 Tests:** full harness suite freshly run, **both** editions (PS 5.1 +
   pwsh 7), 0 failures, exit 0; log archived (`.harness/evidence/` or CI
-  artifact). CI job `harness-ci` (required status check) covers this on GitHub.
+  artifact). The `harness-ci` workflow's `selftest` check (the required
+  status check — a single-job workflow names its check run after the job)
+  covers this on GitHub.
 - **G3 Diff scope:** PR changed files ⊆ the task's declared files-in-scope
   (board `files` + task brief); zero out-of-scope files. Verify with
   `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.
@@ -68,7 +70,9 @@ rule; or the REST calls below — owner only):
   including for admins — "Restrict pushes that match existing branches" /
   "allowed to merge: collaborators only" is insufficient for Oscar's
   verification; the point is Oscar must never push `main` directly).
-- Required status checks: **`harness-ci / selftest`** (the CI job above).
+- Required status checks: **`selftest`** — the actual check-run name (a
+  single-job GitHub Actions workflow names its check run after the job, NOT
+  `workflow / job`; verified against the check-runs API, 2026-12-14).
 - Require branches to be up to date before merging: **on** (enforces G5 currency).
 - Require conversation resolution: **on** (enforces G4 threads).
 - Required approving reviews: **0** (no human reviewer is configured; adding
@@ -80,9 +84,10 @@ Verification commands (run after application; Oscar runs the read-only ones):
 
 ```powershell
 gh api repos/Blueblade11/oc-harness-whip/branches/main/protection   # settings present
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks
-# Oscar's direct push to main MUST be rejected (safe: a rejected push changes nothing):
-git push origin main --dry-run   # 403/protected-branch error = correct; success = policy violation, STOP
+gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
+# Direct-push rejection is enforced by the protection itself (require-PR + enforce_admins).
+# A dry-run of an up-to-date branch proves nothing and real pushes to main are forbidden,
+# so enforcement is confirmed via the API readback above (not a push probe).
 # PR merge path works (read-only today; exercised for real only under the gates):
 gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
 ```
