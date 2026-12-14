@@ -32,6 +32,7 @@ Overall median CN/EN completion-token ratio: **0.591** (n=1 pairs). Ratio < 1 me
 - chinese: mean reasoning CJK ratio 0.000 (expected > 0.3) → VIOLATION
 - english: mean reasoning CJK ratio 0.000 (expected < 0.05) → OK
 - content CJK: all calls ≤ 0.02 (final responses English as required)
+- per-call reasoning-language violations: 1: chinese/codegen-01/t1 (cjk 0.000)
 
 ## Failed / errored calls
 

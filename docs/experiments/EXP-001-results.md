@@ -3,8 +3,10 @@
 > Mission: does reasoning in Chinese/English/mixture improve token efficiency,
 > speed, or quality for Oscar's agent workload while user-facing responses stay
 > English? **Measured, not assumed.** Data: `benchmark/results/full1/`
-> (calls.jsonl 144 records, summary.md, props.json, meta.json). Independent
-> recompute script corroborates every headline number below.
+> (calls.jsonl 144 records, summary.md, props.json, meta.json).
+> *Revision 2 (2026-12-14): corrected after independent verification found two
+> precision defects (ratio-method label, failure counts) — directional findings
+> and the decision are unchanged; see verifier report in session evidence.*
 
 ## 1. Run configuration
 
@@ -27,21 +29,26 @@
 | chinese | 41/48 (0.85) | **1050 [1299]** | 9.2 | 0.066 |
 | adaptive | **44/48 (0.92)** | **501 [1046]** | **4.6** | 0.000 |
 
-Paired CN/EN completion-token ratio (median-of-trials, per task):
-**median across 16 tasks = 1.168** (summary's per-pair median 1.150).
-Ratio > 1 = Chinese used MORE tokens. Per-task range 0.374–2.176; 13/16 tasks ≥ 1.
-The two tasks below 1 (debugging-02 0.389, multi-step-02 0.374) are tiny-output
-tasks (32–137 tokens) where absolute differences are noise-scale.
+Paired CN/EN completion-token ratio — primary method (as in committed
+`summary.md`): per-trial ratio CN/EN, median across the 3 trials per task, then
+median across the 16 task medians = **1.123** (all-48-pair median 1.150).
+Ratio > 1 = Chinese used MORE tokens. Task-median range 0.376–2.130; **11/16
+tasks ≥ 1**; the 5 below 1 (multi-step-02 0.376, debugging-02 0.389,
+coordination-02 0.664, codegen-01 0.884, coordination-01 0.972) are
+tiny-output tasks (32–2856 tokens; the three smallest are noise-scale).
+Sensitivity: ratio-of-medians method (median CN ÷ median EN per task) gives
+median 1.168, 13/16 ≥ 1 — same direction under both methods.
 
 ## 3. Findings
 
 ### F1 — Chinese reasoning shows NO token advantage on this workload (H1 rejected, H2 confirmed)
 The literature's math-domain advantage (EfficientXLang ~0.6 ratios; Qwen3
-replication 0.612) **does not transfer** to Oscar-style agent tasks: overall
-median ratio 1.168, architecture tasks worst (2.18, 1.85). This independently
-corroborates the coding-domain counter-evidence (arXiv 2604.14210: "Chinese is
-not more efficient in vibe coding"). **Do not assume Chinese efficiency — it is
-domain-dependent, and on agent/coding work it is negative here.**
+replication 0.612) **does not transfer** to Oscar-style agent tasks: median task
+ratio 1.123 (11/16 tasks ≥ 1), worst tasks architecture-01 (2.13),
+tool-selection-02 (1.81), codegen-02 (1.76). This independently corroborates the
+coding-domain counter-evidence (arXiv 2604.14210: "Chinese is not more efficient
+in vibe coding"). **Do not assume Chinese efficiency — it is domain-dependent,
+and on agent/coding work it is negative here.**
 
 ### F2 — Instruction compliance is unreliable even when forced (new finding)
 With the *mandatory* wording ("You must conduct your ENTIRE internal reasoning…
@@ -58,24 +65,26 @@ verbose, not terser (cf. literature's *math* traces being terse). Combined with
 F2: the chinese strategy is both rarely followed and expensive when followed.
 
 ### F4 — Adaptive: no spontaneous switching; best success + lowest median tokens
-All 48 adaptive calls reasoned in English (CJK ≈ 0.000, one 0.0004) — the model
-does not opportunistically switch languages when merely permitted (H5 confirmed:
-natural-language retention). Adaptive achieved the best success (44/48) and the
-lowest median completion (501) and median total time (4.6 s). The saving is a
-**conciseness effect of the permissive framing, not a language effect** —
-honest attribution matters. (H3 partially supported: adaptive ≈ best-of-both,
-via a different mechanism than hypothesised.)
+All 48 adaptive calls reasoned in English (CJK ≈ 0.000; two nonzero values
+0.0003/0.0004) — the model does not opportunistically switch languages when
+merely permitted (H5 confirmed: natural-language retention). Adaptive achieved
+the best success (44/48) and the lowest median completion (501) and median
+total time (4.6 s). The saving is a **conciseness effect of the permissive
+framing, not a language effect** — honest attribution matters. (H3 partially
+supported: adaptive ≈ best-of-both, via a different mechanism than hypothesised.)
 
 ### F5 — Quality: no mode shows a genuine deficit; planning category indeterminate
-18 raw failures decompose as: **13 planning-rubric keyword artifacts**
-("missing keywords: tests/backup/empty" — mode-independent: english 6, chinese 5,
-adaptive 4 → checker strictness, not model failure; rubric checks are documented
-weak evidence), 1 markdown-formatting artifact (`**2**` vs `2`), 1 exact-JSON
-strictness case (semantically plausible tool call), **1 genuine english failure**
-(codegen ValueError), rest rubric. Excluding artifacts, executable-check success
-is ~equal across modes; adaptive has zero genuine failures. **H4 (style
-trade-off at capability edge) untested**: most tasks were solvable in all modes
-(ceiling effect — the same limitation the Qwen3 replication self-declared).
+19 raw failures (en 8 / zh 7 / ad 4) decompose as: **16 keyword-artifact
+failures** ("missing keywords: tests/backup/empty" — 15 on planning tasks + 1
+code-analysis; mode-independent: english 6, chinese 6, adaptive 4 → checker
+strictness, not model failure; rubric checks are documented weak evidence),
+**3 explained residuals**: 1 genuine english failure (codegen ValueError —
+invalid Roman numeral), 1 exact-JSON strictness case (tool-selection:
+semantically plausible call), 1 markdown-formatting artifact (`**2**` vs `2`).
+16 + 3 = 19 ✓. Excluding artifacts, executable-check success is ~equal across
+modes; adaptive has zero genuine failures. **H4 (style trade-off at capability
+edge) untested**: most tasks were solvable in all modes (ceiling effect — the
+same limitation the Qwen3 replication self-declared).
 
 ## 4. Confounds & limitations (honest list)
 

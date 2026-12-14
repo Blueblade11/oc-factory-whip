@@ -6,7 +6,7 @@
 
 - **Harness version:** engine v1 (post `0b3763d`); test suite 89 assertions, green on PS 5.1 + PS 7.
 - **Current objective:** continuous improvement loop (mission 2026-12-14) + multilingual-reasoning R&D mission (X001–X005: research ✅, architecture ✅, module ✅, benchmark ✅ 144 calls, results ✅ `docs/experiments/EXP-001-results.md`).
-- **Latest completed improvement:** EXP-001 multilingual-reasoning experiment closed — chinese strategy REJECTED on measured evidence (median CN/EN token ratio 1.168, compliance 12.5%, costlier when complied); adaptive retained opt-in; english default unchanged (production behaviour intact).
+- **Latest completed improvement:** EXP-001 multilingual-reasoning experiment closed — chinese strategy REJECTED on measured evidence (median paired CN/EN token ratio 1.123, ratio-of-medians sensitivity 1.168, compliance 12.5%, costlier when complied; results doc rev 2 after verifier precision fixes); adaptive retained opt-in; english default unchanged (production behaviour intact).
 - **Current experiment:** none running (EXP-001b candidate: capability-edge tasks if the mission continues).
 - **Latest successful verification:** verifier PASS 7/7 on X003/X004 implementation; independent recompute of full1 headline numbers (144-call re-analysis script corroborates report).
 - **Known defects:** none open. (Prior verifier observations 2a closed by IMP-001; 2b inaccessible-pid edge accepted as pre-existing fail-safe.)
