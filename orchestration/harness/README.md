@@ -160,6 +160,23 @@ never replaces an issue.
   Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
   sorting, UTF-8 BOM for 5.1 parsing).
 
+### Hardening (2026-12-14, audit issue #20)
+
+- **Single-writer state lock** — every command serialises through an exclusive
+  OS lock (`.harness/state.lock`, 10 s bounded wait, clear error on timeout).
+  Concurrent claims/adds/reaps can no longer silently lose mutations
+  (previously whole-file last-writer-wins; two simultaneous claims both
+  "succeeded" and one was lost — double-dispatch). Proven by a real
+  two-process race test (T-17a).
+- **Pause/resume (reap-proof holds)** — `pause -Id .. [-Reason ..]` marks a
+  task as a deliberate hold (status unchanged); `reap` never requeues paused
+  tasks; `resume` releases. Use for intentionally parked workers (e.g. paused
+  cycles) instead of leaving an unmarked claim that reap would reclaim.
+- **Unknown command exits non-zero** — typos in automation fail loudly instead
+  of printing help with exit 0.
+- **Orphan tmp GC** — stale `tasks.json.tmp-*` files (>1 h, from crashed
+  writes) are removed on every command; live writers' tmp files untouched.
+
 ## Worktree isolation for coding subagents (since 2026-12-14)
 
 Coding subagents run in their own git worktree + branch via the global
@@ -205,7 +222,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 ## Engine reference
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
-start, impl-done, verify, complete, fail, reopen, block, unblock, reap, report,
-sync`. Self-tests: `pwsh harness-tests.ps1` (creates temp projects, asserts every
-rule, exits non-zero on failure; 75 assertions, PS 5.1 + 7). Run after any engine
-change.
+start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
+reap, report, sync`. Self-tests: `pwsh harness-tests.ps1` (creates temp projects,
+asserts every rule, exits non-zero on failure; 98 assertions, PS 5.1 + 7). Run
+after any engine change.

@@ -42,7 +42,8 @@ param(
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [string]$Evidence,
     [switch]$Force,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$Paused
 )
 
 $ErrorActionPreference = 'Stop'
@@ -125,6 +126,54 @@ function Write-Journal {
         detail = $Detail
     }
     Add-Content -Path (Get-JournalPath $HarnessDir) -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+}
+
+# ---------------------------------------------------------------- single-writer lock
+# D1 fix (audit 2026-12-14): every command mutates via whole-file read-modify-write,
+# so concurrent processes could silently lose claims/adds (last-writer-wins). An
+# exclusive OS lock (FileShare.None) around the whole command serialises writers.
+# Same-process re-entry never happens (the dispatcher takes it exactly once).
+
+$script:LockStream = $null
+
+function Enter-HarnessLock {
+    param([string]$HarnessDir, [int]$TimeoutSec = 10)
+    $lockPath = Join-Path $HarnessDir 'state.lock'
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        try {
+            $script:LockStream = [System.IO.File]::Open($lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            return
+        }
+        catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) {
+                throw "Harness state is locked by another command (waited ${TimeoutSec}s): $lockPath. A writer is active; retry shortly. Do not delete the lock file while any command may be running."
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Release-HarnessLock {
+    if ($script:LockStream) {
+        try { $script:LockStream.Dispose() } catch { }
+        $script:LockStream = $null
+    }
+}
+
+function Remove-OrphanTmpState {
+    # F1 residual: tasks.json.tmp-* orphans from crashed writes are never GC'd.
+    # Remove only stale ones (>1h) so a live writer's tmp is never touched.
+    param([string]$HarnessDir)
+    $final = Get-StatePath $HarnessDir
+    $dir = Split-Path $final -Parent
+    $prefix = [System.IO.Path]::GetFileName($final) + '.tmp-*'
+    Get-ChildItem -Path $dir -Filter $prefix -ErrorAction SilentlyContinue |
+        Where-Object { ((Get-Date) - $_.LastWriteTime).TotalHours -ge 1 } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function Find-Task {
@@ -283,6 +332,7 @@ function Add-Task {
         verification = @()
         deliverables = @()
         blockReason  = $null
+        paused       = [bool]$Paused
         notes        = $null
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
@@ -606,6 +656,35 @@ function Unblock-Task {
     Write-Output "$Id -> Ready"
 }
 
+function Pause-Task {
+    # D11 fix: mark a task as a deliberate hold so reap never requeues it,
+    # WITHOUT changing its status (a paused worker keeps its Assigned/InProgress).
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -eq 'Completed') { throw "Cannot pause completed task '$Id'." }
+    if ($t.paused) { Write-Output "$Id already paused."; return }
+    $t.paused = $true
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-State $State $harnessDir
+    Write-Journal $harnessDir 'pause' $Id $(if ($Reason) { "reason='$Reason'" } else { 'deliberate hold' })
+    Write-Output "$Id -> paused (reap-proof)"
+}
+
+function Resume-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if (-not $t.paused) { Write-Output "$Id not paused."; return }
+    $t.paused = $false
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-State $State $harnessDir
+    Write-Journal $harnessDir 'resume' $Id $(if ($Note) { "note='$Note'" } else { 'hold released' })
+    Write-Output "$Id -> resumed"
+}
+
 # ---------------------------------------------------------------- recovery
 
 function Reap-StaleTasks {
@@ -624,6 +703,12 @@ function Reap-StaleTasks {
     $reaped = @(); $held = 0; $changed = $false
     foreach ($t in @($State.tasks)) {
         if ($t.status -notin @('Assigned', 'InProgress')) { continue }
+        if ($t.paused) {
+            # D11 fix: deliberate holds (paused workers) are never requeued.
+            $held++
+            Write-Journal $harnessDir 'reap-hold' $t.id 'paused marker set - deliberately held (not stale)'
+            continue
+        }
         $ref = if ($t.claimedAt) { $t.claimedAt } else { $t.updatedAt }
         $ageMin = 0.0
         if ($ref) {
@@ -803,25 +888,37 @@ function Update-Report {
 
 # ---------------------------------------------------------------- dispatcher
 
-switch ($Command) {
-    'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
-    'add'        { Add-Task -ProjectPath $Project }
-    'sync'       { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
-    'list'       { List-Tasks -ProjectPath $Project }
-    'next'       { Get-NextTasks -ProjectPath $Project }
-    'claim'      { Claim-Task -ProjectPath $Project }
-    'start'      { Start-Task -ProjectPath $Project }
-    'impl-done'  { Complete-Impl -ProjectPath $Project }
-    'verify'     { Record-Verify -ProjectPath $Project }
-    'complete'   { Complete-Task -ProjectPath $Project }
-    'fail'       { Fail-Task -ProjectPath $Project }
-    'reopen'     { Reopen-Task -ProjectPath $Project }
-    'block'      { Block-Task -ProjectPath $Project }
-    'unblock'    { Unblock-Task -ProjectPath $Project }
-    'reap'       { Reap-StaleTasks -ProjectPath $Project }
-    'report'     { Update-Report -ProjectPath $Project }
-    default {
-        @"
+# D1 fix: serialise ALL writers through the single-writer lock (every command can
+# mutate state, including list/next/report via Sync-Statuses). Read of the lock
+# target dir happens first; init creates .harness if absent.
+$harnessDirLock = Resolve-HarnessDir $Project
+New-Item -ItemType Directory -Force -Path $harnessDirLock | Out-Null
+Enter-HarnessLock -HarnessDir $harnessDirLock
+Remove-OrphanTmpState -HarnessDir $harnessDirLock
+$unknownCommand = $false
+try {
+    switch ($Command) {
+        'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
+        'add'        { Add-Task -ProjectPath $Project }
+        'sync'       { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+        'list'       { List-Tasks -ProjectPath $Project }
+        'next'       { Get-NextTasks -ProjectPath $Project }
+        'claim'      { Claim-Task -ProjectPath $Project }
+        'start'      { Start-Task -ProjectPath $Project }
+        'impl-done'  { Complete-Impl -ProjectPath $Project }
+        'verify'     { Record-Verify -ProjectPath $Project }
+        'complete'   { Complete-Task -ProjectPath $Project }
+        'fail'       { Fail-Task -ProjectPath $Project }
+        'reopen'     { Reopen-Task -ProjectPath $Project }
+        'block'      { Block-Task -ProjectPath $Project }
+        'unblock'    { Unblock-Task -ProjectPath $Project }
+        'pause'      { Pause-Task -ProjectPath $Project }
+        'resume'     { Resume-Task -ProjectPath $Project }
+        'reap'       { Reap-StaleTasks -ProjectPath $Project }
+        'report'     { Update-Report -ProjectPath $Project }
+        default {
+            $unknownCommand = $true
+            @"
 harness.ps1 — task board engine for the OpenCode execution harness
 
   init      -Project <path> [-MaxParallel N] [-Force]
@@ -829,7 +926,7 @@ harness.ps1 — task board engine for the OpenCode execution harness
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x]            register a task
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
   list      -Project <path> [-Status <s>] [-Json]       show task board
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now
   claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; -WorkerPid records worker process)
@@ -841,13 +938,19 @@ harness.ps1 — task board engine for the OpenCode execution harness
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
   block     -Project <path> -Id .. -Reason ..           -> Blocked
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
-  reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; idempotent)
+  pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
+  resume    -Project <path> -Id .. [-Note ..]           release a pause
+  reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
 
+All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
 "@ | Write-Output
+        }
     }
 }
+finally { Release-HarnessLock }
+if ($unknownCommand) { exit 1 }
 
 
 

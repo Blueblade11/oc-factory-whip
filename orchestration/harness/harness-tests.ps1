@@ -528,6 +528,84 @@ $t3 = $st.tasks | Where-Object { $_.id -eq 'T003' }
 if ($t3.lastFailureKind -eq 'permanent') { $script:Pass++; Write-Host 'PASS  T-16d verify-fail -Kind permanent recorded' }
 else { $script:Fail++; $script:Failures += 'T-16d'; Write-Host "FAIL  T-16d — got '$($t3.lastFailureKind)'" }
 
+# ---------------------------------------------------------------- T-17 hardening (audit D1/D11/D12/F1, issue #20)
+$hostPath = (Get-Process -Id $PID).Path
+
+# a: concurrent claims — two processes race for one Ready task; exactly one wins
+$p = New-TestProject 'proj-race'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'race target')   # T001 -> Ready
+$outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot 'raceA.err'
+$outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
+$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+$procA.WaitForExit(); $procB.WaitForExit()
+# Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
+# exactly one child may print the success line; the other must be refused.
+$winCount = 0
+foreach ($o in @($outA, $outB)) {
+    $txt = if ((Test-Path $o)) { Get-Content $o -Raw } else { '' }
+    if ($txt -match '-> Assigned') { $winCount++ }
+}
+if ($winCount -eq 1) { $script:Pass++; Write-Host 'PASS  T-17a concurrent claim: exactly one winner (state lock)' }
+else { $script:Fail++; $script:Failures += 'T-17a'; Write-Host "FAIL  T-17a — winners=$winCount (lost claim / double-dispatch)" }
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tr = $st.tasks | Where-Object { $_.id -eq 'T001' }
+if ($tr.status -eq 'Assigned' -and $tr.assignedAgent) { $script:Pass++; Write-Host 'PASS  T-17a2 winner claim persisted coherently' }
+else { $script:Fail++; $script:Failures += 'T-17a2'; Write-Host "FAIL  T-17a2 — status=$($tr.status)" }
+
+# b: paused task survives reap (ThresholdMinutes 0); resume re-enables reaping
+$p = New-TestProject 'proj-pause'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'paused worker')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('pause', '-Id', 'T001', '-Reason', 'deliberate hold')
+Run-H $p @('reap', '-ThresholdMinutes', '0')
+Assert-Status 'T-17b paused task untouched by reap' $p 'T001' 'InProgress'
+Run-H $p @('resume', '-Id', 'T001')
+Run-H $p @('reap', '-ThresholdMinutes', '0')
+Assert-Status 'T-17b2 resumed task requeueable' $p 'T001' 'Ready'
+$jrn = Get-Content (Join-Path $p '.harness\journal.jsonl')
+if (@($jrn | Where-Object { $_ -like '*"cmd":"pause"*' }).Count -ge 1 -and @($jrn | Where-Object { $_ -like '*"cmd":"resume"*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-17b3 pause/resume journalled' }
+else { $script:Fail++; $script:Failures += 'T-17b3'; Write-Host 'FAIL  T-17b3 — journal' }
+
+# c: unknown command exits non-zero (D12)
+$p = New-TestProject 'proj-exit'
+Run-H $p @('init')
+$null = & $script:Harness 'bogus-command' -Project $p 2>&1
+if ($LASTEXITCODE -ne 0) { $script:Pass++; Write-Host 'PASS  T-17c unknown command exit code non-zero' }
+else { $script:Fail++; $script:Failures += 'T-17c'; Write-Host "FAIL  T-17c — exit=$LASTEXITCODE" }
+
+# d: stale orphan tmp files GC'd; fresh tmp untouched (F1)
+$tmpOld = Join-Path $p '.harness\tasks.json.tmp-orphan'
+Set-Content -Path $tmpOld -Value 'x'
+(Get-Item $tmpOld).LastWriteTime = (Get-Date).AddHours(-2)
+Run-H $p @('list')
+if (-not (Test-Path $tmpOld)) { $script:Pass++; Write-Host "PASS  T-17d stale orphan tmp GC'd" }
+else { $script:Fail++; $script:Failures += 'T-17d'; Write-Host 'FAIL  T-17d — tmp still present' }
+
+# e: add -Paused seeds the marker; pause on Completed refused
+$p = New-TestProject 'proj-pausedadd'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'born paused', '-Paused')   # T001 (stays Pending; pause marker only matters once claimed)
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tp = $st.tasks | Where-Object { $_.id -eq 'T001' }
+if ($tp.paused) { $script:Pass++; Write-Host 'PASS  T-17e add -Paused seeds marker' }
+else { $script:Fail++; $script:Failures += 'T-17e'; Write-Host 'FAIL  T-17e — marker missing' }
+Run-H $p @('add', '-Title', 'will complete')   # T002
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'a')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('impl-done', '-Id', 'T002')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '3', '-Result', 'pass')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '4', '-Result', 'pass')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '5', '-Result', 'pass')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '6', '-Result', 'pass')
+Run-H $p @('complete', '-Id', 'T002')
+Assert-Throws 'T-17e2 pause on Completed refused' $p @('pause', '-Id', 'T002')
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
