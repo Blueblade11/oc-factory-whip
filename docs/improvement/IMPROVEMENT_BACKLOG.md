@@ -15,3 +15,4 @@
 - Memory-hierarchy layer (R-004 Letta/MemGPT): architecture mismatch — `.harness/` files already serve the archival role.
 - LLM-judge validation layer (R-005): independent verifier role already covers it; adds cost/nondeterminism.
 - External workflow infra / Postgres checkpointers (R-003, R-006): single-server rule; board+journal already equivalent.
+- **Chinese reasoning strategy for production (EXP-001, 2026-12-14): REJECTED on measured evidence** — median paired CN/EN completion-token ratio 1.168 on 16 agent-style tasks (no advantage; architecture tasks 1.85–2.18), instruction compliance 12.5% even with mandatory wording, and the 6 compliant calls cost MORE than english (ratios 1.07–2.61). Math-domain literature advantage does not transfer to this workload. Module + fragment retained in repo for re-evaluation on other workloads. `adaptive` retained as opt-in pending capability-edge follow-up (EXP-001b candidate). See `docs/experiments/EXP-001-results.md`.
