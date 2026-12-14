@@ -2,6 +2,7 @@
 **Date:** 2026-12-14 · **Auditor:** Oscar (orchestrator) + independent verifier subagent
 **Scope:** full audit of the workload harness — design inspection, live behavioural testing, defect fixing, final verification.
 **Supersedes:** the 2026-12-13 pre-upgrade audit (archived at `docs/reports/HARNESS_AUDIT_REPORT-20261213-pre-upgrade.md`).
+**Post-audit update (2026-12-14, admin reconciliation):** issue #2 (compaction P0) CLOSED — root cause fixed (output cap 32768→65536, verified W001/W006), reopen only on new failure signature; issue #1 (Vice) CLOSED — DO NOT PROCEED accepted (D-009); issue #8 (lightweight workers) CLOSED — findings accepted. This snapshot is otherwise historical; see OSCAR_STATUS.md and docs/DECISIONS.md D-008/D-009 for current state.
 
 ---
 

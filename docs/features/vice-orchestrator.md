@@ -1,5 +1,12 @@
 -# Implement Qwen3.5 Vice Orchestrator Integration into the Existing Harness
 
+> **STATUS: REJECTED 2026-12-14 — DO NOT PROCEED accepted by user (issue #1 closed; DECISIONS D-009).**
+> Investigated, not implemented: hardware wall (12 GB VRAM, 10.9 GB resident Qwen4 pack; single residency)
+> plus published evidence (arXiv 2611.33893, 2611.24324) and the lightweight-workers investigation (#8,
+> findings accepted) show no measurable throughput path. Board task V001 remains Blocked. Reopen only on
+> hardware change or explicit user reversal with a new authorised benchmark. This spec is retained as a
+> historical design record.
+
 ## Objective
 
 Extend the existing agent harness to support a two-tier orchestration architecture:

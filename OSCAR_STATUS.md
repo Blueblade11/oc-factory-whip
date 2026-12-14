@@ -5,12 +5,12 @@
 > `orchestration/harness/HARNESS_AUDIT_REPORT.md` (+ `docs/reports/`).
 
 - **Harness version:** engine v1 (post `0b3763d`); test suite 89 assertions, green on PS 5.1 + PS 7.
-- **Current objective:** continuous improvement loop (mission 2026-12-14) + multilingual-reasoning R&D mission (X001–X005: research ✅, architecture ✅, module ✅, benchmark ✅ 144 calls, results ✅ `docs/experiments/EXP-001-results.md`).
-- **Latest completed improvement:** EXP-001 multilingual-reasoning experiment closed — chinese strategy REJECTED on measured evidence (median paired CN/EN token ratio 1.123, ratio-of-medians sensitivity 1.168, compliance 12.5%, costlier when complied; results doc rev 2 after verifier precision fixes); adaptive retained opt-in; english default unchanged (production behaviour intact).
-- **Current experiment:** none running (EXP-001b candidate: capability-edge tasks if the mission continues).
-- **Latest successful verification:** verifier PASS 7/7 on X003/X004 implementation; X005 doc-claim verification: initial FAIL (precision defects) → corrected rev 2 → 14/14 independent recompute checks PASS.
-- **Known defects:** none open. (Prior verifier observations 2a closed by IMP-001; 2b inaccessible-pid edge accepted as pre-existing fail-safe.)
-- **Outstanding risks:** compaction fix not yet exercised by a real ~180k-token session (issue #2 open; now monitorable via `doctor -CheckCompaction`); real model-unavailability untestable; health-probe TTL cache (by design); Projects board blocked on `read:project` (human).
-- **Latest GitHub commit:** `53d5c25` (origin/main) — PR #3 merged (experiment closure, rev 2 verified); feature branch deleted local+remote.
-- **Next planned task:** continue improvement loop (top engine item: IMP-005 journal-derived rebuild) or EXP-001b capability-edge follow-up — user pick.
-- **Deferred by user gate:** Vice Orchestrator (V001, issue #1) — needs explicit user decision.
+- **Current objective:** cycle-3 mission **PAUSED by user** (Y001 engine rebuild + Y002 EXP-001b calibration holding with committed work; Y003 pending on Y002). Administrative backlog cleared 2026-12-14 (see below).
+- **Admin state (2026-12-14):** GitHub issues reconciled — open: #5/#6/#7 (cycle-3, paused); closed: #1 (Vice — DO NOT PROCEED accepted, D-009), #2 (compaction P0 — root cause fixed, independently verified, monitoring residual), #4 (issue intake layer), #8 (lightweight workers — findings accepted, DO NOT ADOPT). Board: V001 Blocked (rejected); Y001/Y002 InProgress (holding); rest Completed.
+- **Latest completed improvement:** EXP-001 multilingual-reasoning experiment closed — chinese strategy REJECTED on measured evidence; adaptive retained opt-in; english default unchanged.
+- **Current experiment:** none running (EXP-001b paused mid-calibration: pilot 71/72 calls committed `94c7e8e` on `worktree-general-3tgvdm`; Y001 engine side committed `d76165e` on `worktree-implementer-02as4f`).
+- **Latest successful verification:** X005 doc-claim verification rev 2: 14/14 independent recompute checks PASS; compaction fix verified (W001 + W006 Completed).
+- **Known defects:** none open.
+- **Outstanding risks:** compaction fix not yet exercised by a real ~180k-token session (passive watch via `doctor -CheckCompaction`; #2 closed with reopen condition); real model-unavailability untestable; health-probe TTL cache (by design); Projects board blocked on `read:project` (human).
+- **Next planned task:** cycle-3 resume on user instruction — Y001: PS 7 smoke + T-17 corruption tests + full suite + README → verifier → deploy; Y002: 1 missing pilot call → selection → design-doc tables → Y003 full run + H4.
+- **Rejected by decision (D-009, 2026-12-14):** Vice Orchestrator (V001 Blocked, #1 closed) and lightweight sub-4B workers (#8 closed) — DO NOT PROCEED accepted; reopen only on hardware change or explicit user reversal.

@@ -131,3 +131,29 @@ truth for task state (harness README "GitHub issue tracking" + orchestrator
 agent intake rule). No engine change; convention + docs only. Retroactive
 issues: #5 (Y001/IMP-005), #6 (Y002/EXP-001b calibration), #7 (Y003/EXP-001b
 full run); this policy itself tracked as #4.
+
+## D-009 — 2026-12-14 — Vice / lightweight-workers: DO NOT PROCEED accepted (user)
+
+**Decision:** the multi-agent delegation proposals are REJECTED for the current
+environment: (a) Vice Orchestrator two-tier delegation (issue #1, board V001) —
+closed, decision accepted; (b) lightweight sub-4B coding workers (issue #8) —
+closed, findings accepted. Both carry the recommendation DO NOT PROCEED / DO NOT
+ADOPT, accepted by the user 2026-12-14.
+
+**Rationale (evidence on the issues):** hardware wall — 12 GB VRAM with 10.9 GB
+resident Qwen4 pack, router-enforced single residency, serialized inference; no
+small worker can run concurrently, so Vice degenerates to slower swap-serialized
+execution. Published evidence: arXiv 2611.33893 (parallel subagents +1.2-4.7pp at
+2.6-3.8x cost; equal-cost single >= multi; weaker-model delegation below single)
+and arXiv 2611.24324 (cascade cost savings require co-serving both models —
+impossible here). Candidate research: no sub-4B model suitable for delegated
+implementation; LFM3-1.7B fabricates completion; MiniCPM5-2B weak independent
+agentic-coding signal + poor calibration. Local history: qwen2.5-coder:1.5b
+deterministically unfit for agent loops.
+
+**Preserved / consequences:** nothing was implemented, downloaded, or deployed;
+the single-agent Basalt-Ada architecture, harness, worktree isolation and
+verifier gates remain unchanged and are the standing execution model. Board V001
+stays Blocked (rejected). Reopen only on hardware change (more VRAM) or explicit
+user reversal with a new authorised benchmark. The escalation-protocol design
+(issue #8 §4) remains available as future harness policy if ever authorised.
