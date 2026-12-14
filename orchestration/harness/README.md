@@ -300,3 +300,12 @@ on failure; 138 assertions, PS 5.1 + 7). Run after any engine change.
   refusal; delete the file to unpin. Unpinned projects unaffected.
 - **doctor:** `-EngineUpdate` scans registered projects' pins against the live
   engine version (warn-only; missing registry = skip).
+
+### Central engine: multi-project demonstration (C005, 2026-12-14, issue #26)
+
+- **`tools/demo-central-engine.ps1`** (repo root `tools/`, not deployed) — mission
+  test 7: two independent sandbox projects + one shared fake live engine; the
+  `update` verb applied once; asserts both projects' `tasks.json` byte-identical,
+  one `engine-update` journal event each (prior lines intact), updated engine
+  serves both projects (`stats` reports the source version), source engine
+  unchanged. 9/9 on PS 5.1 + 7; hermetic (temp dirs only).

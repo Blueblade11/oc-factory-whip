@@ -82,6 +82,27 @@ Dispatch rules: independent tasks run in parallel (bounded by `maxParallel`);
 dependent tasks sequential; file-ownership claims prevent conflicting concurrent
 writes; one subagent per task.
 
+## Central engine (registry · updates · pins)
+
+One engine instance serves every registered project (design:
+`docs/features/central-engine-design.md`, C001–C005):
+
+- **Registry** — `init -Register` adds the project to the central
+  `orchestration/state/projects.json` (idempotent; corrupted registries refused).
+- **Version + schema guard** — the engine exposes `EngineVersion` via `help`/
+  `stats`; boards with a newer state schema are refused on read.
+- **Atomic update** — `update -Project <p> -Source <repo> [-TargetDir ..] [-Registry ..]
+  [-Check]`: safe-boundary scan (refuses while any registered project has unpaused
+  active work), staging + SHA256 verify, atomic swap with `*.prev` backups and
+  automatic rollback, central + per-project journaling. Narrow file set (engine
+  files + templates only; never agents/ or project state).
+- **Pins** — `.harness/engine-pin` (`>=X.Y[.Z]` minimum or exact `X.Y[.Z]`) is
+  enforced by `next`/`claim`; `doctor -EngineUpdate` reports version drift and
+  pin violations (warn-only).
+- **Demonstration** — `tools/demo-central-engine.ps1` (mission test 7): two
+  independent projects on one engine, update applied once, both inherit;
+  state + journals hash-verified; 9/9 on PS 5.1 + 7.
+
 ## Relation to the retired stack
 
 The 2026-12-12 multi-model delegation stack (Qwen4 orchestrator + Ollama
@@ -124,6 +145,8 @@ this repo is now the designated target, D-001).
 | [`SECURITY.md`](SECURITY.md) | Security posture and reporting |
 | [`docs/SANDBOX_INVENTORY.md`](docs/SANDBOX_INVENTORY.md) | Inventory of stale `D:\` sandboxes (D-005: inventory only, no deletions) |
 | [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md) | Full 2026-12-14 audit: feature inventory, agent architecture, workflows, assessments, roadmap |
+| [`docs/features/central-engine-design.md`](docs/features/central-engine-design.md) | Central-engine design (C001–C005): registry, atomic update, pins, mission tests |
+| [`docs/workflow/github-identity.md`](docs/workflow/github-identity.md) | GitHub identity separation (Blueblade11 owner / OscarOcHarness developer), access automation, merge authority |
 
 ## Hard safety rules (inherited)
 
