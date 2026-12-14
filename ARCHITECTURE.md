@@ -170,10 +170,13 @@ Source: audit §2.1, §3.E, §6; `config/opencode.json.template`.
 - Harness state is deliberately **outside** inference context: everything needed to
   resume is on disk (`tasks.json`, journal, rendered reports), so compaction or
   session loss does not lose task state.
-- **Observed risk (P0, audit §6):** `Compaction summary reached the output token
-  limit` failures in server logs 2026-12-13 — with 262 k context / 32 k output,
-  long sessions can lose their compaction path. Mitigation (audit §9 #1): raise
-  Basalt output budget for compaction or reduce buffer/keep.
+- **Historical observed risk (2026-12-13; mitigated by H002):** server logs
+  previously showed `Compaction summary reached the output token limit` with a
+  32 k output budget. H002 synchronised the canonical template to the deployed
+  65,536-token output budget (30% buffer / 15,000 keep) and independently verified
+  the deployment. A real long-session compaction at the target context size remains
+  unverified; treat this as a residual validation risk, not an active known
+  32 k-template regression.
 
 ## 7. Permissions model
 
