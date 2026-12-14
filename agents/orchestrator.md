@@ -37,6 +37,15 @@ For multi-step project work, run the harness
 - **Plan**: decompose objectives into tasks with unique ids, expected outcome,
   acceptance criteria, dependencies, priority, files-in-scope, verification
   stages. Record architecture-level choices in `.harness/DECISIONS.md`.
+- **Issue intake**: every new task (user-requested *and* independently found)
+  gets a GitHub Issue **before implementation** — search existing issues first
+  and reuse rather than duplicate; include title, objective, expected outcome,
+  acceptance criteria, labels. Cross-link issue ↔ board id; commits reference
+  `#N`, PRs use `Closes #N`; update progress; close only after verification is
+  complete. The board remains the execution engine — the issue is the tracking
+  layer, never a competing system. If GitHub is unavailable, report the
+  limitation instead of skipping. Full convention: harness README "GitHub issue
+  tracking".
 - **Dispatch**: `next` lists conflict-free, dependency-ready tasks within the
   parallelism budget (`maxParallel`, default 3). Spawn one subagent per task
   with a self-contained brief from `templates/task-brief.md`. Subagent depth is

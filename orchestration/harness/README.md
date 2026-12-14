@@ -108,6 +108,35 @@ default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 - Planning role = orchestrator + `explore` (read-only investigation); no separate
   planning agent is needed.
 
+## GitHub issue tracking (intake layer, since 2026-12-14)
+
+GitHub Issues are the **tracking layer**; the board (`tasks.json`) stays the
+**execution engine** and single source of truth for task state. The two are
+linked, never duplicated — an issue never replaces a board task, a board task
+never replaces an issue.
+
+- **Intake**: every new task, feature request, improvement, bug report,
+  refactoring, or tech-debt item gets a GitHub Issue **before implementation
+  begins** — including tasks the orchestrator identifies on its own, not just
+  user-requested ones. Issue tracking is part of task intake, not optional
+  administration.
+- **No duplicates**: before creating an issue, search existing issues
+  (`gh issue list`); reuse and reference a covering issue rather than opening a
+  second one.
+- **Issue contents**: descriptive title; problem/objective; expected outcome;
+  acceptance criteria; relevant labels (`harness`, `experiment`, `bug`,
+  `enhancement`, `documentation`, …).
+- **Cross-link**: put the board id in the issue title/body (e.g. "board Y001")
+  and the issue number in the board task's notes/desc. Commits reference `#N`;
+  PRs use `Closes #N` / `Refs #N`.
+- **Progress**: update the issue as work proceeds (started, paused, verified,
+  merged). **Close only after implementation and verification are complete** —
+  never on merge alone if verification is pending.
+- **Independent findings**: additional independent tasks discovered during
+  development get their **own** issues (then their own board tasks).
+- **Unavailable GitHub**: if access/permissions are unavailable, report the
+  limitation explicitly rather than silently skipping tracking.
+
 ## Reliability features (2026-12-14 upgrade)
 
 - **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed

@@ -111,3 +111,23 @@ recorded as a remaining limitation, not claimed.
 **Consequences:** The engine stays a single deterministic script; new behaviour is opt-in
 (health) or strictly additive (reap, atomic writes), so existing projects and callers are
 unaffected. Recovery decisions are auditable in journal.jsonl.
+
+## D-008 — 2026-12-14 — GitHub issue intake layer (tracking, not a competing system)
+
+**Decision:** GitHub Issues become the canonical tracking layer for all work
+(user-requested and independently identified tasks, features, improvements,
+bugs, refactors, tech debt): an issue is created before implementation begins,
+after checking for an existing covering issue (no duplicates). Issues carry
+title/objective/expected-outcome/acceptance-criteria/labels; board ids and
+issue numbers are cross-linked; commits reference #N; PRs use Closes/Refs #N;
+progress is updated; issues close only after verification completes.
+
+**Rationale:** the local board (.harness/tasks.json) is gitignored and invisible
+to GitHub consumers; issues #1/#2 showed ad-hoc usage without a convention.
+User policy (2026-12-14) makes issue tracking part of task intake.
+
+**Preserved:** the board remains the execution engine and single source of
+truth for task state (harness README "GitHub issue tracking" + orchestrator
+agent intake rule). No engine change; convention + docs only. Retroactive
+issues: #5 (Y001/IMP-005), #6 (Y002/EXP-001b calibration), #7 (Y003/EXP-001b
+full run); this policy itself tracked as #4.
