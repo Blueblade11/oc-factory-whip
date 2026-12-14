@@ -100,9 +100,16 @@ else { Write-Fail 'No PowerShell host (pwsh/powershell) found — this should be
 $okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
 
 # Inference server: external dependency — warn only, never fatal here.
+# Auth-aware probe (audit L9): an auth-required-but-healthy server previously
+# reported "NOT reachable"; send the key when the key file exists.
 $serverOk = $false
 try {
-    $null = Invoke-RestMethod -Uri ($InferenceBaseUrl.TrimEnd('/') + '/models') -TimeoutSec 5 -ErrorAction Stop
+    $probeHeaders = @{}
+    $keyFile = if ($env:OPENCODE_API_KEY_FILE) { $env:OPENCODE_API_KEY_FILE } else { Join-Path $env:LOCALAPPDATA 'Basalt-Ada\api-key.txt' }
+    if (Test-Path -LiteralPath $keyFile) {
+        $probeHeaders['Authorization'] = "Bearer $((Get-Content -LiteralPath $keyFile -Raw).Trim())"
+    }
+    $null = Invoke-RestMethod -Uri ($InferenceBaseUrl.TrimEnd('/') + '/models') -Headers $probeHeaders -TimeoutSec 5 -ErrorAction Stop
     $serverOk = $true
     Write-Info "inference server reachable at $InferenceBaseUrl"
 }
@@ -154,6 +161,14 @@ if (Test-Path -LiteralPath $repoAgents) {
     }
 }
 else { Write-Fail "repo agents/ not found at $repoAgents" }
+
+# config/AGENTS.md -> LiveDir/AGENTS.md (global instructions: personas, hard rules,
+# harness summary; audit D6 — previously never deployed, fresh machines lacked them)
+$repoAgentsMd = Join-Path (Join-Path $RepoRoot 'config') 'AGENTS.md'
+if (Test-Path -LiteralPath $repoAgentsMd) {
+    Sync-File -Source $repoAgentsMd -Dest (Join-Path $LiveDir 'AGENTS.md')
+}
+else { Write-Warn2 "config/AGENTS.md not found in repo — live AGENTS.md not deployed" }
 
 # orchestration/ (harness + README + retired) -> LiveDir/orchestration/
 $repoOrch = Join-Path $RepoRoot 'orchestration'

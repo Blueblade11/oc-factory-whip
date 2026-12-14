@@ -19,10 +19,12 @@ Invocation (contract):
 Creates a zip of the **persistent operational state (category C)** at `<dir>`:
 
 **Covered (by default):**
-- Per-project `.harness/` directories: `tasks.json`, `journal.jsonl`, `evidence\`,
-  rendered `TASKS.md` / `PROJECT_STATE.md` / `DELIVERABLES.md`, and the agent-authored
-  `PROJECT.md` / `DECISIONS.md` / `TEST_RESULTS.md` / `CHANGELOG.md`.
-- `orchestration/state/` — validation-campaign records and recovery artefacts.
+- `orchestration/state/` - validation-campaign records and recovery artefacts.
+
+**Not covered by default (explicit opt-in required):**
+- Per-project `.harness/` directories (`tasks.json`, `journal.jsonl`, `evidence\`,
+  rendered docs) enter the archive **only** via `-ExtraPaths` pointing at each
+  project dir — audit D7; include them explicitly for any project you care about.
 
 **Excluded (by default) — never in the archive:**
 - Credentials and secrets: Basalt API key file, `service.json`, `*.pem`, `*.key`,
@@ -72,8 +74,11 @@ Config is machine-rendered, not archived — rebuild it:
 
 ### 3.2 Lost task state (a project's `.harness/` damaged/deleted)
 
-1. `tools/restore.ps1 -Archive <zip> -Target <project-dir>` — restores the
-   `.harness/` state for that project from the latest good archive.
+1. `tools/restore.ps1 -Archive <zip> -Target <project-dir>` - restores archive
+   content for that project. **Layout note (audit D8):** items captured via
+   `-ExtraPaths` restore under `<Target>\extras\<leaf>\...`, NOT directly as
+   `.harness\` — move the `extras\` content into place (e.g. `extras\.harness`
+   → `<project>\.harness`) and verify with the engine before continuing.
 2. Verify with the engine: `harness.ps1 list` and `harness.ps1 report` inside the
    project — state on disk is the source of truth; continue from it, never from
    memory or chat history.
@@ -103,7 +108,7 @@ Always, after any restore or rebuild:
 plus, when engine files changed:
 
 ```powershell
-pwsh <repo>\orchestration\harness\harness-tests.ps1   # expect 51 passed / 0 failed
+pwsh <repo>\orchestration\harness\harness-tests.ps1   # expect 103 passed / 0 failed
 ```
 
 plus the inference smoke (model residency via Basalt `GET /v1/models` with the

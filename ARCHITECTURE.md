@@ -1,7 +1,7 @@
-# Architecture — opencode-harness
+# Architecture — oc-harness-whip
 
 Evidence basis: `orchestration/harness/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
-(audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-006), `docs/reports/20261214-worktree-isolation-verification.md`,
+(audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-011), `docs/reports/20261214-worktree-isolation-verification.md`,
 `agents/*.md`, `config/opencode.json.template`, `config/AGENTS.md`, `orchestration/README.md` (retired-stack history).
 Items not exercised in verification are marked *assumed*.
 
@@ -11,7 +11,7 @@ Items not exercised in verification are marked *assumed*.
 |---|---|---|
 | OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/swift-qwen4`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 40 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
 | Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
-| Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (16 commands; 51/51 self-tests) |
+| Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (19 commands; 103/103 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
 | Basalt-Ada inference | External: `C:\Users\Blu\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; profiles `swift-qwen4` (global default) and `qwen4-local` (selectable) (audit §2.5, `config/AGENTS.md`) |
 | Global instructions | `config/AGENTS.md` | Personas, Basalt-Ada hard rules, agent roster, harness protocol summary |
@@ -105,7 +105,7 @@ side states: Blocked (block/unblock), Failed (fail / verify-fail)
 Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
 ```
 
-Key invariants (engine-enforced, 51/51 self-tested):
+Key invariants (engine-enforced, 103/103 self-tested):
 
 - **Verification gate**: `complete` is refused unless the task is Verified — all
   declared stages 1–6 resolved with evidence. Stages: (1) implementation checks,
@@ -213,9 +213,9 @@ label C and D; A/B inferred from D-006's source-vs-deployed split):
 
 | Category | Content | Handling |
 |---|---|---|
-| A — canonical source | agent definitions, harness engine + templates + self-tests, orchestration docs, retired history, audit/verification reports, config templates with `{{PLACEHOLDERS}}` | Committed in this repo; deployed to live dir via `tools/bootstrap.ps1` (planned, D-006) |
-| B — live installation | `C:\Users\Blu\.config\opencode\` (opencode.json, agents, orchestration state) | Deployed copy; no symlinks/moves; `tools/doctor.ps1` (planned) can compare live vs repo |
-| C — persistent operational state | `.harness/` task boards, `orchestration/state/`, `*.worktrees/` | Never committed (`.gitignore`); backed up with `tools/backup.ps1` (planned), never git |
+| A — canonical source | agent definitions, harness engine + templates + self-tests, orchestration docs, retired history, audit/verification reports, config templates with `{{PLACEHOLDERS}}` | Committed in this repo; deployed to live dir via `tools/bootstrap.ps1` (shipped, D-006) |
+| B — live installation | `C:\Users\Blu\.config\opencode\` (opencode.json, agents, orchestration state) | Deployed copy; no symlinks/moves; `tools/doctor.ps1` (shipped) can compare live vs repo |
+| C — persistent operational state | `.harness/` task boards, `orchestration/state/`, `*.worktrees/` | Never committed (`.gitignore`); backed up with `tools/backup.ps1` (shipped), never git |
 | D — runtime/heavy artefacts | caches, `vendor/`, model/runtime files (`*.basalt`, `*.gguf`, `*.safetensors`), DBs, logs | Excluded via `.gitignore` |
 
 Plus secrets (`service.json`, `*.pem`, `api-key*`, …) and local backups (`*.bak`,

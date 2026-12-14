@@ -1,7 +1,7 @@
 # INSTALLATION — fresh Windows machine
 
 How to bring up the OpenCode harness stack on a new Windows PC from nothing.
-The repository (`opencode-harness`) is the canonical **source** (D-006); the
+The repository (`oc-harness-whip`) is the canonical **source** (D-006); the
 deployed copy lives at `~/.config/opencode` (i.e. `C:\Users\<you>\.config\opencode`).
 `tools/bootstrap.ps1` is the bridge: it deploys repo → live directory and renders
 the config template with machine-specific values.
@@ -31,14 +31,14 @@ committing agent runs.
 ### 2.1 Clone the repository
 
 ```powershell
-git clone <repo-url> D:\opencode-harness   # or any path you prefer
+git clone <repo-url> D:\oc-harness-whip   # or any path you prefer
 ```
 
 ### 2.2 Deploy + render config
 
 ```powershell
-D:\opencode-harness\tools\bootstrap.ps1          # preview with -DryRun first
-D:\opencode-harness\tools\bootstrap.ps1          # deploy for real
+D:\oc-harness-whip\tools\bootstrap.ps1          # preview with -DryRun first
+D:\oc-harness-whip\tools\bootstrap.ps1          # deploy for real
 ```
 
 `bootstrap.ps1` deploys the repo content into `~/.config/opencode` and renders
@@ -61,7 +61,7 @@ repo and never deployed by git — place them out-of-band (see §2.5 and
 ### 2.3 Verify the install
 
 ```powershell
-D:\opencode-harness\tools\doctor.ps1 -SelfTest
+D:\oc-harness-whip\tools\doctor.ps1 -SelfTest
 ```
 
 `doctor.ps1 -SelfTest` validates the installation (deployed files, rendered config,
@@ -99,7 +99,7 @@ it must land in its own worktree (`<repo>.worktrees/<agent>-<id>`) on branch
    pwsh <repo>\orchestration\harness\harness-tests.ps1
    ```
 
-   Expect 51 passed / 0 failed; exits non-zero on failure.
+   Expect 103 passed / 0 failed; exits non-zero on failure.
 
 ## 3. Safe update of an existing install
 

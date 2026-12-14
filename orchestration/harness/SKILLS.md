@@ -120,8 +120,10 @@ From T002 (`COMMUNITY_SKILLS.md`). Before adopting any external skill:
 
 ## 9. Environment notes
 
-- `D:\opencode-harness` is a **separate parallel harness distribution** with
-  its own `.harness` state — do not confuse it with the canonical
-  `~\.config\opencode\orchestration\harness` used by this environment.
+- Per D-006 (2026-12-14, corrected by audit D10): `D:\opencode-harness`
+  (GitHub `oc-harness-whip`) is the **canonical source** repo; the live
+  `~\.config\opencode\orchestration\harness` is the **deployed copy** of it.
+  Updates flow repo -> live via `tools/bootstrap.ps1`; the repo copy is never
+  a parallel distribution.
 - Config: no `skills` key needed (default discovery covers the global dir);
   the 39 permission ask-gates are unchanged.

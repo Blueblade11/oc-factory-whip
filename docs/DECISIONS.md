@@ -186,3 +186,17 @@ The authorisation and the constraints cannot both hold; the user chose to preser
 **Consequences:** issue #9 stays open as the parked record; Z002 Blocked (hold), Z003-Z007 parked
 on it; Z001 (inspection) completed with independent verification. Cycle-3 (Y001-Y003) remains
 separately paused and untouched. The Qwen4/Basalt-Ada setup is unchanged.
+
+## D-011 — 2026-12-14 — Repository renamed and made public
+
+**Decision:** the GitHub repository was renamed in place from
+`Blueblade11/opencode-harness` to `Blueblade11/oc-harness-whip` and its
+visibility changed from private to PUBLIC (both user-directed, 2026-12-14).
+No replacement repository; all branches/tags/issues/PRs/history preserved.
+A pre-publish security gate found zero secrets in HEAD and all history.
+
+**Consequences:** D-001's "private repository" wording is superseded by this
+entry (append-only log); local remotes and doc references updated; GitHub's
+git/CLI/API-level redirect from the old URL works (web redirect delayed).
+SECURITY.md updated: the repo is public and must remain so; contents are
+architecture/agent-prompts only — no secrets, no machine credentials.

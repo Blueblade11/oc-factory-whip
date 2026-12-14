@@ -62,7 +62,7 @@ Model packs are ~43 GB each — never committed, never in backup archives; they
 move out-of-band only (`MIGRATION.md` §3).
 
 ### gh CLI (optional)
-Backlog target is the private `opencode-harness` repo (D-001). Current auth has
+Backlog target is the public `oc-harness-whip` repo (D-001; renamed+published 2026-12-14, D-011). Current auth has
 `repo` scope; Projects v2 additionally needs `read:project`
 (`gh auth refresh -s read:project` — user action). Until then Issues are the
 backlog and Projects is deferred.

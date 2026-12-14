@@ -18,7 +18,7 @@
 					"modelID": "qwen4-local",
 					"limit": {
 						"context": 262144,
-						"output": 32768
+						"output": 65536
 					},
 					"capabilities": {
 						"input": [
@@ -35,7 +35,7 @@
 					"modelID": "swift-qwen4",
 					"limit": {
 						"context": 262144,
-						"output": 32768
+						"output": 65536
 					},
 					"capabilities": {
 						"input": [
@@ -67,9 +67,9 @@
 	"compaction": {
 		"auto": true,
 		"background": true,
-		"buffer": "20%",
+		"buffer": "30%",
 		"keep": {
-			"tokens": 12000
+			"tokens": 15000
 		}
 	},
 	"permissions": [

@@ -1,4 +1,4 @@
-# opencode-harness
+# oc-harness-whip
 
 A reusable **single-model OpenCode v2 execution harness**: one orchestrator agent
 coordinates specialised subagents over a deterministic PowerShell task-board engine,
@@ -23,9 +23,9 @@ swaps, no lightweight-model exceptions.
 | `.gitignore` | Excludes operational state, secrets, backups, runtime/model artefacts (see D-006 in `docs/DECISIONS.md`) |
 
 The repo is the canonical **source**; the live installation
-(`C:\Users\Blu\.config\opencode\`) is the deployed copy (D-006). A `tools/`
-directory (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`) is planned per D-006 but
-not yet present in this snapshot.
+(`C:\Users\Blu\.config\opencode\`) is the deployed copy (D-006). The `tools/`
+directory (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`) ships per
+D-006 — see `INSTALLATION.md` and `BACKUP_AND_RECOVERY.md`.
 
 ## Agent roster
 
@@ -95,9 +95,8 @@ native router behaviour. Historic artefacts (`orchestration/retired/`,
 
 **Verified:**
 
-- **Harness engine** — 51/51 self-tests passing (recorded 2026-12-13,
-  `orchestration/harness/selftest-results/20261213-100220-selftest.txt`);
-  two live sandbox projects with full state at audit time.
+- **Harness engine** - 103/103 self-tests passing (recorded 2026-12-14, both editions,
+  T-01..T-18); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):
@@ -120,7 +119,7 @@ this repo is now the designated target, D-001).
 
 | Document | Content |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-006 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-011 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries) |
 | [`docs/ISSUE_POLICY.md`](docs/ISSUE_POLICY.md) | Issue classification and backlog policy (GitHub Issues = source of truth) |
 | [`SECURITY.md`](SECURITY.md) | Security posture and reporting |
 | [`docs/SANDBOX_INVENTORY.md`](docs/SANDBOX_INVENTORY.md) | Inventory of stale `D:\` sandboxes (D-005: inventory only, no deletions) |

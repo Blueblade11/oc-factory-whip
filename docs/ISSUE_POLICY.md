@@ -67,7 +67,7 @@ on top. Do not treat the missing board as a blocker.
 ## Current backlog seeds
 
 - **P0** Compaction reliability ("Compaction summary reached the output token
-  limit") — tracked by task T009 / issue to be filed with evidence.
+  limit") — tracked by issue #2 (CLOSED 2026-12-14: root cause fixed + independently verified; reopen on new failure signature).
 - **P1** GitHub Projects scope grant (human action).
 - **P1** Branch naming with task ids — accepted as-is for now (D-003);
   reconsider only if upstream `opencode-worktrees` adds it.

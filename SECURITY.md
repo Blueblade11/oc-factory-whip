@@ -55,7 +55,7 @@ avoidance plus a guardrail, not a security sandbox against a hostile agent.
 
 ## 6. Repository privacy
 
-`opencode-harness` is **public** and must remain so. It contains internal
+`oc-harness-whip` is **public** (since 2026-12-14, D-011) and must remain so. It contains internal
 architecture, agent prompts and machine-layout examples (`config/AGENTS.md`
 references `C:\Users\Blu\...` paths — documentation only, no secrets). Do not
 make it public, fork it publicly, or paste its contents into public issues.
@@ -64,7 +64,7 @@ make it public, fork it publicly, or paste its contents into public issues.
 
 Open a **public** security advisory on the GitHub repo (Security → Advisories)
 or contact the repository owner directly. Do not disclose in public issues.
-Because this is a private single-owner repo, there is no public bug-bounty
+Because this is a single-owner repo, there is no public bug-bounty
 process; report privately and allow a fix before disclosure.
 
 ## 8. Supported versions
