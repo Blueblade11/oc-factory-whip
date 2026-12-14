@@ -1,0 +1,129 @@
+# INSTALLATION — fresh Windows machine
+
+How to bring up the OpenCode harness stack on a new Windows PC from nothing.
+The repository (`opencode-harness`) is the canonical **source** (D-006); the
+deployed copy lives at `~/.config/opencode` (i.e. `C:\Users\<you>\.config\opencode`).
+`tools/bootstrap.ps1` is the bridge: it deploys repo → live directory and renders
+the config template with machine-specific values.
+
+Companion docs: `DEPENDENCIES.md` (what each piece is), `MIGRATION.md` (moving an
+existing install), `BACKUP_AND_RECOVERY.md` (operational state).
+
+---
+
+## 1. Prerequisites
+
+| Piece | Version | Required? | Notes |
+|---|---|---|---|
+| OpenCode | 2.5.1, standalone binary | **Required** | Single inference provider configured below; service listens on `127.0.0.1:28894` by default |
+| git | 2.56.x | **Required** | Clone the repo; the worktree-isolation plugin shells out to git |
+| PowerShell | 5.1 (Windows default) | **Required** | Runs the harness scripts |
+| PowerShell 7 (`pwsh`) | any recent | Optional | `orchestration/harness/README.md` documents engine self-tests via `pwsh harness-tests.ps1` |
+| Basalt-Ada | local inference server + model packs | **Required** for agents | **Not** part of this repo — installed out-of-band (`C:\Users\<you>\Basalt-Ada`, started with `start-basalt.ps1`). See `MIGRATION.md` §3 |
+| gh CLI | 2.106.x | Optional | Issues backlog only (D-001); needs `repo` scope, plus `read:project` for Projects v2 |
+| Python 3.12 + uvx + godot-ai 4.5.3 | — | Optional | Only for the godot-ai MCP server (Godot editor bridge) |
+
+Git identity must be configured (`git config user.name` / `user.email`) before any
+committing agent runs.
+
+## 2. Fresh install — step by step
+
+### 2.1 Clone the repository
+
+```powershell
+git clone <repo-url> D:\opencode-harness   # or any path you prefer
+```
+
+### 2.2 Deploy + render config
+
+```powershell
+D:\opencode-harness\tools\bootstrap.ps1          # preview with -DryRun first
+D:\opencode-harness\tools\bootstrap.ps1          # deploy for real
+```
+
+`bootstrap.ps1` deploys the repo content into `~/.config/opencode` and renders
+`config/opencode.json.template` into the live `opencode.json`. The template has
+four placeholders — you must supply the machine-specific values (category B, see
+`MIGRATION.md`):
+
+| Placeholder | Meaning | Typical value |
+|---|---|---|
+| `{{INFERENCE_BASE_URL}}` | Basalt-Ada provider base URL | `http://127.0.0.1:8080/v1` |
+| `{{API_KEY_FILE}}` | Path to the Basalt API key file (referenced as `{file:...}`, never inline) | `C:\Users\<you>\AppData\Local\Basalt-Ada\api-key.txt` |
+| `{{PYTHONW_PATH}}` | `pythonw.exe` of the Python 3.12 install (godot-ai MCP launcher) | e.g. `C:\...\Python312\pythonw.exe` |
+| `{{UVX_PATH}}` | `uvx.exe` (godot-ai MCP runtime) | e.g. `C:\Users\<you>\.local\bin\uvx.exe` |
+
+After the run, open the rendered `~/.config/opencode/opencode.json` and confirm no
+`{{...}}` placeholders remain. Secrets (API key, `service.json`) are **not** in the
+repo and never deployed by git — place them out-of-band (see §2.5 and
+`BACKUP_AND_RECOVERY.md`).
+
+### 2.3 Verify the install
+
+```powershell
+D:\opencode-harness\tools\doctor.ps1 -SelfTest
+```
+
+`doctor.ps1 -SelfTest` validates the installation (deployed files, rendered config,
+placeholders, required paths). On an existing machine, `doctor.ps1 -CompareLive`
+additionally compares live files against the repo copies to surface drift.
+
+### 2.4 Plugin loads via config (no restart)
+
+The `opencode-worktrees` plugin (v0.2.2, pinned) is declared in the rendered config's
+`plugins` array. Config **hot-reload** is OpenCode core behaviour and was verified in
+this stack: the plugin loads on config change without restarting the OpenCode service
+(see `docs/reports/20261214-worktree-isolation-verification.md`, check 8). The bundled
+`worktree-isolation` skill registers automatically.
+
+Check: after OpenCode starts, dispatch any `implementer`/`general`/`build` subagent —
+it must land in its own worktree (`<repo>.worktrees/<agent>-<id>`) on branch
+`worktree-<agent>-<id>`, with the main checkout untouched.
+
+### 2.5 First-run checks
+
+1. **Basalt-Ada up + model resident** (when configured):
+
+   ```powershell
+   Invoke-RestMethod http://127.0.0.1:8080/v1/models -Headers @{Authorization="Bearer $((Get-Content "$env:LOCALAPPDATA\Basalt-Ada\api-key.txt" -Raw).Trim())"}
+   ```
+
+   Expect `swift-qwen4` (the global default) to be listed/resident. **Never** kill or
+   restart the server process from this check — it is read-only (hard rule, see
+   `config/AGENTS.md`).
+2. **Inference smoke**: send a prompt with `max_tokens >= 64` (the reasoning channel
+   can consume tiny budgets) against `basalt/swift-qwen4`.
+3. **Engine self-tests** (after any engine change, and on fresh install):
+
+   ```powershell
+   pwsh <repo>\orchestration\harness\harness-tests.ps1
+   ```
+
+   Expect 51 passed / 0 failed; exits non-zero on failure.
+
+## 3. Safe update of an existing install
+
+The repo is source; the live directory is the deployed copy. Updates always flow
+repo → live, never the reverse.
+
+1. `git pull` in the repo checkout.
+2. `tools/bootstrap.ps1 -Force` — re-deploys and re-renders; backups of existing
+   live files are taken automatically.
+3. `tools/doctor.ps1 -SelfTest` (add `-CompareLive` to check drift) — must pass
+   before you trust the update.
+4. Engine self-tests: `pwsh orchestration\harness\harness-tests.ps1` — required
+   whenever the engine (`harness.ps1` / `harness-tests.ps1`) changed.
+
+Rules: never edit files under `~/.config/opencode` that came from the repo without
+back-porting to the repo first (drift, per D-006); config/plugin changes hot-reload,
+so no service restart is needed; Basalt-Ada config changes are a separate,
+coordinated, out-of-band matter (see `config/AGENTS.md` hard rules).
+
+## 4. Troubleshooting
+
+| Symptom | First check |
+|---|---|
+| Agents fail to start | Basalt residency (`/v1/models`, §2.5) and rendered `baseURL`/API key path in live config |
+| Subagent not isolated | `opencode-worktrees` entry present in live config `plugins`; plugin is pinned `#v0.2.2` |
+| Doctor fails | Re-run `bootstrap.ps1 -Force`; placeholders left unrendered are the usual cause |
+| Engine state looks wrong | `harness.ps1 list` / `report` — state is on disk per project; never restore from memory |
