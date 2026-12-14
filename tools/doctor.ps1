@@ -227,7 +227,10 @@ if ($CheckCompaction) {
             if ($cfg) {
                 try {
                     $lim = $cfg.providers.basalt.models.'swift-qwen4'.limit.output
-                    if ($lim -lt 65536) {
+                    if ($null -eq $lim) {
+                        Write-Warn2 'limit.output not set in config for swift-qwen4 - cannot correlate; inspect manually'
+                    }
+                    elseif ($lim -lt 65536) {
                         Write-Fail "compaction failures present AND limit.output still $lim (< 65536) - apply the audit FU.1 output-limit fix."
                     }
                     else {
