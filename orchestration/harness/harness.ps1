@@ -817,11 +817,20 @@ function Get-EngineUpdateFileSet {
     foreach ($rel in @('harness.ps1', 'harness-tests.ps1', 'README.md')) {
         if (Test-Path -LiteralPath (Join-Path $EngineDir $rel)) { $files += $rel }
     }
-    $tpl = Join-Path $EngineDir 'templates'
-    if (Test-Path -LiteralPath $tpl) {
-        $prefix = $EngineDir.Length + 1   # keep the 'templates\...' part of the relative path
-        Get-ChildItem -LiteralPath $tpl -Recurse -File | ForEach-Object {
-            $files += $_.FullName.Substring($prefix)
+    $tplPath = Join-Path $EngineDir 'templates'
+    if (Test-Path -LiteralPath $tplPath) {
+        # Anchor the prefix math at the RESOLVED engine dir: -Source may arrive in 8.3
+        # short form (CI runner TEMP is C:\Users\RUNNER~1\...) while Get-ChildItem
+        # returns .FullName in long form — computing the prefix from the raw input
+        # misaligns the Substring (2026-12-14 CI failure: phantom rel 'ss\templates\tpl.md').
+        $engineResolved = (Get-Item -LiteralPath $EngineDir).FullName
+        $prefix = $engineResolved.Length + 1   # keep the 'templates\...' part of the relative path
+        Get-ChildItem -LiteralPath $tplPath -Recurse -File | ForEach-Object {
+            $fn = $_.FullName
+            if (-not $fn.StartsWith($engineResolved, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Get-EngineUpdateFileSet: path form mismatch ('$fn' vs '$engineResolved') — refusing to guess a relative path"
+            }
+            $files += $fn.Substring($prefix)
         }
     }
     return @($files)

@@ -111,7 +111,9 @@ The numbered tests referenced above, now defined (suite mapping in parentheses):
 6. **Pin honoured by `next`** — and by `claim` (dispatch gate): unmet minimum,
    exact-version mismatch, and malformed pins all refuse; satisfied/unpinned pass
    (T-24a/a2/b/c/d/e/f).
-7. **Multiple projects, one engine** (C005 demonstration).
+7. **Multiple projects, one engine** — demonstrated by
+   `tools/demo-central-engine.ps1` (D0–D8, 9/9 both editions): two independent
+   projects, update applied once, both inherit; state + journals hash-verified.
 8. **Pin honoured by doctor** — `doctor -EngineUpdate` scans registered projects'
    pin files against the live engine version, warn-only (4-branch spot-check +
    real-path run; no suite assertion — doctor has no suite harness).
@@ -158,6 +160,20 @@ Design stands as written; proceed to C001.
   registered projects (a downgrade below a pin would only surface at next/claim);
   candidate for the #28 backlog.
 - Suite: T-24 (7 assertions) → 138/138 both editions.
+
+## C005 implementation record (2026-12-14, issue #26)
+
+- **Demo:** `tools/demo-central-engine.ps1` — hermetic (temp dirs only; repo
+  engine read-only), native engine invocations, dynamic file set (mirrors the
+  engine's update file set). Checks D0–D8: update applied once; live engine at
+  source version; target == source with `.prev` backups; both `tasks.json`
+  byte-identical; one `engine-update` journal event per project with prior lines
+  intact; source engine unchanged; central update journal written; updated
+  engine serves both projects (`stats` exit 0 + reports source version).
+- **Result:** 9/9 on PS 5.1 and pwsh 7 (evidence: `.harness/evidence/T017/`).
+- Suite unchanged at 138/138 (demo is separate evidence, not a suite assertion —
+  it exercises cross-process behaviour the hermetic suite deliberately avoids).
+- README: new "Central engine" section + project-documents rows.
 
 ## 4. Constraints honoured
 No parallel orchestration system (extends the existing single engine); no network

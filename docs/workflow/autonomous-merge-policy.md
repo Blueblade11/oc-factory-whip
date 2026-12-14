@@ -1,0 +1,111 @@
+# Autonomous merge policy (policy-controlled merges)
+
+Effective 2026-12-14, authorized by `Blueblade11` (operator directive). Replaces
+the human-only-merge rule for PRs inside the autonomous scope below. Identity
+separation is **unchanged**: new repositories belong to `Blueblade11`,
+development Git operations use `OscarOcHarness` (`docs/workflow/github-identity.md`).
+
+Oscar merges **autonomously, only when every gate passes**, and only via the PR
+merge API — never by direct push. Any gate that cannot be verified **fails
+closed**: no merge, escalate to the human with the evidence gap.
+
+## Absolute hard rules (never, under any circumstance)
+
+1. Never `git push origin main` (or force-push any branch); Oscar merges only
+   through `gh pr merge` / `PUT /repos/{owner}/{repo}/pulls/{n}/merge`.
+2. Never use `--admin`, `--auto`-bypass, or any flag that bypasses checks,
+   reviews, or protection; never request or use admin permissions.
+3. Never merge with: failing/pending required checks, unresolved review
+   threads, a `CHANGES_REQUESTED` review, a non-`MERGEABLE` or non-`CLEAN`
+   PR, a stale base (not current with its base branch), or conflicts.
+4. Never merge PRs outside the G7 scope whitelist; never touch branch
+   protection, rulesets, repo settings, or token permissions (Oscar is not
+   admin — keep it that way).
+5. Never merge PR #30, #31, #32, or this policy PR until explicitly released
+   by the operator (standing instruction at policy adoption).
+6. Never weaken this policy, the gates, or branch protection; never merge a
+   PR that modifies this policy or the CI workflow outside the G7 approval
+   path (human review required).
+
+## Gates — all mandatory, evidence recorded per merge (G8)
+
+- **G1 Board:** the PR's task is `Completed` on the board; every declared
+  verification stage recorded `pass` with `-By` verifier attribution and an
+  evidence path present on disk (`.harness/evidence/<task>/`).
+- **G2 Tests:** full harness suite freshly run, **both** editions (PS 5.1 +
+  pwsh 7), 0 failures, exit 0; log archived (`.harness/evidence/` or CI
+  artifact). The `harness-ci` workflow's `selftest` check (the required
+  status check — a single-job workflow names its check run after the job)
+  covers this on GitHub.
+- **G3 Diff scope:** PR changed files ⊆ the task's declared files-in-scope
+  (board `files` + task brief); zero out-of-scope files. Verify with
+  `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.
+- **G4 Review:** zero unresolved review conversations; no `CHANGES_REQUESTED`;
+  the independent verifier report is present. If the operator adds required
+  human reviews later, Oscar waits for them — never bypasses.
+- **G5 Dependency order (stacked PRs):** each PR targets its expected
+  predecessor branch; that predecessor is already merged into the next level
+  of the stack before this PR merges. Immediately before merging, verify the
+  PR is current against its base and `MERGEABLE` + `CLEAN`
+  (`gh pr view <n> --json baseRefName,mergeable,mergeStateStatus`).
+- **G6 Branch protection:** `main` is protected exactly as specified below;
+  Oscar's direct push to `main` is rejected by GitHub (verified, not assumed —
+  `push:true` alone does NOT guarantee this); Oscar merges via the PR API only.
+- **G7 Scope whitelist:** autonomous scope = engine
+  (`orchestration/harness/harness.ps1`, `harness-tests.ps1`, harness README),
+  docs, and repo tooling **except** the approval-required paths below.
+  **Human-approval-required (never autonomous):** `.github/**`,
+  `tools/bootstrap.ps1`, `tools/backup.ps1`, `tools/restore.ps1`,
+  `tools/doctor.ps1`, `config/opencode.json.template`, `agents/**`.
+- **G8 Audit:** every autonomous merge produces: (a) an issue comment with the
+  G1–G7 checklist, evidence links, and the merge commit SHA; (b) an
+  `logs/oscar_activity.log` entry; (c) a board `event` journal entry.
+
+## Branch protection — exact settings (applied by Blueblade11; Oscar cannot)
+
+Recommended `main` protection (UI: Settings → Branches → Add branch protection
+rule; or the REST calls below — owner only):
+
+- Require a pull request before merging: **on** (direct pushes rejected,
+  including for admins — "Restrict pushes that match existing branches" /
+  "allowed to merge: collaborators only" is insufficient for Oscar's
+  verification; the point is Oscar must never push `main` directly).
+- Required status checks: **`selftest`** — the actual check-run name (a
+  single-job GitHub Actions workflow names its check run after the job, NOT
+  `workflow / job`; verified against the check-runs API, 2026-12-14).
+- Require branches to be up to date before merging: **on** (enforces G5 currency).
+- Require conversation resolution: **on** (enforces G4 threads).
+- Required approving reviews: **0** (no human reviewer is configured; adding
+  one later automatically becomes binding on Oscar — hard rule 3).
+- Allow force pushes: **off**; Allow deletions: **off**.
+- Do not bypass: this policy never uses admin bypass.
+
+Verification commands (run after application; Oscar runs the read-only ones):
+
+```powershell
+gh api repos/Blueblade11/oc-harness-whip/branches/main/protection   # settings present
+gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
+# Direct-push rejection is enforced by the protection itself (require-PR + enforce_admins).
+# A dry-run of an up-to-date branch proves nothing and real pushes to main are forbidden,
+# so enforcement is confirmed via the API readback above (not a push probe).
+# PR merge path works (read-only today; exercised for real only under the gates):
+gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
+```
+
+## Merge readiness checklist (run per PR; `tools/merge-readiness.ps1`)
+
+1. `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <f1,f2,...>` — G3/G4/G5
+   GitHub-side checks (base match, mergeable/clean, review state, check rollup,
+   diff-scope containment).
+2. G1 board + G2 suite evidence: confirm on the board and in evidence archives.
+3. G7 path check: every changed file inside autonomous scope.
+4. G6: protection verified (above) and PR merged **via API only**.
+5. G8: post the audit comment + log + board event with the merge SHA.
+
+## Standing exclusions
+
+- PR #30, #31, #32 and the CI/policy PR itself: **not merged** until the
+  operator explicitly releases them (adoption instruction, 2026-12-14).
+- Historical PR bodies are records — never edited to reflect this policy.
+- Local worktree integration rules (subagent branches → local checkout) are
+  unchanged and out of scope for this policy.
