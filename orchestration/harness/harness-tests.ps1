@@ -885,6 +885,33 @@ if ((Get-Content (Join-Path $fx6.Tgt 'harness.ps1') -Raw) -match '9\.9\.9') {
 }
 else { $script:Fail++; $script:Failures += 'T-23j'; Write-Host 'FAIL  T-23j - trailing separator broke update' }
 
+# ---------------------------------------------------------------- T-24 engine pins (C004, issue #25; mission tests 6, 8)
+$p = New-TestProject 'proj-pin'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'pin target')
+$pinFile = Join-Path $p '.harness\engine-pin'
+# a: unmet minimum pin refuses next + claim
+Set-Content $pinFile -Value '>=99.0.0' -Encoding UTF8
+Assert-Throws 'T-24a next refuses with unmet pin' $p @('next')
+Assert-Throws 'T-24a2 claim refuses with unmet pin' $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+# b: satisfied minimum pin -> next works
+Set-Content $pinFile -Value '>=1.0.0' -Encoding UTF8
+Assert-Ok 'T-24b satisfied pin allows next' $p @('next')
+# c: exact pin matching the live engine -> claim works (version read from the engine itself)
+$ev = (Select-String -Path $script:Harness -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1).Matches[0].Groups[1].Value
+Set-Content $pinFile -Value $ev -Encoding UTF8
+Assert-Ok 'T-24c exact matching pin allows claim' $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+# d: exact pin for an older version refuses the newer engine (breaking-change protection)
+Set-Content $pinFile -Value '0.0.1' -Encoding UTF8
+Assert-Throws 'T-24d newer engine refused by exact older pin' $p @('next')
+# e: unpinned projects unaffected
+Remove-Item $pinFile -Force
+Assert-Ok 'T-24e unpinned next unaffected' $p @('next')
+# f: malformed pin -> fail-safe refusal
+Set-Content $pinFile -Value 'banana' -Encoding UTF8
+Assert-Throws 'T-24f malformed pin refuses (fail-safe)' $p @('next')
+Remove-Item $pinFile -Force
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
