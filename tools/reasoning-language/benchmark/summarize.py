@@ -196,6 +196,22 @@ def main(argv: list[str] | None = None) -> int:
                                  f"({r['cjk_content']:.3f})" for r in content_violations))
     else:
         flags.append("content CJK: all calls ≤ 0.02 (final responses English as required)")
+    # Per-call compliance list (verifier observation: mode means can average
+    # away isolated non-compliant traces — surface them individually).
+    per_call_violations = [
+        r for r in records
+        if r["mode"] == "chinese" and (r.get("cjk_reasoning") is not None
+                                       and r["cjk_reasoning"] < 0.3)
+        or r["mode"] == "english" and (r.get("cjk_reasoning") is not None
+                                       and r["cjk_reasoning"] >= 0.05)
+    ]
+    if per_call_violations:
+        flags.append(f"per-call reasoning-language violations: {len(per_call_violations)}: "
+                     + "; ".join(f"{r['mode']}/{r['task_id']}/t{r['trial']} "
+                                 f"(cjk {r['cjk_reasoning']:.3f})"
+                                 for r in per_call_violations))
+    else:
+        flags.append("per-call reasoning-language compliance: no individual violations")
     lines.extend(f"- {f}" for f in flags)
     lines.append("")
 

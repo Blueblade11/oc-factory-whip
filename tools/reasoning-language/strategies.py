@@ -33,12 +33,15 @@ STRATEGIES: dict[str, str] = {
         "Reason and respond entirely in English."
     ),
     "chinese": (
-        "Reasoning-language strategy (experimental): for this task, think and reason\n"
-        "internally in Chinese (简体中文). Keep all code, identifiers, file paths,\n"
-        "commands, formulas and technical terminology in their original form — never\n"
-        "translate code or syntax. Your final response to the user must be in English\n"
-        "regardless of the reasoning language. Do not force language switches; stay in\n"
-        "the language that is most effective for each step."
+        # STRONG-EXPLICIT treatment (pilot 2026-12-14: the original permissive
+        # wording got 0% reasoning compliance on swift-qwen4; see
+        # docs/experiments/EXP-001-pilot-compliance.md).
+        "Reasoning-language strategy (experimental): You must conduct your ENTIRE\n"
+        "internal reasoning and thinking process in Chinese (简体中文) for this task —\n"
+        "every reasoning step, every consideration, written in Chinese. Code,\n"
+        "identifiers, file paths, commands, formulas and technical terminology remain\n"
+        "in their original form (never translate code or syntax). Your final response\n"
+        "to the user must be in English."
     ),
     "adaptive": (
         "Reasoning-language strategy (experimental): you may reason in English, Chinese,\n"

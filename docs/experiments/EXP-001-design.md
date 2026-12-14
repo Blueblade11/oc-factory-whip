@@ -24,14 +24,11 @@ Location: `tools/reasoning-language/` (new; no existing files touched).
 
 ### Instruction fragments (the product)
 
-**chinese** (reason in Chinese, answer in English):
+**chinese** (reason in Chinese, answer in English) — STRONG-EXPLICIT wording
+(pilot 2026-12-14: the original permissive wording produced 0% reasoning
+compliance on swift-qwen4; see EXP-001-pilot-compliance.md):
 ```
-Reasoning-language strategy (experimental): for this task, think and reason
-internally in Chinese (简体中文). Keep all code, identifiers, file paths,
-commands, formulas and technical terminology in their original form — never
-translate code or syntax. Your final response to the user must be in English
-regardless of the reasoning language. Do not force language switches; stay in
-the language that is most effective for each step.
+Reasoning-language strategy (experimental): You must conduct your ENTIRE internal reasoning and thinking process in Chinese (简体中文) for this task — every reasoning step, every consideration, written in Chinese. Code, identifiers, file paths, commands, formulas and technical terminology remain in their original form (never translate code or syntax). Your final response to the user must be in English.
 ```
 
 **adaptive** (natural selection, no forcing):
