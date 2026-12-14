@@ -14,6 +14,9 @@
 #                 distinguishes service unavailability from model unavailability,
 #                 reports which model is resident vs the configured default, and
 #                 prints actionable hints. Never loads/unloads/swaps models.
+#   -CheckCompaction  scan the OpenCode log (read-only) for compaction failure
+#                 signatures; correlates with the config output limit (FU.1 fix).
+#   -LogPath      override the OpenCode log path used by -CheckCompaction.
 #   -ServiceUrl   override endpoint (defaults to baseURL from live opencode.json)
 #   -ServiceKey   override API key (defaults to the file referenced in opencode.json
 #                 {file:...}; never printed)
@@ -47,7 +50,13 @@ param(
     [string]$ServiceKey,
 
     # Reuse a cached health-probe result no older than this many seconds (0 = always probe).
-    [int]$MaxAgeSec = 0
+    [int]$MaxAgeSec = 0,
+
+    # Scan the OpenCode log for compaction failure signatures (read-only).
+    [switch]$CheckCompaction,
+
+    # Override the OpenCode log path (defaults to ~/.local/share/opencode/log/opencode.log).
+    [string]$LogPath
 )
 
 # NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
@@ -191,6 +200,41 @@ if ($CheckService) {
                 else {
                     Write-Warn2 "expected model '$expected' NOT resident (router holds: $($ids -join ', ')). This is informational — the router swaps on request; doctor never triggers a swap."
                 }
+            }
+        }
+    }
+}
+
+# --- 4b. Compaction health (optional, read-only log scan) -------------------------
+
+if ($CheckCompaction) {
+    Write-Info '=== compaction health (log scan) ==='
+    $logFile = if ($LogPath) { $LogPath } else { Join-Path $env:USERPROFILE '.local\share\opencode\log\opencode.log' }
+    if (-not (Test-Path -LiteralPath $logFile)) {
+        Write-Warn2 "OpenCode log not found at $logFile - compaction health unknown (pass -LogPath)."
+    }
+    else {
+        # Failure signatures only: success-event signatures are not yet confirmed in
+        # this environment's logs, so no success count is claimed (honesty rule).
+        $fails = @(Select-String -LiteralPath $logFile -Pattern 'Compaction summary reached the output token limit|compaction\.failed' -ErrorAction SilentlyContinue)
+        if ($fails.Count -eq 0) {
+            Write-Ok 'no compaction failure signatures in log'
+        }
+        else {
+            $lastLine = $fails[-1].Line
+            $ts = if ($lastLine -match 'timestamp=(\S+)') { $Matches[1] } else { '?' }
+            Write-Warn2 "$($fails.Count) compaction failure signature(s) in log; most recent: $ts"
+            if ($cfg) {
+                try {
+                    $lim = $cfg.providers.basalt.models.'swift-qwen4'.limit.output
+                    if ($lim -lt 65536) {
+                        Write-Fail "compaction failures present AND limit.output still $lim (< 65536) - apply the audit FU.1 output-limit fix."
+                    }
+                    else {
+                        Write-Info "limit.output = $lim (FU.1 fix applied); failures listed are historical - re-scan after the next long session to confirm no new occurrences."
+                    }
+                }
+                catch { Write-Warn2 'could not read limit.output from config for correlation' }
             }
         }
     }
