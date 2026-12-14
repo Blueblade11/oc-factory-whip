@@ -423,6 +423,53 @@ Assert-Status 'T-14e recovery path completes cleanly' $p 'T006' 'Completed'
 $sw.Stop()
 Write-Host "      (E2E scenario elapsed: $([int]$sw.Elapsed.TotalSeconds)s — simulated infrastructure, no live model calls)"
 
+# ---------------------------------------------------------------- T-15 PID-reuse hardening
+$p = New-TestProject 'proj-pidreuse'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'reuse A', '-Files', 'a.txt')   # T001
+Run-H $p @('add', '-Title', 'reuse B', '-Files', 'b.txt')   # T002
+Run-H $p @('add', '-Title', 'reuse C', '-Files', 'c.txt')   # T003
+Run-H $p @('add', '-Title', 'reuse D', '-Files', 'd.txt')   # T004
+
+$sleeper = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -PassThru -WindowStyle Hidden
+try {
+    # A: live pid, identity auto-recorded -> held (identity verified)
+    Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -notlike '*T001*') { $script:Pass++; Write-Host 'PASS  T-15a live pid + verified identity -> held' }
+    else { $script:Fail++; $script:Failures += 'T-15a'; Write-Host "FAIL  T-15a — $out" }
+
+    # B: pid alive but recorded start-time mismatched (simulated pid reuse) -> requeued
+    $statePath = Join-Path $p '.harness\tasks.json'
+    $st = Get-Content $statePath -Raw | ConvertFrom-Json
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T001') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -like '*T001*') { $script:Pass++; Write-Host 'PASS  T-15b start-time mismatch (pid reuse) -> requeued' }
+    else { $script:Fail++; $script:Failures += 'T-15b'; Write-Host "FAIL  T-15b — $out" }
+    Assert-Status 'T-15b2 reuse-detected task is Ready' $p 'T001' 'Ready'
+
+    # C: legacy record (no start time) + live pid -> held (fail-safe, identity unconfirmable)
+    Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    $st = Get-Content $statePath -Raw | ConvertFrom-Json
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T002') { $t.workerPidStart = $null } }
+    $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -notlike '*T002*') { $script:Pass++; Write-Host 'PASS  T-15c legacy no-start-time + live pid -> held (fail-safe)' }
+    else { $script:Fail++; $script:Failures += 'T-15c'; Write-Host "FAIL  T-15c — $out" }
+
+    # D: pid that never existed -> conclusively abandoned -> requeued
+    Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-WorkerPid', '999999')
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -like '*T003*') { $script:Pass++; Write-Host 'PASS  T-15d missing process -> requeued' }
+    else { $script:Fail++; $script:Failures += 'T-15d'; Write-Host "FAIL  T-15d — $out" }
+
+    # E: repeated reaps stay idempotent (concurrent-reap safety proxy)
+    $out2 = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out2 -like '*No stale tasks*') { $script:Pass++; Write-Host 'PASS  T-15e repeated reap idempotent after reuse recovery' }
+    else { $script:Fail++; $script:Failures += 'T-15e'; Write-Host "FAIL  T-15e — $out2" }
+} finally { $sleeper.Kill(); $sleeper.WaitForExit() }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

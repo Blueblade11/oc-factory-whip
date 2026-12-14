@@ -426,7 +426,19 @@ function Claim-Task {
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
-    if ($WorkerPid -gt 0) { $t.workerPid = $WorkerPid } else { $t.workerPid = $null }
+    if ($WorkerPid -gt 0) {
+        $t.workerPid = $WorkerPid
+        # Record process identity (pid + start time) so reap can distinguish the
+        # original owner from a recycled pid. Start time may be unavailable
+        # (access denied / process already gone): then reap falls back to
+        # fail-safe behaviour.
+        $t.workerPidStart = $null
+        $wp = Get-Process -Id $WorkerPid -ErrorAction SilentlyContinue
+        if ($wp) {
+            try { $t.workerPidStart = $wp.StartTime.ToUniversalTime().ToString('o') } catch { $t.workerPidStart = $null }
+        }
+    }
+    else { $t.workerPid = $null; $t.workerPidStart = $null }
     Write-State $State $harnessDir
     Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]"
     Write-Output "$Id -> Assigned ($Agent)"
@@ -450,6 +462,7 @@ function Complete-Impl {
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
     $t.claimedAt = $null
     $t.workerPid = $null
+    $t.workerPidStart = $null
     $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
     Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' 'implementation complete; file claims released'
     Write-Output "$Id -> AwaitingVerification"
@@ -535,6 +548,7 @@ function Fail-Task {
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
     $t.workerPid = $null
+    $t.workerPidStart = $null
     $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
     $t.failureReason = $Reason
     if ($Note) { $t.rootCause = $Note }
@@ -613,13 +627,37 @@ function Reap-StaleTasks {
         }
         $pid0 = [int]$t.workerPid
         if ($pid0 -gt 0) {
-            $alive = [bool](Get-Process -Id $pid0 -ErrorAction SilentlyContinue)
-            if ($alive) {
-                $held++
-                Write-Journal $harnessDir 'reap-hold' $t.id "worker pid $pid0 alive (age $([int]$ageMin)m) - task active"
-                continue
+            $proc = Get-Process -Id $pid0 -ErrorAction SilentlyContinue
+            if ($proc) {
+                # Pid alive: confirm identity (pid + start time) before trusting it.
+                $identityVerified = $false
+                if ($t.workerPidStart) {
+                    try {
+                        $recStart = [datetime]$t.workerPidStart
+                        # PS5.1 [datetime] cast mislabels a 'Z'-suffixed ISO string
+                        # as Local kind; normalise to UTC before comparing.
+                        if ($recStart.Kind -ne 'Utc') { $recStart = $recStart.ToUniversalTime() }
+                        $identityVerified = ([Math]::Abs(($proc.StartTime.ToUniversalTime() - $recStart).TotalSeconds) -lt 2)
+                    }
+                    catch { $identityVerified = $false }
+                }
+                if ($identityVerified) {
+                    $held++
+                    Write-Journal $harnessDir 'reap-hold' $t.id "worker pid $pid0 alive, identity verified (age $([int]$ageMin)m) - task active"
+                    continue
+                }
+                if (-not $t.workerPidStart) {
+                    # Legacy record (no start time): identity cannot be confirmed
+                    # while the pid is alive -> fail safe by holding.
+                    $held++
+                    Write-Journal $harnessDir 'reap-hold' $t.id "pid $pid0 alive but no recorded start time - identity unconfirmable, held (fail-safe)"
+                    continue
+                }
+                $why = "worker pid $pid0 now belongs to a different process (start-time mismatch) - original owner abandoned (pid reuse)"
             }
-            $why = "worker pid $pid0 no longer running (age $([int]$ageMin)m) - ownership conclusively abandoned"
+            else {
+                $why = "worker pid $pid0 no longer running (age $([int]$ageMin)m) - ownership conclusively abandoned"
+            }
         }
         else {
             if ($ageMin -lt $ThresholdMinutes) {
@@ -632,6 +670,7 @@ function Reap-StaleTasks {
         $t.status = 'Ready'
         $t.claimedAt = $null
         $t.workerPid = $null
+        $t.workerPidStart = $null
         $t.assignedAgent = $null
         $t.reapedAt = $now.ToUniversalTime().ToString('o')
         $changed = $true
