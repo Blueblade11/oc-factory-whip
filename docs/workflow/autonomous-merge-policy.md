@@ -22,7 +22,10 @@ closed**: no merge, escalate to the human with the evidence gap.
    protection, rulesets, repo settings, or token permissions (Oscar is not
    admin — keep it that way).
 5. Never merge PR #30, #31, #32, or this policy PR until explicitly released
-   by the operator (standing instruction at policy adoption).
+   by the operator (standing instruction at policy adoption). **Status:
+   RELEASED 2026-12-14** — operator merged #30 (`9b7c69f`), #31 (`bc5e789`),
+   #32 (`59dd9aa`) and the policy PR #34 (`a0a3145`). This exclusion is spent;
+   future releases are recorded in `logs/oscar_activity.log`.
 6. Never weaken this policy, the gates, or branch protection; never merge a
    PR that modifies this policy or the CI workflow outside the G7 approval
    path (human review required).
@@ -32,6 +35,11 @@ closed**: no merge, escalate to the human with the evidence gap.
 - **G1 Board:** the PR's task is `Completed` on the board; every declared
   verification stage recorded `pass` with `-By` verifier attribution and an
   evidence path present on disk (`.harness/evidence/<task>/`).
+  **Directive-track exception:** work performed under an explicit operator
+  directive with no board task is classified **NOT APPLICABLE — HUMAN
+  AUTHORIZATION REQUIRED** (the directive itself is the authorization; cite
+  the directive + activity-log entry). G1 must **never** be marked PASS
+  merely because no board task existed; the exception is recorded, not scored.
 - **G2 Tests:** full harness suite freshly run, **both** editions (PS 5.1 +
   pwsh 7), 0 failures, exit 0; log archived (`.harness/evidence/` or CI
   artifact). The `harness-ci` workflow's `selftest` check (the required
@@ -41,16 +49,31 @@ closed**: no merge, escalate to the human with the evidence gap.
   (board `files` + task brief); zero out-of-scope files. Verify with
   `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.
 - **G4 Review:** zero unresolved review conversations; no `CHANGES_REQUESTED`;
-  the independent verifier report is present. If the operator adds required
-  human reviews later, Oscar waits for them — never bypasses.
+  the independent verifier report is present **on disk** (`.harness/evidence/`
+  or the PR review record) with verifier attribution. Absence of blocking
+  reviews alone is **not** sufficient evidence — the positive artifact
+  (verifier report) is required. If the operator adds required human reviews
+  later, Oscar waits for them — never bypasses.
 - **G5 Dependency order (stacked PRs):** each PR targets its expected
   predecessor branch; that predecessor is already merged into the next level
   of the stack before this PR merges. Immediately before merging, verify the
   PR is current against its base and `MERGEABLE` + `CLEAN`
   (`gh pr view <n> --json baseRefName,mergeable,mergeStateStatus`).
-- **G6 Branch protection:** `main` is protected exactly as specified below;
+- **G6 Branch protection:** `main` is protected exactly as specified below,
+  including the explicit `required_conversation_resolution.enabled = true`
+  field (read it back — do not infer it from the require-PR rule object);
   Oscar's direct push to `main` is rejected by GitHub (verified, not assumed —
   `push:true` alone does NOT guarantee this); Oscar merges via the PR API only.
+  **Read-only verification method for direct-push rejection** (a real push
+  test is forbidden, and a dry-run of an up-to-date branch proves nothing):
+  (a) protection object shows require-PR **on** + `enforce_admins.enabled =
+  true` + `restrictions = null` (no bypass list) — GitHub rejects every push
+  to a protected branch that is not a PR merge, for all actors; (b) Oscar's
+  repo permissions show `admin = false`, so `enforce_admins` cannot exempt
+  him. **Recorded limitation:** live 403 rejection is never observed without
+  a forbidden push attempt; G6 is therefore satisfied by configuration
+  semantics + readback, and is upgraded to "observed" only if a legitimate
+  push rejection occurs and is recorded.
 - **G7 Scope whitelist:** autonomous scope = engine
   (`orchestration/harness/harness.ps1`, `harness-tests.ps1`, harness README),
   docs, and repo tooling **except** the approval-required paths below.
@@ -60,6 +83,10 @@ closed**: no merge, escalate to the human with the evidence gap.
 - **G8 Audit:** every autonomous merge produces: (a) an issue comment with the
   G1–G7 checklist, evidence links, and the merge commit SHA; (b) an
   `logs/oscar_activity.log` entry; (c) a board `event` journal entry.
+  G8 obligations attach to **autonomous** merges only. Historical records
+  (pre-policy protection application/removal, owner-merged PRs) are archived
+  as-is; gaps found in them are recorded as historical audit findings
+  (see `docs/workflow/merge-gate-audit-20261214.md`), not G8 violations.
 
 ## Branch protection — exact settings (applied by Blueblade11; Oscar cannot)
 
@@ -85,9 +112,11 @@ Verification commands (run after application; Oscar runs the read-only ones):
 ```powershell
 gh api repos/Blueblade11/oc-harness-whip/branches/main/protection   # settings present
 gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
-# Direct-push rejection is enforced by the protection itself (require-PR + enforce_admins).
-# A dry-run of an up-to-date branch proves nothing and real pushes to main are forbidden,
-# so enforcement is confirmed via the API readback above (not a push probe).
+# Conversation resolution MUST be read back explicitly (top-level field; do not infer):
+gh api repos/Blueblade11/oc-harness-whip/branches/main/protection --jq '.required_conversation_resolution.enabled'   # must be True
+# Direct-push rejection: verified via the read-only method in G6 above
+# (require-PR + enforce_admins + restrictions=null + Oscar admin=false).
+# No push probe of any kind (dry-run proves nothing; real push is forbidden).
 # PR merge path works (read-only today; exercised for real only under the gates):
 gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
 ```
@@ -104,8 +133,9 @@ gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
 
 ## Standing exclusions
 
-- PR #30, #31, #32 and the CI/policy PR itself: **not merged** until the
-  operator explicitly releases them (adoption instruction, 2026-12-14).
+- PR #30, #31, #32 and the CI/policy PR itself: **released by the operator
+  2026-12-14** (all merged: #30 `9b7c69f`, #31 `bc5e789`, #32 `59dd9aa`,
+  #34 `a0a3145`). No standing exclusions currently in force.
 - Historical PR bodies are records — never edited to reflect this policy.
 - Local worktree integration rules (subagent branches → local checkout) are
   unchanged and out of scope for this policy.
