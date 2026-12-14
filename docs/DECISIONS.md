@@ -157,3 +157,32 @@ verifier gates remain unchanged and are the standing execution model. Board V001
 stays Blocked (rejected). Reopen only on hardware change (more VRAM) or explicit
 user reversal with a new authorised benchmark. The escalation-protocol design
 (issue #8 §4) remains available as future harness policy if ever authorised.
+
+## D-010 — 2026-12-14 — Qwen3.5-4B delegated-worker workstream: HOLD (architectural conflict)
+
+**Decision:** the authorised Qwen3.5-4B delegation workstream (issue #9, board Z002-Z007) is
+ON HOLD by explicit user decision (option D). The DO-NOT-ADOPT records (#1, #8) are preserved.
+No serving path is authorised; nothing implemented, served, downloaded, converted, or deployed.
+
+**The specific architectural conflict (verified 2026-12-14):** serving Qwen3.5-4B requires one of
+four mutually exclusive changes, each violating a standing constraint:
+1. A second inference-backend process (llama.cpp; GGUF cached but never served) — violates the
+   single-server / no-additional-backends rule (AGENTS.md hard rules).
+2. A new Basalt-Ada profile (.basalt pack) — violates no-additional-models AND requires a
+   basalt_config.json change + coordinated server restart (AGENTS.md rule 3).
+3. GPU co-residency with the Qwen4 pack — physically impossible (10.9/12.3 GB VRAM consumed).
+4. GPU swap lifecycle (/v1/unload -> worker -> /v1/load) — takes Oscar (the resident orchestrator)
+   offline during every worker batch; incompatible with Oscar-residency and live escalation.
+The authorisation and the constraints cannot both hold; the user chose to preserve the constraints.
+
+**Prerequisites for reconsideration (each requires explicit user approval):**
+- A serving-path decision (options 1/2/4 above) with the corresponding constraint waiver, or
+- Hardware change (sufficient VRAM for concurrent residency), which dissolves the conflict, or
+- Explicit reversal of the DO-NOT-ADOPT records (#1/#8) and of this hold.
+- Any resumption keeps: feature disabled by default; independent verification per task; benchmark
+  gate before production delegation; success rate never traded for token cost; Basalt-Ada processes
+  never killed/restarted without coordination.
+
+**Consequences:** issue #9 stays open as the parked record; Z002 Blocked (hold), Z003-Z007 parked
+on it; Z001 (inspection) completed with independent verification. Cycle-3 (Y001-Y003) remains
+separately paused and untouched. The Qwen4/Basalt-Ada setup is unchanged.
