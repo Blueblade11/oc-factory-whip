@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""EXP-004 benchmark runner — stdlib only (urllib SSE streaming).
+
+For each (mode, task, trial): builds messages = [system: task-independent
+baseline preamble + rendered strategy fragment], POSTs to the Basalt-Ada
+chat completions endpoint with stream + usage, parses SSE (TTFT = first
+delta with content or reasoning_content), records usage tokens, timings,
+CJK ratios (language detection only — token metrics come from `usage`,
+never character counts), X-Request-Id, cap-hit, and runs the task check.
+
+Resumable: each completed call is appended to results/<run-id>/calls.jsonl;
+on restart, already-done (mode, task, trial) pairs are skipped.
+
+The API key is read from %LOCALAPPDATA%\\Basalt-Ada\\api-key.txt at runtime
+and is NEVER printed or logged.
+
+Usage:
+    python runner.py --run-id X --modes english,chinese,adaptive --trials 3
+                     [--tasks id1,id2] [--smoke]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from strategies import render  # noqa: E402
+
+API_URL = "http://127.0.0.1:8080/v1/chat/completions"
+PROPS_URL = "http://127.0.0.1:8080/props"
+MODEL = "swift-qwen4"
+DEFAULT_MAX_TOKENS = 8192
+MAX_RETRIES = 2  # connection errors only, backoff 2s then 4s
+HTTP_TIMEOUT_S = 900
+CHECK_TIMEOUT_S = 300
+
+# Task-independent baseline: identical for every mode, no task-specific content.
+BASELINE_PREAMBLE = (
+    "You are a precise coding assistant. Follow the user's instructions exactly."
+)
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S | re.I)
+
+
+def cjk_ratio(text: str | None) -> float:
+    """Ratio of CJK chars over non-whitespace chars (language detection only)."""
+    if not text:
+        return 0.0
+    non_ws = re.sub(r"\s", "", text)
+    if not non_ws:
+        return 0.0
+    return len(CJK_RE.findall(non_ws)) / len(non_ws)
+
+
+def load_api_key() -> str:
+    key_path = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Basalt-Ada" / "api-key.txt"
+    return key_path.read_text(encoding="utf-8").strip()
+
+
+def auth_headers(api_key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+def fetch_props(api_key: str) -> dict:
+    req = urllib.request.Request(PROPS_URL, headers=auth_headers(api_key))
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def chat_call(messages: list[dict], api_key: str, max_tokens: int) -> dict:
+    """One streaming chat call. Returns parsed record (raises on transport error)."""
+    payload = {
+        "model": MODEL,
+        "messages": messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "max_tokens": max_tokens,
+    }
+    req = urllib.request.Request(
+        API_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            **auth_headers(api_key),
+        },
+    )
+    t0 = time.perf_counter()
+    resp = urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S)
+    request_id = resp.headers.get("X-Request-Id")
+    reasoning_parts: list[str] = []
+    content_parts: list[str] = []
+    ttft_s = None
+    usage = None
+    finish_reason = None
+    with resp:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                rc = delta.get("reasoning_content")
+                c = delta.get("content")
+                if (rc or c) and ttft_s is None:
+                    ttft_s = round(time.perf_counter() - t0, 3)
+                if rc:
+                    reasoning_parts.append(rc)
+                if c:
+                    content_parts.append(c)
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+    total_s = round(time.perf_counter() - t0, 3)
+    reasoning = "".join(reasoning_parts)
+    content = "".join(content_parts)
+    return {
+        "request_id": request_id,
+        "ttft_s": ttft_s,
+        "total_s": total_s,
+        "reasoning_content": reasoning,
+        "content": content,
+        "usage": usage,
+        "finish_reason": finish_reason,
+        "cap_hit": finish_reason == "length",
+    }
+
+
+def call_with_retry(messages: list[dict], api_key: str, max_tokens: int) -> tuple[dict, int]:
+    """chat_call with up to MAX_RETRIES retries on connection errors.
+
+    On final failure raises an exception with a `.retries` attribute.
+    """
+    retries = 0
+    while True:
+        try:
+            return chat_call(messages, api_key, max_tokens), retries
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                raise
+            last = exc
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
+            last = exc
+        if retries >= MAX_RETRIES:
+            err = RuntimeError(f"{type(last).__name__}: {last} (after {retries} retries)")
+            err.retries = retries  # type: ignore[attr-defined]
+            raise err from last
+        retries += 1
+        time.sleep(2 * retries)  # backoff: 2s, 4s
+
+
+def extract_python(text: str) -> str:
+    m = FENCE_RE.search(text)
+    return m.group(1) if m else text
+
+
+def run_check(check: dict, content: str | None) -> tuple[bool, str]:
+    """Run the task check. Returns (success, detail). Exceptions => failure."""
+    try:
+        if check["type"] == "pytest_file":
+            return _check_pytest_file(check, content or "")
+        if content is None:
+            return False, "no content"
+        if check["type"] == "exact":
+            return _check_exact(check, content)
+        if check["type"] == "rubric":
+            return _check_rubric(check, content)
+        return False, f"unknown check type {check['type']!r}"
+    except Exception as exc:  # check infrastructure failure = task failure
+        return False, f"check error: {type(exc).__name__}: {exc}"
+
+
+def _check_pytest_file(check: dict, content: str) -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory(prefix="exp004-") as td:
+        target = pathlib.Path(td) / check["target"]
+        target.write_text(extract_python(content), encoding="utf-8")
+        for name, body in (check.get("files") or {}).items():
+            (pathlib.Path(td) / name).write_text(body, encoding="utf-8")
+        comp = subprocess.run(
+            [sys.executable, "-m", "compileall", "-q", str(target)],
+            capture_output=True, text=True, timeout=CHECK_TIMEOUT_S,
+        )
+        if comp.returncode != 0:
+            return False, "compileall failed: " + (comp.stderr or comp.stdout).strip()[:300]
+        test_files = [str(pathlib.Path(td) / n) for n in (check.get("files") or {})]
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", *test_files],
+            cwd=td, capture_output=True, text=True, timeout=CHECK_TIMEOUT_S,
+        )
+        if proc.returncode == 0:
+            return True, "compileall + tests passed"
+        if "No module named pytest" in (proc.stderr or ""):
+            # pytest-less fallback: import each test module, call test_* fns.
+            script = (
+                "import sys, importlib.util, pathlib\n"
+                "td = sys.argv[1]; sys.path.insert(0, td); fail = 0\n"
+                "for p in sorted(pathlib.Path(td).glob('test_*.py')):\n"
+                "    spec = importlib.util.spec_from_file_location(p.stem, p)\n"
+                "    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+                "    for n in sorted(dir(mod)):\n"
+                "        if n.startswith('test_'):\n"
+                "            try: getattr(mod, n)()\n"
+                "            except Exception as e: fail = 1; print(n, 'FAIL', e)\n"
+                "sys.exit(fail)\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script, td],
+                capture_output=True, text=True, timeout=CHECK_TIMEOUT_S,
+            )
+            if proc.returncode == 0:
+                return True, "compileall + tests passed (fallback runner)"
+            return False, "tests failed (fallback): " + (proc.stdout or proc.stderr).strip()[-300:]
+        return False, "tests failed: " + (proc.stdout or proc.stderr).strip()[-300:]
+
+
+def _check_exact(check: dict, content: str) -> tuple[bool, str]:
+    if check.get("mode") == "json":
+        idx = content.find("{")
+        if idx < 0:
+            return False, "no JSON object in response"
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(content, idx)
+        except json.JSONDecodeError as exc:
+            return False, f"invalid JSON: {exc}"
+        expected = check["expected"]
+        if obj == expected:
+            return True, "exact JSON match"
+        return False, f"JSON mismatch: got {json.dumps(obj, sort_keys=True)[:200]}"
+    expected = str(check["expected"]).strip()
+    got = content.strip()
+    if got == expected:
+        return True, "exact match"
+    return False, f"expected {expected!r}, got {got[:200]!r}"
+
+
+def _check_rubric(check: dict, content: str) -> tuple[bool, str]:
+    # NOTE: rubric success is weaker evidence than executable checks
+    # (keyword coverage, not behaviour). See benchmark/README.md.
+    low = content.lower()
+    missing = [k for k in check["required"] if k.lower() not in low]
+    if not missing:
+        return True, "rubric keywords covered (weak evidence)"
+    return False, "missing keywords: " + ", ".join(missing)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="EXP-004 benchmark runner")
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--modes", default="english,chinese,adaptive")
+    parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--tasks", default=None, help="comma-separated task ids")
+    parser.add_argument("--smoke", action="store_true",
+                        help="first task only x 3 modes x 1 trial")
+    args = parser.parse_args(argv)
+
+    all_tasks = json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))["tasks"]
+    if args.tasks:
+        wanted = {t.strip() for t in args.tasks.split(",") if t.strip()}
+        all_tasks = [t for t in all_tasks if t["id"] in wanted]
+        if not all_tasks:
+            parser.error(f"no tasks matched --tasks {args.tasks!r}")
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    for m in modes:
+        render(m)  # validate mode names early
+    trials = 1 if args.smoke else args.trials
+    tasks = all_tasks[:1] if args.smoke else all_tasks
+
+    run_dir = HERE / "results" / args.run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    calls_path = run_dir / "calls.jsonl"
+
+    api_key = load_api_key()
+
+    # Record server sampling defaults once (never logged, never printed).
+    props_path = run_dir / "props.json"
+    if not props_path.exists():
+        props_path.write_text(
+            json.dumps(fetch_props(api_key), indent=2), encoding="utf-8")
+
+    # Record environment metadata once.
+    meta_path = run_dir / "meta.json"
+    if not meta_path.exists():
+        git_commit = None
+        try:
+            git_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=HERE,
+                capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+        except Exception:
+            pass
+        meta_path.write_text(json.dumps({
+            "run_id": args.run_id,
+            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "python": sys.version,
+            "git_commit": git_commit,
+            "model": MODEL,
+            "modes": modes,
+            "trials": trials,
+            "task_ids": [t["id"] for t in tasks],
+            "smoke": bool(args.smoke),
+        }, indent=2), encoding="utf-8")
+
+    # Resume: skip completed (mode, task, trial) pairs.
+    done: set[tuple[str, str, int]] = set()
+    if calls_path.exists():
+        for line in calls_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                done.add((rec["mode"], rec["task_id"], rec["trial"]))
+            except (json.JSONDecodeError, KeyError):
+                continue
+
+    total_calls = len(modes) * len(tasks) * trials
+    print(f"run {args.run_id}: {len(tasks)} task(s) x {len(modes)} mode(s) x "
+          f"{trials} trial(s) = {total_calls} calls ({len(done)} already done)")
+
+    with calls_path.open("a", encoding="utf-8") as out:
+        for mode in modes:
+            fragment = render(mode)
+            for task in tasks:
+                for trial in range(1, trials + 1):
+                    if (mode, task["id"], trial) in done:
+                        print(f"  skip {mode}/{task['id']}/t{trial} (done)")
+                        continue
+                    messages = [
+                        {"role": "system",
+                         "content": f"{BASELINE_PREAMBLE}\n\n{fragment}"},
+                        {"role": "user", "content": task["prompt"]},
+                    ]
+                    max_tokens = int(task.get("max_tokens", DEFAULT_MAX_TOKENS))
+                    record = {
+                        "mode": mode, "task_id": task["id"],
+                        "category": task["category"], "trial": trial,
+                        "check_type": task["check"]["type"],
+                    }
+                    try:
+                        call, retries = call_with_retry(
+                            messages, api_key, max_tokens)
+                        usage = call["usage"] or {}
+                        success, detail = run_check(task["check"], call["content"])
+                        record.update({
+                            "ok": True, "error": None, "retries": retries,
+                            "request_id": call["request_id"],
+                            "finish_reason": call["finish_reason"],
+                            "cap_hit": call["cap_hit"],
+                            "prompt_tokens": usage.get("prompt_tokens"),
+                            "completion_tokens": usage.get("completion_tokens"),
+                            "total_tokens": usage.get("total_tokens"),
+                            "ttft_s": call["ttft_s"], "total_s": call["total_s"],
+                            "cjk_reasoning": round(
+                                cjk_ratio(call["reasoning_content"]), 4),
+                            "cjk_content": round(
+                                cjk_ratio(call["content"]), 4),
+                            "content_chars": len(call["content"] or ""),
+                            "success": success, "check_detail": detail,
+                        })
+                    except Exception as exc:
+                        record.update({
+                            "ok": False, "error": f"{type(exc).__name__}: {exc}",
+                            "retries": getattr(exc, "retries", 0), "request_id": None,
+                            "finish_reason": None, "cap_hit": None,
+                            "prompt_tokens": None, "completion_tokens": None,
+                            "total_tokens": None, "ttft_s": None, "total_s": None,
+                            "cjk_reasoning": None, "cjk_content": None,
+                            "content_chars": 0,
+                            "success": False, "check_detail": "call failed",
+                        })
+                    out.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    out.flush()
+                    print(f"  {mode}/{task['id']}/t{trial}: "
+                          f"success={record['success']} "
+                          f"completion_tokens={record['completion_tokens']} "
+                          f"ttft={record['ttft_s']}s total={record['total_s']}s "
+                          f"cjk_r={record['cjk_reasoning']} "
+                          f"cjk_c={record['cjk_content']} "
+                          f"req={record['request_id']}")
+    print(f"done: {calls_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

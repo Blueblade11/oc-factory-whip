@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://opencode.local/schemas/reasoning-language-config.json",
+  "title": "Reasoning-language strategy config (EXP-003)",
+  "description": "Opt-in per-agent reasoning-language strategies. Absence of an entry = feature disabled (current behaviour). 'english' = no injection in production; the benchmark uses an explicit English-only instruction for symmetry.",
+  "type": "object",
+  "properties": {
+    "default": {
+      "description": "Strategy applied to agents without an explicit entry.",
+      "enum": ["english", "chinese", "adaptive"]
+    },
+    "agents": {
+      "description": "Per-agent opt-ins: agent name -> strategy.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "enum": ["english", "chinese", "adaptive"]
+      }
+    }
+  },
+  "required": ["default"],
+  "additionalProperties": false
+}

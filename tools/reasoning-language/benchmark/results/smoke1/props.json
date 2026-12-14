@@ -1,0 +1,37 @@
+{
+  "default_generation_settings": {
+    "n_ctx": 262144,
+    "params": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "n_predict": -1
+    }
+  },
+  "total_slots": 1,
+  "model_alias": "swift-qwen4",
+  "chat_template": "qwen4 encoder (serve/models/qwen4_encoding.py)",
+  "modalities": {
+    "vision": true,
+    "video": false
+  },
+  "models_autoload": true,
+  "is_sleeping": false,
+  "chat_template_caps": {
+    "supports_tool_calls": true,
+    "supports_parallel_tool_calls": true,
+    "supports_reasoning_effort": true,
+    "supports_system_role": true,
+    "supports_preserve_reasoning": true
+  },
+  "model_path": "C:\\Users\\Blu\\Basalt-Ada\\models\\Swift-Qwen4-35B-A3B-Q4_K_XL.basalt",
+  "build_info": "basalt 0.7.3",
+  "basalt": {
+    "version": "0.7.3",
+    "capabilities": [
+      "answer_now",
+      "logprobs",
+      "documents"
+    ]
+  }
+}
