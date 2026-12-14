@@ -60,7 +60,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:HarnessVersion = 1
+$script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
+$script:EngineVersion = '2.1.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry)
 
 # ---------------------------------------------------------------- utilities
 
@@ -102,13 +103,21 @@ function Read-State {
     $raw = Get-Content $p -Raw -Encoding UTF8
     # -AsHashtable: mutable plain hashtables (PSCustomObject from ConvertFrom-Json
     # rejects new property assignment; the engine mutates task records heavily).
+    $s = $null
     try {
-        if ($PSVersionTable.PSVersion.Major -ge 6) { return ($raw | ConvertFrom-Json -AsHashtable) }
-        return (Convert-JsonToHashtable ($raw | ConvertFrom-Json))
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $s = ($raw | ConvertFrom-Json -AsHashtable) }
+        else { $s = (Convert-JsonToHashtable ($raw | ConvertFrom-Json)) }
     }
     catch {
         throw "State file corrupted at '$p': $($_.Exception.Message). Restore from backup, or re-init with -Force (state is rebuilt from journal evidence)."
     }
+    # C001 (audit F4 fix): the state-schema version is written but was never validated.
+    # A board written by a NEWER engine must not be silently read/written by an OLDER one.
+    $sv = 0
+    if ($s.version -and [int]::TryParse("$($s.version)", [ref]$sv) -and $sv -gt [int]$script:HarnessVersion) {
+        throw "State schema v$sv is NEWER than engine-supported v$($script:HarnessVersion): this engine is too old for this board. Upgrade the engine (newer checkout); breaking schema changes require migration. Refusing to read/write."
+    }
+    return $s
 }
 
 function Write-State {
@@ -742,6 +751,7 @@ function Show-Stats {
     if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
     $State = Read-State $harnessDir
     $tasks = @($State.tasks)
+    Write-Output "Engine: v$($script:EngineVersion) (state schema v$($script:HarnessVersion))"
     Write-Output "Tasks: $($tasks.Count)"
     foreach ($s in @('Pending', 'Ready', 'Assigned', 'InProgress', 'AwaitingVerification', 'Verified', 'Completed', 'Failed', 'Blocked')) {
         $c = @($tasks | Where-Object { $_.status -eq $s }).Count
@@ -1094,7 +1104,7 @@ try {
         default {
             $unknownCommand = $true
             @"
-harness.ps1 — task board engine for the OpenCode execution harness
+harness.ps1 — task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
   init      -Project <path> [-MaxParallel N] [-Force]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;

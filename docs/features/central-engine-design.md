@@ -103,6 +103,16 @@ availability) covered by C003/C005 (lock from H001 makes concurrent command safe
 
 Chain: T013 → T014 → T015 → T016 → T017 (T017 also needs T015); all depend on H005 via T013.
 
+## Validation against final engine state (2026-12-14, post-H001–H005)
+
+Re-validated at milestone completion: design assumptions hold —
+- Lock (H001) present: update's safe-boundary scan and C003's staging all run under the single-writer lock.
+- `paused` flag (H001) present: safe-boundary "unpaused active tasks" rule is implementable as designed.
+- Engine is 21 commands (H003 checkpoint, H005 event/stats); C003's `update` verb becomes #22 — no conflict; `stats` read-only pattern is the model for `update -Check`.
+- State schema still v1 everywhere (6 projects); `version` field still unvalidated (audit F4) — exactly C001's target.
+- One refinement recorded: C001 exposes the engine version via `help` + `stats` output (no new `version` verb — keeps the command surface minimal, consistent with the FR-09 minimalism decision).
+Design stands as written; proceed to C001.
+
 ## 4. Constraints honoured
 No parallel orchestration system (extends the existing single engine); no network
 dependency (local file swap); no model/inference config change; bootstrap/lifecycle

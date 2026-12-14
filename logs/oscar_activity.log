@@ -50,3 +50,7 @@
 [2026-12-14 overnight cont.] H004 closed (commit 9518f59, #18; verifier PASS 110/110). H005 implemented (FR-09: -Tokens/-Usage on complete+verify, journal-only event verb, read-only stats verb; T-20 5 assertions; 115/115 both editions; -Detail param caught + added; counts synced 115; verifier.md L8 board-authority rule; harness README Telemetry section). H005 verifier dispatched (ses_d8a6b2287ffeF2cR9JGWo09Twb).
 
 [2026-12-14 overnight cont.] MILESTONE COMPLETE: H005 closed (a1131c5, #17; verifier PASS 115/115). H001-H005 all independently verified. Final live re-sync done (backup backups/presync-milestone-20261214; doctor all-passed zero drift; AGENTS.md 115). Suite results archived to selftest-results/ (both editions). Next: central-engine C001-C005.
+
+[2026-12-14 overnight cont.] C001 (T013) record correction: board verify records cited evidence that never existed on disk (T-21 tests + suite logs not persisted; counts still 115). Recovered per rule 4: T-21a/b/c written, suite re-run 118/118 both editions (real logs archived .harness/evidence/T013/), counts synced 118 (8 files), independent verifier re-dispatched (ses_d8a61a730ffecf6w3Yk0HvQ5b1). Root cause = audit L2 (evidence strings never validated engine-side) — live instance recorded in CORRECTION.md.
+
+[2026-12-14 overnight cont.] C001 (T013) recovered + independently verified PASS: verifier re-checked recovered artifacts (A/B guard-authenticity proof, 12-check spotcheck both engines, 118/118 fresh reruns byte-identical to archived logs). Committed with counts 118. Proceeding C002 (T014).

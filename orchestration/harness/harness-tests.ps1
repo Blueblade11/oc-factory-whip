@@ -715,6 +715,34 @@ $out2 = & $script:Harness stats -Project $p2 2>&1 | Out-String
 if ($out2 -match 'Tasks: 0' -and $out2 -match 'Tokens recorded: none') { $script:Pass++; Write-Host 'PASS  T-20d empty-board stats safe' }
 else { $script:Fail++; $script:Failures += 'T-20d'; Write-Host "FAIL  T-20d — output: $out2" }
 
+# ---------------------------------------------------------------- T-21 engine version + schema guard (C001, issue #22)
+$p = New-TestProject 'proj-version'
+Run-H $p @('init')
+# a: a board written by a NEWER schema version is refused by this engine
+$stPath = Join-Path $p '.harness\tasks.json'
+$raw = Get-Content $stPath -Raw
+$raw = $raw -replace '"version"\s*:\s*1', '"version": 99'
+Set-Content $stPath -Value $raw -NoNewline -Encoding UTF8
+Assert-Throws 'T-21a newer-schema board refused' $p @('list')
+# b: stats exposes engine + schema versions (on a clean board)
+$p3 = New-TestProject 'proj-version-ok'
+Run-H $p3 @('init')
+$out = & $script:Harness stats -Project $p3 2>&1 | Out-String
+if ($out -match 'Engine: v\d+\.\d+\.\d+ \(state schema v\d+\)') { $script:Pass++; Write-Host 'PASS  T-21b stats exposes engine + schema version' }
+else { $script:Fail++; $script:Failures += 'T-21b'; Write-Host "FAIL  T-21b - stats output: $out" }
+# c: equal/older schema versions are accepted (no false refusal)
+$raw = Get-Content (Join-Path $p3 '.harness\tasks.json') -Raw
+$raw = $raw -replace '"version"\s*:\s*1', '"version": 1'
+Set-Content (Join-Path $p3 '.harness\tasks.json') -Value $raw -NoNewline -Encoding UTF8
+try {
+    $params = ConvertTo-HarnessParams @('list')
+    $params['Project'] = $p3
+    $null = & $script:Harness @params 2>&1
+    $script:Pass++; Write-Host 'PASS  T-21c same-version board accepted (no false refusal)'
+} catch {
+    $script:Fail++; $script:Failures += 'T-21c'; Write-Host "FAIL  T-21c - unexpected refusal: $_"
+}
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
