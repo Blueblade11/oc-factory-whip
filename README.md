@@ -116,7 +116,7 @@ native router behaviour. Historic artefacts (`orchestration/retired/`,
 
 **Verified:**
 
-- **Harness engine** - 138/138 self-tests passing (recorded 2026-12-14, both editions,
+- **Harness engine** - 139/139 self-tests passing (recorded 2026-12-14, both editions,
   T-01..T-24); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
@@ -147,6 +147,7 @@ this repo is now the designated target, D-001).
 | [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md) | Full 2026-12-14 audit: feature inventory, agent architecture, workflows, assessments, roadmap |
 | [`docs/features/central-engine-design.md`](docs/features/central-engine-design.md) | Central-engine design (C001–C005): registry, atomic update, pins, mission tests |
 | [`docs/workflow/github-identity.md`](docs/workflow/github-identity.md) | GitHub identity separation (Blueblade11 owner / OscarOcHarness developer), access automation, merge authority |
+| [`docs/workflow/autonomous-merge-policy.md`](docs/workflow/autonomous-merge-policy.md) | Policy-controlled autonomous merges: gates G1–G8, hard rules, branch-protection spec, readiness tooling |
 
 ## Hard safety rules (inherited)
 

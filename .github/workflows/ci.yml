@@ -1,0 +1,49 @@
+name: harness-ci
+
+# Runs the harness engine self-test suite on Windows under BOTH PowerShell
+# editions (Windows PowerShell 5.1 + PowerShell 7). Required status check for
+# the autonomous-merge policy (docs/workflow/autonomous-merge-policy.md, gate
+# G2/G6): any nonzero exit or test failure fails the job; logs are archived.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Self-tests (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File orchestration/harness/harness-tests.ps1 2>&1 |
+            Tee-Object -FilePath selftest-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 self-tests FAILED'; exit 1 }
+          $tail = Get-Content selftest-winps.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Self-tests (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File orchestration/harness/harness-tests.ps1 2>&1 |
+            Tee-Object -FilePath selftest-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'pwsh 7 self-tests FAILED'; exit 1 }
+          $tail = Get-Content selftest-pwsh7.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Archive test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-logs
+          path: |
+            selftest-winps.log
+            selftest-pwsh7.log
+          if-no-files-found: warn

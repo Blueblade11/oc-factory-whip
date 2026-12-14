@@ -94,7 +94,7 @@ A reusable project execution harness now lives at
   (`complete` refused unless every declared verification stage 1–6 is
   resolved with evidence), attempt-limited retry escalation, rendered
   TASKS/PROJECT_STATE/DELIVERABLES. Self-tests: `harness-tests.ps1`
-  (138 assertions; run after any engine change).
+  (139 assertions; run after any engine change).
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
@@ -115,9 +115,9 @@ A reusable project execution harness now lives at
 
 ## GitHub identity and repo workflow (2026-12-14)
 
-- Human owner: **Blueblade11** — repo ownership, settings, product direction, final approval, **merge into main**. AI developer/orchestrator: **OscarOcHarness** (git identity `Oscar <oscar.oc.harness@protonmail.com>`).
+- Human owner: **Blueblade11** — repo ownership, settings, product direction, final approval of G7 human-review paths. AI developer/orchestrator: **OscarOcHarness** (git identity `Oscar <oscar.oc.harness@protonmail.com>`).
 - New repos are always created under `Blueblade11`, never under `OscarOcHarness`. Oscar's collaborator access to new repos is granted/verified by `tools/grant-new-repo-access.ps1` (baseline-tracked, idempotent; details: `docs/workflow/github-identity.md`).
-- Development Git operations (branch, commit, push, PR, issues) run as `OscarOcHarness`. Oscar pushes branches and opens PRs; **Oscar does not merge into main** without Blueblade11's approval (supersedes direct-to-main practice).
+- Development Git operations (branch, commit, push, PR, issues) run as `OscarOcHarness`. Oscar pushes branches and opens PRs; **merge authority is policy-controlled** (2026-12-14, authorized by Blueblade11): Oscar merges autonomously only when every gate of `docs/workflow/autonomous-merge-policy.md` (G1–G8) passes, via the PR merge API only — never direct push, never bypass flags. G7 human-approval-required paths (`.github/**`, bootstrap/backup/restore/doctor, `config/opencode.json.template`, `agents/**`) need explicit human review/merge. PRs #30–#32 and the policy PR stay unmerged until explicitly released. Any unverifiable gate fails closed (no merge, escalate).
 - Both accounts are authenticated locally (gh keyring); Oscar is the active account. Never log tokens/credentials.
 
 ## Quick checks
