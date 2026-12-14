@@ -1,0 +1,158 @@
+# OpenCode Project Execution Harness
+
+Reusable autonomous-execution harness: one orchestrator (the session's primary
+agent, typically `orchestrator`) coordinates specialised subagents
+(`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
+over a deterministic task-board engine. **Every agent runs
+`basalt/swift-qwen4`** (single Basalt-Ada server; no model swaps, no
+lightweight-model exceptions).
+
+Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
+Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
+Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
+
+## Components
+
+| Piece | Path | Role |
+|---|---|---|
+| Engine | `harness.ps1` | Task graph, statuses, dependency resolution, file-claim conflict control, verification gating, retry escalation, journal, report rendering |
+| Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
+| Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
+| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/swift-qwen4` |
+
+## Per-project state
+
+`harness.ps1 init -Project <path>` creates `<project>\.harness\`:
+
+```
+.harness\
+  PROJECT.md        objectives / architecture / constraints   (agent-authored, preserved)
+  DECISIONS.md      append-only decision log                  (agent-authored, preserved)
+  TEST_RESULTS.md   test-run log                              (agent-authored, preserved)
+  CHANGELOG.md      meaningful changes                        (agent-authored, preserved)
+  tasks.json        task graph — THE source of truth           (engine-managed)
+  journal.jsonl     append-only audit trail of every mutation  (engine-managed)
+  evidence\<TASK>\  verification evidence (verifier writes)    (verifier)
+  TASKS.md          rendered task board                        (engine `report`)
+  PROJECT_STATE.md  rendered state (PROJECT.md + engine data)  (engine `report`)
+  DELIVERABLES.md   rendered deliverables                      (engine `report`)
+```
+
+State lives on disk, so work **survives session restarts and context
+compaction**: after any interruption, run `list` / `next` / `report` and
+continue from persisted status — never from memory.
+
+## Task model
+
+Every task carries: unique id, description, expected outcome, acceptance
+criteria, assigned agent, dependencies, priority, status, files in scope,
+verification stages, deliverable references, attempt counter.
+
+Statuses and transitions (enforced by the engine):
+
+```
+Pending ──deps satisfied──▶ Ready ──claim (conflict-checked)──▶ Assigned
+   ──start──▶ InProgress ──impl-done──▶ AwaitingVerification
+   ──all declared stages resolved──▶ Verified ──complete──▶ Completed
+side states: Blocked (block/unblock), Failed (fail / verify-fail)
+Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
+```
+
+`complete` is **refused unless the task is Verified** — no completion without
+evidence. `skip` verdicts require a written justification; acceptance
+criteria are never downgraded to manufacture success.
+
+## Verification stages
+
+1. Implementation verification (files/modifications present, nothing incomplete)
+2. Static validation (syntax/type/lint/config)
+3. Automated tests (unit/integration/regression)
+4. Build verification (real build, captured output)
+5. Runtime verification (launch, exercise, logs — where supported)
+6. Independent review (separate agent inspects diff + evidence)
+
+Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
+default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
+`harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
+
+## The loop (orchestrator)
+
+1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
+2. Generate/update tasks for outstanding objectives (`add`; update `PROJECT.md`/`DECISIONS.md`).
+3. `next` → dispatchable tasks (dependency-ready, conflict-free, within
+   `maxParallel` budget — default 3; lower it if the runtime is loaded).
+4. Dispatch one subagent per task with a self-contained brief
+   (`templates\task-brief.md`). Subagent depth is 1 (`experimental.subagent_depth`):
+   subagents cannot spawn children, so briefs must carry everything.
+5. Collect results → `impl-done` → dispatch **verifier** (independent of the
+   implementer) → record stage verdicts + evidence.
+6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt
+   limit the engine escalates to Blocked — re-strategise or ask the user.
+7. Integrate verified work in dependency order; re-run affected stages after
+   merging; never destructive git ops without explicit user authorisation.
+8. `report` → refreshed TASKS/PROJECT_STATE/DELIVERABLES; documenter updates
+   DECISIONS/TEST_RESULTS/CHANGELOG.
+9. Continue with the next highest-priority work until objectives are met,
+   nothing actionable remains, or a genuine blocker requires the user.
+   Do not manufacture tasks to stay active.
+
+## Dispatch rules
+
+- Independent tasks → parallel (bounded by `maxParallel`); dependent → sequential.
+- File-ownership claims prevent conflicting concurrent writes (engine refuses
+  overlapping claims between Assigned/InProgress tasks; `-Force` overrides with
+  journal record).
+- One subagent per task; never spawn agents to inflate activity counts.
+- Prefer dedicated agents (`implementer`/`verifier`/`documenter`); if unavailable
+  in the current session, use `general`/`explore` with the same role brief.
+- Planning role = orchestrator + `explore` (read-only investigation); no separate
+  planning agent is needed.
+
+## Worktree isolation for coding subagents (since 2026-12-14)
+
+Coding subagents run in their own git worktree + branch via the global
+`opencode-worktrees` plugin (v0.2.2, pinned in `~/.config/opencode/opencode.json`
+`plugins` — the single source of truth; no per-project configuration needed).
+
+- **Isolated agents** (`isolatedAgents` option): `implementer`, `general`, `build`.
+  Not isolated: `orchestrator` (primary), `plan`/`explore` (read-only), `verifier`
+  (analysis; writes confined to `.harness/evidence/`, must see live state),
+  `documenter` (maintains `.harness/` records in place; a fresh worktree would
+  strand them).
+- **Mechanism:** each `subagent` launch of an isolated agent creates
+  `<repo-parent>/<repo>.worktrees/<agent>-<id>` on a new branch
+  `worktree-<agent>-<id>`, starting from origin's default branch (local HEAD when
+  there is no remote), moves the child session into it, and refuses edits/commands/
+  git operations targeting the main checkout. The bundled `worktree-isolation`
+  skill teaches the full workflow (briefing, merge, discard).
+- **Lifecycle:** finished clean → worktree and branch removed automatically;
+  changes present → both kept (locked) for review; failure/interruption never
+  loses work. Branch names are fixed by the plugin (`worktree-<agent>-<rand>`);
+  task identification travels in the subagent `description` and status lines.
+- **Orchestrator duties:** review each kept branch (log + diff), run relevant
+  tests, merge approved work (`git merge --no-ff <branch>` from the main
+  checkout), re-verify affected stages, then `git worktree remove <path>` and
+  `git branch -d <branch>`. Never merge unreviewed subagent changes.
+- **Briefs:** repo-root-relative paths only; isolated agents cannot see the
+  orchestrator's uncommitted changes (worktrees start from the default branch).
+
+## Agent → model guarantee
+
+Top-level `opencode.json` default is `basalt/swift-qwen4`; `build`/`plan`/
+`general`/`explore` carry no per-agent override; `orchestrator`, `implementer`,
+`verifier`, `documenter` pin `model: basalt/swift-qwen4` explicitly. No agent
+resolves to any other model. Do not add model overrides or alternative models.
+
+## Hard safety rules (inherited)
+
+- Never terminate/restart Basalt-Ada; no `/v1/load`/`/v1/unload` for convenience.
+- One model resident at a time; stay on the session model.
+- Destructive git/shell operations stay behind the `ask` permission gate.
+- Retired artefacts (`..\retired\`, `..\state\`) are immutable history.
+
+## Engine reference
+
+`pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
+start, impl-done, verify, complete, fail, reopen, block, unblock, report, sync`.
+Self-tests: `pwsh harness-tests.ps1` (creates temp projects, asserts every
+rule, exits non-zero on failure). Run after any engine change.

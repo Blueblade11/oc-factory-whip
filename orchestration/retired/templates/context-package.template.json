@@ -1,0 +1,56 @@
+{
+  "$comment": "Context package template. Every field listed in registry.json policy.context_package_required_fields is mandatory; New-DelegationTask.ps1 validates before the task is opened. Copy, fill, and pass via -PackageFile. Keep it self-contained: specialists see ONLY this plus the files it names - never the orchestrator's conversation history.",
+
+  "project_id": "my-project",
+  "task_id": "dele-0001",
+  "specialist_role": "light | coder",
+  "parent_session": "ses_...",
+  "created_utc": "2026-12-12T00:00:00Z",
+
+  "objective": "The ORIGINAL user-level objective, verbatim or near-verbatim, so the specialist understands what the work serves.",
+
+  "current_task": "The single, self-contained subtask delegated here. One delegation = one task. Break larger work into sequential tasks instead.",
+
+  "background": [
+    "Relevant project background only. 2-6 short bullets. No unrelated history."
+  ],
+
+  "relevant_files": [
+    { "path": "src/example.py", "why": "the file to change" },
+    { "path": "tests/test_example.py", "why": "existing tests that must keep passing" }
+  ],
+
+  "previous_decisions": [
+    "Decisions already made by the orchestrator that the specialist must respect (e.g. 'use the existing logging module', 'do not add new dependencies')."
+  ],
+
+  "constraints": [
+    "Technical constraints: language/version, style, no-new-dependencies, performance, compatibility, etc."
+  ],
+
+  "dependencies": [
+    "External or internal dependencies the task relies on (libs, services, other files, prior task results)."
+  ],
+
+  "required_actions": [
+    "Numbered, concrete actions the specialist must perform."
+  ],
+
+  "expected_deliverables": [
+    "What must exist when done: modified files, a summary document, a passing test run, etc."
+  ],
+
+  "completion_criteria": [
+    "Objectively checkable conditions. The specialist self-checks these and reports per-item in result.completion_check."
+  ],
+
+  "risks": [
+    "Known risks and how to avoid them (e.g. 'do not touch the generated migrations folder')."
+  ],
+
+  "allowed_paths": [
+    "SCOPE ENFORCEMENT. Absolute or project-root-relative paths the specialist may modify. Everything else is read-only for the specialist. Use '*' only for sandbox/test projects. Complete-DelegationTask.ps1 audits files_modified against this list."
+  ],
+
+  "result_instructions": "Write result.json into the task directory with fields: task_id, status (completed|failed|partial), summary, deliverables[], files_modified[], completion_check (per-criterion pass/fail), notes, error. Then run Complete-DelegationTask.ps1."
+}

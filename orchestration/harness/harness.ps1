@@ -1,0 +1,618 @@
+# harness.ps1 — OpenCode project execution harness: task board engine.
+#
+# Deterministic state machine for autonomous project execution:
+#   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
+#             -> Verified -> Completed, with Blocked / Failed side states.
+#   Enforces: dependency graph, file-claim conflict control, verification
+#             gating (no completion without evidence), retry escalation.
+#
+# State lives in <project>\.harness\ (tasks.json + journal.jsonl + evidence\),
+# so work survives session restarts and context compaction.
+#
+# Usage: pwsh harness.ps1 <command> [args]   (see `help` / harness README.md)
+
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [string]$Command = 'help',
+
+    [string]$Project = (Get-Location).Path,
+    [string]$Id,
+    [string]$Title,
+    [string]$Desc,
+    [string]$Outcome,
+    [string]$Accept,
+    [string]$Agent,
+    [string]$Deps,          # comma-separated task ids
+    [int]$Priority = 5,
+    [string]$Files,         # comma-separated project-relative paths
+    [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
+    [int]$MaxParallel = 3,
+    [int]$Count = 0,
+    [string]$Status,
+    [int]$Stage = 0,
+    [string]$Result,        # pass | fail | skip
+    [string]$Note,
+    [string]$Reason,
+    [string]$Evidence,
+    [switch]$Force,
+    [switch]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+$script:HarnessVersion = 1
+
+# ---------------------------------------------------------------- utilities
+
+function Resolve-HarnessDir {
+    param([string]$ProjectPath)
+    if (-not (Test-Path $ProjectPath)) { throw "Project path not found: $ProjectPath" }
+    $item = Get-Item $ProjectPath
+    if (-not $item.PSIsContainer) { throw "Project path is not a directory: $ProjectPath" }
+    return (Join-Path $item.FullName '.harness')
+}
+
+function Get-StatePath { param([string]$HarnessDir) Join-Path $HarnessDir 'tasks.json' }
+function Get-JournalPath { param([string]$HarnessDir) Join-Path $HarnessDir 'journal.jsonl' }
+
+function Read-State {
+    param([string]$HarnessDir)
+    $p = Get-StatePath $HarnessDir
+    if (-not (Test-Path $p)) { throw "Harness not initialized in '$HarnessDir'. Run: harness.ps1 init -Project <path>" }
+    $raw = Get-Content $p -Raw -Encoding UTF8
+    # -AsHashtable: mutable plain hashtables (PSCustomObject from ConvertFrom-Json
+    # rejects new property assignment; the engine mutates task records heavily).
+    return ($raw | ConvertFrom-Json -AsHashtable)
+}
+
+function Write-State {
+    param($State, [string]$HarnessDir)
+    $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $json = $State | ConvertTo-Json -Depth 25
+    Set-Content -Path (Get-StatePath $HarnessDir) -Value $json -Encoding utf8
+}
+
+function Write-Journal {
+    param([string]$HarnessDir, [string]$Cmd, [string]$TaskId, [string]$Detail)
+    $entry = [ordered]@{
+        at   = (Get-Date).ToUniversalTime().ToString('o')
+        cmd  = $Cmd
+        task = $TaskId
+        detail = $Detail
+    }
+    Add-Content -Path (Get-JournalPath $HarnessDir) -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+}
+
+function Find-Task {
+    param($State, [string]$TaskId)
+    if (-not $TaskId) { throw 'Missing -Id' }
+    $t = $State.tasks | Where-Object { $_.id -eq $TaskId }
+    if (-not $t) { throw "Task not found: $TaskId" }
+    return $t
+}
+
+function Test-PathOverlap {
+    # True when two claimed paths are equal or one lies inside the other's directory.
+    param([string]$A, [string]$B)
+    $a = $A.Trim('\', '/').ToLowerInvariant().Replace('/', '\')
+    $b = $B.Trim('\', '/').ToLowerInvariant().Replace('/', '\')
+    if (-not $a -or -not $b) { return $false }
+    if ($a -eq $b) { return $true }
+    if ($a.StartsWith("$b\")) { return $true }
+    if ($b.StartsWith("$a\")) { return $true }
+    return $false
+}
+
+function Get-InFlightTasks {
+    param($State)
+    return @($State.tasks | Where-Object { $_.status -in @('Assigned', 'InProgress') })
+}
+
+function Test-FileConflict {
+    param($State, $Task)
+    $conflicts = @()
+    foreach ($other in (Get-InFlightTasks $State)) {
+        if ($other.id -eq $Task.id) { continue }
+        foreach ($f in @($Task.files)) {
+            foreach ($g in @($other.files)) {
+                if (Test-PathOverlap $f $g) { $conflicts += "$($other.id):$g" }
+            }
+        }
+    }
+    return @($conflicts | Select-Object -Unique)
+}
+
+function Sync-Statuses {
+    # Promote Pending -> Ready when all dependencies are Completed.
+    param($State, [string]$HarnessDir)
+    $changed = $false
+    foreach ($t in $State.tasks) {
+        if ($t.status -ne 'Pending') { continue }
+        $depsOk = $true
+        foreach ($d in @($t.deps)) {
+            $dep = $State.tasks | Where-Object { $_.id -eq $d }
+            if (-not $dep -or $dep.status -ne 'Completed') { $depsOk = $false; break }
+        }
+        if ($depsOk) { $t.status = 'Ready'; $changed = $true }
+    }
+    if ($changed) { Write-State $State $HarnessDir }
+    return $changed
+}
+
+function Set-TaskStatus {
+    param($State, $Task, [string]$NewStatus, [string]$HarnessDir, [string]$Cmd, [string]$Detail)
+    $Task.status = $NewStatus
+    $Task.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-State $State $HarnessDir
+    Write-Journal $HarnessDir $Cmd $Task.id $Detail
+}
+
+# ---------------------------------------------------------------- commands
+
+function Init-Harness {
+    param([string]$ProjectPath, [int]$MaxParallel)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if ((Test-Path (Get-StatePath $harnessDir)) -and -not $Force) {
+        throw "Harness already initialized at $harnessDir (use -Force to re-init state, templates are preserved)."
+    }
+    New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $harnessDir 'evidence') | Out-Null
+
+    $templateDir = Join-Path $PSScriptRoot 'templates'
+    $projectRoot = (Get-Item $ProjectPath).FullName
+
+    # Seed agent-owned docs only when missing (never clobber authored content).
+    foreach ($name in @('PROJECT.md', 'DECISIONS.md', 'TEST_RESULTS.md', 'CHANGELOG.md')) {
+        $dest = Join-Path $projectRoot ".harness\$name"
+        $src = Join-Path $templateDir $name
+        if (-not (Test-Path $dest) -and (Test-Path $src)) { Copy-Item $src $dest }
+    }
+
+    if (-not (Test-Path (Get-StatePath $harnessDir))) {
+        $state = [ordered]@{
+            version     = $script:HarnessVersion
+            project     = $projectRoot
+            maxParallel = $MaxParallel
+            createdAt   = (Get-Date).ToUniversalTime().ToString('o')
+            updatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+            tasks       = @()
+        }
+        $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
+        Write-Journal $harnessDir 'init' '' "initialized harness (maxParallel=$MaxParallel)"
+    }
+    Write-Output "Harness initialized: $harnessDir"
+}
+
+function Add-Task {
+    param([string]$ProjectPath)
+    if (-not $Title) { throw 'Missing -Title' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+
+    $nextNum = 1
+    foreach ($t in $State.tasks) {
+        if ($t.id -match '^T(\d+)$') { $nextNum = [Math]::Max($nextNum, [int]$Matches[1] + 1) }
+    }
+    $taskId = $Id
+    if (-not $taskId) { $taskId = 'T{0:d3}' -f $nextNum }
+    if ($State.tasks | Where-Object { $_.id -eq $taskId }) { throw "Task id already exists: $taskId" }
+
+    $depList = @()
+    if ($Deps) { $depList = @($Deps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    foreach ($d in $depList) {
+        if (-not ($State.tasks | Where-Object { $_.id -eq $d })) { throw "Dependency not found: $d" }
+    }
+    $verifyStages = @(1, 2, 3, 4, 5, 6)
+    if ($Verify) { $verifyStages = @($Verify -split ',' | ForEach-Object { [int]$_.Trim() }) }
+    $fileList = @()
+    if ($Files) { $fileList = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+
+    $task = [ordered]@{
+        id           = $taskId
+        title        = $Title
+        description  = $Desc
+        outcome      = $Outcome
+        accept       = $Accept
+        agent        = $(if ($Agent) { $Agent } else { 'implementer' })
+        deps         = $depList
+        priority     = $Priority
+        status       = 'Pending'
+        files        = $fileList
+        verify       = $verifyStages
+        attempts     = 0
+        maxAttempts  = 3
+        verification = @()
+        deliverables = @()
+        blockReason  = $null
+        notes        = $null
+        createdAt    = (Get-Date).ToUniversalTime().ToString('o')
+        updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $State.tasks += $task
+    Write-State $State $harnessDir
+    Write-Journal $harnessDir 'add' $taskId "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')]"
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $new = Find-Task $State $taskId
+    Write-Output "$taskId -> $($new.status)"
+}
+
+function Sync-Only {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+}
+
+function List-Tasks {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $tasks = $State.tasks
+    if ($Status) { $tasks = @($tasks | Where-Object { $_.status -eq $Status }) }
+    if ($Json) {
+        $tasks | ConvertTo-Json -Depth 10
+        return
+    }
+    if (-not $tasks -or $tasks.Count -eq 0) { Write-Output 'No tasks.'; return }
+    $tasks | Sort-Object priority, id |
+        ForEach-Object { [pscustomobject]@{ id = $_.id; status = $_.status; agent = $_.agent; priority = $_.priority; attempts = $_.attempts; title = $_.title } } |
+        Format-Table -AutoSize
+}
+
+function Get-NextTasks {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+
+    $inFlight = @(Get-InFlightTasks $State)
+    $slots = [Math]::Max(0, $State.maxParallel - $inFlight.Count)
+    if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
+
+    $candidates = @($State.tasks | Where-Object { $_.status -eq 'Ready' } | Sort-Object priority, id)
+    $selected = @()
+    foreach ($t in $candidates) {
+        if ($selected.Count -ge $slots) { break }
+        $conflicts = Test-FileConflict $State $t
+        if ($conflicts.Count -gt 0) { continue }
+        $selected += $t
+    }
+    if ($Json) {
+        [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; tasks = $selected } | ConvertTo-Json -Depth 10
+        return
+    }
+    Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots)"
+    if ($selected.Count -eq 0) { Write-Output 'No dispatchable tasks (dependencies unmet, file conflicts, or no free slots).' }
+    $selected |
+        ForEach-Object { [pscustomobject]@{ id = $_.id; status = $_.status; agent = $_.agent; priority = $_.priority; title = $_.title } } |
+        Format-Table -AutoSize
+}
+
+function Claim-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'Ready') { throw "Cannot claim task '$Id' in status $($t.status); must be Ready." }
+    if (-not $Agent) { throw 'Missing -Agent' }
+    $conflicts = Test-FileConflict $State $t
+    if ($conflicts.Count -gt 0 -and -not $Force) {
+        throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap or pass -Force."
+    }
+    $t.status = 'Assigned'
+    $t.assignedAgent = $Agent
+    $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-State $State $harnessDir
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent conflicts=[$($conflicts -join ';')]"
+    Write-Output "$Id -> Assigned ($Agent)"
+}
+
+function Start-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
+    Set-TaskStatus $State $t 'InProgress' $harnessDir 'start' "started by $($t.assignedAgent)"
+    Write-Output "$Id -> InProgress"
+}
+
+function Complete-Impl {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
+    $t.claimedAt = $null
+    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' 'implementation complete; file claims released'
+    Write-Output "$Id -> AwaitingVerification"
+}
+
+function Record-Verify {
+    param([string]$ProjectPath)
+    if ($Stage -lt 1 -or $Stage -gt 6) { throw '-Stage must be 1..6' }
+    if ($Result -notin @('pass', 'fail', 'skip')) { throw '-Result must be pass|fail|skip' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -notin @('AwaitingVerification', 'InProgress')) {
+        throw "Cannot record verification for '$Id' in status $($t.status); must be InProgress or AwaitingVerification."
+    }
+    if ($Stage -notin @($t.verify)) { throw "Stage $Stage is not declared for task '$Id' (declares: $($t.verify -join ','))" }
+    if ($Result -eq 'skip' -and -not $Note) { throw 'skip requires -Note justification (never downgrade acceptance silently).' }
+
+    # Remove any previous record for this stage (re-runs replace).
+    $t.verification = @($t.verification | Where-Object { $_.stage -ne $Stage })
+    $rec = [ordered]@{
+        stage    = $Stage
+        result   = $Result
+        note     = $Note
+        evidence = $Evidence
+        at       = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $t.verification += $rec
+    $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence'"
+
+    if ($Result -eq 'fail') {
+        $t.attempts = [int]$t.attempts + 1
+        $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $t.status = 'Failed'
+        Write-State $State $harnessDir
+        Write-Journal $harnessDir 'verify-fail' $Id $detail
+        Write-Output "$Id -> Failed (verification stage $Stage failed; attempts=$($t.attempts)/$($t.maxAttempts)). Create a corrective task or reopen."
+        return
+    }
+
+    $declared = @($t.verify)
+    $resolved = @($t.verification | Where-Object { $_.stage -in $declared -and $_.result -in @('pass', 'skip') })
+    if ($resolved.Count -eq $declared.Count) {
+        Set-TaskStatus $State $t 'Verified' $harnessDir 'verify' "$detail; all declared stages resolved"
+        Write-Output "$Id -> Verified (all declared stages resolved)"
+    }
+    else {
+        Write-State $State $harnessDir
+        Write-Journal $harnessDir 'verify' $Id $detail
+        Write-Output "${Id}: stage $Stage recorded ($Result); pending stages: $((($declared | Where-Object { $_ -notin @($resolved.stage) }) | Sort-Object) -join ',')"
+    }
+}
+
+function Complete-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'Verified') {
+        $pending = @($t.verify) | Where-Object { $_ -notin @($t.verification | Where-Object { $_.result -in @('pass', 'skip') } | ForEach-Object { $_.stage }) }
+        throw "Cannot complete '$Id' in status $($t.status) — verification gating: unresolved stages: $($pending -join ','). Never complete without verification."
+    }
+    $deliverableRefs = @()
+    if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
+    if ($Note) { $t.notes = $Note }
+    Set-TaskStatus $State $t 'Completed' $harnessDir 'complete' "deliverables=[$($t.deliverables -join ',')]"
+    # Release dependents immediately.
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    Write-Output "$Id -> Completed"
+}
+
+function Fail-Task {
+    param([string]$ProjectPath)
+    if (-not $Reason) { throw 'Missing -Reason' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -notin @('Assigned', 'InProgress', 'AwaitingVerification')) {
+        throw "Cannot fail task '$Id' in status $($t.status)."
+    }
+    $t.attempts = [int]$t.attempts + 1
+    $t.claimedAt = $null
+    $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.failureReason = $Reason
+    if ($Note) { $t.rootCause = $Note }
+    $t.status = 'Failed'
+    Write-State $State $harnessDir
+    Write-Journal $harnessDir 'fail' $Id "reason='$Reason' rootCause='$Note' attempts=$($t.attempts)"
+    Write-Output "$Id -> Failed (attempts=$($t.attempts)/$($t.maxAttempts))"
+}
+
+function Reopen-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'Failed') { throw "Only Failed tasks can be reopened (status: $($t.status))." }
+    if ([int]$t.attempts -ge [int]$t.maxAttempts) {
+        $t.status = 'Blocked'
+        $t.blockReason = "Escalation: attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Orchestrator must re-strategize (split task, change approach) or escalate to the user."
+        Write-State $State $harnessDir
+        Write-Journal $harnessDir 'reopen-escalated' $Id $t.blockReason
+        throw $t.blockReason
+    }
+    $t.verification = @()   # fresh verification pass required after rework
+    if ($Note) { $t.notes = $Note }
+    Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
+    Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared)"
+}
+
+function Block-Task {
+    param([string]$ProjectPath)
+    if (-not $Reason) { throw 'Missing -Reason' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -in @('Completed')) { throw "Cannot block completed task '$Id'." }
+    $t.blockReason = $Reason
+    Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
+    Write-Output "$Id -> Blocked ($Reason)"
+}
+
+function Unblock-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -ne 'Blocked') { throw "Only Blocked tasks can be unblocked (status: $($t.status))." }
+    $t.blockReason = $null
+    Set-TaskStatus $State $t 'Ready' $harnessDir 'unblock' $(if ($Note) { "note='$Note'" } else { '' })
+    Write-Output "$Id -> Ready"
+}
+
+# ---------------------------------------------------------------- reporting
+
+function Update-Report {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $ProjectPath).FullName
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $tasks = @($State.tasks | Sort-Object id)
+    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+
+    # ---- TASKS.md (engine-rendered)
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
+    [void]$sb.AppendLine("# Tasks — $(Split-Path $projectRoot -Leaf)")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("_Generated: ${now}_")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("| ID | Status | Agent | Prio | Attempts | Deps | Title |")
+    [void]$sb.AppendLine("|----|--------|-------|------|----------|------|-------|")
+    foreach ($t in $tasks) {
+        [void]$sb.AppendLine("| $($t.id) | $($t.status) | $($t.agent) | $($t.priority) | $($t.attempts)/$($t.maxAttempts) | $(@($t.deps) -join ', ') | $($t.title) |")
+    }
+    [void]$sb.AppendLine("")
+    foreach ($t in $tasks) {
+        [void]$sb.AppendLine("## $($t.id) — $($t.title)")
+        [void]$sb.AppendLine("- **Status:** $($t.status)  |  **Agent:** $($t.agent)  |  **Priority:** $($t.priority)  |  **Attempts:** $($t.attempts)/$($t.maxAttempts)")
+        if ($t.description) { [void]$sb.AppendLine("- **Description:** $($t.description)") }
+        if ($t.outcome) { [void]$sb.AppendLine("- **Expected outcome:** $($t.outcome)") }
+        if ($t.accept) { [void]$sb.AppendLine("- **Acceptance criteria:** $($t.accept)") }
+        if (@($t.files).Count) { [void]$sb.AppendLine("- **Files:** $(@($t.files) -join ', ')") }
+        if (@($t.verification).Count) {
+            [void]$sb.AppendLine("- **Verification:**")
+            foreach ($v in @($t.verification)) {
+                [void]$sb.AppendLine("  - stage $($v.stage): **$($v.result)**$(if ($v.note) { " — $($v.note)" })$(if ($v.evidence) { " [evidence: $($v.evidence)]" })")
+            }
+        }
+        if ($t.blockReason) { [void]$sb.AppendLine("- **Block reason:** $($t.blockReason)") }
+        if ($t.failureReason) { [void]$sb.AppendLine("- **Failure:** $($t.failureReason)$(if ($t.rootCause) { " — root cause: $($t.rootCause)" })") }
+        [void]$sb.AppendLine("")
+    }
+    Set-Content (Join-Path $projectRoot '.harness\TASKS.md') $sb.ToString() -Encoding utf8
+
+    # ---- PROJECT_STATE.md (PROJECT.md brief + engine status)
+    $brief = ''
+    $briefPath = Join-Path $projectRoot '.harness\PROJECT.md'
+    if (Test-Path $briefPath) { $brief = (Get-Content $briefPath -Raw -Encoding UTF8).Trim() }
+    $counts = $tasks | Group-Object status | ForEach-Object { "$($_.Name): $($_.Count)" }
+    $active = @($tasks | Where-Object { $_.status -in @('Assigned', 'InProgress', 'AwaitingVerification') })
+    $blockers = @($tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
+    $sb2 = [System.Text.StringBuilder]::new()
+    [void]$sb2.AppendLine("<!-- engine-rendered sections by harness.ps1 report; project brief from .harness/PROJECT.md -->")
+    [void]$sb2.AppendLine("# Project State — $(Split-Path $projectRoot -Leaf)")
+    [void]$sb2.AppendLine("")
+    if ($brief) { [void]$sb2.AppendLine($brief); [void]$sb2.AppendLine("") }
+    [void]$sb2.AppendLine("## Status snapshot")
+    [void]$sb2.AppendLine("")
+    [void]$sb2.AppendLine("_Generated: ${now}_  |  $(if ($counts) { $counts -join ' · ' } else { 'no tasks yet' })")
+    [void]$sb2.AppendLine("")
+    [void]$sb2.AppendLine("## Active work")
+    [void]$sb2.AppendLine("")
+    if ($active.Count) { foreach ($t in $active) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title) — $($t.status) ($($t.agent))" ) } }
+    else { [void]$sb2.AppendLine("- (none)") }
+    [void]$sb2.AppendLine("")
+    [void]$sb2.AppendLine("## Blockers / failures")
+    [void]$sb2.AppendLine("")
+    if ($blockers.Count) { foreach ($t in $blockers) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title) — $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
+    else { [void]$sb2.AppendLine("- (none)") }
+    [void]$sb2.AppendLine("")
+    [void]$sb2.AppendLine("## Completed milestones")
+    [void]$sb2.AppendLine("")
+    $done = @($tasks | Where-Object { $_.status -eq 'Completed' })
+    if ($done.Count) { foreach ($t in $done) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title)$(if (@($t.deliverables).Count) { " — deliverables: $(@($t.deliverables) -join ', ')" })") } }
+    else { [void]$sb2.AppendLine("- (none yet)") }
+    Set-Content (Join-Path $projectRoot '.harness\PROJECT_STATE.md') $sb2.ToString() -Encoding utf8
+
+    # ---- DELIVERABLES.md (engine-rendered)
+    $sb3 = [System.Text.StringBuilder]::new()
+    [void]$sb3.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
+    [void]$sb3.AppendLine("# Deliverables — $(Split-Path $projectRoot -Leaf)")
+    [void]$sb3.AppendLine("")
+    [void]$sb3.AppendLine("_Generated: ${now}_")
+    [void]$sb3.AppendLine("")
+    foreach ($t in $done) {
+        [void]$sb3.AppendLine("## $($t.id) — $($t.title)  [Verified]")
+        [void]$sb3.AppendLine("- **What/why:** $($t.description)")
+        [void]$sb3.AppendLine("- **Files:** $(@($t.files) -join ', ')")
+        [void]$sb3.AppendLine("- **Verification:** $(@($t.verification | ForEach-Object { "stage $($_.stage)=$($_.result)" }) -join ', ')")
+        $ev = @($t.verification | Where-Object { $_.evidence } | ForEach-Object { $_.evidence }) -join ', '
+        if (-not $ev) { $ev = '(inline results in TASKS.md)' }
+        [void]$sb3.AppendLine("- **Evidence:** $ev")
+        [void]$sb3.AppendLine("")
+    }
+    $notDone = @($tasks | Where-Object { $_.status -ne 'Completed' })
+    [void]$sb3.AppendLine("## Outstanding work")
+    [void]$sb3.AppendLine("")
+    if ($notDone.Count) { foreach ($t in $notDone) { [void]$sb3.AppendLine("- **$($t.id)** $($t.title) — $($t.status)") } }
+    else { [void]$sb3.AppendLine("- (none)") }
+    Set-Content (Join-Path $projectRoot '.harness\DELIVERABLES.md') $sb3.ToString() -Encoding utf8
+
+    Write-Journal $harnessDir 'report' '' 'rendered TASKS.md, PROJECT_STATE.md, DELIVERABLES.md'
+    Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
+}
+
+# ---------------------------------------------------------------- dispatcher
+
+switch ($Command) {
+    'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
+    'add'        { Add-Task -ProjectPath $Project }
+    'sync'       { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+    'list'       { List-Tasks -ProjectPath $Project }
+    'next'       { Get-NextTasks -ProjectPath $Project }
+    'claim'      { Claim-Task -ProjectPath $Project }
+    'start'      { Start-Task -ProjectPath $Project }
+    'impl-done'  { Complete-Impl -ProjectPath $Project }
+    'verify'     { Record-Verify -ProjectPath $Project }
+    'complete'   { Complete-Task -ProjectPath $Project }
+    'fail'       { Fail-Task -ProjectPath $Project }
+    'reopen'     { Reopen-Task -ProjectPath $Project }
+    'block'      { Block-Task -ProjectPath $Project }
+    'unblock'    { Unblock-Task -ProjectPath $Project }
+    'report'     { Update-Report -ProjectPath $Project }
+    default {
+        @"
+harness.ps1 — task board engine for the OpenCode execution harness
+
+  init      -Project <path> [-MaxParallel N] [-Force]   create .harness state
+  add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
+            [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
+            [-Verify 1,2,3,4,5,6] [-Id T00x]            register a task
+  list      -Project <path> [-Status <s>] [-Json]       show task board
+  next      -Project <path> [-Count N] [-Json]          dispatchable tasks now
+  claim     -Project <path> -Id .. -Agent .. [-Force]   Ready -> Assigned (conflict-checked)
+  start     -Project <path> -Id ..                      Assigned -> InProgress
+  impl-done -Project <path> -Id ..                      InProgress -> AwaitingVerification
+  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..]
+  complete  -Project <path> -Id .. [-Note ..]           Verified -> Completed (gated)
+  fail      -Project <path> -Id .. -Reason .. [-Note <root cause>]
+  reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
+  block     -Project <path> -Id .. -Reason ..           -> Blocked
+  unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
+  report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
+
+Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
+"@ | Write-Output
+    }
+}
+
+
+

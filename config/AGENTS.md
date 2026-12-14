@@ -1,0 +1,122 @@
+# OpenCode — local model environment (Basalt-Ada only)
+
+This machine runs OpenCode against **one inference server: Basalt-Ada**
+(`http://127.0.0.1:8080`, API key in `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`).
+There is no second server and no model-swap orchestration layer: Ollama and the
+sequential delegation stack were removed on 2026-12-12. Retired artefacts live in
+`orchestration\retired\` (scripts, templates, registry; the retired specialist
+agents under `orchestration\retired\agents\`); the validation campaign's audit
+records are in `orchestration\state\` (see `orchestration\README.md`, the
+retirement record).
+
+## Agent nicknames (personas)
+
+When running as one of these agents, identify yourself by its nickname:
+
+- `orchestrator` → **Oscar**
+- `plan` (planner) → **Perry**
+- `build` → **Bob**
+
+Persona only — agent IDs, modes, models, permissions, and configuration stay
+unchanged. Other agents (general, explore, implementer, verifier, documenter)
+have no nickname.
+
+## Basalt-Ada profiles (selected per request via the `model` field)
+
+| Alias | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
+|---|---|---|
+| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | **The single model for every OpenCode agent** (top-level default `model` since the 2026-12-13 Q4 swap-in); DFlash2 drafter grafted, spec 8 |
+| `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Registered selectable profile, no agent default since the 2026-12-13 Q4 swap-in; MTP + DFlash2 drafting, spec 8 |
+
+Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
+`start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
+notably `docs\configuration\models.md` for the multi-profile router).
+
+## Hard rules
+
+1. **Never terminate the Basalt-Ada server processes.** Model switching happens
+   only through the API: request another profile and the router swaps automatically
+   (the old engine unloads before the new one loads; clients wait through swaps).
+   `POST /v1/load` / `POST /v1/unload` exist for pre-swap control.
+2. **One model resident at a time** — the router enforces this; never try to run
+   two models concurrently, and never reload a pack while another model holds VRAM.
+3. **Config changes (profiles) require a controlled server restart** (the config is
+   read at start; there is no hot reload). Always coordinate a restart with the
+   user; back up `basalt_config.json` first.
+4. **Stay on the requested model.** Swapping the ~43 GB Qwen4 pack costs tens of
+   seconds; do not switch models mid-task for convenience. Sub-agent parallelism
+   uses OpenCode's built-in agents (explore/general) on the session model.
+5. Task state and results live outside the server (files, not inference history).
+   Failed work is recorded and reported, never silently dropped.
+
+## Agents
+
+**Q4 swap-in (2026-12-13): every agent runs on `basalt/swift-qwen4`
+(Swift-Qwen4-35B-A3B Q4_K_XL, DFlash2 drafter, spec 8).** This supersedes the
+2026-12-13 single-model record that standardised on `basalt/qwen4-local`
+(`backups\migration-20261212\OPENCODE_AGENT_ROUTING.md`; pre-swap configs in
+`backups\q4-swap-20261213\`).
+
+- **Build** (implementation, testing, commands), **Plan** (investigation,
+  planning, review; read-only), **general** and **explore** carry no per-agent
+  model overrides in `opencode.json` — they all inherit the top-level default
+  `model: basalt/swift-qwen4`. Do not re-add per-agent `model` overrides.
+- **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/swift-qwen4`,
+  mode all; does not delegate to Build/Plan.
+- Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
+  own: they inherit the parent session's model — parallel sub-agents never cause
+  model swaps.
+- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) stays registered as a selectable
+  profile but is no longer any agent's default. The Q4 pack's DFlash2 graft
+  rollback, if ever needed: `tools/convert/convert.py --roll-back --into
+  models/Swift-Qwen4-35B-A3B-Q4_K_XL.basalt --undo-dir
+  models/undo_dflash2_swift_q4`.
+
+No agent selects a different model, so ordinary agent usage no longer causes
+router model swaps. An existing session may still keep its stored model (reselect
+the model if a session was started on another profile).
+
+- The retired `specialist-light` / `specialist-coder` agents (Ollama-exclusive)
+  are in `orchestration\retired\agents\` — do not use or re-point them;
+  Ollama no longer exists.
+- Other Basalt profiles become selectable in OpenCode via `opencode.json`
+  (`providers.basalt.models`); add entries only for profiles that exist in
+  `basalt_config.json` and are served (check `GET /v1/models`).
+
+## Execution harness (2026-12-13)
+
+A reusable project execution harness now lives at
+`orchestration\harness\` (README there = full protocol):
+
+- **Engine**: `harness.ps1` — per-project task board in `<project>\.harness\`
+  (tasks.json + journal.jsonl + evidence\): dependency graph, file-claim
+  conflict control, 9-status task lifecycle, verification gating
+  (`complete` refused unless every declared verification stage 1–6 is
+  resolved with evidence), attempt-limited retry escalation, rendered
+  TASKS/PROJECT_STATE/DELIVERABLES. Self-tests: `harness-tests.ps1`
+  (51 assertions; run after any engine change).
+- **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
+  subagents `implementer` (build/fix/debug), `verifier` (independent
+  stages 1–6, never fixes code), `documenter` (evidence-only docs). All
+  pinned `basalt/swift-qwen4`. Planning role = orchestrator + `explore`.
+- **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
+  (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
+  general, build`) gives coding subagents their own branch + worktree per
+  dispatch; read-only/analysis agents (`plan`, `explore`, `verifier`,
+  `documenter`) are not isolated. The orchestrator reviews, tests, merges and
+  cleans up kept branches; never merges unreviewed work. Full details:
+  `orchestration\harness\README.md` ("Worktree isolation" section) and the
+  plugin's bundled `worktree-isolation` skill.
+- **Loop**: orchestrator dispatches one self-contained brief per ready task
+  (`experimental.subagent_depth` = 1 → subagents cannot spawn children),
+  routes completed work through an independent verifier, records verdicts,
+  integrates in dependency order, and resumes from persisted state after any
+  interruption. Per-project docs: `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
+
+## Quick checks
+
+```powershell
+# residency / profile status (never kill anything)
+Invoke-RestMethod http://127.0.0.1:8080/v1/models -Headers @{Authorization="Bearer $((Get-Content "$env:LOCALAPPDATA\Basalt-Ada\api-key.txt" -Raw).Trim())"}
+# inference smoke (>=64 max_tokens: the reasoning channel can consume tiny budgets)
+```

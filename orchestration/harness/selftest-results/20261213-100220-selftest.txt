@@ -1,0 +1,56 @@
+harness.ps1 self-tests  (temp root: C:\Users\Blu\AppData\Local\Temp\harness-tests-0143e48d)
+
+PASS  T-01a init creates state
+PASS  T-01b state shape (version, maxParallel)
+PASS  T-01c templates + evidence dir seeded
+PASS  T-01d re-init without -Force refused
+PASS  T-01e re-init with -Force preserves state
+PASS  T-01f -Force did not destroy state
+PASS  T-02a add T1 (no deps) -> Ready
+PASS  T-02b duplicate id refused
+PASS  T-02c unknown dependency refused
+PASS  T-02d dependent task stays Pending
+PASS  T-02e T002 persisted Pending
+PASS  T-03a complete before verification refused
+PASS  T-03b claim T001
+PASS  T-03c claim twice refused
+PASS  T-03d impl-done before start refused
+PASS  T-03e start T001
+PASS  T-03f impl-done T001
+PASS  T-03g verify stage 1 pass
+PASS  T-03h all stages resolved -> Verified
+PASS  T-03i complete T001
+PASS  T-03j dependency released: T002 Ready
+PASS  T-03k deliverable reference recorded
+PASS  T-04a undeclared stage refused
+PASS  T-04b skip without justification refused
+PASS  T-04c skip with justification accepted
+PASS  T-04d verify fail -> Failed
+PASS  T-04e Failed persisted
+PASS  T-04f attempt counter incremented
+PASS  T-04g verify on Failed task refused
+PASS  T-04h reopen after 1 attempt
+PASS  T-04i reopen clears verification records
+PASS  T-05a reopen after 2 attempts
+PASS  T-05b reopen at attempt limit escalates to Blocked
+PASS  T-05c escalated task is Blocked
+PASS  T-06a claim overlapping file refused
+PASS  T-06b claim overlapping directory refused
+PASS  T-06c disjoint file claim allowed
+PASS  T-06d claim allowed after release
+PASS  T-06e -Force override allowed (journalled)
+PASS  T-07a maxParallel=1: no free slots
+PASS  T-07b slot freed -> T002 dispatchable, T003 dep-blocked
+PASS  T-08a block
+PASS  T-08b Blocked persisted
+PASS  T-08c unblock
+PASS  T-08d unblock twice refused
+PASS  T-09a report renders
+PASS  T-09b TASKS.md content
+PASS  T-09c PROJECT_STATE.md content
+PASS  T-09d DELIVERABLES.md content
+PASS  T-09e journal audit trail (14 entries)
+PASS  T-09f cross-process resume: statuses persisted
+
+Results: 51 passed, 0 failed
+

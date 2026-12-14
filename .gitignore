@@ -1,0 +1,42 @@
+# === Persistent operational state (category C) — never commit ===
+# Task boards, journals and evidence are backed up with tools/backup.ps1, not git.
+.harness/
+orchestration/state/
+*.worktrees/
+
+# === Machine-specific secrets & credentials — never commit ===
+service.json
+**/service.json
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+api-key*
+*credentials*
+.env
+.env.*
+
+# === Local config backups / historical snapshots (kept on-machine) ===
+*.bak
+backups/
+
+# === Runtime, caches and heavy dependencies (category D) ===
+__pycache__/
+.venv/
+venv/
+node_modules/
+*.log
+opencode.db
+opencode.db-shm
+opencode.db-wal
+vendor/
+models/
+*.basalt
+*.gguf
+*.safetensors
+
+# === OS noise ===
+Thumbs.db
+desktop.ini

@@ -1,0 +1,161 @@
+{
+  "$comment": "Global model registry for sequential context-aware delegation. Shared by all OpenCode projects. Engine facts verified 2026-12-12 against the live Basalt-Ada and Ollama servers.",
+  "version": 1,
+  "primary": {
+    "role": "orchestrator",
+    "engine": "basalt",
+    "provider": "basalt",
+    "model": "qwen4-local",
+    "opencode_model": "basalt/qwen4-local",
+    "display_name": "Qwen4-35B-A3B UD-Q5_K_XL",
+    "api": {
+      "base_url": "http://127.0.0.1:8080",
+      "key_file": "C:/Users/Blu/AppData/Local/Basalt-Ada/api-key.txt",
+      "models_endpoint": "/v1/models",
+      "status_endpoint": "/v1/status",
+      "health_endpoint": "/health",
+      "load_endpoint": "/v1/load",
+      "unload_endpoint": "/v1/unload"
+    },
+    "notes": "Basalt-Ada serves the primary model. It is the only engine allowed to run the orchestrator. Basalt config: C:/Users/Blu/Basalt-Ada/basalt_config.json (max-running=1 serializes its own requests)."
+  },
+  "specialists": {
+    "light": {
+      "role": "lightweight-specialist",
+      "engine": "ollama",
+      "provider": "ollama",
+      "model": "qwen3.5:9b",
+      "opencode_model": "ollama/qwen3.5:9b",
+      "display_name": "Qwen3.5 9B (Q4_K_M)",
+      "assign_to": [
+        "simple file analysis",
+        "routine maintenance",
+        "documentation summaries",
+        "classification",
+        "straightforward tasks",
+        "routine analysis"
+      ],
+      "api": {
+        "base_url": "http://127.0.0.1:11434",
+        "ps_endpoint": "/api/ps",
+        "tags_endpoint": "/api/tags",
+        "generate_endpoint": "/api/generate",
+        "stop_method": "POST /api/generate {\"model\": NAME, \"keep_alive\": 0}"
+      },
+      "approx_vram_gib": 8.0,
+      "notes": "Served by the pre-existing Ollama installation (v0.40.22). Basalt-Ada's engine does not support the qwen35 architecture, so Ollama is the specialist runtime. Never keep it loaded after a delegation: stop it explicitly (keep_alive 0)."
+    },
+    "coder": {
+      "role": "coding-specialist",
+      "engine": "ollama",
+      "provider": "ollama",
+      "model": "qwen3.5:9b",
+      "opencode_model": "ollama/qwen3.5:9b",
+      "display_name": "Qwen3.5 9B (Q4_K_M)",
+      "assign_to": [
+        "code generation",
+        "debugging",
+        "refactoring",
+        "code-related tasks",
+        "small mechanical edits"
+      ],
+      "api": {
+        "base_url": "http://127.0.0.1:11434",
+        "ps_endpoint": "/api/ps",
+        "tags_endpoint": "/api/tags",
+        "generate_endpoint": "/api/generate",
+        "stop_method": "POST /api/generate {\"model\": NAME, \"keep_alive\": 0}"
+      },
+      "approx_vram_gib": 8.0,
+      "notes": "CODER ROLE TEMPORARILY FILLED BY qwen3.5:9b (2026-12-12, user-approved). Reason: Ollama 0.40.22 has no tool-call parser for legacy go_template models, so qwen2.5-coder:1.5b could never execute a single tool inside an agent-loop delegation - deterministic 2/2 failure (dele-0004/dele-0005: child exited after one text tool-call response in ~0.9 s, no work done; even perfectly bare AgentStyle JSON was returned as plain content). qwen3.5:9b has native tools via Ollama's renderer/parser architecture (proven end-to-end in dele-0003). qwen2.5-coder:1.5b remains installed but is unfit for agent-loop use. To restore a dedicated coder model later it MUST show a renderer/parser with tools support in 'ollama show'; then update model/opencode_model/display_name/approx_vram_gib here plus the model line and stop command in agents/specialist-coder.md. Contained, well-specified coding subtasks only; complex reasoning stays with the primary."
+    }
+  },
+  "routing": {
+    "$comment": "Decision table used by the orchestrator (Qwen4). null specialist = do the task directly. Delegation must be justified by task requirements, never by rotation. If projected swap overhead exceeds expected benefit, stay direct.",
+    "rules": [
+      { "task": "complex architecture decisions", "specialist": null },
+      { "task": "project planning", "specialist": null },
+      { "task": "complex technical reasoning", "specialist": null },
+      { "task": "final review and integration", "specialist": null },
+      { "task": "orchestration and delegation decisions", "specialist": null },
+      { "task": "simple file analysis", "specialist": "light" },
+      { "task": "routine maintenance", "specialist": "light" },
+      { "task": "documentation summaries", "specialist": "light" },
+      { "task": "classification", "specialist": "light" },
+      { "task": "routine analysis", "specialist": "light" },
+      { "task": "code generation", "specialist": "coder" },
+      { "task": "debugging", "specialist": "coder" },
+      { "task": "refactoring", "specialist": "coder" }
+    ],
+    "fallback_on_unavailable_specialist": "primary"
+  },
+  "policy": {
+    "single_active_model": true,
+    "no_concurrent_inference": true,
+    "state_root": "C:/Users/Blu/.config/opencode/orchestration/state",
+    "lock": {
+      "path": "C:/Users/Blu/.config/opencode/orchestration/state/_global.lock",
+      "stale_after_minutes": 90,
+      "$comment": "One global lock: the GPU is a single shared physical resource. Held for the duration of one delegation; recorded inside the lock file with project, task and owner."
+    },
+    "swap": {
+      "unload_timeout_sec": 180,
+      "load_timeout_sec": 900,
+      "poll_interval_sec": 3,
+      "load_retries": 2,
+      "busy_wait_sec": 60,
+      "vram_free_threshold_mib": 2048,
+      "stabilize_sec": 5,
+      "vram_confirm_readings": 2,
+      "specialist_window_gpu_floor_mib": 10240,
+      "warm_keep_alive_min": 30,
+      "warm_timeout_sec": 300,
+      "vram_baseline_mib": 900,
+      "quiesce_stable_sec": 6,
+      "quiesce_max_wait_sec": 30,
+      "watchdog_poll_sec": 3,
+      "watchdog_max_unloads": 8,
+      "watchdog_drain_wait_sec": 90,
+      "$comment": "Budgets measured 2026-12-12: Basalt unload ~2.6 s, reload ~17 s. vram_baseline_mib is the observed desktop/WDDM overhead on this machine (dwm, explorer, etc.); the release threshold must stay above it. stabilize_sec + vram_confirm_readings implement the 'memory-release verification period' required before the next model may load. quiesce_* implement the pre-unload drain check (request counter must stay unchanged for quiesce_stable_sec; best effort, capped by quiesce_max_wait_sec). watchdog_* configure the exclusivity watchdog that counters external auto-reloads during the child window - Basalt has NO exclusive-access gate on Windows (native /sleep+/wake requires the Linux-only CUDA driver process checkpoint), so exclusivity is enforced best-effort: detect + re-unload + log + fail closed where possible. specialist_window_gpu_floor_mib is the GPU ceiling for the specialist-side guard (Ensure-PrimaryOffline): during a window the specialist legitimately holds VRAM, so the guard verifies GPU below this floor (must exceed the largest specialist footprint incl. KV cache and stay below the primary's ~10.9 GiB resident footprint) instead of vram_free_threshold_mib, which only applies while no specialist is loaded."
+    },
+    "context_package_required_fields": [
+      "project_id",
+      "task_id",
+      "objective",
+      "current_task",
+      "background",
+      "relevant_files",
+      "previous_decisions",
+      "constraints",
+      "dependencies",
+      "required_actions",
+      "expected_deliverables",
+      "completion_criteria",
+      "risks",
+      "allowed_paths"
+    ],
+    "result_required_fields": [
+      "task_id",
+      "status",
+      "summary",
+      "deliverables",
+      "files_modified",
+      "completion_check"
+    ]
+  },
+  "engines": {
+    "basalt": {
+      "config_file": "C:/Users/Blu/Basalt-Ada/basalt_config.json",
+      "server_start_script": "C:/Users/Blu/Basalt-Ada/start-basalt.ps1",
+      "restart_required_for_config_changes": true,
+      "multi_model_router": "supported (one model loaded at a time; requests for another alias trigger an automatic swap; clients wait through it)",
+      "runtime_switch_endpoints": ["POST /v1/load", "POST /v1/unload", "GET /v1/models", "GET /v1/status", "GET /health"]
+    },
+    "ollama": {
+      "version_observed": "0.40.22",
+      "api_base": "http://127.0.0.1:11434",
+      "default_keep_alive": "5m (Ollama default) - orchestration always stops specialists explicitly with keep_alive=0",
+      "loaded_models_endpoint": "/api/ps"
+    }
+  }
+}
