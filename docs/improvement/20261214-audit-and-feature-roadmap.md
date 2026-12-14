@@ -1,5 +1,13 @@
 # Engineering Audit & Feature Roadmap — oc-harness-whip
 
+> **Historical baseline snapshot (2026-12-14, before H001–H005).** The findings and
+> roadmap below record the audit state at that point; they are not a live defect
+> register. H001–H005 subsequently addressed several P0 items (see
+> `OSCAR_STATUS.md`, repository commit history, and issues #15, #17, #18, #20, #21).
+> D2 (issue #12) and D3 (journal ordering / issue #5 dependency) remain open.
+> Re-check the current engine and issue state before treating any finding below as
+> actionable. The audit's original evidence and recommendations are preserved.
+
 **Date:** 2026-12-14 · **Auditor:** Oscar (orchestrator) + 3 independent read-only explore subagents
 **Method:** full source read of shipped engine (`orchestration/harness/harness.ps1`, 853 lines), test suite (536 lines, re-executed: 89/89 green, temp-dir isolated), live state (`.harness/`: 40 tasks, 302-entry journal), live deployment hash-compare, docs cross-check, tools read. Every finding cites file:line. VERIFIED = read directly; HYPOTHESIS = inferred.
 **Constraint compliance:** read-only; no production code modified; no deployments; cycle-3 (Y001–Y003) untouched; D-009/D-010 preserved.
