@@ -140,8 +140,8 @@ own `usage` stats, never character counts.
 
 ## 5. Status
 
-- [x] Literature reviewed (this document) — X001
-- [ ] Architecture inspection — X002 (explore agent in flight)
-- [ ] Strategy module + config — X003
-- [ ] Benchmark implementation + runs — X004
-- [ ] Results analysis + PR — X005
+- [x] Literature reviewed (this document) — X001 (`b263ce2`)
+- [x] Architecture inspection — X002 (seams confirmed; EXP-001 design §1)
+- [x] Strategy module + config — X003 (verifier PASS 7/7; merged `1a2cea5`)
+- [x] Benchmark implementation + runs — X004 (run `full1`, 144 calls; data `b36217d`)
+- [x] Results analysis — `docs/experiments/EXP-001-results.md` (X005); decision: chinese strategy rejected for production, adaptive retained opt-in, english default unchanged
