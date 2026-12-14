@@ -1,0 +1,261 @@
+﻿# bootstrap.ps1 — deploy the portable opencode-harness source onto a NEW Windows machine.
+#
+# What it does (idempotent; safe to re-run):
+#   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell), opencode.
+#      The Basalt-Ada inference server is EXTERNAL and is NOT installed by this script;
+#      if it is unreachable the script warns (non-fatal) and tells you what to do.
+#   2. Deploys repo agents/*.md and orchestration/ (harness + README + retired) into
+#      ~/.config/opencode/ (default live dir). Existing identical files are skipped;
+#      existing DIFFERING files are only overwritten with -Force (a *.pre-bootstrap.bak
+#      copy of the first-seen original is kept).
+#   3. Renders config/opencode.json.template -> ~/.config/opencode/opencode.json,
+#      replacing machine-specific placeholders:
+#        {{INFERENCE_BASE_URL}}  <- -InferenceBaseUrl (default http://127.0.0.1:8080/v1)
+#        {{API_KEY_FILE}}        <- -ApiKeyFile / $env:OPENCODE_API_KEY_FILE (omitted if absent)
+#        {{PYTHONW_PATH}}/{{UVX_PATH}} <- -PythonwPath/-UvxPath; when either is missing the
+#                                         whole godot-ai "mcp" section is omitted.
+#      An existing opencode.json is NEVER clobbered without -Force; a diff summary is
+#      printed instead.
+#   4. -DryRun prints the planned file actions only (dependency checks still run — they
+#      are read-only).
+#
+# Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??, no pwsh-only cmdlets).
+# No current-PC paths are hardcoded: everything derives from $PSScriptRoot / $env:USERPROFILE / parameters.
+
+[CmdletBinding()]
+param(
+    # Overwrite existing files that differ (a .pre-bootstrap.bak of the original is kept).
+    [switch]$Force,
+
+    # Print planned actions only; change nothing.
+    [switch]$DryRun,
+
+    # Base URL of the inference server (Basalt-Ada).
+    [string]$InferenceBaseUrl = 'http://127.0.0.1:8080/v1',
+
+    # Path to the inference API-key file. Falls back to $env:OPENCODE_API_KEY_FILE;
+    # when absent the apiKey setting is omitted from the rendered config.
+    [string]$ApiKeyFile = $env:OPENCODE_API_KEY_FILE,
+
+    # Optional: path to pythonw.exe (godot-ai MCP). Both this and -UvxPath must be
+    # given, otherwise the godot-ai MCP section is omitted entirely.
+    [string]$PythonwPath,
+
+    # Optional: path to uvx.exe (godot-ai MCP).
+    [string]$UvxPath,
+
+    # Repo checkout root (defaults to the parent of tools/).
+    [string]$RepoRoot,
+
+    # Live opencode config dir (defaults to ~/.config/opencode).
+    [string]$LiveDir = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode')
+)
+
+# NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
+# 5.1, so the RepoRoot default is resolved here instead.
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+
+$ErrorActionPreference = 'Stop'
+$script:Failures = @()
+
+function Write-Info  { param([string]$m) Write-Host "[bootstrap] $m" }
+function Write-Warn2 { param([string]$m) Write-Host "[bootstrap][WARN] $m" -ForegroundColor Yellow }
+function Write-Fail  { param([string]$m) Write-Host "[bootstrap][FAIL] $m" -ForegroundColor Red; $script:Failures += $m }
+
+# Show a path relative to the repo root when possible (for tidy logs).
+function Get-Rel {
+    param([string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetFullPath($RepoRoot)
+    if ($full.StartsWith($root, 'OrdinalIgnoreCase')) {
+        return $full.Substring($root.Length).TrimStart('\', '/')
+    }
+    return $full
+}
+
+# Invoke-Action: run the block, or just print what it would do under -DryRun.
+function Invoke-Action {
+    param([string]$Description, [scriptblock]$Block)
+    if ($DryRun) { Write-Info "DRYRUN  $Description"; return }
+    & $Block
+}
+
+# --- 1. Dependency checks -----------------------------------------------------
+
+function Test-Dependency {
+    # Returns $true when the command exists; records a failure when it is required and missing.
+    param([string]$Name, [string]$InstallHint)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { Write-Info ("dep OK: {0} -> {1}" -f $Name, $cmd.Source); return $true }
+    Write-Fail ("{0} not found on PATH. {1}" -f $Name, $InstallHint)
+    return $false
+}
+
+Write-Info "=== dependency checks ==="
+$okGit = Test-Dependency 'git' 'Install Git for Windows (https://git-scm.com/download/win) and re-run.'
+$psHost = Get-Command pwsh -ErrorAction SilentlyContinue
+if (-not $psHost) { $psHost = Get-Command powershell -ErrorAction SilentlyContinue }
+if ($psHost) { Write-Info ("dep OK: PowerShell host -> {0}" -f $psHost.Source) }
+else { Write-Fail 'No PowerShell host (pwsh/powershell) found — this should be impossible; aborting.' }
+$okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
+
+# Inference server: external dependency — warn only, never fatal here.
+$serverOk = $false
+try {
+    $null = Invoke-RestMethod -Uri ($InferenceBaseUrl.TrimEnd('/') + '/models') -TimeoutSec 5 -ErrorAction Stop
+    $serverOk = $true
+    Write-Info "inference server reachable at $InferenceBaseUrl"
+}
+catch {
+    Write-Warn2 ("inference server NOT reachable at {0}. Basalt-Ada is an external install and is NOT provided by this script: install/start it (start-basalt.ps1), then re-run doctor.ps1." -f $InferenceBaseUrl)
+}
+
+if (-not ($okGit -and $okOc -and $psHost)) {
+    Write-Host ''
+    Write-Fail 'dependency check failed; aborting before any file changes.'
+    exit 1
+}
+
+# --- 2. File deployment --------------------------------------------------------
+
+Write-Info "=== deploying files (repo -> $LiveDir) ==="
+
+function Sync-File {
+    # Deploy one file: skip when identical, overwrite only with -Force (backup first).
+    param([string]$Source, [string]$Dest)
+    $label = Get-Rel $Source
+    if (-not (Test-Path -LiteralPath $Dest)) {
+        Invoke-Action ("deploy {0} -> {1}" -f $label, $Dest) {
+            $parent = Split-Path -Parent $Dest
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Copy-Item -LiteralPath $Source -Destination $Dest -Force
+        }
+        return
+    }
+    $srcHash = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
+    $dstHash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
+    if ($srcHash -eq $dstHash) { Write-Info ("skip (identical): {0}" -f $Dest); return }
+    if (-not $Force) {
+        Write-Warn2 ("exists and DIFFERS: {0} — re-run with -Force to overwrite (the first-seen original is kept as *.pre-bootstrap.bak)." -f $Dest)
+        return
+    }
+    Invoke-Action ("overwrite {0} (keeping *.pre-bootstrap.bak backup)" -f $Dest) {
+        $bak = "$Dest.pre-bootstrap.bak"
+        if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $Dest -Destination $bak }
+        Copy-Item -LiteralPath $Source -Destination $Dest -Force
+    }
+}
+
+# agents/*.md -> LiveDir/agents/
+$repoAgents = Join-Path $RepoRoot 'agents'
+if (Test-Path -LiteralPath $repoAgents) {
+    Get-ChildItem -LiteralPath $repoAgents -Filter '*.md' -File | ForEach-Object {
+        Sync-File -Source $_.FullName -Dest (Join-Path (Join-Path $LiveDir 'agents') $_.Name)
+    }
+}
+else { Write-Fail "repo agents/ not found at $repoAgents" }
+
+# orchestration/ (harness + README + retired) -> LiveDir/orchestration/
+$repoOrch = Join-Path $RepoRoot 'orchestration'
+if (Test-Path -LiteralPath $repoOrch) {
+    Get-ChildItem -LiteralPath $repoOrch -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring([System.IO.Path]::GetFullPath($repoOrch).Length).TrimStart('\', '/')
+        Sync-File -Source $_.FullName -Dest (Join-Path (Join-Path $LiveDir 'orchestration') $rel)
+    }
+}
+else { Write-Fail "repo orchestration/ not found at $repoOrch" }
+
+# --- 3. Render opencode.json ---------------------------------------------------
+
+Write-Info '=== rendering opencode.json ==='
+
+function Render-Config {
+    # Reads the template, applies machine-specific values, returns JSON text.
+    $templatePath = Join-Path $RepoRoot 'config\opencode.json.template'
+    if (-not (Test-Path -LiteralPath $templatePath)) { throw "template not found: $templatePath" }
+    $cfg = (Get-Content -LiteralPath $templatePath -Raw) | ConvertFrom-Json
+
+    $cfg.providers.basalt.settings.baseURL = $InferenceBaseUrl
+
+    if ($ApiKeyFile) {
+        $cfg.providers.basalt.settings.apiKey = '{file:' + $ApiKeyFile + '}'
+    }
+    else {
+        # No API key file: omit the setting entirely rather than ship a broken placeholder.
+        $null = $cfg.providers.basalt.settings.PSObject.Properties.Remove('apiKey')
+        Write-Warn2 'no API key file (-ApiKeyFile / $env:OPENCODE_API_KEY_FILE): omitted providers.basalt.settings.apiKey — set it manually before first use (Basalt-Ada requires a key).'
+    }
+
+    if ($PythonwPath -and $UvxPath) {
+        $srv = $cfg.mcp.servers.'godot-ai'
+        $srv.command = @($srv.command | ForEach-Object {
+            if ($_ -eq '{{PYTHONW_PATH}}') { $PythonwPath }
+            elseif ($_ -eq '{{UVX_PATH}}') { $UvxPath }
+            else { $_ }
+        })
+    }
+    else {
+        if ($PythonwPath -or $UvxPath) {
+            Write-Warn2 'godot-ai MCP needs BOTH -PythonwPath and -UvxPath; got only one — omitting the mcp section.'
+        }
+        $null = $cfg.PSObject.Properties.Remove('mcp')
+        Write-Info 'godot-ai MCP section omitted (no -PythonwPath/-UvxPath provided).'
+    }
+
+    return ($cfg | ConvertTo-Json -Depth 100)
+}
+
+function Show-DiffSummary {
+    # Tiny line-level diff summary between two strings (for the "never clobber" report).
+    param([string]$Existing, [string]$Rendered)
+    $a = $Existing -split "`r?`n"
+    $b = $Rendered -split "`r?`n"
+    $diff = Compare-Object -ReferenceObject $a -DifferenceObject $b
+    $onlyExisting = @($diff | Where-Object { $_.SideIndicator -eq '<=' }).Count
+    $onlyRendered = @($diff | Where-Object { $_.SideIndicator -eq '=>' }).Count
+    Write-Info ("diff summary: {0} line(s) only in existing file, {1} line(s) only in rendered file." -f $onlyExisting, $onlyRendered)
+    $diff | Select-Object -First 12 | ForEach-Object {
+        Write-Host ("  {0} {1}" -f $_.SideIndicator, $_.InputObject.Trim())
+    }
+}
+
+$rendered = Render-Config
+$destCfg = Join-Path $LiveDir 'opencode.json'
+if (-not (Test-Path -LiteralPath $destCfg)) {
+    Invoke-Action ("write rendered opencode.json -> {0}" -f $destCfg) {
+        $parent = Split-Path -Parent $destCfg
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
+    }
+}
+else {
+    $existing = Get-Content -LiteralPath $destCfg -Raw
+    if ($existing -eq $rendered) {
+        Write-Info ("skip (identical): {0}" -f $destCfg)
+    }
+    else {
+        Show-DiffSummary -Existing $existing -Rendered $rendered
+        if (-not $Force) {
+            Write-Warn2 ("existing opencode.json differs and will NOT be clobbered — re-run with -Force to overwrite (backup kept as opencode.json.pre-bootstrap.bak).")
+        }
+        else {
+            Invoke-Action ("overwrite {0} (keeping opencode.json.pre-bootstrap.bak backup)" -f $destCfg) {
+                $bak = "$destCfg.pre-bootstrap.bak"
+                if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $destCfg -Destination $bak }
+                Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
+            }
+        }
+    }
+}
+
+# --- 4. Summary -----------------------------------------------------------------
+
+Write-Host ''
+if ($script:Failures.Count -gt 0) {
+    Write-Host "[bootstrap] DONE WITH FAILURES ($($script:Failures.Count)):" -ForegroundColor Red
+    $script:Failures | ForEach-Object { Write-Host "  - $_" }
+    exit 1
+}
+if ($DryRun) { Write-Info 'DRY RUN complete — no files were changed.' }
+else { Write-Info 'bootstrap complete. Run doctor.ps1 to verify the install.' }
+exit 0

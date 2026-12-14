@@ -1,0 +1,172 @@
+﻿# doctor.ps1 — health check for the opencode execution harness install.
+#
+# Always runs:
+#   * tool presence/version: opencode (required), git (required), gh (optional, info only)
+#   * ~/.config/opencode/opencode.json parses and carries the required keys:
+#       model, plugins (with an opencode-worktrees entry), experimental.subagent_depth
+#   * required agent files exist in the live agents/ dir
+#
+# Optional flags:
+#   -SelfTest     run the repo's harness self-tests (orchestration/harness/harness-tests.ps1)
+#   -CompareLive  hash-compare deployed agents/ + orchestration/harness against the repo
+#                 copies and list any drift (missing / differing files)
+#
+# Exit code: 0 = all checks pass, 1 = at least one failure (failures are listed at the end).
+# Compatibility: Windows PowerShell 5.1 and PowerShell 7. No hardcoded current-PC paths.
+
+[CmdletBinding()]
+param(
+    # Also run the harness engine self-tests.
+    [switch]$SelfTest,
+
+    # Also hash-compare the live deploy against the repo copies.
+    [switch]$CompareLive,
+
+    # Live opencode config dir (defaults to ~/.config/opencode).
+    [string]$LiveDir = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode'),
+
+    # Repo checkout root (defaults to the parent of tools/).
+    [string]$RepoRoot
+)
+
+# NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
+# 5.1, so the RepoRoot default is resolved here instead.
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+
+$ErrorActionPreference = 'Stop'
+$script:Failures = @()
+
+function Write-Info  { param([string]$m) Write-Host "[doctor] $m" }
+function Write-Ok    { param([string]$m) Write-Host "[doctor] OK   $m" }
+function Write-Warn2 { param([string]$m) Write-Host "[doctor] WARN $m" -ForegroundColor Yellow }
+function Write-Fail  { param([string]$m) Write-Host "[doctor] FAIL $m" -ForegroundColor Red; $script:Failures += $m }
+
+function Get-ToolVersion {
+    # Returns the first line of "<tool> --version" output, or $null when unavailable.
+    param([string]$Name)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $cmd) { return $null }
+    try {
+        $out = & $Name --version 2>&1 | Out-String
+        return ($out.Trim() -split "`r?`n")[0]
+    }
+    catch { return 'present (version check failed)' }
+}
+
+# --- 1. Tools -------------------------------------------------------------------
+
+Write-Info '=== tools ==='
+$ocVer = Get-ToolVersion 'opencode'
+if ($ocVer) { Write-Ok "opencode $ocVer" } else { Write-Fail 'opencode not found on PATH (install OpenCode; the service auto-starts).' }
+
+$gitVer = Get-ToolVersion 'git'
+if ($gitVer) { Write-Ok "git $gitVer" } else { Write-Fail 'git not found on PATH.' }
+
+$ghVer = Get-ToolVersion 'gh'
+if ($ghVer) { Write-Ok "gh $ghVer (optional)" } else { Write-Warn2 'gh (GitHub CLI) not found — optional, not required by the harness.' }
+
+# --- 2. Live config -------------------------------------------------------------
+
+Write-Info '=== live config ==='
+$cfgPath = Join-Path $LiveDir 'opencode.json'
+if (-not (Test-Path -LiteralPath $cfgPath)) {
+    Write-Fail "opencode.json not found at $cfgPath (run tools/bootstrap.ps1 first)."
+}
+else {
+    $cfg = $null
+    try { $cfg = (Get-Content -LiteralPath $cfgPath -Raw) | ConvertFrom-Json }
+    catch { Write-Fail "opencode.json does not parse as JSON: $($_.Exception.Message)" }
+
+    if ($cfg) {
+        if ($cfg.PSObject.Properties['model'] -and $cfg.model) { Write-Ok "model = $($cfg.model)" }
+        else { Write-Fail 'opencode.json: required key "model" missing/empty.' }
+
+        $wt = $false
+        foreach ($p in @($cfg.plugins)) {
+            if ($p -is [string]) { continue }  # disable entries like "-opencode.provider.ollama"
+            if ($p.package -and $p.package -like '*opencode-worktrees*') { $wt = $true }
+        }
+        if ($wt) { Write-Ok 'plugins: opencode-worktrees entry present' }
+        else { Write-Fail 'opencode.json: plugins must contain an opencode-worktrees entry.' }
+
+        if ($cfg.PSObject.Properties['experimental'] -and $cfg.experimental.PSObject.Properties['subagent_depth']) {
+            Write-Ok "experimental.subagent_depth = $($cfg.experimental.subagent_depth)"
+        }
+        else { Write-Fail 'opencode.json: required key experimental.subagent_depth missing.' }
+    }
+}
+
+# --- 3. Agent files -------------------------------------------------------------
+
+Write-Info '=== agent files ==='
+$requiredAgents = @('orchestrator', 'implementer', 'verifier', 'documenter')
+foreach ($a in $requiredAgents) {
+    $f = Join-Path (Join-Path $LiveDir 'agents') "$a.md"
+    if (Test-Path -LiteralPath $f) { Write-Ok "agents/$a.md" }
+    else { Write-Fail "agents/$a.md missing in live install." }
+}
+
+# --- 4. Harness self-tests (optional) -------------------------------------------
+
+if ($SelfTest) {
+    Write-Info '=== harness self-tests ==='
+    $test = Join-Path $RepoRoot 'orchestration\harness\harness-tests.ps1'
+    if (-not (Test-Path -LiteralPath $test)) {
+        Write-Fail "harness-tests.ps1 not found at $test"
+    }
+    else {
+        $code = 0
+        $out = ''
+        try { $out = & $test 2>&1 | Out-String } catch { $out = $_.Exception.Message; $code = 1 }
+        if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
+        $tail = @(($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 6)
+        $tail | ForEach-Object { Write-Host "  | $_" }
+        if ($code -eq 0) { Write-Ok 'harness self-tests passed' }
+        else { Write-Fail "harness self-tests failed (exit $code)." }
+    }
+}
+
+# --- 5. Drift comparison (optional) ----------------------------------------------
+
+function Compare-Tree {
+    # Hash-compare every file under $RepoTree against $LiveTree; report drift.
+    param([string]$RepoTree, [string]$LiveTree, [string]$Label)
+    if (-not (Test-Path -LiteralPath $RepoTree)) { Write-Fail "$Label : repo tree not found at $RepoTree"; return }
+    $repoFull = [System.IO.Path]::GetFullPath($RepoTree)
+    $ok = 0; $missing = 0; $drift = 0
+    Get-ChildItem -LiteralPath $RepoTree -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($repoFull.Length).TrimStart('\', '/')
+        $liveFile = Join-Path $LiveTree $rel
+        if (-not (Test-Path -LiteralPath $liveFile)) {
+            Write-Warn2 "$Label DRIFT (missing in live): $rel"
+            $missing++
+        }
+        elseif ((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath $liveFile -Algorithm SHA256).Hash) {
+            Write-Warn2 "$Label DRIFT (differs): $rel"
+            $drift++
+        }
+        else { $ok++ }
+    }
+    Write-Info "$Label : $ok identical, $drift differing, $missing missing."
+    if (($missing + $drift) -gt 0) {
+        $script:Failures += "$Label drift: $drift differing + $missing missing file(s) (re-run tools/bootstrap.ps1 -Force)."
+    }
+}
+
+if ($CompareLive) {
+    Write-Info '=== live vs repo drift ==='
+    Compare-Tree -RepoTree (Join-Path $RepoRoot 'agents') -LiveTree (Join-Path $LiveDir 'agents') -Label 'agents'
+    Compare-Tree -RepoTree (Join-Path $RepoRoot 'orchestration\harness') -LiveTree (Join-Path $LiveDir 'orchestration\harness') -Label 'harness'
+}
+
+# --- Summary ---------------------------------------------------------------------
+
+Write-Host ''
+if ($script:Failures.Count -gt 0) {
+    Write-Host "[doctor] FAIL ($($script:Failures.Count)):" -ForegroundColor Red
+    $script:Failures | ForEach-Object { Write-Host "  - $_" }
+    exit 1
+}
+Write-Info 'all checks passed.'
+exit 0
