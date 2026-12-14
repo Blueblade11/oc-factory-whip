@@ -177,6 +177,19 @@ never replaces an issue.
 - **Orphan tmp GC** — stale `tasks.json.tmp-*` files (>1 h, from crashed
   writes) are removed on every command; live writers' tmp files untouched.
 
+### Recovery & continuation (FR-07, 2026-12-14, issue #15)
+
+- **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
+  board-derived continuation snapshot (active work with ownership, outstanding
+  verification stages, blockers, dispatchable-now list, git state, resume
+  procedure). It is a **reconstruction aid, never the authority**: the board
+  (`tasks.json`) remains the single source of truth; CHECKPOINT.md is
+  regenerated on demand and every render is journalled. Use it before context
+  compaction, after interruptions, and when handing a project to a fresh
+  session. Recovery flow: run `checkpoint` → read it → `reap` to reconcile
+  stale claims (paused holds are protected) → validate the git state it
+  reports against reality → continue with the dispatchable list.
+
 ## Worktree isolation for coding subagents (since 2026-12-14)
 
 Coding subagents run in their own git worktree + branch via the global
@@ -223,6 +236,6 @@ resolves to any other model. Do not add model overrides or alternative models.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-reap, report, sync`. Self-tests: `pwsh harness-tests.ps1` (creates temp projects,
-asserts every rule, exits non-zero on failure; 98 assertions, PS 5.1 + 7). Run
-after any engine change.
+checkpoint, reap, report, sync`. Self-tests: `pwsh harness-tests.ps1` (creates
+temp projects, asserts every rule, exits non-zero on failure; 104 assertions,
+PS 5.1 + 7). Run after any engine change.

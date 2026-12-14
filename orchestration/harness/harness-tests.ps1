@@ -606,6 +606,41 @@ Run-H $p @('verify', '-Id', 'T002', '-Stage', '6', '-Result', 'pass')
 Run-H $p @('complete', '-Id', 'T002')
 Assert-Throws 'T-17e2 pause on Completed refused' $p @('pause', '-Id', 'T002')
 
+# ---------------------------------------------------------------- T-18 checkpoint (FR-07, issue #15)
+$p = New-TestProject 'proj-checkpoint'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'active work')      # T001
+Run-H $p @('add', '-Title', 'next up')          # T002 (Ready, dispatchable)
+Run-H $p @('add', '-Title', 'stuck work')       # T003
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('block', '-Id', 'T003', '-Reason', 'waiting on user')
+Run-H $p @('checkpoint', '-Objective', 'test objective')
+$cp = Join-Path $p '.harness\CHECKPOINT.md'
+if (Test-Path $cp) { $script:Pass++; Write-Host 'PASS  T-18a checkpoint rendered' }
+else { $script:Fail++; $script:Failures += 'T-18a'; Write-Host 'FAIL  T-18a — no CHECKPOINT.md' }
+$cpText = Get-Content $cp -Raw
+$ok = ($cpText -match 'T001') -and ($cpText -match 'T003') -and ($cpText -match 'T002') -and ($cpText -match 'test objective') -and ($cpText -match 'waiting on user') -and ($cpText -match 'NOT the source of truth')
+if ($ok) { $script:Pass++; Write-Host 'PASS  T-18a2 checkpoint contains active/blocked/dispatchable + objective + authority disclaimer' }
+else { $script:Fail++; $script:Failures += 'T-18a2'; Write-Host 'FAIL  T-18a2 — content' }
+$jrn = Get-Content (Join-Path $p '.harness\journal.jsonl')
+if (@($jrn | Where-Object { $_ -like '*"cmd":"checkpoint"*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-18a3 checkpoint journalled' }
+else { $script:Fail++; $script:Failures += 'T-18a3'; Write-Host 'FAIL  T-18a3 — journal' }
+$leftover = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'CHECKPOINT.md.tmp-*' -ErrorAction SilentlyContinue)
+if ($leftover.Count -eq 0) { $script:Pass++; Write-Host 'PASS  T-18b checkpoint write atomic (no tmp leftover)' }
+else { $script:Fail++; $script:Failures += 'T-18b'; Write-Host 'FAIL  T-18b — tmp leftover' }
+# paused task shows [PAUSED hold] in checkpoint
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'general')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('pause', '-Id', 'T002')
+Run-H $p @('checkpoint')
+$cpText = Get-Content $cp -Raw
+if ($cpText -match 'PAUSED hold') { $script:Pass++; Write-Host 'PASS  T-18c paused tasks flagged in checkpoint' }
+else { $script:Fail++; $script:Failures += 'T-18c'; Write-Host 'FAIL  T-18c — no PAUSED marker' }
+# D-1 regression: generated timestamp must actually render (guards $var_ interpolation trap)
+if ($cpText -match '_Generated: \d{4}-\d{2}-\d{2}T') { $script:Pass++; Write-Host 'PASS  T-18d checkpoint timestamp renders' }
+else { $script:Fail++; $script:Failures += 'T-18d'; Write-Host 'FAIL  T-18d — timestamp missing/malformed' }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

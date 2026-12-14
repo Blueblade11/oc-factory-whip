@@ -43,7 +43,8 @@ param(
     [string]$Evidence,
     [switch]$Force,
     [switch]$Json,
-    [switch]$Paused
+    [switch]$Paused,
+    [string]$Objective
 )
 
 $ErrorActionPreference = 'Stop'
@@ -685,6 +686,90 @@ function Resume-Task {
     Write-Output "$Id -> resumed"
 }
 
+function Write-Checkpoint {
+    # FR-07 (issue #15): durable continuation snapshot for compaction/interruption
+    # recovery. Board-derived + git-state; the board stays the source of truth -
+    # CHECKPOINT.md is a reconstruction aid, never the authority.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $projectRoot = (Get-Item $ProjectPath).FullName
+
+    $active = @($State.tasks | Where-Object { $_.status -in @('Assigned', 'InProgress', 'AwaitingVerification', 'Verified') })
+    $queued = @($State.tasks | Where-Object { $_.status -in @('Ready', 'Pending') })
+    $blocked = @($State.tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
+
+    # Dispatchable now (Ready, dep-satisfied by promotion above, no file conflicts, slots left).
+    $inFlight = @(Get-InFlightTasks $State)
+    $slots = [Math]::Max(0, [int]$State.maxParallel - $inFlight.Count)
+    $dispatchable = @()
+    foreach ($t in @($queued | Where-Object { $_.status -eq 'Ready' })) {
+        if ($dispatchable.Count -ge $slots) { break }
+        if ((Test-FileConflict $State $t).Count -gt 0) { continue }
+        $dispatchable += $t
+    }
+
+    # Git state (best effort; never fatal).
+    $gitInfo = 'not a git repository / git unavailable'
+    try {
+        $branch = (git -C $projectRoot rev-parse --abbrev-ref HEAD 2>$null)
+        $head = (git -C $projectRoot rev-parse --short HEAD 2>$null)
+        if ($branch -and $head) {
+            $dirty = @(git -C $projectRoot status --porcelain 2>$null).Count
+            $gitInfo = "branch=$branch head=$head dirtyFiles=$dirty"
+        }
+    }
+    catch { $gitInfo = 'git probe failed (non-fatal)' }
+
+    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine("<!-- engine-rendered by harness.ps1 checkpoint; reconstruction aid, NOT the source of truth (the board is) -->")
+    [void]$sb.AppendLine("# Harness checkpoint — $(Split-Path $projectRoot -Leaf)")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("_Generated: $($now)_$(if ($Objective) { "  |  Objective: $Objective" })")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Active work (ownership + state)")
+    [void]$sb.AppendLine("")
+    if ($active.Count) { foreach ($t in $active) { [void]$sb.AppendLine("- **$($t.id)** $($t.title) — $($t.status)$(if ($t.assignedAgent) { " (agent: $($t.assignedAgent))" })$(if ($t.paused) { " [PAUSED hold]" })") } }
+    else { [void]$sb.AppendLine("- (none)") }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Outstanding verification")
+    [void]$sb.AppendLine("")
+    $pendingVerify = @($active | Where-Object { $_.status -in @('AwaitingVerification', 'Verified') -and @($_.verify | Where-Object { $_ -notin @($_.verification | Where-Object { $_.result -in @('pass', 'skip') } | ForEach-Object { $_.stage }) }).Count -gt 0 })
+    if ($pendingVerify.Count) { foreach ($t in $pendingVerify) { [void]$sb.AppendLine("- **$($t.id)**: unresolved stages $((@($t.verify) | Where-Object { $_ -notin @($t.verification | Where-Object { $_.result -in @('pass', 'skip') } | ForEach-Object { $_.stage }) }) -join ',')") } }
+    else { [void]$sb.AppendLine("- (none)") }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Blockers / failures")
+    [void]$sb.AppendLine("")
+    if ($blocked.Count) { foreach ($t in $blocked) { [void]$sb.AppendLine("- **$($t.id)** $($t.status)$(if ($t.blockReason) { ": $($t.blockReason)" })") } }
+    else { [void]$sb.AppendLine("- (none)") }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Next actions (dispatchable now)")
+    [void]$sb.AppendLine("")
+    if ($dispatchable.Count) { foreach ($t in $dispatchable) { [void]$sb.AppendLine("- **$($t.id)** $($t.title) (agent: $($t.agent), priority $($t.priority))") } }
+    else { [void]$sb.AppendLine("- (none — slots full, conflicts, or deps unmet)") }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Git state")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("- $gitInfo")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("## Resume procedure")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("1. Board is the source of truth: `harness.ps1 list` (never trust this file or any generated summary alone).")
+    [void]$sb.AppendLine("2. `harness.ps1 reap` to reconcile stale claims (paused holds are protected).")
+    [void]$sb.AppendLine("3. Validate the git state above against reality (`git status`, `git worktree list`); investigate divergences before continuing.")
+    [void]$sb.AppendLine("4. Continue with the dispatchable tasks above, in priority order.")
+
+    $final = Join-Path $harnessDir 'CHECKPOINT.md'
+    $tmp = "$final.tmp-$PID"
+    Set-Content -Path $tmp -Value $sb.ToString() -Encoding utf8
+    Move-Item -Path $tmp -Destination $final -Force
+    Write-Journal $harnessDir 'checkpoint' '' "rendered CHECKPOINT.md (active=$($active.Count) blocked=$($blocked.Count) dispatchable=$($dispatchable.Count))"
+    Write-Output "Checkpoint rendered: .harness\CHECKPOINT.md"
+}
+
 # ---------------------------------------------------------------- recovery
 
 function Reap-StaleTasks {
@@ -914,6 +999,7 @@ try {
         'unblock'    { Unblock-Task -ProjectPath $Project }
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
+        'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
         default {
@@ -940,8 +1026,10 @@ harness.ps1 — task board engine for the OpenCode execution harness
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
   resume    -Project <path> -Id .. [-Note ..]           release a pause
+  checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
+  sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
