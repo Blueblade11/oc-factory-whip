@@ -108,6 +108,29 @@ default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 - Planning role = orchestrator + `explore` (read-only investigation); no separate
   planning agent is needed.
 
+## Reliability features (2026-12-14 upgrade)
+
+- **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
+  over the target; a crash mid-write can never leave a truncated state file. A
+  corrupted state file produces a clear recovery error instead of silent corruption.
+- **Worker process tracking** — `claim -WorkerPid <pid>` records the worker's OS
+  process id, so `reap` can tell a live worker from an abandoned claim.
+- **Stale-claim recovery (`reap`)** — reconciles Assigned/InProgress claims with
+  actual worker liveness. A dead pid = conclusively abandoned → requeued to Ready;
+  a live pid → held; no pid + young → held; no pid + old (≥ `-ThresholdMinutes`,
+  default 120) → requeued. Idempotent, never touches Completed tasks, never marks
+  a task complete, and journals every decision. Recovered tasks keep their attempts,
+  verification history and deliverables.
+- **Health-aware admission (opt-in)** — `init -HealthUrl <url> [-HealthTtlSec N]
+  [-HealthFailOpen]` makes `next` probe the inference service before dispatching.
+  Unreachable + `failOpen=false` → dispatch paused (work stays queued, resumes
+  automatically); `failOpen=true` → dispatch proceeds with a warning. Any HTTP
+  answer (even 4xx/5xx) counts as "up"; only connection-level failures count as
+  down. Absent `-HealthUrl`, behaviour is unchanged. No GPU metrics are used.
+- **PowerShell 5.1 + 7 compatibility** — the engine and self-tests run on both
+  Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
+  sorting, UTF-8 BOM for 5.1 parsing).
+
 ## Worktree isolation for coding subagents (since 2026-12-14)
 
 Coding subagents run in their own git worktree + branch via the global
@@ -153,6 +176,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 ## Engine reference
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
-start, impl-done, verify, complete, fail, reopen, block, unblock, report, sync`.
-Self-tests: `pwsh harness-tests.ps1` (creates temp projects, asserts every
-rule, exits non-zero on failure). Run after any engine change.
+start, impl-done, verify, complete, fail, reopen, block, unblock, reap, report,
+sync`. Self-tests: `pwsh harness-tests.ps1` (creates temp projects, asserts every
+rule, exits non-zero on failure; 75 assertions, PS 5.1 + 7). Run after any engine
+change.

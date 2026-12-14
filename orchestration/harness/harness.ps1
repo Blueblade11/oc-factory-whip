@@ -1,4 +1,4 @@
-# harness.ps1 — OpenCode project execution harness: task board engine.
+﻿# harness.ps1 — OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -25,6 +25,11 @@ param(
     [string]$Agent,
     [string]$Deps,          # comma-separated task ids
     [int]$Priority = 5,
+    [int]$WorkerPid = 0,      # worker process id recorded at claim (0 = not recorded)
+    [int]$ThresholdMinutes = 120,  # stale threshold for reap when no pid recorded
+    [string]$HealthUrl,            # inference-service URL probed for dispatch admission (opt-in)
+    [int]$HealthTtlSec = 300,      # probe result cache lifetime
+    [switch]$HealthFailOpen,       # dispatch anyway when the probe says unreachable
     [string]$Files,         # comma-separated project-relative paths
     [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
     [int]$MaxParallel = 3,
@@ -55,6 +60,26 @@ function Resolve-HarnessDir {
 function Get-StatePath { param([string]$HarnessDir) Join-Path $HarnessDir 'tasks.json' }
 function Get-JournalPath { param([string]$HarnessDir) Join-Path $HarnessDir 'journal.jsonl' }
 
+function Convert-JsonToHashtable {
+    # PS 5.1 fallback: ConvertFrom-Json -AsHashtable does not exist before PS 6.
+    # Recursively converts PSCustomObject / Object[] into mutable hashtables so
+    # the engine's mutation code behaves identically on both editions.
+    # PS 7+ never calls this (Read-State uses -AsHashtable there).
+    param($Obj)
+    if ($null -eq $Obj) { return $null }
+    if ($Obj -is [System.Management.Automation.PSCustomObject]) {
+        $h = [ordered]@{}
+        foreach ($prop in $Obj.PSObject.Properties) { $h[$prop.Name] = Convert-JsonToHashtable $prop.Value }
+        return $h
+    }
+    if ($Obj -is [object[]]) {
+        $arr = @()
+        foreach ($item in $Obj) { $arr += ,(Convert-JsonToHashtable $item) }
+        return ,$arr
+    }
+    return $Obj
+}
+
 function Read-State {
     param([string]$HarnessDir)
     $p = Get-StatePath $HarnessDir
@@ -62,14 +87,32 @@ function Read-State {
     $raw = Get-Content $p -Raw -Encoding UTF8
     # -AsHashtable: mutable plain hashtables (PSCustomObject from ConvertFrom-Json
     # rejects new property assignment; the engine mutates task records heavily).
-    return ($raw | ConvertFrom-Json -AsHashtable)
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 6) { return ($raw | ConvertFrom-Json -AsHashtable) }
+        return (Convert-JsonToHashtable ($raw | ConvertFrom-Json))
+    }
+    catch {
+        throw "State file corrupted at '$p': $($_.Exception.Message). Restore from backup, or re-init with -Force (state is rebuilt from journal evidence)."
+    }
 }
 
 function Write-State {
     param($State, [string]$HarnessDir)
     $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
     $json = $State | ConvertTo-Json -Depth 25
-    Set-Content -Path (Get-StatePath $HarnessDir) -Value $json -Encoding utf8
+    $final = Get-StatePath $HarnessDir
+    # Atomic write: serialize to a temp file, then rename over the target.
+    # Closes the partial-write window (a crash mid-Set-Content can no longer
+    # leave a truncated tasks.json behind). Same-volume rename is atomic on NTFS.
+    $tmp = "$final.tmp-$PID"
+    Set-Content -Path $tmp -Value $json -Encoding utf8
+    try {
+        Move-Item -Path $tmp -Destination $final -Force
+    }
+    catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        throw "Atomic state write failed for '$final': $($_.Exception.Message)"
+    }
 }
 
 function Write-Journal {
@@ -180,6 +223,21 @@ function Init-Harness {
         $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
         Write-Journal $harnessDir 'init' '' "initialized harness (maxParallel=$MaxParallel)"
     }
+
+    # Optional health-aware admission (opt-in; absent = unchanged legacy behavior).
+    if ($HealthUrl) {
+        $State = Read-State $harnessDir
+        $State.health = [ordered]@{
+            url       = $HealthUrl
+            enabled   = $true
+            ttlSec    = $HealthTtlSec
+            failOpen  = [bool]$HealthFailOpen
+            lastProbe = $null
+            lastOk    = $null
+        }
+        Write-State $State $harnessDir
+        Write-Journal $harnessDir 'health-config' '' "health probe enabled url=$HealthUrl ttl=${HealthTtlSec}s failOpen=$([bool]$HealthFailOpen)"
+    }
     Write-Output "Harness initialized: $harnessDir"
 }
 
@@ -257,9 +315,29 @@ function List-Tasks {
         return
     }
     if (-not $tasks -or $tasks.Count -eq 0) { Write-Output 'No tasks.'; return }
-    $tasks | Sort-Object priority, id |
+    $tasks | ForEach-Object { [pscustomobject]@{ k = '{0:00}-{1}' -f [int]$_.priority, [string]$_.id; t = $_ } } |
+        Sort-Object k | ForEach-Object { $_.t } |
         ForEach-Object { [pscustomobject]@{ id = $_.id; status = $_.status; agent = $_.agent; priority = $_.priority; attempts = $_.attempts; title = $_.title } } |
         Format-Table -AutoSize
+}
+
+function Test-ServiceReachable {
+    # Deterministic reachability probe: any HTTP response (even 4xx/5xx/auth)
+    # proves the service is up and answering; only connection-level failures
+    # (refused / DNS / timeout) count as unreachable. No GPU metrics involved.
+    param([string]$Url, [int]$TimeoutSec = 5)
+    try {
+        $null = Invoke-RestMethod -Uri $Url -Method Get -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return $true
+    }
+    catch {
+        $ex = $_.Exception
+        # PS7: status-code errors (HttpResponseException) mean the service answered.
+        if ($ex.GetType().Name -eq 'HttpResponseException') { return $true }
+        # PS5.1: WebException with a Response = HTTP status received.
+        if ($ex -is [System.Net.WebException]) { return ($null -ne $ex.Response) }
+        return $false
+    }
 }
 
 function Get-NextTasks {
@@ -269,11 +347,48 @@ function Get-NextTasks {
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
 
+    # Health-aware admission gate (opt-in via init -HealthUrl; absent = unchanged).
+    $healthNote = $null
+    $refuse = $false
+    if ($State.health -and $State.health.enabled) {
+        $nowU = (Get-Date).ToUniversalTime()
+        $last = $null
+        if ($State.health.lastProbe) { $last = [datetime]$State.health.lastProbe }
+        $probeStale = ($null -eq $last) -or (($nowU - $last).TotalSeconds -gt [int]$State.health.ttlSec)
+        if ($probeStale) {
+            $ok = Test-ServiceReachable -Url $State.health.url
+            $State.health.lastProbe = $nowU.ToString('o')
+            $State.health.lastOk = $ok
+            Write-State $State $harnessDir
+            Write-Journal $harnessDir 'health-probe' '' "url=$($State.health.url) reachable=$ok"
+        }
+        if (-not $State.health.lastOk) {
+            if ($State.health.failOpen) {
+                $healthNote = 'health probe: service unreachable - dispatching anyway (failOpen=true)'
+                Write-Journal $harnessDir 'health-warn' '' $healthNote
+            }
+            else {
+                $refuse = $true
+                $healthNote = 'health probe: service unreachable - dispatch paused; queued work resumes automatically when capacity returns (failOpen=false)'
+                Write-Journal $harnessDir 'health-refuse' '' $healthNote
+            }
+        }
+    }
+    if ($refuse) {
+        if ($Json) { [ordered]@{ inFlight = @(Get-InFlightTasks $State).Count; maxParallel = $State.maxParallel; refused = $true; note = $healthNote; tasks = @() } | ConvertTo-Json -Depth 10; return }
+        Write-Output "Dispatch paused: $healthNote"
+        return
+    }
+
     $inFlight = @(Get-InFlightTasks $State)
     $slots = [Math]::Max(0, $State.maxParallel - $inFlight.Count)
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
-    $candidates = @($State.tasks | Where-Object { $_.status -eq 'Ready' } | Sort-Object priority, id)
+    # NB: PS 5.1 Sort-Object misorders hashtables; project through PSCustomObject
+    # wrappers so dispatch order is deterministic on every edition.
+    $candidates = @($State.tasks | Where-Object { $_.status -eq 'Ready' } |
+        ForEach-Object { [pscustomobject]@{ k = '{0:00}-{1}' -f [int]$_.priority, [string]$_.id; t = $_ } } |
+        Sort-Object k | ForEach-Object { $_.t })
     $selected = @()
     foreach ($t in $candidates) {
         if ($selected.Count -ge $slots) { break }
@@ -282,10 +397,13 @@ function Get-NextTasks {
         $selected += $t
     }
     if ($Json) {
-        [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; tasks = $selected } | ConvertTo-Json -Depth 10
+        $out = [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; tasks = $selected }
+        if ($healthNote) { $out['healthNote'] = $healthNote }
+        $out | ConvertTo-Json -Depth 10
         return
     }
     Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots)"
+    if ($healthNote) { Write-Output "NOTE: $healthNote" }
     if ($selected.Count -eq 0) { Write-Output 'No dispatchable tasks (dependencies unmet, file conflicts, or no free slots).' }
     $selected |
         ForEach-Object { [pscustomobject]@{ id = $_.id; status = $_.status; agent = $_.agent; priority = $_.priority; title = $_.title } } |
@@ -308,8 +426,9 @@ function Claim-Task {
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
+    if ($WorkerPid -gt 0) { $t.workerPid = $WorkerPid } else { $t.workerPid = $null }
     Write-State $State $harnessDir
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent conflicts=[$($conflicts -join ';')]"
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]"
     Write-Output "$Id -> Assigned ($Agent)"
 }
 
@@ -330,6 +449,7 @@ function Complete-Impl {
     $t = Find-Task $State $Id
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
     $t.claimedAt = $null
+    $t.workerPid = $null
     $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
     Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' 'implementation complete; file claims released'
     Write-Output "$Id -> AwaitingVerification"
@@ -414,6 +534,7 @@ function Fail-Task {
     }
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
+    $t.workerPid = $null
     $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
     $t.failureReason = $Reason
     if ($Note) { $t.rootCause = $Note }
@@ -465,6 +586,63 @@ function Unblock-Task {
     Write-Output "$Id -> Ready"
 }
 
+# ---------------------------------------------------------------- recovery
+
+function Reap-StaleTasks {
+    # Reconcile Assigned/InProgress claims with actual worker liveness.
+    #   - worker pid recorded + alive            -> held (worker active; never touched)
+    #   - worker pid recorded + dead             -> conclusively abandoned -> requeued
+    #   - no pid + age >= ThresholdMinutes       -> treated as abandoned -> requeued
+    #   - no pid + age <  ThresholdMinutes       -> held (slow-but-possible)
+    # Requeue = Ready with claim released; attempts, verification history and
+    # deliverables are preserved. Completed tasks are never touched; a task is
+    # never marked completed here. Every decision is journalled. Idempotent.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $now = Get-Date
+    $reaped = @(); $held = 0; $changed = $false
+    foreach ($t in @($State.tasks)) {
+        if ($t.status -notin @('Assigned', 'InProgress')) { continue }
+        $ref = if ($t.claimedAt) { $t.claimedAt } else { $t.updatedAt }
+        $ageMin = 0.0
+        if ($ref) {
+            $refUtc = [datetime]$ref
+            if ($refUtc.Kind -ne 'Utc') { $refUtc = $refUtc.ToUniversalTime() }
+            $ageMin = ($now.ToUniversalTime() - $refUtc).TotalMinutes
+        }
+        $pid0 = [int]$t.workerPid
+        if ($pid0 -gt 0) {
+            $alive = [bool](Get-Process -Id $pid0 -ErrorAction SilentlyContinue)
+            if ($alive) {
+                $held++
+                Write-Journal $harnessDir 'reap-hold' $t.id "worker pid $pid0 alive (age $([int]$ageMin)m) - task active"
+                continue
+            }
+            $why = "worker pid $pid0 no longer running (age $([int]$ageMin)m) - ownership conclusively abandoned"
+        }
+        else {
+            if ($ageMin -lt $ThresholdMinutes) {
+                $held++
+                Write-Journal $harnessDir 'reap-hold' $t.id "no worker pid; age $([int]$ageMin)m < threshold ${ThresholdMinutes}m - held"
+                continue
+            }
+            $why = "no worker pid recorded; age $([int]$ageMin)m >= threshold ${ThresholdMinutes}m - treated as abandoned"
+        }
+        $t.status = 'Ready'
+        $t.claimedAt = $null
+        $t.workerPid = $null
+        $t.assignedAgent = $null
+        $t.reapedAt = $now.ToUniversalTime().ToString('o')
+        $changed = $true
+        $reaped += $t.id
+        Write-Journal $harnessDir 'reap' $t.id "requeued to Ready: $why"
+    }
+    if ($changed) { $State.updatedAt = $now.ToUniversalTime().ToString('o'); Write-State $State $harnessDir }
+    if ($reaped.Count) { Write-Output "Reaped (requeued to Ready): $($reaped -join ', ')" } else { Write-Output 'No stale tasks to reap.' }
+    Write-Output "Held (active or too young): $held"
+}
+
 # ---------------------------------------------------------------- reporting
 
 function Update-Report {
@@ -474,7 +652,7 @@ function Update-Report {
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
-    $tasks = @($State.tasks | Sort-Object id)
+    $tasks = @($State.tasks | ForEach-Object { [pscustomobject]@{ k = [string]$_.id; t = $_ } } | Sort-Object k | ForEach-Object { $_.t })
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
 
     # ---- TASKS.md (engine-rendered)
@@ -587,18 +765,21 @@ switch ($Command) {
     'reopen'     { Reopen-Task -ProjectPath $Project }
     'block'      { Block-Task -ProjectPath $Project }
     'unblock'    { Unblock-Task -ProjectPath $Project }
+    'reap'       { Reap-StaleTasks -ProjectPath $Project }
     'report'     { Update-Report -ProjectPath $Project }
     default {
         @"
 harness.ps1 — task board engine for the OpenCode execution harness
 
-  init      -Project <path> [-MaxParallel N] [-Force]   create .harness state
+  init      -Project <path> [-MaxParallel N] [-Force]
+            [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
+            HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
             [-Verify 1,2,3,4,5,6] [-Id T00x]            register a task
   list      -Project <path> [-Status <s>] [-Json]       show task board
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now
-  claim     -Project <path> -Id .. -Agent .. [-Force]   Ready -> Assigned (conflict-checked)
+  claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; -WorkerPid records worker process)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id ..                      InProgress -> AwaitingVerification
   verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..]
@@ -607,6 +788,7 @@ harness.ps1 — task board engine for the OpenCode execution harness
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
   block     -Project <path> -Id .. -Reason ..           -> Blocked
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
+  reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
 
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.

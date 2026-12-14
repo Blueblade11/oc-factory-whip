@@ -77,3 +77,37 @@ disturbing the live installation.
 **Consequences:** Drift between repo and live install is possible until a deploy step runs;
 `tools/doctor.ps1` can compare live vs repo copies. Backups of operational state are the
 job of `tools/backup.ps1`, never git.
+---
+
+## D-007 — Harness reliability upgrade: targeted, preserve-and-extend (2026-12-14)
+
+**Context:** Upgrade the existing workload harness (PowerShell engine + agent roles +
+six-stage verification) to be more resource-aware, fault-tolerant and self-recovering,
+without rebuilding it. Baseline reproduced first: 51/51 engine self-tests and a 4/4-task
+E2E sandbox, on the actual source.
+
+**Decision:** Keep the deterministic single-file engine, the task-state authority, the
+six-stage verification pipeline, cooperative file claims and bounded parallel dispatch.
+Add only justified, tested improvements:
+- **Atomic state writes** (temp file + rename) to close the partial-write window;
+  corrupted state now raises a clear recovery error.
+- **Worker pid tracking + `reap`** for conclusive stale-claim recovery (pid liveness is
+  the authority; age threshold only when no pid is recorded). Idempotent, journalled,
+  never completes a task, never touches Completed work.
+- **Opt-in health-aware admission** (`init -HealthUrl`): `next` probes the inference
+  service and pauses/queues dispatch when it is unreachable (failOpen controls whether
+  work proceeds with a warning). No GPU metrics; any HTTP answer counts as up.
+- **PowerShell 5.1 + 7 compatibility** (JSON hashtable fallback, edition-safe sorting,
+  UTF-8 BOM). Self-tests grown 51 → 75, green on both editions.
+
+**Explicitly not done (deferred / out of scope):** distributed or multi-machine execution,
+a new orchestration framework, external memory services, dashboards, model/serving
+changes, worktree isolation changes, and any dynamic concurrency tuning without reliable
+evidence. File claims remain cooperative (mechanical isolation is the worktree plugin's
+job, not the engine's). Stages 4/5 (build/runtime) remain exercised only against the
+simulated E2E sandbox — live-model build/runtime verification is still unproven and is
+recorded as a remaining limitation, not claimed.
+
+**Consequences:** The engine stays a single deterministic script; new behaviour is opt-in
+(health) or strictly additive (reap, atomic writes), so existing projects and callers are
+unaffected. Recovery decisions are auditable in journal.jsonl.

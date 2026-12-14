@@ -1,4 +1,4 @@
-# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -232,6 +232,196 @@ Run-H $p @('add', '-Title', 'interrupted-work', '-Files', 'z.txt')
 $out = & $script:Harness list -Project $p 2>&1 | Out-String
 if ($out -like '*Completed*' -and $out -like '*T003*') { $script:Pass++; Write-Host 'PASS  T-09f cross-process resume: statuses persisted' }
 else { $script:Fail++; $script:Failures += 'T-09f'; Write-Host "FAIL  T-09f — $out" }
+
+# ---------------------------------------------------------------- T-10 atomic state writes
+$p = New-TestProject 'proj-atomic'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'atomic check', '-Files', 'a.txt')
+$tmpLeft = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.tmp-*' -ErrorAction SilentlyContinue)
+if ($tmpLeft.Count -eq 0) { $script:Pass++; Write-Host 'PASS  T-10a no temp files left after writes' }
+else { $script:Fail++; $script:Failures += 'T-10a'; Write-Host 'FAIL  T-10a temp files left behind' }
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+if ($st.tasks.Count -eq 1) { $script:Pass++; Write-Host 'PASS  T-10b state parses after atomic rename' }
+else { $script:Fail++; $script:Failures += 'T-10b'; Write-Host 'FAIL  T-10b' }
+Set-Content (Join-Path $p '.harness\tasks.json') -Value 'not-valid-json{{{' -Encoding utf8
+$corruptMsg = ''
+try { $null = & $script:Harness list -Project $p 2>&1 | Out-String } catch { $corruptMsg = "$_" }
+if ($corruptMsg -like '*corrupted*') { $script:Pass++; Write-Host 'PASS  T-10c corrupted state gives clear recovery error' }
+else { $script:Fail++; $script:Failures += 'T-10c'; Write-Host "FAIL  T-10c — $corruptMsg" }
+
+# ---------------------------------------------------------------- T-11 reap: stale claim recovery
+$p = New-TestProject 'proj-reap'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'reap A', '-Files', 'a.txt')
+Run-H $p @('add', '-Title', 'reap B', '-Files', 'b.txt')
+Run-H $p @('add', '-Title', 'reap C', '-Files', 'c.txt')
+Run-H $p @('add', '-Title', 'reap D', '-Files', 'd.txt')
+Run-H $p @('add', '-Title', 'reap E', '-Files', 'e.txt')
+
+# E: completed task must never be touched by reap
+Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T005')
+Run-H $p @('impl-done', '-Id', 'T005')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T005', '-Stage', "$s", '-Result', 'pass') }
+Run-H $p @('complete', '-Id', 'T005')
+
+# A: claimed with a DEAD worker pid -> conclusively abandoned -> requeued
+$dead = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 30' -PassThru -WindowStyle Hidden
+$deadPid = $dead.Id; $dead.Kill(); $dead.WaitForExit()
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$deadPid")
+Run-H $p @('start', '-Id', 'T001')
+$out = & $script:Harness reap -Project $p 2>&1 | Out-String
+if ($out -like '*T001*' -and $out -like '*Reaped*') { $script:Pass++; Write-Host 'PASS  T-11a dead worker pid -> requeued' }
+else { $script:Fail++; $script:Failures += 'T-11a'; Write-Host "FAIL  T-11a — $out" }
+Assert-Status 'T-11b requeued task is Ready' $p 'T001' 'Ready'
+$journal = Get-Content (Join-Path $p '.harness\journal.jsonl')
+if (($journal | Where-Object { $_ -like '*"cmd":"reap"*' -and $_ -like '*T001*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-11c reap decision journalled' }
+else { $script:Fail++; $script:Failures += 'T-11c'; Write-Host 'FAIL  T-11c journal' }
+
+# B: claimed with a LIVE worker pid -> held, never touched
+$live = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -PassThru -WindowStyle Hidden
+try {
+    Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$($live.Id)")
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -notlike '*T002*') { $script:Pass++; Write-Host 'PASS  T-11d live worker pid -> held' }
+    else { $script:Fail++; $script:Failures += 'T-11d'; Write-Host "FAIL  T-11d — $out" }
+    Assert-Status 'T-11e live-pid task stays Assigned' $p 'T002' 'Assigned'
+} finally { $live.Kill(); $live.WaitForExit() }
+
+# C: no pid + young -> held; D: no pid + old -> reaped
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer')
+$out = & $script:Harness reap -Project $p -ThresholdMinutes 60 2>&1 | Out-String
+if ($out -notlike '*T003*' -and $out -notlike '*T004*') { $script:Pass++; Write-Host 'PASS  T-11f no-pid young claims held' }
+else { $script:Fail++; $script:Failures += 'T-11f'; Write-Host "FAIL  T-11f — $out" }
+# backdate T004 claim past the threshold
+$statePath = Join-Path $p '.harness\tasks.json'
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.claimedAt = (Get-Date).AddHours(-3).ToUniversalTime().ToString('o') } }
+$st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+$out = & $script:Harness reap -Project $p -ThresholdMinutes 60 2>&1 | Out-String
+if ($out -like '*T004*') { $script:Pass++; Write-Host 'PASS  T-11g no-pid aged claim reaped' }
+else { $script:Fail++; $script:Failures += 'T-11g'; Write-Host "FAIL  T-11g — $out" }
+Assert-Status 'T-11h aged claim requeued to Ready' $p 'T004' 'Ready'
+$out2 = & $script:Harness reap -Project $p -ThresholdMinutes 60 2>&1 | Out-String
+if ($out2 -like '*No stale tasks*') { $script:Pass++; Write-Host 'PASS  T-11i reap is idempotent' }
+else { $script:Fail++; $script:Failures += 'T-11i'; Write-Host "FAIL  T-11i — $out2" }
+Assert-Status 'T-11j completed task untouched by reap' $p 'T005' 'Completed'
+
+# ---------------------------------------------------------------- T-12 reaped task claimable again (no duplicate dispatch)
+$out = & $script:Harness claim -Project $p -Id T001 -Agent verifier 2>&1 | Out-String
+if ($out -like '*Assigned*') { $script:Pass++; Write-Host 'PASS  T-12a reaped task re-claimable' }
+else { $script:Fail++; $script:Failures += 'T-12a'; Write-Host "FAIL  T-12a — $out" }
+$refused = $false
+try { $null = & $script:Harness claim -Project $p -Id T001 -Agent verifier 2>&1 | Out-Null } catch { $refused = $true }
+if ($refused) { $script:Pass++; Write-Host 'PASS  T-12b double claim after re-reap refused' }
+else { $script:Fail++; $script:Failures += 'T-12b'; Write-Host 'FAIL  T-12b' }
+
+# ---------------------------------------------------------------- T-13 health-aware admission
+# find a closed loopback port (must bind+release to get a real ephemeral port)
+$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$l.Start()
+$closedPort = $l.LocalEndpoint.Port
+$l.Stop()
+$closedUrl = "http://127.0.0.1:$closedPort/v1/models"
+
+# failOpen=false: dispatch refused, work stays queued
+$p = New-TestProject 'proj-health-refuse'
+Run-H $p @('init', '-HealthUrl', $closedUrl)
+Run-H $p @('add', '-Title', 'queued work', '-Files', 'a.txt')
+$out = & $script:Harness next -Project $p 2>&1 | Out-String
+if ($out -like '*Dispatch paused*') { $script:Pass++; Write-Host 'PASS  T-13a unreachable service + failOpen=false -> dispatch paused' }
+else { $script:Fail++; $script:Failures += 'T-13a'; Write-Host "FAIL  T-13a — $out" }
+Assert-Status 'T-13b refused work stays Ready (queued, not lost)' $p 'T001' 'Ready'
+
+# failOpen=true: dispatch proceeds with a warning
+$p = New-TestProject 'proj-health-open'
+Run-H $p @('init', '-HealthUrl', $closedUrl, '-HealthFailOpen')
+Run-H $p @('add', '-Title', 'warned work', '-Files', 'a.txt')
+$out = & $script:Harness next -Project $p 2>&1 | Out-String
+if ($out -like '*failOpen=true*' -and $out -like '*T001*') { $script:Pass++; Write-Host 'PASS  T-13c failOpen=true -> dispatch proceeds with warning' }
+else { $script:Fail++; $script:Failures += 'T-13c'; Write-Host "FAIL  T-13c — $out" }
+
+# reachable service: admission granted (any HTTP answer counts as up)
+$listenerOut = Join-Path $env:TEMP "listener-$([Guid]::NewGuid().ToString('N').Substring(0,6)).txt"
+$listenerErr = Join-Path $env:TEMP "listener-err-$([Guid]::NewGuid().ToString('N').Substring(0,6)).txt"
+$listenerCmd = "`$l=[System.Net.HttpListener]::new();`$l.Prefixes.Add('http://127.0.0.1:$closedPort/');`$l.Start();while(`$l.IsListening){`$c=`$l.GetContext();`$c.Response.StatusCode=401;`$c.Response.Close()}"
+$listener = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', $listenerCmd -PassThru -WindowStyle Hidden -RedirectStandardOutput $listenerOut -RedirectStandardError $listenerErr
+$upPort = $closedPort
+try {
+    $p = New-TestProject 'proj-health-up'
+    Run-H $p @('init', '-HealthUrl', "http://127.0.0.1:$upPort/v1/models", '-HealthTtlSec', '1')
+    Run-H $p @('add', '-Title', 'admitted work', '-Files', 'a.txt')
+    # wait for the listener to actually answer before the first probe (short TTL
+    # keeps any early cached result from poisoning later admissions)
+    $up = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        try { $null = Invoke-WebRequest "http://127.0.0.1:$upPort/v1/models" -TimeoutSec 2 -ErrorAction Stop; $up = $true; break }
+        catch { if ($_.Exception.Response) { $up = $true; break }; Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $up) {
+        Write-Host "      listener stdout: $(Get-Content $listenerOut -ErrorAction SilentlyContinue)"
+        Write-Host "      listener stderr: $(Get-Content $listenerErr -ErrorAction SilentlyContinue | Select-Object -First 2)"
+        throw 'test listener never came up'
+    }
+    $dispatched = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        $out = & $script:Harness next -Project $p 2>&1 | Out-String
+        if ($out -like '*T001*' -and $out -notlike '*paused*') { $dispatched = $true; break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($dispatched) { $script:Pass++; Write-Host 'PASS  T-13d reachable service (even 401) -> admission granted' }
+    else { $script:Fail++; $script:Failures += 'T-13d'; Write-Host "FAIL  T-13d — $out" }
+} finally { $listener.Kill(); $listener.WaitForExit() }
+
+# ---------------------------------------------------------------- T-14 scripted E2E: sequential + parallel + failure + crash recovery
+$p = New-TestProject 'proj-e2e'
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+Run-H $p @('init', '-MaxParallel', '2')
+Run-H $p @('add', '-Title', 'e2e seq-1', '-Files', 'a.txt')                                   # T001
+Run-H $p @('add', '-Title', 'e2e seq-2', '-Deps', 'T001', '-Files', 'b.txt')                  # T002
+Run-H $p @('add', '-Title', 'e2e par-1', '-Files', 'c.txt')                                   # T003
+Run-H $p @('add', '-Title', 'e2e par-2', '-Files', 'd.txt')                                   # T004
+Run-H $p @('add', '-Title', 'e2e crash', '-Files', 'e.txt')                                   # T005
+Run-H $p @('add', '-Title', 'e2e failtask', '-Verify', '1', '-Files', 'f.txt')                # T006
+
+# sequential: T002 blocked until T001 completes
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
+Run-H $p @('complete', '-Id', 'T001')
+Assert-Status 'T-14a dependency released after completion' $p 'T002' 'Ready'
+
+# parallel: T003 + T004 both dispatchable with 2 free slots
+$out = & $script:Harness next -Project $p -Json 2>&1 | Out-String | ConvertFrom-Json
+$ids = @($out.tasks | ForEach-Object { $_.id })
+if (($ids -contains 'T002') -and (($ids -contains 'T003') -or ($ids -contains 'T004'))) { $script:Pass++; Write-Host 'PASS  T-14b parallel admission within budget' }
+else { $script:Fail++; $script:Failures += 'T-14b'; Write-Host "FAIL  T-14b — $($ids -join ',')" }
+
+# worker crash: T005 claimed with dead pid, then reaped
+$dead2 = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 30' -PassThru -WindowStyle Hidden
+$dead2Pid = $dead2.Id; $dead2.Kill(); $dead2.WaitForExit()
+Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer', '-WorkerPid', "$dead2Pid")
+Run-H $p @('start', '-Id', 'T005')
+Run-H $p @('reap')
+Assert-Status 'T-14c crashed worker task recovered to Ready' $p 'T005' 'Ready'
+
+# verification failure -> reopen -> clean pass
+Run-H $p @('claim', '-Id', 'T006', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T006')
+Run-H $p @('impl-done', '-Id', 'T006')
+Run-H $p @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'fail', '-Note', 'first attempt broken')
+Assert-Status 'T-14d verify failure blocks completion' $p 'T006' 'Failed'
+Run-H $p @('reopen', '-Id', 'T006')
+Run-H $p @('claim', '-Id', 'T006', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T006')
+Run-H $p @('impl-done', '-Id', 'T006')
+Run-H $p @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'pass')
+Run-H $p @('complete', '-Id', 'T006')
+Assert-Status 'T-14e recovery path completes cleanly' $p 'T006' 'Completed'
+$sw.Stop()
+Write-Host "      (E2E scenario elapsed: $([int]$sw.Elapsed.TotalSeconds)s — simulated infrastructure, no live model calls)"
 
 # ---------------------------------------------------------------- summary
 Write-Host ''
