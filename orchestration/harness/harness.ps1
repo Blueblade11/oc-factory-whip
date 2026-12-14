@@ -766,6 +766,11 @@ function Unblock-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Blocked') { throw "Only Blocked tasks can be unblocked (status: $($t.status))." }
+    # Issue #12 (P007): unblock must not bypass bounded recovery — an escalated
+    # task (attempts >= maxAttempts) stays Blocked; refuse BEFORE any mutation.
+    if ([int]$t.attempts -ge [int]$t.maxAttempts) {
+        throw "Cannot unblock task '$Id': attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Split into a new task or escalate to the owner."
+    }
     $t.blockReason = $null
     Set-TaskStatus $State $t 'Ready' $harnessDir 'unblock' $(if ($Note) { "note='$Note'" } else { '' })
     Write-Output "$Id -> Ready"

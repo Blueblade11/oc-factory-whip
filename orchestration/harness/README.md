@@ -238,7 +238,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 139 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 143 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 

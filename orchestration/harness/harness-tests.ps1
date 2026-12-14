@@ -923,6 +923,36 @@ Set-Content $pinFile -Value 'banana' -Encoding UTF8
 Assert-Throws 'T-24f malformed pin refuses (fail-safe)' $p @('next')
 Remove-Item $pinFile -Force
 
+# ---------------------------------------------------------------- T-25 unblock cannot bypass attempt limit (issue #12, P007)
+$p = New-TestProject 'proj-unblock-limit'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'escalate me')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'first failure')    # attempts=1
+Run-H $p @('reopen', '-Id', 'T001')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'second failure')   # attempts=2
+Run-H $p @('reopen', '-Id', 'T001')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'third failure')    # attempts=3 = maxAttempts
+try { Run-H $p @('reopen', '-Id', 'T001') } catch { }            # escalation throw expected; task -> Blocked
+Assert-Throws 'T-25a unblock at attempt limit refused' $p @('unblock', '-Id', 'T001')
+Assert-Status 'T-25b refused unblock leaves task Blocked' $p 'T001' 'Blocked'
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tu = $st.tasks | Where-Object { $_.id -eq 'T001' }
+if ($tu.blockReason -like '*attempt limit reached*3/3*') { $script:Pass++; Write-Host 'PASS  T-25c blockReason preserved after refused unblock' }
+else { $script:Fail++; $script:Failures += 'T-25c'; Write-Host "FAIL  T-25c - blockReason: $($tu.blockReason)" }
+# control: a Blocked task below the attempt limit still unblocks normally (unchanged behaviour)
+Run-H $p @('add', '-Title', 'control task')                      # T002
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('fail', '-Id', 'T002', '-Reason', 'one failure')      # attempts=1 < 3
+Run-H $p @('block', '-Id', 'T002', '-Reason', 'waiting on user')
+Assert-Ok 'T-25d below-limit blocked task unblocks normally' $p @('unblock', '-Id', 'T002') 'T002 -> Ready'
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

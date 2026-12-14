@@ -99,7 +99,7 @@ it must land in its own worktree (`<repo>.worktrees/<agent>-<id>`) on branch
    pwsh <repo>\orchestration\harness\harness-tests.ps1
    ```
 
-   Expect 139 passed / 0 failed; exits non-zero on failure.
+   Expect 143 passed / 0 failed; exits non-zero on failure.
 
 ## 3. Safe update of an existing install
 
