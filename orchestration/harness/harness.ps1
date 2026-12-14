@@ -42,6 +42,8 @@ param(
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [string]$Evidence,
     [switch]$Force,
+    [switch]$Register,      # C002: add this project to the central engine registry
+    [string]$Registry,      # C002: registry path override (default: <engine>/../state/projects.json)
     [switch]$Json,
     [switch]$Paused,
     [string]$Objective,
@@ -309,6 +311,37 @@ function Init-Harness {
         }
         Write-State $State $harnessDir
         Write-Journal $harnessDir 'health-config' '' "health probe enabled url=$HealthUrl ttl=${HealthTtlSec}s failOpen=$([bool]$HealthFailOpen)"
+    }
+    # C002 (issue #23): central registry. Default lives beside the engine's
+    # orchestration dir (state\projects.json) — live install:
+    # ~/.config/opencode/orchestration/state/projects.json. Manual edit OK.
+    if ($Register) {
+        $regPath = $Registry
+        if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'state\projects.json' }
+        $regDir = Split-Path -Parent $regPath
+        if ($regDir -and -not (Test-Path -LiteralPath $regDir)) { New-Item -ItemType Directory -Force -Path $regDir | Out-Null }
+        $reg = $null
+        if (Test-Path -LiteralPath $regPath) {
+            $raw = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8
+            try { $reg = $raw | ConvertFrom-Json }
+            catch { throw "Project registry corrupted at '$regPath': $($_.Exception.Message). Fix or remove it, then re-run." }
+        }
+        if (-not $reg) { $reg = [ordered]@{ version = 1; projects = @() } }
+        $projRoot = (Get-Item $ProjectPath).FullName
+        $existing = @($reg.projects | Where-Object { $_ -and $_.path -eq $projRoot })
+        if ($existing.Count -gt 0) {
+            Write-Output "Registered (already present): $projRoot"
+        }
+        else {
+            $list = New-Object System.Collections.ArrayList
+            if ($reg.projects) { foreach ($prev in @($reg.projects)) { [void]$list.Add($prev) } }
+            [void]$list.Add([ordered]@{ path = $projRoot; registeredAt = (Get-Date).ToUniversalTime().ToString('o') })
+            $reg.projects = @($list)
+            $tmp = "$regPath.tmp"
+            ($reg | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $tmp -Encoding utf8
+            Move-Item -LiteralPath $tmp -Destination $regPath -Force
+            Write-Output "Registered in '$regPath': $projRoot"
+        }
     }
     Write-Output "Harness initialized: $harnessDir"
 }
@@ -1109,6 +1142,8 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   init      -Project <path> [-MaxParallel N] [-Force]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
+            [-Register] [-Registry <path>]  C002: add this project to the central engine
+            registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
             [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task

@@ -29,7 +29,7 @@ disciplined workflow the harness itself enforces.
    lean; do not introduce dependencies or patterns without need.
 3. Exercise the change as far as the environment allows and capture real
    output. For engine changes, run `orchestration/harness/harness-tests.ps1`
-   (must stay 118/118). For install/config changes, run `tools/doctor.ps1`.
+   (must stay 121/121). For install/config changes, run `tools/doctor.ps1`.
 4. Commit on your branch, staging only your files:
    `git add <your files> && git commit -m "Txxx: <what & why>"`.
 5. The orchestrator reviews the diff, runs relevant tests, merges approved

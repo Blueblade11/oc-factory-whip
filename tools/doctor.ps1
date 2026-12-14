@@ -10,6 +10,8 @@
 #   -SelfTest     run the repo's harness self-tests (orchestration/harness/harness-tests.ps1)
 #   -CompareLive  hash-compare deployed agents/ + orchestration/harness against the repo
 #                 copies and list any drift (missing / differing files)
+#   -EngineUpdate compare repo vs live engine version + hash (C002): report whether the
+#                 live deploy is current or an engine update is available (read-only)
 #   -CheckService probe the Basalt-Ada inference endpoint (read-only GET /v1/models):
 #                 distinguishes service unavailability from model unavailability,
 #                 reports which model is resident vs the configured default, and
@@ -33,6 +35,10 @@ param(
 
     # Also hash-compare the live deploy against the repo copies.
     [switch]$CompareLive,
+
+    # Compare repo vs live engine version/hash (C002, issue #23): reports whether
+    # an engine update is available and the version delta. Read-only.
+    [switch]$EngineUpdate,
 
     # Live opencode config dir (defaults to ~/.config/opencode).
     [string]$LiveDir = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode'),
@@ -295,6 +301,47 @@ if ($CompareLive) {
     Write-Info '=== live vs repo drift ==='
     Compare-Tree -RepoTree (Join-Path $RepoRoot 'agents') -LiveTree (Join-Path $LiveDir 'agents') -Label 'agents'
     Compare-Tree -RepoTree (Join-Path $RepoRoot 'orchestration\harness') -LiveTree (Join-Path $LiveDir 'orchestration\harness') -Label 'harness'
+}
+
+if ($EngineUpdate) {
+    # C002 (issue #23): repo-vs-live engine version/hash check. Read-only; reports
+    # whether the live deploy is current or an update is available.
+    Write-Info '=== engine update check (repo vs live) ==='
+    $repoEng = Join-Path $RepoRoot 'orchestration\harness\harness.ps1'
+    $liveEng = Join-Path $LiveDir 'orchestration\harness\harness.ps1'
+    function Get-EngineVersionOf { param([string]$Path)
+        if (-not (Test-Path -LiteralPath $Path)) { return $null }
+        $m = Select-String -LiteralPath $Path -Pattern "\`$script:EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+        if ($m) { $m.Matches[0].Groups[1].Value } else { $null }
+    }
+    $repoV = Get-EngineVersionOf $repoEng
+    $liveV = Get-EngineVersionOf $liveEng
+    if (-not $repoV) { Write-Warn2 "repo engine version not found ($repoEng)" }
+    if (-not (Test-Path -LiteralPath $liveEng)) {
+        Write-Warn2 "live engine not deployed at $liveEng (run tools/bootstrap.ps1)."
+    }
+    elseif (-not $liveV) {
+        Write-Warn2 "live engine has no EngineVersion field ($liveEng) — pre-C001 engine; update required."
+    }
+    else {
+        $rv = $null; $lv = $null
+        $okR = [version]::TryParse($repoV, [ref]$rv)
+        $okL = [version]::TryParse($liveV, [ref]$lv)
+        if (-not ($okR -and $okL)) {
+            Write-Warn2 "engine version not semver-parseable (repo '$repoV' live '$liveV'); comparing files only."
+        }
+        $repoHash = (Get-FileHash -LiteralPath $repoEng -Algorithm SHA256).Hash
+        $liveHash = (Get-FileHash -LiteralPath $liveEng -Algorithm SHA256).Hash
+        $filesIdentical = ($repoHash -eq $liveHash)
+        if ($okR -and $okL -and $lv -lt $rv) {
+            Write-Warn2 "engine update available: live v$liveV -> repo v$rv. Run tools/bootstrap.ps1 -Force to apply."
+        }
+        elseif ($okR -and $okL -and $lv -gt $rv) {
+            Write-Warn2 "live engine v$liveV is NEWER than repo v$rv — unexpected; reconcile (repo may be behind)."
+        }
+        elseif ($filesIdentical) { Write-Ok "engine current: v$liveV (repo == live, hash-identical)." }
+        else { Write-Ok "engine version current (v$liveV) but files differ — run tools/bootstrap.ps1 -Force to sync." }
+    }
 }
 
 # --- Summary ---------------------------------------------------------------------

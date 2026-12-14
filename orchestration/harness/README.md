@@ -238,7 +238,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 118 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 121 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -253,6 +253,19 @@ on failure; 118 assertions, PS 5.1 + 7). Run after any engine change.
   is invisible to reap, stats and attempt-limit escalation (observed: X005).
 - **Token telemetry (FR-09)** — optional `-Tokens`/`-Usage` on `complete` (task
   `usage` field) and `verify` (record `usage` field); journal carries the same.
-- **`event`** — journal-only fact recording (dispatch/merge/note) with no state
-  mutation; **`stats`** — read-only aggregate (status counts, attempts histogram,
+- **`event`** - journal-only fact recording (dispatch/merge/note) with no state
+  mutation; **`stats`** - read-only aggregate (status counts, attempts histogram,
   tokens recorded, journal window).
+
+### Central engine: registry + update check (C002, 2026-12-14, issue #23)
+
+- **`init -Register [-Registry <path>]`** - adds the project to the central
+  registry `orchestration\state\projects.json` beside the engine (default;
+  `-Registry` overrides — e.g. to target the live deploy). Idempotent;
+  corrupted registry is refused, never guessed over. All 6 discovered projects
+  registered 2026-12-14.
+- **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
+  hash comparison; reports current / update available / live-newer-than-repo /
+  missing live engine.
+- Engine version: `$script:EngineVersion` (2.1.0, C001) exposed via `help` +
+  `stats`; state-schema version validated on read (newer-schema boards refused).

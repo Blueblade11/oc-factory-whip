@@ -59,8 +59,11 @@ not a background service:
   hash/version vs live engine hash/version; reports available update + version delta.
 - **Apply (safe boundary):** engine `update -Apply`:
   1. Scans ALL discovered project boards for unpaused Assigned/InProgress tasks;
-     refuses if any are active (safe-boundary rule). Discovery: registry file
-     `.harness\projects.json` in the live dir (written by `init -Register`; manual edit OK).
+     refuses if any are active (safe-boundary rule). Discovery: central registry file
+     `orchestration\state\projects.json` beside the engine (written by `init -Register`,
+     `-Registry` overridable; manual edit OK). Chosen over the earlier `.harness\` sketch
+     because the registry is global (lists all projects) and must not live inside any one
+     project's `.harness\`; `orchestration\state\` is the engine's operational home.
   2. Stages new engine files to `*.update-staging\`, verifies hashes.
   3. Atomic swap: Move-Item each file over the live copy (NTFS atomic); keeps
      `*.prev` backup of every replaced file.

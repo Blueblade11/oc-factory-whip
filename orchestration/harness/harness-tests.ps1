@@ -743,6 +743,36 @@ try {
     $script:Fail++; $script:Failures += 'T-21c'; Write-Host "FAIL  T-21c - unexpected refusal: $_"
 }
 
+# ---------------------------------------------------------------- T-22 project registry (C002, issue #23)
+$p = New-TestProject 'proj-registry'
+$reg = Join-Path $env:TEMP ("reg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+# a: init -Register writes a valid registry entry for the project
+Run-H $p @('init', '-Register', '-Registry', $reg)
+if (-not (Test-Path $reg)) { $script:Fail++; $script:Failures += 'T-22a'; Write-Host 'FAIL  T-22a - registry not created' }
+else {
+    $rj = Get-Content $reg -Raw | ConvertFrom-Json
+    $root = (Get-Item $p).FullName
+    $hit = @($rj.projects | Where-Object { $_.path -eq $root })
+    if ($rj.version -eq 1 -and $hit.Count -eq 1 -and $hit[0].registeredAt) { $script:Pass++; Write-Host 'PASS  T-22a init -Register writes registry entry' }
+    else { $script:Fail++; $script:Failures += 'T-22a'; Write-Host 'FAIL  T-22a - registry content' }
+}
+# b: re-registration is idempotent AND a second project appends (both registry paths)
+Run-H $p @('init', '-Force', '-Register', '-Registry', $reg)
+$pB = New-TestProject 'proj-registry-b'
+Run-H $pB @('init', '-Register', '-Registry', $reg)
+$rj = Get-Content $reg -Raw | ConvertFrom-Json
+$root = (Get-Item $p).FullName
+$rootB = (Get-Item $pB).FullName
+$paths = @($rj.projects | ForEach-Object { $_.path })
+if (($paths | Where-Object { $_ -eq $root }).Count -eq 1 -and ($paths | Where-Object { $_ -eq $rootB }).Count -eq 1 -and $paths.Count -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T-22b idempotent re-registration + second-project append'
+}
+else { $script:Fail++; $script:Failures += 'T-22b'; Write-Host "FAIL  T-22b - paths: $($paths -join ',')" }
+# c: corrupted registry is refused with a clear error (never guessed over)
+Set-Content $reg -Value '{ broken json' -Encoding UTF8
+Assert-Throws 'T-22c corrupted registry refused' $p @('init', '-Force', '-Register', '-Registry', $reg)
+Remove-Item $reg -Force -ErrorAction SilentlyContinue
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

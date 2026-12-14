@@ -95,8 +95,8 @@ native router behaviour. Historic artefacts (`orchestration/retired/`,
 
 **Verified:**
 
-- **Harness engine** - 118/118 self-tests passing (recorded 2026-12-14, both editions,
-  T-01..T-21); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
+- **Harness engine** - 121/121 self-tests passing (recorded 2026-12-14, both editions,
+  T-01..T-22); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):
