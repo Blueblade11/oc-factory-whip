@@ -1,0 +1,32 @@
+{
+  "run_id": "full1",
+  "started_utc": "2026-12-14T08:27:06Z",
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "git_commit": "bd3452b83722eba38d36c1808b6ba0279b597c6b",
+  "model": "swift-qwen4",
+  "modes": [
+    "english",
+    "chinese",
+    "adaptive"
+  ],
+  "trials": 3,
+  "task_ids": [
+    "codegen-01",
+    "codegen-02",
+    "debugging-01",
+    "debugging-02",
+    "code-analysis-01",
+    "code-analysis-02",
+    "planning-01",
+    "planning-02",
+    "architecture-01",
+    "architecture-02",
+    "multi-step-01",
+    "multi-step-02",
+    "tool-selection-01",
+    "tool-selection-02",
+    "coordination-01",
+    "coordination-02"
+  ],
+  "smoke": false
+}
