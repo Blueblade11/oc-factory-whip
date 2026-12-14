@@ -1,0 +1,104 @@
+# EXP-004 — Reasoning-language benchmark harness
+
+Measures whether reasoning in English vs Chinese vs adaptive (mixed) changes
+token efficiency / speed / quality on `swift-qwen4` (Basalt-Ada) while keeping
+user-facing responses English. Design: `docs/experiments/EXP-001-design.md` §2;
+hypotheses: `docs/research/MULTILINGUAL-REASONING.md` §3. Python 3.12 stdlib
+only (`urllib` SSE streaming).
+
+## Prerequisites
+
+- Basalt-Ada server running at `http://127.0.0.1:8080` with model
+  `swift-qwen4` resident (read-only inference; the harness never calls
+  `/v1/load` and never changes server config).
+- API key at `%LOCALAPPDATA%\Basalt-Ada\api-key.txt` (read at runtime; never
+  printed or logged).
+- `pytest` installed for the executable checks (optional: the runner falls
+  back to a plain import-and-call runner when pytest is absent).
+
+## How to run
+
+```powershell
+# smoke: first task x 3 modes x 1 trial (3 calls)
+python tools/reasoning-language/benchmark/runner.py --run-id smoke1 --smoke
+
+# full run: 16 tasks x 3 modes x 3 trials = 144 calls (resumable)
+python tools/reasoning-language/benchmark/runner.py --run-id exp004-full
+
+# subset
+python tools/reasoning-language/benchmark/runner.py --run-id exp004-sub `
+    --tasks codegen-01,multi-step-01 --modes english,chinese --trials 3
+
+# summarize any run
+python tools/reasoning-language/benchmark/summarize.py --run-id smoke1
+```
+
+Outputs land in `results/<run-id>/`:
+
+- `calls.jsonl` — one record per completed call (appended; resumable — on
+  restart, already-done `(mode, task, trial)` pairs are skipped).
+- `props.json` — server `/props` snapshot (effective sampling defaults) taken
+  once at run start.
+- `meta.json` — python version, git commit, modes/trials/task ids.
+- `summary.md` — written by `summarize.py`.
+
+## Tasks & checks (`tasks.json`)
+
+16 tasks, 2 per category: codegen, debugging, code-analysis, planning,
+architecture, multi-step, tool-selection, coordination. The prompt text is
+identical across modes; only the system-message strategy fragment differs
+(plus the task-independent baseline preamble).
+
+Check types:
+
+- **pytest_file** (codegen, debugging): generated/fixed code is extracted
+  (markdown fences stripped), written to a per-call temp dir, compiled with
+  `compileall`, then exercised by a hidden test file authored for that task.
+  Executable check.
+- **exact** (multi-step, tool-selection): expected final string, or expected
+  tool-call JSON (first JSON object in the response, parsed and compared).
+  Executable check.
+- **rubric** (code-analysis, planning, architecture, coordination): required
+  keyword/phrase coverage of the response. **Weaker evidence** than executable
+  checks — keyword presence is not behavioural correctness; samples should be
+  spot-reviewed before drawing conclusions.
+
+## Metric definitions (per call)
+
+- `prompt_tokens` / `completion_tokens` / `total_tokens` — server `usage`
+  (final SSE chunk, `stream_options.include_usage`). Reasoning tokens count
+  toward completion usage. **Token metrics come from usage only, never
+  character counts.**
+- `ttft_s` — seconds from request start to the first SSE delta containing
+  `content` or `reasoning_content`.
+- `total_s` — request start to stream end.
+- `cjk_reasoning` / `cjk_content` — ratio of `[\u4e00-\u9fff]` chars over
+  non-whitespace chars in `reasoning_content` / final `content`. Language
+  detection only.
+- `cap_hit` — `finish_reason == "length"` (max_tokens cap reached).
+- `retries` — connection-error retries (max 2, backoff 2s/4s).
+- `request_id` — `X-Request-Id` response header.
+- `success` — task check outcome (see above).
+
+## Reproducing
+
+1. Fresh worktree/checkout at the recorded git commit (`meta.json`).
+2. Confirm `/props` sampling defaults match `results/<run-id>/props.json`
+   (temperature etc. come from server defaults; record actual params — do not
+   pass explicit sampling params).
+3. Run the same command line; the run is deterministic only insofar as the
+   server is (sampling temperature is the server default).
+
+## Limitations
+
+- **Rubric checks are weak evidence** (keyword coverage ≠ correctness);
+  planning/architecture/analysis/coordination results need human spot-review.
+- **Single model** (`swift-qwen4`), single server; no cross-model claims.
+- **Temperature from server defaults** (recorded in `props.json`); runs are
+  not bit-reproducible across server config changes.
+- **n is small** (3 trials/task): medians and spread only, no significance
+  claims beyond paired ratios; treat as exploratory.
+- CJK ratio is a character-based language proxy, not a tokenizer-level
+  language measurement; it flags compliance, it does not measure "language".
+- `max_tokens` cap: cap-hit calls are flagged (`cap_hit`); policy is to
+  re-run or exclude them, never to count capped completions as full answers.
