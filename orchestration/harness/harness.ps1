@@ -58,7 +58,11 @@ param(
     [string]$Tokens,
     [string]$Usage,
     [string]$Type,
-    [string]$Detail
+    [string]$Detail,
+    # C003 engine update (issue #24)
+    [string]$Source,
+    [string]$TargetDir,
+    [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
@@ -766,6 +770,161 @@ function Resume-Task {
     Write-Output "$Id -> resumed"
 }
 
+function Get-EngineVersionFromFile {
+    param([string]$EngineDir)
+    $p = Join-Path $EngineDir 'harness.ps1'
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    $m = Select-String -LiteralPath $p -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+    if ($m) { return $m.Matches[0].Groups[1].Value }
+    return $null
+}
+
+function Get-EngineUpdateFileSet {
+    # C003: the engine file set `update` replaces — deliberately narrower than
+    # bootstrap (never agents/, never opencode.json, never project .harness).
+    param([string]$EngineDir)
+    $files = @()
+    foreach ($rel in @('harness.ps1', 'harness-tests.ps1', 'README.md')) {
+        if (Test-Path -LiteralPath (Join-Path $EngineDir $rel)) { $files += $rel }
+    }
+    $tpl = Join-Path $EngineDir 'templates'
+    if (Test-Path -LiteralPath $tpl) {
+        $prefix = $EngineDir.Length + 1   # keep the 'templates\...' part of the relative path
+        Get-ChildItem -LiteralPath $tpl -Recurse -File | ForEach-Object {
+            $files += $_.FullName.Substring($prefix)
+        }
+    }
+    return @($files)
+}
+
+function Invoke-EngineUpdate {
+    # C003 (issue #24): apply a repo engine update to a target engine dir at a safe
+    # boundary. Staging -> hash-verify -> atomic swap with *.prev backups -> automatic
+    # rollback on any failure. Read-side: -Check reports without changing anything.
+    param([string]$ProjectPath)
+    if (-not $Source) { throw 'update requires -Source <repo checkout or its orchestration\harness dir>' }
+    $srcEngine = $Source.TrimEnd('\', '/')   # D2 fix: trailing separator broke prefix math
+    $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
+    if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $Source 'orchestration\harness' }
+    if (-not (Test-Path -LiteralPath (Join-Path $srcEngine 'harness.ps1'))) {
+        throw "Source engine not found at '$srcEngine' (expected harness.ps1)"
+    }
+    $tgtEngine = $TargetDir
+    if (-not $tgtEngine) { $tgtEngine = $PSScriptRoot }
+    if (-not (Test-Path -LiteralPath $tgtEngine)) { throw "Target engine dir not found: '$tgtEngine'" }
+    $files = Get-EngineUpdateFileSet -EngineDir $srcEngine
+    if (-not $files.Count) { throw "No engine files found in source '$srcEngine'" }
+
+    if ($Check) {
+        $same = 0; $diff = 0; $new = 0
+        foreach ($rel in $files) {
+            $s = Join-Path $srcEngine $rel; $t = Join-Path $tgtEngine $rel
+            if (-not (Test-Path -LiteralPath $t)) { $new++; Write-Output "new:      $rel" }
+            elseif ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash) { $diff++; Write-Output "differs:  $rel" }
+            else { $same++ }
+        }
+        Write-Output "update -Check: $same identical, $diff differing, $new new (no changes made)"
+        return
+    }
+
+    # 1. Safe-boundary scan: refuse while ANY registered (or the anchor) project has
+    #    unpaused Assigned/InProgress work. Unreadable board = refuse (fail-safe).
+    $regPath = $Registry
+    if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $tgtEngine) 'state\projects.json' }
+    $boards = @()
+    if (Test-Path -LiteralPath $regPath) {
+        $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += $p.path } }
+    }
+    $anchorRoot = (Get-Item $ProjectPath).FullName
+    if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
+    $busy = @()
+    foreach ($root in $boards) {
+        $stPath = Join-Path $root '.harness\tasks.json'
+        if (-not (Test-Path -LiteralPath $stPath)) { continue }
+        $st = $null
+        try { $st = Get-Content -LiteralPath $stPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+        catch { throw "Safe-boundary scan: cannot parse board at '$root' ($($_.Exception.Message)). Refusing to update while any registered board is unreadable." }
+        foreach ($t in @($st.tasks)) {
+            if ($t.status -in @('Assigned', 'InProgress') -and -not $t.paused) {
+                $busy += "$($t.id) ($($t.status)) in $root"
+            }
+        }
+    }
+    if ($busy.Count) {
+        throw "Safe boundary: refusing engine update while active work exists:`n  $(($busy | ForEach-Object { $_ }) -join "`n  ")"
+    }
+
+    # 2. Stage + hash-verify (clean first: interrupted-update resume, mission test 9).
+    $staging = Join-Path $tgtEngine 'update-staging'
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    foreach ($rel in $files) {
+        $dest = Join-Path $staging $rel
+        $parent = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        Copy-Item -LiteralPath (Join-Path $srcEngine $rel) -Destination $dest -Force
+        $hs = (Get-FileHash -LiteralPath (Join-Path $srcEngine $rel) -Algorithm SHA256).Hash
+        $hd = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+        if ($hs -ne $hd) { throw "Staging hash mismatch for '$rel'" }
+    }
+
+    # 3. Atomic swap with *.prev backups; automatic rollback on any failure (mission test 4).
+    $versionBefore = Get-EngineVersionFromFile -EngineDir $tgtEngine
+    $swapped = New-Object System.Collections.ArrayList
+    try {
+        foreach ($rel in $files) {
+            $src = Join-Path $staging $rel
+            $dst = Join-Path $tgtEngine $rel
+            $prev = "$dst.prev"
+            if (Test-Path -LiteralPath $dst) {
+                Move-Item -LiteralPath $dst -Destination $prev -Force
+                [void]$swapped.Add(@{ rel = $rel; hadPrev = $true })
+            }
+            else { [void]$swapped.Add(@{ rel = $rel; hadPrev = $false }) }
+            # D1 fix: the target parent may not exist yet (adding a new file to an older install).
+            $dstParent = Split-Path -Parent $dst
+            if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
+            Move-Item -LiteralPath $src -Destination $dst -Force
+        }
+    }
+    catch {
+        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+            $rec = $swapped[$i]
+            $dst = Join-Path $tgtEngine $rec.rel
+            $prev = "$($dst).prev"
+            try {
+                if ($rec.hadPrev) { if (Test-Path -LiteralPath $prev) { Move-Item -LiteralPath $prev -Destination $dst -Force } }
+                elseif (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
+            }
+            catch { Write-Output "ROLLBACK FAILED for '$($rec.rel)': $_" }
+        }
+        throw "Engine update failed and was rolled back: $($_.Exception.Message)"
+    }
+
+    # 4. Journal: central update journal beside the target + engine-update event per project.
+    $stateDir = Join-Path (Split-Path -Parent $tgtEngine) 'state'
+    if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
+    $versionAfter = Get-EngineVersionFromFile -EngineDir $tgtEngine
+    $entry = [ordered]@{
+        at      = (Get-Date).ToUniversalTime().ToString('o')
+        cmd     = 'update'
+        from    = $versionBefore
+        to      = $versionAfter
+        files   = $files.Count
+        ok      = $true
+    }
+    Add-Content -Path (Join-Path $stateDir 'update-journal.jsonl') -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+    foreach ($root in $boards) {
+        $hd = Join-Path $root '.harness'
+        if (Test-Path -LiteralPath (Join-Path $hd 'journal.jsonl')) {
+            Write-Journal $hd 'engine-update' '' "engine updated: $($files.Count) files replaced (v$versionBefore -> v$versionAfter; see orchestration\state\update-journal.jsonl)"
+        }
+    }
+    Remove-Item -LiteralPath $staging -Recurse -Force
+    Write-Output "Engine updated: $($files.Count) files (target '$tgtEngine'; v$versionBefore -> v$versionAfter)"
+}
+
 function Write-Event {
     # FR-09 (issue #17): journal-only event for dispatch/merge/notes — records an
     # external fact without mutating board state (no Write-State call).
@@ -1132,6 +1291,7 @@ try {
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
+        'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
         default {
@@ -1167,6 +1327,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
+  update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
+                                                        C003: engine update at a safe boundary (staging +
+                                                        atomic swap + *.prev rollback; -Check = report only)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
   sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)

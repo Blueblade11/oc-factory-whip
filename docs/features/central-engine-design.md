@@ -94,6 +94,27 @@ not a background service:
 Tests 7 (multiple projects same engine) and 10 (concurrent execution during update
 availability) covered by C003/C005 (lock from H001 makes concurrent command safety verifiable).
 
+### Mission test list (resolved 2026-12-14, C003 implementation)
+
+The numbered tests referenced above, now defined (suite mapping in parentheses):
+
+1. **Safe boundary:** `update -Apply` refuses while any registered (or anchor)
+   project has unpaused Assigned/InProgress work; target untouched (T-23a).
+2. **Paused exclusion:** paused tasks do not block the update (T-23b).
+3. **Staging + swap:** files staged + hash-verified; atomic swap leaves target
+   == source with `*.prev` backups of every replaced file (T-23c).
+4. **Rollback:** injected mid-swap failure restores every already-swapped file
+   from `.prev` and exits non-zero (T-23d).
+5. **Untouched state:** project `.harness` state hashes unchanged (journal
+   `engine-update` event appended); `opencode.json`/`agents/` outside the file set (T-23e).
+6. **Pin honoured by `next`** (C004).
+7. **Multiple projects, one engine** (C005 demonstration).
+8. **Pin honoured by doctor** (C004).
+9. **Interrupted update:** stale staging from an aborted run is reclaimed
+   deterministically on the next apply (T-23f).
+10. **Concurrent-command safety:** `update` runs under the single-writer lock;
+    a contended lock refuses the command (T-23g).
+
 ## Board / issue mapping (registered 2026-12-14)
 
 | Design id | Board id | GitHub issue |

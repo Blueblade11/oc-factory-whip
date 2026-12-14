@@ -236,9 +236,9 @@ resolves to any other model. Do not add model overrides or alternative models.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, event, stats, reap, report, sync`. Self-tests: `pwsh
+checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 121 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 131 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -269,3 +269,23 @@ on failure; 121 assertions, PS 5.1 + 7). Run after any engine change.
   missing live engine.
 - Engine version: `$script:EngineVersion` (2.1.0, C001) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
+
+### Central engine: atomic update (C003, 2026-12-14, issue #24)
+
+- **`update -Project <p> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..]
+  [-Check]`** — applies a repo engine update to a target engine dir:
+  1. **Safe boundary:** refuses while any registered (or anchor) project has
+     unpaused Assigned/InProgress work; an unreadable board also refuses
+     (fail-safe). Paused tasks never block.
+  2. **Staging:** files copied to `<target>\update-staging\` + SHA256-verified;
+     stale staging from an interrupted run is reclaimed deterministically.
+  3. **Atomic swap:** each file moved over the live copy keeping `*.prev`;
+     any failure rolls back every already-swapped file from `.prev` and exits
+     non-zero.
+  4. **Journal:** central `orchestration\state\update-journal.jsonl` + an
+     `engine-update` event appended to each discovered project's journal
+     (project state files untouched).
+  - File set is deliberately narrow (harness.ps1, harness-tests.ps1, README.md,
+    templates\*); agents/ and opencode.json remain bootstrap's job.
+  - `-Check` reports identical/differing/new without changing anything.
+  - Runs under the single-writer lock (inherits the dispatcher lock on `-Project`).

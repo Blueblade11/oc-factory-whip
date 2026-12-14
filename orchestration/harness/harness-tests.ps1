@@ -773,6 +773,118 @@ Set-Content $reg -Value '{ broken json' -Encoding UTF8
 Assert-Throws 'T-22c corrupted registry refused' $p @('init', '-Force', '-Register', '-Registry', $reg)
 Remove-Item $reg -Force -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------- T-23 engine update (C003, issue #24; mission tests 1-5, 9, 10)
+function New-EngineFixture {
+    # Fake repo-source + live-target engine dirs with distinguishable content.
+    param([string]$Name)
+    $root = Join-Path $script:TmpRoot $Name
+    $src = Join-Path $root 'repo\orchestration\harness'
+    $tgt = Join-Path $root 'live\orchestration\harness'
+    foreach ($pair in @(@($src, '9.9.9'), @($tgt, '0.0.1'))) {
+        $d = $pair[0]; $v = $pair[1]
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $d 'templates') | Out-Null
+        Set-Content (Join-Path $d 'harness.ps1') -Value "`$script:EngineVersion = '$v'`n# marker $v" -Encoding UTF8
+        Set-Content (Join-Path $d 'harness-tests.ps1') -Value "# tests $v" -Encoding UTF8
+        Set-Content (Join-Path $d 'README.md') -Value "readme $v" -Encoding UTF8
+        Set-Content (Join-Path $d 'templates\tpl.md') -Value "tpl $v" -Encoding UTF8
+    }
+    return @{ Root = $root; Src = $src; Tgt = $tgt }
+}
+$fx = New-EngineFixture 'proj-update'
+$anchor = New-TestProject 'proj-update-anchor'
+Run-H $anchor @('init')
+$emptyReg = Join-Path $fx.Root 'empty-registry.json'
+# a: safe boundary - active unpaused task refuses the update; target untouched (mission test 1)
+Run-H $anchor @('add', '-Title', 'active work')
+Run-H $anchor @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $anchor @('start', '-Id', 'T001')
+$beforeHash = (Get-FileHash (Join-Path $fx.Tgt 'harness.ps1') -Algorithm SHA256).Hash
+Assert-Throws 'T-23a update refused while active task' $anchor @('update', '-Source', $fx.Src, '-TargetDir', $fx.Tgt, '-Registry', $emptyReg)
+if ((Get-FileHash (Join-Path $fx.Tgt 'harness.ps1') -Algorithm SHA256).Hash -eq $beforeHash) { $script:Pass++; Write-Host 'PASS  T-23a2 target untouched after refusal' }
+else { $script:Fail++; $script:Failures += 'T-23a2'; Write-Host 'FAIL  T-23a2 - target changed' }
+# b: paused task does not block (mission test 2) + c: swap + backups (mission test 3) + e: state untouched + journal event (mission test 5)
+Run-H $anchor @('pause', '-Id', 'T001', '-Reason', 'test hold')
+$tasksHash = (Get-FileHash (Join-Path $anchor '.harness\tasks.json') -Algorithm SHA256).Hash
+Run-H $anchor @('update', '-Source', $fx.Src, '-TargetDir', $fx.Tgt, '-Registry', $emptyReg)
+$mismatch = 0
+foreach ($rel in @('harness.ps1', 'harness-tests.ps1', 'README.md', 'templates\tpl.md')) {
+    $hs = (Get-FileHash (Join-Path $fx.Src $rel) -Algorithm SHA256).Hash
+    $ht = (Get-FileHash (Join-Path $fx.Tgt $rel) -Algorithm SHA256).Hash
+    if ($hs -ne $ht) { $mismatch++ }
+    if (-not (Test-Path (Join-Path $fx.Tgt "$rel.prev"))) { $mismatch++ }
+}
+if ($mismatch -eq 0) { $script:Pass++; Write-Host 'PASS  T-23b/c paused update proceeds; target == source with .prev backups' }
+else { $script:Fail++; $script:Failures += 'T-23b/c'; Write-Host "FAIL  T-23b/c - $mismatch mismatches" }
+$tasksAfter = (Get-FileHash (Join-Path $anchor '.harness\tasks.json') -Algorithm SHA256).Hash
+$jrn = Get-Content (Join-Path $anchor '.harness\journal.jsonl')
+if (($tasksHash -eq $tasksAfter) -and @($jrn | Where-Object { $_ -like '*"cmd":"engine-update"*' }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T-23e state hashes unchanged; engine-update journalled'
+}
+else { $script:Fail++; $script:Failures += 'T-23e'; Write-Host 'FAIL  T-23e - state/journal' }
+# d: injected mid-swap failure rolls back already-swapped files (mission test 4)
+$fx2 = New-EngineFixture 'proj-update-rollback'
+$locked = Join-Path $fx2.Tgt 'harness-tests.ps1'   # second file in the set: harness.ps1 swaps first
+$origTests = (Get-FileHash $locked -Algorithm SHA256).Hash
+$fs = [System.IO.File]::Open($locked, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+try {
+    $refused = $false
+    try { Run-H $anchor @('update', '-Source', $fx2.Src, '-TargetDir', $fx2.Tgt, '-Registry', $emptyReg) } catch { $refused = $true }
+    if (-not $refused) { $script:Fail++; $script:Failures += 'T-23d'; Write-Host 'FAIL  T-23d - update did not fail' }
+}
+finally { $fs.Dispose() }
+$rbOk = $true
+foreach ($rel in @('harness.ps1', 'harness-tests.ps1', 'README.md', 'templates\tpl.md')) {
+    $content = Get-Content (Join-Path $fx2.Tgt $rel) -Raw
+    if ($content -notmatch '0\.0\.1') { $rbOk = $false }
+}
+if ((Get-FileHash $locked -Algorithm SHA256).Hash -ne $origTests) { $rbOk = $false }
+if ($refused -and $rbOk) { $script:Pass++; Write-Host 'PASS  T-23d rollback restores all files from .prev' }
+else { $script:Fail++; $script:Failures += 'T-23d'; Write-Host 'FAIL  T-23d - rollback incomplete' }
+# f: stale staging from an interrupted run is reclaimed (mission test 9)
+$fx3 = New-EngineFixture 'proj-update-stale'
+$stale = Join-Path $fx3.Tgt 'update-staging'
+New-Item -ItemType Directory -Force -Path $stale | Out-Null
+Set-Content (Join-Path $stale 'garbage.txt') -Value 'stale interrupted-run debris' -Encoding UTF8
+Run-H $anchor @('update', '-Source', $fx3.Src, '-TargetDir', $fx3.Tgt, '-Registry', $emptyReg)
+if (-not (Test-Path $stale) -and (Get-Content (Join-Path $fx3.Tgt 'harness.ps1') -Raw) -match '9\.9\.9') {
+    $script:Pass++; Write-Host 'PASS  T-23f stale staging reclaimed; update applied'
+}
+else { $script:Fail++; $script:Failures += 'T-23f'; Write-Host 'FAIL  T-23f - staging/state' }
+# g: update runs under the single-writer lock; contended lock refuses (mission test 10)
+$lockPath = Join-Path $anchor '.harness\state.lock'
+$fs2 = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+try { Assert-Throws 'T-23g contended lock refuses update' $anchor @('update', '-Source', $fx.Src, '-TargetDir', $fx.Tgt, '-Registry', $emptyReg) }
+finally { $fs2.Dispose() }
+# h: -Check reports without changing anything
+$fx4 = New-EngineFixture 'proj-update-check'
+$preHash = (Get-FileHash (Join-Path $fx4.Tgt 'harness.ps1') -Algorithm SHA256).Hash
+$out = & $script:Harness update -Project $anchor -Source $fx4.Src -TargetDir $fx4.Tgt -Registry $emptyReg -Check 2>&1 | Out-String
+if (($out -match 'differs') -and ($out -match 'no changes made') -and
+    ((Get-FileHash (Join-Path $fx4.Tgt 'harness.ps1') -Algorithm SHA256).Hash -eq $preHash) -and
+    -not (Test-Path (Join-Path $fx4.Tgt 'harness.ps1.prev'))) {
+    $script:Pass++; Write-Host 'PASS  T-23h -Check reports delta, changes nothing'
+}
+else { $script:Fail++; $script:Failures += 'T-23h'; Write-Host "FAIL  T-23h - check mode mutated target" }
+
+# i: D1 regression - update ADDS a file whose target parent dir is missing (T-23i)
+$fx5 = New-EngineFixture 'proj-update-newdir'
+Remove-Item (Join-Path $fx5.Tgt 'templates') -Recurse -Force   # older install without templates\
+Run-H $anchor @('update', '-Source', $fx5.Src, '-TargetDir', $fx5.Tgt, '-Registry', $emptyReg)
+if ((Test-Path (Join-Path $fx5.Tgt 'templates\tpl.md')) -and
+    (Get-Content (Join-Path $fx5.Tgt 'templates\tpl.md') -Raw) -match '9\.9\.9') {
+    $script:Pass++; Write-Host 'PASS  T-23i update adds missing target parent dirs (D1)'
+}
+else { $script:Fail++; $script:Failures += 'T-23i'; Write-Host 'FAIL  T-23i - new file not added' }
+# j: D2 regression - trailing separator in -Source is tolerated (T-23j)
+$fx6 = New-EngineFixture 'proj-update-trailslash'
+$srcTrail = $fx6.Src + '\'
+Run-H $anchor @('update', '-Source', $srcTrail, '-TargetDir', $fx6.Tgt, '-Registry', $emptyReg)
+if ((Get-Content (Join-Path $fx6.Tgt 'harness.ps1') -Raw) -match '9\.9\.9') {
+    $script:Pass++; Write-Host 'PASS  T-23j trailing-separator -Source tolerated (D2)'
+}
+else { $script:Fail++; $script:Failures += 'T-23j'; Write-Host 'FAIL  T-23j - trailing separator broke update' }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
