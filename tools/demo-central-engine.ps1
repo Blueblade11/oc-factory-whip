@@ -49,7 +49,11 @@ $srcVersion = (Select-String -LiteralPath $realEngine -Pattern "EngineVersion\s*
 $files = @('harness.ps1', 'harness-tests.ps1', 'README.md')
 $tplDir = Join-Path $srcEngine 'templates'
 if (Test-Path -LiteralPath $tplDir) {
-    $prefix = $srcEngine.Length + 1
+    # Anchor the prefix math at the RESOLVED engine dir (same 8.3 short-vs-long
+    # FullName mismatch the engine guards in Get-EngineUpdateFileSet; 2026-12-14
+    # CI failure). Keeps the 'templates\...' part in the relative path.
+    $engineResolved = (Get-Item -LiteralPath $srcEngine).FullName
+    $prefix = $engineResolved.Length + 1
     Get-ChildItem -LiteralPath $tplDir -Recurse -File | ForEach-Object { $files += $_.FullName.Substring($prefix) }
 }
 

@@ -81,3 +81,6 @@
 
 
 [2026-12-14] Autonomous merge policy implementation (authorized): .github/workflows/ci.yml (suite both editions, logs archived, fail on nonzero), docs/workflow/autonomous-merge-policy.md (G1-G8 + hard rules + protection spec), tools/merge-readiness.ps1 (mechanical gates G3/G4/G5/G6-partial; verified positive 8/8 on PR 30 + both negative paths FAIL correctly; $Pr/$pr case-collision bug found+fixed), github-identity.md rule 4 rewritten, config/AGENTS.md + live AGENTS.md identity sections, README doc row. Suite 138/138 both editions. Live AGENTS.md synced. PR touches .github/** = G7 human-approval path.
+
+
+[2026-12-14] CI fix (PR #34): root cause = Get-EngineUpdateFileSet prefix math anchored at raw -Source string; Get-ChildItem .FullName normalizes 8.3 short paths (runner TEMP C:\Users\RUNNER~1\..., runneradmin +3 chars) -> phantom rel 'ss\templates\tpl.md'. Fix: anchor at (Get-Item).FullName resolved engine dir + fail-loud form-mismatch guard. Same fix in demo-central-engine.ps1. New T-23k regression (short-form -Source via FSO ShortPath; verified FAIL against pre-fix engine with CI signature). Suite 139/139 both editions; demo 9/9 both. Count lines synced 138->139 (9 sites). Finding (NOT fixed, G7 paths, out of scope): bootstrap.ps1:71,177 + doctor.ps1:283 use same Substring pattern on FullName. Live engine re-sync deferred until merge.

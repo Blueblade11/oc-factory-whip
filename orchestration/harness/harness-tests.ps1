@@ -884,6 +884,17 @@ if ((Get-Content (Join-Path $fx6.Tgt 'harness.ps1') -Raw) -match '9\.9\.9') {
     $script:Pass++; Write-Host 'PASS  T-23j trailing-separator -Source tolerated (D2)'
 }
 else { $script:Fail++; $script:Failures += 'T-23j'; Write-Host 'FAIL  T-23j - trailing separator broke update' }
+# k: regression for the 2026-12-14 CI failure — -Source in 8.3 SHORT form (runner TEMP
+# is C:\Users\RUNNER~1\...): Get-ChildItem normalizes .FullName to long form, so the
+# engine's file-set prefix math must anchor at the resolved path, not the raw input.
+# Degrades gracefully where 8dot3 naming is disabled (ShortPath == Src: plain-path check).
+$fx7 = New-EngineFixture 'proj-update-shortpath'
+$shortSrc = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($fx7.Src).ShortPath
+Run-H $anchor @('update', '-Source', $shortSrc, '-TargetDir', $fx7.Tgt, '-Registry', $emptyReg)
+if ((Get-Content (Join-Path $fx7.Tgt 'harness.ps1') -Raw) -match '9\.9\.9') {
+    $script:Pass++; Write-Host 'PASS  T-23k short-form -Source tolerated (8.3 FullName normalization)'
+}
+else { $script:Fail++; $script:Failures += 'T-23k'; Write-Host 'FAIL  T-23k - short-form source broke update' }
 
 # ---------------------------------------------------------------- T-24 engine pins (C004, issue #25; mission tests 6, 8)
 $p = New-TestProject 'proj-pin'
