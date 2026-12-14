@@ -480,6 +480,54 @@ try {
     Assert-Status 'T-15f2 corrupt-identity task stays Assigned' $p 'T004' 'Assigned'
 } finally { $sleeper.Kill(); $sleeper.WaitForExit() }
 
+# ---------------------------------------------------------------- T-16 failure-kind annotation (IMP-006)
+$p = New-TestProject 'proj-fkind'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'kind A')   # T001
+Run-H $p @('add', '-Title', 'kind B')   # T002
+Run-H $p @('add', '-Title', 'kind C')   # T003
+
+# a: fail -Kind transient -> recorded in state, journal, and surfaced on reopen
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'transient infra blip', '-Kind', 'transient')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t1 = $st.tasks | Where-Object { $_.id -eq 'T001' }
+if ($t1.lastFailureKind -eq 'transient') { $script:Pass++; Write-Host 'PASS  T-16a fail -Kind transient recorded in state' }
+else { $script:Fail++; $script:Failures += 'T-16a'; Write-Host "FAIL  T-16a — got '$($t1.lastFailureKind)'" }
+$jrn = Get-Content (Join-Path $p '.harness\journal.jsonl')
+# NB: PS5.1 ConvertTo-Json escapes single quotes as \u0027 — match kind tolerantly.
+if (@($jrn | Where-Object { $_ -like '*"cmd":"fail"*' -and $_ -like '*kind=*transient*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-16a2 fail journalled with kind' }
+else { $script:Fail++; $script:Failures += 'T-16a2'; Write-Host 'FAIL  T-16a2 — journal' }
+$rp = & $script:Harness reopen -Project $p -Id T001 2>&1 | Out-String
+if ($rp -like '*previous failure kind: transient*') { $script:Pass++; Write-Host 'PASS  T-16a3 reopen surfaces previous failure kind' }
+else { $script:Fail++; $script:Failures += 'T-16a3'; Write-Host "FAIL  T-16a3 — $rp" }
+
+# b: fail without kind -> null (backwards compatible)
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('fail', '-Id', 'T002', '-Reason', 'bad logic')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t2 = $st.tasks | Where-Object { $_.id -eq 'T002' }
+if ($null -eq $t2.lastFailureKind) { $script:Pass++; Write-Host 'PASS  T-16b fail without kind stays null (compat)' }
+else { $script:Fail++; $script:Failures += 'T-16b'; Write-Host "FAIL  T-16b — got '$($t2.lastFailureKind)'" }
+
+# c: invalid kind rejected
+$err = ''
+try { & $script:Harness fail -Project $p -Id T003 -Reason 'x' -Kind 'bogus' 2>&1 | Out-Null } catch { $err = $_.Exception.Message }
+if ($err -like '*transient|permanent*') { $script:Pass++; Write-Host 'PASS  T-16c invalid -Kind rejected' }
+else { $script:Fail++; $script:Failures += 'T-16c'; Write-Host "FAIL  T-16c — '$err'" }
+
+# d: verify-fail -Kind permanent recorded
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T003')
+Run-H $p @('impl-done', '-Id', 'T003')
+Run-H $p @('verify', '-Id', 'T003', '-Stage', '1', '-Result', 'fail', '-Kind', 'permanent')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t3 = $st.tasks | Where-Object { $_.id -eq 'T003' }
+if ($t3.lastFailureKind -eq 'permanent') { $script:Pass++; Write-Host 'PASS  T-16d verify-fail -Kind permanent recorded' }
+else { $script:Fail++; $script:Failures += 'T-16d'; Write-Host "FAIL  T-16d — got '$($t3.lastFailureKind)'" }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

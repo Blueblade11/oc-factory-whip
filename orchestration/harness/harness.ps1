@@ -39,6 +39,7 @@ param(
     [string]$Result,        # pass | fail | skip
     [string]$Note,
     [string]$Reason,
+    [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [string]$Evidence,
     [switch]$Force,
     [switch]$Json
@@ -494,11 +495,13 @@ function Record-Verify {
     $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence'"
 
     if ($Result -eq 'fail') {
+        if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
         $t.attempts = [int]$t.attempts + 1
         $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
         $t.status = 'Failed'
         Write-State $State $harnessDir
-        Write-Journal $harnessDir 'verify-fail' $Id $detail
+        Write-Journal $harnessDir 'verify-fail' $Id "$detail kind='$Kind'"
         Write-Output "$Id -> Failed (verification stage $Stage failed; attempts=$($t.attempts)/$($t.maxAttempts)). Create a corrective task or reopen."
         return
     }
@@ -539,6 +542,7 @@ function Complete-Task {
 function Fail-Task {
     param([string]$ProjectPath)
     if (-not $Reason) { throw 'Missing -Reason' }
+    if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
     $harnessDir = Resolve-HarnessDir $ProjectPath
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
@@ -551,10 +555,11 @@ function Fail-Task {
     $t.workerPidStart = $null
     $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
     $t.failureReason = $Reason
+    $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
     if ($Note) { $t.rootCause = $Note }
     $t.status = 'Failed'
     Write-State $State $harnessDir
-    Write-Journal $harnessDir 'fail' $Id "reason='$Reason' rootCause='$Note' attempts=$($t.attempts)"
+    Write-Journal $harnessDir 'fail' $Id "reason='$Reason' rootCause='$Note' kind='$Kind' attempts=$($t.attempts)"
     Write-Output "$Id -> Failed (attempts=$($t.attempts)/$($t.maxAttempts))"
 }
 
@@ -574,7 +579,8 @@ function Reopen-Task {
     $t.verification = @()   # fresh verification pass required after rework
     if ($Note) { $t.notes = $Note }
     Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
-    Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared)"
+    $kindHint = if ($t.lastFailureKind) { "; previous failure kind: $($t.lastFailureKind)" } else { '' }
+    Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared$kindHint)"
 }
 
 function Block-Task {
@@ -829,9 +835,9 @@ harness.ps1 — task board engine for the OpenCode execution harness
   claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; -WorkerPid records worker process)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id ..                      InProgress -> AwaitingVerification
-  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..]
+  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent]
   complete  -Project <path> -Id .. [-Note ..]           Verified -> Completed (gated)
-  fail      -Project <path> -Id .. -Reason .. [-Note <root cause>]
+  fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
   block     -Project <path> -Id .. -Reason ..           -> Blocked
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
