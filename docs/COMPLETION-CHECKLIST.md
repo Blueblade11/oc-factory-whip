@@ -19,7 +19,7 @@ work is out of scope for the finish line (frozen; future optional).
 ## Essential open issues (finish-line scope)
 
 - #42 — merge-readiness.ps1 PS 5.1 parse fix (PR #43 open) → C5
-- #38 / #41 — G4 retrospective verifier reports (P001 FAIL recorded → reopen after #43; P004 running) → C5
+- #38 — G4 retrospective verifier report for 261a20d (P001 FAIL recorded → reopen after #43 lands) → C5
 - #33 — clean-machine install separation → C1
 - #12 — D2 unblock-bypass removal + bounded recovery → C6
 - #5 — D3 journal write-order + snapshot rebuild (board Y001) → C6
