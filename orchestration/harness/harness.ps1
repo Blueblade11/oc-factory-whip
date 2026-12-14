@@ -631,6 +631,7 @@ function Reap-StaleTasks {
             if ($proc) {
                 # Pid alive: confirm identity (pid + start time) before trusting it.
                 $identityVerified = $false
+                $identityUnknown = $false
                 if ($t.workerPidStart) {
                     try {
                         $recStart = [datetime]$t.workerPidStart
@@ -639,11 +640,18 @@ function Reap-StaleTasks {
                         if ($recStart.Kind -ne 'Utc') { $recStart = $recStart.ToUniversalTime() }
                         $identityVerified = ([Math]::Abs(($proc.StartTime.ToUniversalTime() - $recStart).TotalSeconds) -lt 2)
                     }
-                    catch { $identityVerified = $false }
+                    catch { $identityUnknown = $true }
                 }
                 if ($identityVerified) {
                     $held++
                     Write-Journal $harnessDir 'reap-hold' $t.id "worker pid $pid0 alive, identity verified (age $([int]$ageMin)m) - task active"
+                    continue
+                }
+                if ($identityUnknown) {
+                    # Recorded start time unparseable (tampered/corrupt state): identity
+                    # unknown -> fail safe by holding, never requeue on a guess.
+                    $held++
+                    Write-Journal $harnessDir 'reap-hold' $t.id "recorded start time unparseable for pid $pid0 - identity unknown, held (fail-safe)"
                     continue
                 }
                 if (-not $t.workerPidStart) {

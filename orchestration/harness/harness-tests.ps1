@@ -468,6 +468,16 @@ try {
     $out2 = & $script:Harness reap -Project $p 2>&1 | Out-String
     if ($out2 -like '*No stale tasks*') { $script:Pass++; Write-Host 'PASS  T-15e repeated reap idempotent after reuse recovery' }
     else { $script:Fail++; $script:Failures += 'T-15e'; Write-Host "FAIL  T-15e — $out2" }
+
+    # F: recorded start time corrupt/unparseable -> identity unknown -> held (fail-safe)
+    Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    $st = Get-Content $statePath -Raw | ConvertFrom-Json
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = 'not-a-date' } }
+    $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    $out = & $script:Harness reap -Project $p 2>&1 | Out-String
+    if ($out -notlike '*T004*') { $script:Pass++; Write-Host 'PASS  T-15f corrupt start time -> held (fail-safe, no requeue on unknown identity)' }
+    else { $script:Fail++; $script:Failures += 'T-15f'; Write-Host "FAIL  T-15f — $out" }
+    Assert-Status 'T-15f2 corrupt-identity task stays Assigned' $p 'T004' 'Assigned'
 } finally { $sleeper.Kill(); $sleeper.WaitForExit() }
 
 # ---------------------------------------------------------------- summary
