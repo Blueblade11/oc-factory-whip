@@ -62,11 +62,15 @@ def test_nonenglish_fragments_mandate_english_final_response():
 
 
 def test_chinese_fragment_content():
-    frag = strategies.render("chinese")
+    frag = " ".join(strategies.render("chinese").split())
     assert "简体中文" in frag
-    # code preservation
-    assert "never" in frag and "translate code" in " ".join(frag.split())
-    assert "code, identifiers, file paths" in " ".join(frag.split())
+    # code preservation (case-insensitive: strong-explicit wording capitalises
+    # the list at sentence start; the property is the list's presence)
+    low = frag.lower()
+    assert "never" in low and "translate code" in low
+    assert "code, identifiers, file paths" in low
+    # strong-explicit treatment: mandates the entire reasoning process in Chinese
+    assert "entire" in low and "reasoning" in low
 
 
 def test_adaptive_fragment_content():
