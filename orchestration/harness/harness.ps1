@@ -51,7 +51,12 @@ param(
     [string]$Failures,
     [string]$Assumptions,
     [string]$VerifyNeeds,
-    [string]$By
+    [string]$By,
+    # FR-09 telemetry (complete/verify tokens, event verb)
+    [string]$Tokens,
+    [string]$Usage,
+    [string]$Type,
+    [string]$Detail
 )
 
 $ErrorActionPreference = 'Stop'
@@ -339,6 +344,7 @@ function Add-Task {
         maxAttempts  = 3
         verification = @()
         handoff      = $null
+        usage        = $null
         deliverables = @()
         blockReason  = $null
         paused       = [bool]$Paused
@@ -565,10 +571,12 @@ function Record-Verify {
         note     = $Note
         evidence = $Evidence
         by       = $(if ($By) { $By } else { $null })   # FR-10 (L1 half): verifier identity attribution (optional; absent -> null)
+        usage    = $(if ($Tokens) { $Tokens } else { $null })   # FR-09: optional token telemetry on verification records
         at       = (Get-Date).ToUniversalTime().ToString('o')
     }
     $t.verification += $rec
     $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence' by='$By'"
+    if ($Tokens) { $detail += " tokens='$Tokens'" }
 
     if ($Result -eq 'fail') {
         if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
@@ -608,7 +616,12 @@ function Complete-Task {
     if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     if ($Note) { $t.notes = $Note }
-    Set-TaskStatus $State $t 'Completed' $harnessDir 'complete' "deliverables=[$($t.deliverables -join ',')]"
+    # FR-09 (issue #17): optional token/usage telemetry on completion.
+    if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = (Get-Date).ToUniversalTime().ToString('o') } }
+    $cd = "deliverables=[$($t.deliverables -join ',')]"
+    if ($Tokens) { $cd += " tokens='$Tokens'" }
+    if ($Usage) { $cd += " usage='$Usage'" }
+    Set-TaskStatus $State $t 'Completed' $harnessDir 'complete' $cd
     # Release dependents immediately.
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -709,6 +722,55 @@ function Resume-Task {
     Write-State $State $harnessDir
     Write-Journal $harnessDir 'resume' $Id $(if ($Note) { "note='$Note'" } else { 'hold released' })
     Write-Output "$Id -> resumed"
+}
+
+function Write-Event {
+    # FR-09 (issue #17): journal-only event for dispatch/merge/notes — records an
+    # external fact without mutating board state (no Write-State call).
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not $Type) { $Type = 'note' }
+    Write-Journal $harnessDir 'event' $Id "type=$Type detail=$Detail"
+    Write-Output "event journalled: type=$Type task=$Id"
+}
+
+function Show-Stats {
+    # FR-09 (issue #17): read-only telemetry aggregate. Reads state as-is (no
+    # Sync-Statuses — stats never mutates) and the journal window.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
+    $State = Read-State $harnessDir
+    $tasks = @($State.tasks)
+    Write-Output "Tasks: $($tasks.Count)"
+    foreach ($s in @('Pending', 'Ready', 'Assigned', 'InProgress', 'AwaitingVerification', 'Verified', 'Completed', 'Failed', 'Blocked')) {
+        $c = @($tasks | Where-Object { $_.status -eq $s }).Count
+        if ($c -gt 0) { Write-Output ("  {0}: {1}" -f $s, $c) }
+    }
+    $att = @{}
+    foreach ($t in $tasks) { $k = [int]$t.attempts; if (-not $att.ContainsKey($k)) { $att[$k] = 0 }; $att[$k] = $att[$k] + 1 }
+    if ($att.Count) { Write-Output ("Attempts histogram: " + (($att.Keys | Sort-Object | ForEach-Object { "$_=>$($att[$_])" }) -join ', ')) }
+    $tokTotal = 0; $tokCount = 0
+    foreach ($t in $tasks) {
+        if ($t.usage -and $t.usage.tokens) {
+            $digits = ($t.usage.tokens -replace '\D', '')
+            $v = 0
+            if ($digits -and [int]::TryParse($digits, [ref]$v)) { $tokTotal += $v; $tokCount++ }
+        }
+    }
+    if ($tokCount -gt 0) { Write-Output "Tokens recorded: $tokTotal across $tokCount task(s)" }
+    else { Write-Output 'Tokens recorded: none' }
+    $jrnPath = Get-JournalPath $harnessDir
+    if (Test-Path $jrnPath) {
+        $lines = @(Get-Content $jrnPath | Where-Object { $_ })
+        if ($lines.Count -gt 0) {
+            $first = ($lines[0] | ConvertFrom-Json)
+            $last = ($lines[-1] | ConvertFrom-Json)
+            $completes = @($lines | Where-Object { $_ -like '*"cmd":"complete"*' }).Count
+            Write-Output "Journal: $($lines.Count) events ($($first.at) .. $($last.at)); complete events: $completes"
+        }
+        else { Write-Output 'Journal: empty' }
+    }
 }
 
 function Write-Checkpoint {
@@ -1025,6 +1087,8 @@ try {
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
+        'event'      { Write-Event -ProjectPath $Project }
+        'stats'      { Show-Stats -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
         default {
@@ -1046,7 +1110,8 @@ harness.ps1 — task board engine for the OpenCode execution harness
             [-Assumptions ..] [-VerifyNeeds ..]         InProgress -> AwaitingVerification
             (FR-10: structured handoff required - files changed + what was run)
   verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] [-By <verifier>]
-  complete  -Project <path> -Id .. [-Note ..]           Verified -> Completed (gated)
+  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
+                                                       Verified -> Completed (gated; optional token telemetry, FR-09)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
   block     -Project <path> -Id .. -Reason ..           -> Blocked
@@ -1054,6 +1119,9 @@ harness.ps1 — task board engine for the OpenCode execution harness
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
   resume    -Project <path> -Id .. [-Note ..]           release a pause
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
+  event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
+                                                       journal-only event (no state mutation); FR-09
+  stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
   sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)

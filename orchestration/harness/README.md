@@ -236,6 +236,23 @@ resolves to any other model. Do not add model overrides or alternative models.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, reap, report, sync`. Self-tests: `pwsh harness-tests.ps1` (creates
-temp projects, asserts every rule, exits non-zero on failure; 110 assertions,
-PS 5.1 + 7). Run after any engine change.
+checkpoint, event, stats, reap, report, sync`. Self-tests: `pwsh
+harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
+on failure; 115 assertions, PS 5.1 + 7). Run after any engine change.
+
+### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
+
+- **Structured handoff (`impl-done`)** — requires `-Files` (what changed) and
+  `-Tests` (what was run); optional `-Commands/-Failures/-Assumptions/
+  -VerifyNeeds` persist on the task and journal. Verifiers get a machine-checkable
+  completion report instead of prose.
+- **Verifier identity (`verify -By`)** — attribution recorded on the verification
+  record (null when absent; legacy records unaffected).
+- **Board authority for failures (L8 process rule)** — every verifier FAIL must be
+  recorded via `verify -Result fail`; a failure that exists only in a report file
+  is invisible to reap, stats and attempt-limit escalation (observed: X005).
+- **Token telemetry (FR-09)** — optional `-Tokens`/`-Usage` on `complete` (task
+  `usage` field) and `verify` (record `usage` field); journal carries the same.
+- **`event`** — journal-only fact recording (dispatch/merge/note) with no state
+  mutation; **`stats`** — read-only aggregate (status counts, attempts histogram,
+  tokens recorded, journal window).

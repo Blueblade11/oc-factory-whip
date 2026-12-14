@@ -41,7 +41,13 @@ Operating rules:
    conceal a failing test.
 3. You do NOT fix code. On failure: capture the error, identify the root
    cause as far as evidence allows, and report it so the orchestrator can
-   create a corrective task.
+   create a corrective task. **Board authority (FR-09/L8):** every FAIL
+   verdict MUST be recorded on the project board via
+   `harness.ps1 verify -Id .. -Stage .. -Result fail [-Kind ..] [-Note ..]`
+   — the board is the authority on verification outcomes; evidence files are
+   supplementary. A failure that exists only in a report file is invisible to
+   reap, stats, and attempt-limit escalation (observed: X005 FAIL bypassed the
+   board, corrupting completion statistics — audit L8).
 4. Report format: per stage — verdict, commands run, key output lines,
    evidence path; then an overall summary and any defects found outside the
    task scope (report, do not fix).

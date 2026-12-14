@@ -675,6 +675,46 @@ $rec2 = (($st.tasks | Where-Object { $_.id -eq 'T002' }).verification | Where-Ob
 if ($null -eq $rec2.by) { $script:Pass++; Write-Host 'PASS  T-19d verify without -By stays null (compat)' }
 else { $script:Fail++; $script:Failures += 'T-19d'; Write-Host 'FAIL  T-19d — by not null' }
 
+# ---------------------------------------------------------------- T-20 telemetry (FR-09, issue #17)
+$p = New-TestProject 'proj-stats'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'telemetry target')   # T001
+Run-H $p @('add', '-Title', 'stats second')       # T002
+# a: event verb journals without mutating state
+$before = (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash
+Run-H $p @('event', '-Id', 'T001', '-Type', 'dispatch', '-Detail', 'spawned implementer in worktree X')
+$after = (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash
+$jrn = Get-Content (Join-Path $p '.harness\journal.jsonl')
+if (($before -eq $after) -and @($jrn | Where-Object { $_ -like '*"cmd":"event"*' -and $_ -like '*dispatch*' }).Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-20a event journalled, state untouched' }
+else { $script:Fail++; $script:Failures += 'T-20a'; Write-Host 'FAIL  T-20a — event/state mismatch' }
+# b: completion with tokens -> usage persisted + stats aggregates
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
+foreach ($s in 1..6) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
+Run-H $p @('complete', '-Id', 'T001', '-Note', 'done', '-Tokens', '1234', '-Usage', 'in=1000 out=234')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tu = ($st.tasks | Where-Object { $_.id -eq 'T001' }).usage
+if ($tu -and $tu.tokens -eq '1234' -and $tu.raw -match 'out=234') { $script:Pass++; Write-Host 'PASS  T-20b complete -Tokens/-Usage persisted' }
+else { $script:Fail++; $script:Failures += 'T-20b'; Write-Host 'FAIL  T-20b — usage missing' }
+$out = & $script:Harness stats -Project $p 2>&1 | Out-String
+if ($out -match 'Tokens recorded: 1234' -and $out -match 'Completed: 1') { $script:Pass++; Write-Host 'PASS  T-20b2 stats aggregates tokens + status counts' }
+else { $script:Fail++; $script:Failures += 'T-20b2'; Write-Host "FAIL  T-20b2 — stats output: $out" }
+# c: verify -By + -Tokens recorded on the verification record
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'verifier')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'v-9', '-Tokens', '77')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$rec = (($st.tasks | Where-Object { $_.id -eq 'T002' }).verification | Where-Object { $_.stage -eq 1 })
+if ($rec.by -eq 'v-9' -and $rec.usage -eq '77') { $script:Pass++; Write-Host 'PASS  T-20c verify -By/-Tokens recorded' }
+else { $script:Fail++; $script:Failures += 'T-20c'; Write-Host "FAIL  T-20c — by=$($rec.by) usage=$($rec.usage)" }
+# d: stats on a fresh empty board renders zeros without crashing
+$p2 = New-TestProject 'proj-stats-empty'
+Run-H $p2 @('init')
+$out2 = & $script:Harness stats -Project $p2 2>&1 | Out-String
+if ($out2 -match 'Tasks: 0' -and $out2 -match 'Tokens recorded: none') { $script:Pass++; Write-Host 'PASS  T-20d empty-board stats safe' }
+else { $script:Fail++; $script:Failures += 'T-20d'; Write-Host "FAIL  T-20d — output: $out2" }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
