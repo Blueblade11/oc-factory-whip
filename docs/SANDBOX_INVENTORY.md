@@ -4,6 +4,10 @@ Inventory only — **nothing moved, archived or deleted** (requires explicit app
 Classification evidence: directory listing, git/harness markers, last-write times,
 reference scan of global config and harness docs (no references found to any sandbox).
 
+> **UPDATE 2026-12-14 (cleanup task, authorised):** the classifications below were
+> executed — see "Actions taken" at the bottom of this file. This section is kept as
+> the original inventory record.
+
 | Directory | Git | `.harness` | Last write | Classification | Notes |
 |---|---|---|---|---|---|
 | `D:\orchestration-test-sandbox` | no | no | 2026-12-12 | **Stale sandbox** | Retired multi-model validation-campaign sandbox (see `orchestration\README.md`) |
@@ -30,3 +34,25 @@ Related root-level historical reports (candidates for the same archival decision
 
 No dependencies or references to any sandbox were found in the global OpenCode
 configuration, harness docs, or agent definitions.
+
+## Actions taken (2026-12-14 cleanup task)
+
+**Archived into `docs/reports/`** (completion reports documenting infrastructure history):
+`maintenance-report-20261212.md`, `migration-completion-report-20261212.md`,
+`swift-qwen4-q4-swap-report-20261213.md`, `IMPLEMENTATION-REPORT.md` (original harness
+build), `swift-qwen4-opt\REPORT.md` → `swift-qwen4-opt-report-20261213.md`.
+
+**Deleted** (obsolete prompts / scratch / stale sandboxes; verified superseded or merged):
+- `D:\orchestration-test-sandbox\` — retired multi-model campaign sandbox (history preserved in `orchestration\README.md` + `state\` records).
+- `D:\swift-qwen4-opt\` (remainder) — completed Q4 benchmark scratch; report archived.
+- `D:\orchestrate-harness-setup\` — `harness-update.md` (task completed, work in repo), `add-vice-layer.md` (byte-identical duplicate of `docs/features/vice-orchestrator.md`, commit a3906bc), `IMPLEMENTATION-REPORT.md` (archived).
+- `D:\opencode-harness.worktrees\` — three stale implementer worktrees; all branches merged into main and deleted; `git worktree prune` run.
+
+**Retained (deviation from "stale" classification, justified):**
+- `D:\harness-e2e-sandbox\` — kept as the standing end-to-end regression asset for the
+  engine (used by verifier runs; 4/4 baseline). Not a prompt artefact.
+- `D:\new-game-project\` — active git project; untouched pending human confirmation.
+- `D:\auto-tech-news\prompt.txt` — completion status unverifiable (no project artefacts
+  found); kept as REVIEW, not deleted.
+- App projects (`Artist-Alley-Inventory`, `Compound-Interest-Calculator`,
+  `skills-to-pay-the-bills`), `tools\`, `Basalt-Ada.lnk` — active assets, untouched.
