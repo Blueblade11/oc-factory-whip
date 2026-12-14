@@ -8,7 +8,7 @@ written to logs, docs, or this file (gh masks them in `gh auth status`).
 
 | Role | Account | Notes |
 |---|---|---|
-| Human / repository owner | `Blueblade11` | Repo ownership, settings, permissions, product direction, priorities, final approval, **merge into main** |
+| Human / repository owner | `Blueblade11` | Repo ownership, settings, permissions, product direction, priorities, final approval of G7 human-review paths |
 | AI developer / orchestrator | `OscarOcHarness` | All implementation Git operations |
 
 Oscar's Git identity (global config, verified 2026-12-14):
@@ -34,9 +34,14 @@ authored by `Blu` and are **not** retroactively reassigned.
 3. **Development operations as Oscar** — branch creation, commits, pushes/pulls,
    PR creation/updates, issue management where authorised. Oscar commits use the
    identity above.
-4. **Merge authority** — Oscar does **not** merge into main. Oscar pushes a
-   branch and opens a PR; `Blueblade11` reviews and merges. (This supersedes the
-   earlier direct-to-main practice; effective 2026-12-14.)
+4. **Merge authority — policy-controlled (2026-12-14, authorized by
+   `Blueblade11`)** — Oscar merges PRs **autonomously only when every gate of
+   `docs/workflow/autonomous-merge-policy.md` (G1–G8) passes**, and only via the
+   PR merge API (never direct push, never bypass flags). PRs touching G7
+   human-approval-required paths need explicit human review/merge. PR #30, #31,
+   #32 and the policy PR itself stay unmerged until explicitly released. Any
+   unverifiable gate fails closed (no merge, escalate). This supersedes both the
+   earlier direct-to-main practice and the interim human-only-merge rule.
 5. **Human authority** — `Blueblade11` retains repository settings/permissions,
    product direction, and final approval unconditionally.
 
@@ -80,17 +85,12 @@ full automatic flow.
   gist/read:org/repo/workflow).
 - No pending invitations on `OscarOcHarness`; `oc-harness-whip` shows
   collaborator-level permissions (`permissions.push == true` in the API).
-- **BLOCKER — Oscar's token is read-only.** `git push` and API write probes
-  (ref create) both fail 403 "Resource not accessible by personal access token".
-  The active credential is a **fine-grained PAT without Contents: write**.
-  Human action required: edit the fine-grained token (Repository permissions →
-  **Contents: Read and write**, repository access covering the target repos) or
-  replace it with a classic PAT (`repo` scope), then update the gh keyring
-  (`gh auth login` / `gh auth refresh`) and any cached Windows credential for
-  github.com. Until then: pushes, PRs, and issue closes are blocked; local
-  commits accumulate safely.
-- git push authenticates as `OscarOcHarness` (confirmed by the 403 message), so
-  once the token has write scope, pushes work without further configuration.
+- **RESOLVED 2026-12-14** — write access restored by the operator. Branch
+  pushes, PR creation (#30–#32), and issue comments all succeeded as
+  `OscarOcHarness`. Oscar remains **non-admin** (`admin:false`) — a deliberate
+  safeguard: Oscar cannot modify branch protection, repo settings, or his own
+  token permissions (see `docs/workflow/autonomous-merge-policy.md`, hard rule 4).
+- git push authenticates as `OscarOcHarness` (verified by successful pushes).
 
 ## Verification evidence (2026-12-14)
 
