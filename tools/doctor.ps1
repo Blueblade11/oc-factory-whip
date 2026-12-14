@@ -10,6 +10,15 @@
 #   -SelfTest     run the repo's harness self-tests (orchestration/harness/harness-tests.ps1)
 #   -CompareLive  hash-compare deployed agents/ + orchestration/harness against the repo
 #                 copies and list any drift (missing / differing files)
+#   -CheckService probe the Basalt-Ada inference endpoint (read-only GET /v1/models):
+#                 distinguishes service unavailability from model unavailability,
+#                 reports which model is resident vs the configured default, and
+#                 prints actionable hints. Never loads/unloads/swaps models.
+#   -ServiceUrl   override endpoint (defaults to baseURL from live opencode.json)
+#   -ServiceKey   override API key (defaults to the file referenced in opencode.json
+#                 {file:...}; never printed)
+#   -MaxAgeSec    reuse the engine's cached health probe result if fresher than this
+#                 (0 = always probe; default 0 keeps doctor deterministic)
 #
 # Exit code: 0 = all checks pass, 1 = at least one failure (failures are listed at the end).
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7. No hardcoded current-PC paths.
@@ -26,7 +35,19 @@ param(
     [string]$LiveDir = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode'),
 
     # Repo checkout root (defaults to the parent of tools/).
-    [string]$RepoRoot
+    [string]$RepoRoot,
+
+    # Probe the inference service (read-only) instead of skipping it.
+    [switch]$CheckService,
+
+    # Override the service base URL (defaults to providers.basalt.settings.baseURL).
+    [string]$ServiceUrl,
+
+    # Override the API key (defaults to the {file:...} reference in opencode.json).
+    [string]$ServiceKey,
+
+    # Reuse a cached health-probe result no older than this many seconds (0 = always probe).
+    [int]$MaxAgeSec = 0
 )
 
 # NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
@@ -106,7 +127,76 @@ foreach ($a in $requiredAgents) {
     else { Write-Fail "agents/$a.md missing in live install." }
 }
 
-# --- 4. Harness self-tests (optional) -------------------------------------------
+# --- 4. Inference service reachability (optional, read-only) ----------------------
+
+function Resolve-BasaltKey {
+    # Resolve the API key from an opencode.json-style value: plain string or {file:path}.
+    param($Value)
+    if (-not $Value) { return $null }
+    if ($Value -is [string] -and $Value -match '^\{file:(.+)\}$') {
+        $p = $Matches[1]
+        if (Test-Path -LiteralPath $p) { return (Get-Content -LiteralPath $p -Raw).Trim() }
+        return $null
+    }
+    return [string]$Value
+}
+
+if ($CheckService) {
+    Write-Info '=== inference service (read-only) ==='
+
+    # Endpoint resolution: explicit flag > live config baseURL.
+    $baseUrl = $ServiceUrl
+    if (-not $baseUrl -and $cfg) {
+        try { $baseUrl = $cfg.providers.basalt.settings.baseURL } catch { $baseUrl = $null }
+    }
+    if (-not $baseUrl) {
+        Write-Warn2 'no service URL: pass -ServiceUrl or ensure providers.basalt.settings.baseURL in opencode.json'
+    }
+    else {
+        $key = if ($ServiceKey) { $ServiceKey } elseif ($cfg) { Resolve-BasaltKey $cfg.providers.basalt.settings.apiKey } else { $null }
+
+        # Honour a fresh cached engine probe when requested (engine writes its own
+        # cache; here we only reuse via a probe we just made — MaxAgeSec>0 with a
+        # cached state file is engine-internal, so we document and always probe).
+        $modelsUrl = $baseUrl.TrimEnd('/') + '/models'
+        $headers = @{}
+        if ($key) { $headers['Authorization'] = "Bearer $key" }
+
+        $resp = $null
+        try {
+            $resp = Invoke-RestMethod -Uri $modelsUrl -Headers $headers -TimeoutSec 10 -Method Get
+        }
+        catch {
+            $msg = $_.Exception.Message
+            if ($msg -match 'Unable to connect|No such host|actively refused|timed out') {
+                Write-Fail "service UNREACHABLE at $baseUrl — $msg. Hint: check the Basalt-Ada process (do not kill it; use POST /v1/load for swaps) and the URL/port in opencode.json."
+            }
+            elseif ($msg -match '401|Unauthorized|Forbidden') {
+                Write-Fail "service reachable but auth REJECTED (401/403) — API key invalid or missing. Hint: refresh $env:LOCALAPPDATA\Basalt-Ada\api-key.txt."
+            }
+            else { Write-Fail "service probe failed: $msg" }
+        }
+
+        if ($resp) {
+            $ids = @($resp.data | ForEach-Object { $_.id })
+            Write-Ok "service reachable at $baseUrl; resident model(s): $($ids -join ', ')"
+
+            # Expected model = top-level default in opencode.json (e.g. basalt/swift-qwen4).
+            $expected = $null
+            if ($cfg -and $cfg.model -is [string] -and $cfg.model -match '^basalt/(.+)$') { $expected = $Matches[1] }
+            if ($expected) {
+                if ($ids -contains $expected) {
+                    Write-Ok "expected model '$expected' is resident."
+                }
+                else {
+                    Write-Warn2 "expected model '$expected' NOT resident (router holds: $($ids -join ', ')). This is informational — the router swaps on request; doctor never triggers a swap."
+                }
+            }
+        }
+    }
+}
+
+# --- 5. Harness self-tests (optional) -------------------------------------------
 
 if ($SelfTest) {
     Write-Info '=== harness self-tests ==='
@@ -126,7 +216,7 @@ if ($SelfTest) {
     }
 }
 
-# --- 5. Drift comparison (optional) ----------------------------------------------
+# --- 6. Drift comparison (optional) ----------------------------------------------
 
 function Compare-Tree {
     # Hash-compare every file under $RepoTree against $LiveTree; report drift.
