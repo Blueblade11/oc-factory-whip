@@ -10,7 +10,7 @@ work is out of scope for the finish line (frozen; future optional).
 | C2 | Oscar can initialise a project (`.harness/` created, registry optional) and operate it through the documented verbs. | suite + E2E | covered by suite; re-confirm in E2E |
 | C3 | Oscar can plan and dispatch tasks to agents (board `next`/`claim`, briefs, parallel budget). | suite + E2E | covered by suite; re-confirm in E2E |
 | C4 | Agents implement safely in isolated worktrees (plugin isolation, file claims, merge-back). | worktree workflow | E2E |
-| C5 | Results are independently verified (verifier role, stages 1-6, evidence on disk) and integrated in dependency order. | #42/#43 (tool parse fix), #38/#41 (G4 reports), P001/P004 | in progress |
+| C5 | Results are independently verified (verifier role, stages 1-6, evidence on disk) and integrated in dependency order. | #42/#43 (tool parse fix), #38 (P001 reopen after #43), P004 PASS | in progress |
 | C6 | Failures recover without corrupting project state (bounded recovery; no unblock bypass; journal-ordering integrity; snapshot rebuild). | #12 (D2), #5 (D3/Y001) | open — essential |
 | C7 | Long-running work resumes after interruption/compaction (state on disk is the source of truth; `report` rehydrates). | engine resume path | covered by design; confirm in E2E |
 | C8 | Complete workflow passes an end-to-end test on a real project (fresh clone → init → plan → dispatch → worktree implement → verify → integrate → resume after interruption → clean stop). | new E2E task at checklist run | pending |

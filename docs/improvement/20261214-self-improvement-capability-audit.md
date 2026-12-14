@@ -1,4 +1,4 @@
-# Self-Improvement Capability Audit - evidence-backed assessment
+# Self-Improvement Capability Audit — evidence-backed assessment
 
 > **DEFERRED (owner directive 2026-12-14):** frozen historical audit record;
 > self-improvement is not an active objective. Preserved, not acted upon.

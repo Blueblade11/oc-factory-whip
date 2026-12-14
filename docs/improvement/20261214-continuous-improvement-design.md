@@ -1,4 +1,4 @@
-# Continuous Improvement System - Design
+# Continuous Improvement System — Design
 
 > **DEFERRED (owner directive 2026-12-14):** frozen historical design record;
 > self-improvement is not an active objective. Preserved, not implemented as roadmap.
