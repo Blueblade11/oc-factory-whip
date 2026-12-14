@@ -1,4 +1,7 @@
-# Self-Improvement Capability Audit — evidence-backed assessment
+# Self-Improvement Capability Audit - evidence-backed assessment
+
+> **DEFERRED (owner directive 2026-12-14):** frozen historical audit record;
+> self-improvement is not an active objective. Preserved, not acted upon.
 
 **Date:** 2026-12-14 · **Auditor:** explore subagent (read-only) + Oscar synthesis
 **Snapshot:** repo at `6ab5aad` + working tree (H003 uncommitted). Engine 1044 lines / 19 verbs; suite 104 assertions (T-18d added post-audit); board 50 tasks; journal 337 events.

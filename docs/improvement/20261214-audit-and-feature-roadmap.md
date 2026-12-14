@@ -1,6 +1,12 @@
-# Engineering Audit & Feature Roadmap — oc-harness-whip
+# Engineering Audit & Feature Roadmap - oc-harness-whip
 
-> **Historical baseline snapshot (2026-12-14, before H001–H005).** The findings and
+> **DEFERRED (owner directive 2026-12-14):** self-improvement/continuous-improvement
+> work is no longer an active objective. The roadmap below is frozen as a historical
+> record. Defect findings that are essential to the finish line (core reliability,
+> data integrity, clean install, docs accuracy) remain actionable via
+> `docs/COMPLETION-CHECKLIST.md`; everything else is deferred.
+
+> **Historical baseline snapshot (2026-12-14, before H001-H005).** The findings and
 > roadmap below record the audit state at that point; they are not a live defect
 > register. H001–H005 subsequently addressed several P0 items (see
 > `OSCAR_STATUS.md`, repository commit history, and issues #15, #17, #18, #20, #21).
