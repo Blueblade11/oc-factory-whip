@@ -952,10 +952,102 @@ Run-H $p @('start', '-Id', 'T002')
 Run-H $p @('fail', '-Id', 'T002', '-Reason', 'one failure')      # attempts=1 < 3
 Run-H $p @('block', '-Id', 'T002', '-Reason', 'waiting on user')
 Assert-Ok 'T-25d below-limit blocked task unblocks normally' $p @('unblock', '-Id', 'T002') 'T002 -> Ready'
+# ---------------------------------------------------------------- T-26 journal-first recovery ordering (issue #5, board P008)
+# The journal is the recovery source of truth; tasks.json is a projection. An
+# interruption between a journal write and the state write must NEVER leave state
+# ahead of the journal — a journal-derived rebuild would then silently lose the
+# transition. Pre-fix, Sync-Statuses promotions were unjournaled and every paired
+# write was state-first.
+$p = New-TestProject 'proj-journal-order'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'journal order A', '-Files', 'a.txt')                    # T001 -> Ready
+Run-H $p @('add', '-Title', 'journal order B', '-Deps', 'T001', '-Files', 'b.txt')   # T002 -> Pending
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
+Run-H $p @('complete', '-Id', 'T001')
+# a: replay the journal ALONE and compare each task's final status with tasks.json.
+# Pre-fix this fails: the T001 completion promoted T002 Pending -> Ready in state with
+# no journal entry, so the journal replays T002 as Pending while state says Ready.
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$replay = @{}
+foreach ($line in @(Get-Content (Join-Path $p '.harness\journal.jsonl'))) {
+    if (-not $line) { continue }
+    $e = $line | ConvertFrom-Json
+    $tid = [string]$e.task
+    if (-not $tid) { continue }
+    switch ($e.cmd) {
+        'add'               { $replay[$tid] = 'Pending' }
+        'sync'              { $replay[$tid] = 'Ready' }
+        'claim'             { $replay[$tid] = 'Assigned' }
+        'start'             { $replay[$tid] = 'InProgress' }
+        'impl-done'         { $replay[$tid] = 'AwaitingVerification' }
+        'verify'            { if ($e.detail -like '*all declared stages resolved*') { $replay[$tid] = 'Verified' } }
+        'complete'          { $replay[$tid] = 'Completed' }
+        'fail'              { $replay[$tid] = 'Failed' }
+        'verify-fail'       { $replay[$tid] = 'Failed' }
+        'block'             { $replay[$tid] = 'Blocked' }
+        'unblock'           { $replay[$tid] = 'Ready' }
+        'reopen'            { $replay[$tid] = 'Ready' }
+        'reopen-escalated'  { $replay[$tid] = 'Blocked' }
+        'reap'              { $replay[$tid] = 'Ready' }
+    }
+}
+$mismatch = @()
+foreach ($t in @($st.tasks)) {
+    $tid = [string]$t.id
+    $was = if ($replay.ContainsKey($tid)) { $replay[$tid] } else { '<no entry>' }
+    if ($was -ne $t.status) { $mismatch += "$tid (state=$($t.status), journal-replay=$was)" }
+}
+if ($mismatch.Count -eq 0) { $script:Pass++; Write-Host 'PASS  T-26a every status transition is journalled (journal-only replay == tasks.json)' }
+else { $script:Fail++; $script:Failures += 'T-26a'; Write-Host "FAIL  T-26a — state ahead of journal: $($mismatch -join '; ')" }
+
+# b: a Pending task with a Completed dep is promoted by a list call, and the promotion
+#    is journalled (one entry per promoted task). The fixture board is built by direct
+#    state edit (dep Completed, dependent Pending, promotion never journalled) — the
+#    exact pre-fix condition. Pre-fix T-26b2 fails: no 'sync' entry exists.
+$p2 = New-TestProject 'proj-sync-promote'
+Run-H $p2 @('init')
+Run-H $p2 @('add', '-Title', 'dep target', '-Files', 'a.txt')                     # T001
+Run-H $p2 @('add', '-Title', 'dependent', '-Deps', 'T001', '-Files', 'b.txt')     # T002 Pending (dep unmet)
+$sp = Join-Path $p2 '.harness\tasks.json'
+$st2 = Get-Content $sp -Raw | ConvertFrom-Json
+foreach ($t in @($st2.tasks)) {
+    if ($t.id -eq 'T001') { $t.status = 'Completed' }
+    if ($t.id -eq 'T002') { $t.status = 'Pending' }
+}
+$st2 | ConvertTo-Json -Depth 25 | Set-Content $sp -Encoding utf8
+Run-H $p2 @('list')
+Assert-Status 'T-26b list promotes Pending task with Completed dep' $p2 'T002' 'Ready'
+$jrn2 = Get-Content (Join-Path $p2 '.harness\journal.jsonl')
+if (@($jrn2 | Where-Object { $_ -like '*"cmd":"sync"*' -and $_ -like '*T002*' }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T-26b2 sync promotion journalled before state write'
+}
+else { $script:Fail++; $script:Failures += 'T-26b2'; Write-Host 'FAIL  T-26b2 — no sync journal entry for T002' }
+
+# c: static ordering guard — inside Set-TaskStatus the journal write must precede the
+#    state write. MUST fail against the pre-fix engine (proven via `git show main:`).
+$engineText = Get-Content $script:Harness -Raw
+$fnStart = $engineText.IndexOf('function Set-TaskStatus')
+$fnEnd = $engineText.IndexOf("`nfunction ", $fnStart + 1)
+if ($fnStart -lt 0 -or $fnEnd -lt 0) {
+    $script:Fail++; $script:Failures += 'T-26c'; Write-Host 'FAIL  T-26c — Set-TaskStatus body not found'
+}
+else {
+    $fnBody = $engineText.Substring($fnStart, $fnEnd - $fnStart)
+    $iJournal = $fnBody.IndexOf('Write-Journal')
+    $iState = $fnBody.IndexOf('Write-State')
+    if (($iJournal -ge 0) -and ($iState -ge 0) -and ($iJournal -lt $iState)) {
+        $script:Pass++; Write-Host 'PASS  T-26c Set-TaskStatus journals before writing state (static ordering)'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T-26c'; Write-Host "FAIL  T-26c — Write-State not after Write-Journal (iJournal=$iJournal iState=$iState)"
+    }
+}
 
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
-

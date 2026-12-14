@@ -108,7 +108,7 @@ Always, after any restore or rebuild:
 plus, when engine files changed:
 
 ```powershell
-pwsh <repo>\orchestration\harness\harness-tests.ps1   # expect 143 passed / 0 failed
+pwsh <repo>\orchestration\harness\harness-tests.ps1   # expect 147 passed / 0 failed
 ```
 
 plus the inference smoke (model residency via Basalt `GET /v1/models` with the
