@@ -113,6 +113,13 @@ A reusable project execution harness now lives at
   integrates in dependency order, and resumes from persisted state after any
   interruption. Per-project docs: `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
 
+## GitHub identity and repo workflow (2026-12-14)
+
+- Human owner: **Blueblade11** — repo ownership, settings, product direction, final approval, **merge into main**. AI developer/orchestrator: **OscarOcHarness** (git identity `Oscar <oscar.oc.harness@protonmail.com>`).
+- New repos are always created under `Blueblade11`, never under `OscarOcHarness`. Oscar's collaborator access to new repos is granted/verified by `tools/grant-new-repo-access.ps1` (baseline-tracked, idempotent; details: `docs/workflow/github-identity.md`).
+- Development Git operations (branch, commit, push, PR, issues) run as `OscarOcHarness`. Oscar pushes branches and opens PRs; **Oscar does not merge into main** without Blueblade11's approval (supersedes direct-to-main practice).
+- Both accounts are authenticated locally (gh keyring); Oscar is the active account. Never log tokens/credentials.
+
 ## Quick checks
 
 ```powershell
