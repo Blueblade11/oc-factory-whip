@@ -237,5 +237,5 @@ resolves to any other model. Do not add model overrides or alternative models.
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, reap, report, sync`. Self-tests: `pwsh harness-tests.ps1` (creates
-temp projects, asserts every rule, exits non-zero on failure; 104 assertions,
+temp projects, asserts every rule, exits non-zero on failure; 110 assertions,
 PS 5.1 + 7). Run after any engine change.

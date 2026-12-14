@@ -39,4 +39,4 @@ specialists ran on `qwen3.5:9b` until the Ollama removal.
 Full details were in `D:\delegation-architecture-summary.md`, deleted during the
 post-migration cleanup of 2026-12-12; the campaign evidence itself remains in
 `state\` and `retired\`. The migration that retired this stack is documented in
-`D:\migration-completion-report-20261212.md`.
+`docs\reports\migration-completion-report-20261212.md`.

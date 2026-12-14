@@ -54,7 +54,7 @@ explicitly. No agent resolves to any other model.
 | Install on a new machine | [`INSTALLATION.md`](INSTALLATION.md) |
 | Migrate from the retired multi-model stack | [`MIGRATION.md`](MIGRATION.md) |
 | Run the engine self-tests | `pwsh orchestration/harness/harness-tests.ps1` (deterministic; exits non-zero on failure; run after any engine change) |
-| Harness command reference | `pwsh orchestration/harness/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, report, sync` |
+| Harness command reference | `pwsh orchestration/harness/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume, checkpoint, reap, report, sync` |
 | Initialise a project's task board | `harness.ps1 init -Project <path>` → creates `<project>\.harness\` |
 
 ## The loop (orchestrator)
@@ -95,8 +95,8 @@ native router behaviour. Historic artefacts (`orchestration/retired/`,
 
 **Verified:**
 
-- **Harness engine** - 103/103 self-tests passing (recorded 2026-12-14, both editions,
-  T-01..T-18); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
+- **Harness engine** - 110/110 self-tests passing (recorded 2026-12-14, both editions,
+  T-01..T-19); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):

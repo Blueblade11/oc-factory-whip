@@ -1,0 +1,116 @@
+# Centralised Harness Engine — Architecture Assessment & Design
+
+**Date:** 2026-12-14 · **Initiative:** centralised, automatically updating harness
+**Status:** DESIGN — not implemented. Depends on H001 (lock, DONE/verified) and H002 (docsync).
+
+## 1. Architecture assessment (verified 2026-12-14)
+
+**Canonical engine:** `D:\opencode-harness` repo (GitHub `oc-harness-whip`), per D-006.
+**Deployed copy:** `C:\Users\Blu\.config\opencode\orchestration\harness\` — synced via
+`tools/bootstrap.ps1` (manual `-Force`). Doctor `-CompareLive` detects drift.
+
+**Project inventory (all discovered on disk):**
+
+| Project | State | Engine reference | Notes |
+|---|---|---|---|
+| `D:\new-game-project` | `.harness\` 33 tasks, v1 | global AGENTS.md → live install | legacy root-level rendered docs (TASKS.md etc.) — cosmetic; 2 worktree dirs |
+| `D:\skills-to-pay-the-bills` | `.harness\` 11 tasks, v1 | same | **custom docs inside `.harness\`** (DESIGN/INVESTIGATION/HANDOFF_CHECK/COMMUNITY_SKILLS) — project-specific, must never be overwritten |
+| `D:\harness-audit-sandbox` / `-e2e-sandbox` / `-live-verify-sandbox` | 5/4/1 tasks | same | historical verification sandboxes |
+| `D:\opencode-harness` (the repo itself) | 45 tasks | repo (self) | |
+
+**Key findings:**
+1. **Engine sharing already exists** — no project carries an engine copy; all invoke the
+   live install. "Central engine" = formalise + version what already is.
+2. **Updates are manual** (`bootstrap.ps1 -Force`), with no version check, compatibility
+   gate, pinning, or safe-boundary detection.
+3. `tasks.json` carries an **unused** `version=1` (state-schema version, never validated —
+   audit F4). No engine version exists anywhere.
+4. Version coexistence: trivial today (shared engine + per-project state); the only real
+   coupling is the state-schema/engine contract.
+5. Risks to protect: project `.harness\` content (state + custom docs), live `opencode.json`
+   (never touched by engine updates), the two locked paused worktrees.
+
+## 2. Design
+
+### 2.1 Separation of concerns
+- **Central (this repo → live install):** harness.ps1, harness-tests.ps1, templates/,
+  harness README, engine version metadata. ONE deployed engine; projects inherit by reference.
+- **Project-specific (untouched by updates):** `.harness\` (tasks.json, journal, evidence,
+  PROJECT.md, DECISIONS.md, TEST_RESULTS.md, CHANGELOG.md, CHECKPOINT.md, custom docs),
+  project AGENTS.md/instructions, git config, pin files.
+
+### 2.2 Versioning & compatibility
+- **Engine version** (semantic): `$script:EngineVersion = '2.0.0'` in harness.ps1 +
+  a `version` field rendered into engine output (`list --version`, help). H001-era engine
+  = 2.0.0 baseline (lock + pause = first "major-compatible" feature set).
+- **State schema version**: existing `tasks.json.version` (stays 1; bumped only by
+  migration). `Read-State` validates: schema version <= engine-supported AND
+  engine min-state >= state version else refuse with a migration message (fixes audit F4).
+- **Compatibility rule:** engine minor/patch updates never change state schema; major
+  bumps ship a `migrate` verb. A project with a pinned older engine keeps working
+  (engine is stateless w.r.t. project internals; older engine + newer state = refuse).
+- **Pin:** `.harness\engine-pin` (optional file, content = required engine version or
+  `>=X.Y`). Doctor/`next` honour it: refuse dispatch if live engine < pin.
+
+### 2.3 Update mechanism (local, zero network)
+The engine is a local file set; "automatic" = automatic *application at safe boundaries*,
+not a background service:
+- **Check:** `doctor.ps1 -EngineUpdate` (or engine `update -Check`): compares repo engine
+  hash/version vs live engine hash/version; reports available update + version delta.
+- **Apply (safe boundary):** engine `update -Apply`:
+  1. Scans ALL discovered project boards for unpaused Assigned/InProgress tasks;
+     refuses if any are active (safe-boundary rule). Discovery: registry file
+     `.harness\projects.json` in the live dir (written by `init -Register`; manual edit OK).
+  2. Stages new engine files to `*.update-staging\`, verifies hashes.
+  3. Atomic swap: Move-Item each file over the live copy (NTFS atomic); keeps
+     `*.prev` backup of every replaced file.
+  4. On any failure: restore from `*.prev` (automatic rollback), exit non-zero.
+  5. Journals the update in the live `orchestration\state\` + per-project journals get
+     an `engine-update` event on next command (state untouched otherwise).
+- **Never touched:** project `.harness\` content, live `opencode.json`, agents/ (bootstrap's
+  job — engine updates are narrower than bootstrap; they only replace engine files).
+- **New projects:** `init -Register` points at the live engine → automatically current.
+- **Interrupted update:** staging dir + `.prev` backups make resume/rollback deterministic
+  (test 9).
+
+### 2.4 Migration inventory (existing projects)
+- All 6 projects: **no engine copies to replace** (finding 1) — migration = registration
+  only (`init -Register` adds the project to `projects.json` so update safety checks see it).
+- Preserve local modifications: new-game-project legacy root docs untouched;
+  skills-to-pay-the-bills custom `.harness\` docs untouched (engine update never writes there).
+- Conflicting configurations: none found (all v1 state, same engine).
+- Manual intervention: none required today; the mechanism reports if a pin blocks.
+
+## 3. Implementation plan (board tasks, after H003–H005)
+- **C001** engine version + state-schema validation on read (fixes F4) + `list --version`.
+- **C002** `init -Register` + `projects.json` registry + doctor `-EngineUpdate` check.
+- **C003** `update -Apply` (safe-boundary scan, staging, atomic swap, rollback) + tests 1–5, 9, 10.
+- **C004** pin support (`.harness\engine-pin` honoured by `next`/doctor) + tests 6, 8.
+- **C005** multi-project demonstration (two independent sandbox projects on one engine,
+  update applied once, both inherit; state+journals intact) + docs + README section.
+Tests 7 (multiple projects same engine) and 10 (concurrent execution during update
+availability) covered by C003/C005 (lock from H001 makes concurrent command safety verifiable).
+
+## Board / issue mapping (registered 2026-12-14)
+
+| Design id | Board id | GitHub issue |
+|---|---|---|
+| C001 | T013 | #22 |
+| C002 | T014 | #23 |
+| C003 | T015 | #24 |
+| C004 | T016 | #25 |
+| C005 | T017 | #26 |
+
+Chain: T013 → T014 → T015 → T016 → T017 (T017 also needs T015); all depend on H005 via T013.
+
+## 4. Constraints honoured
+No parallel orchestration system (extends the existing single engine); no network
+dependency (local file swap); no model/inference config change; bootstrap/lifecycle
+reused (doctor stays the check surface; engine update deliberately narrower than
+bootstrap -Force); cycle-3 untouched; no concurrent dispatch before H001 lock (done).
+
+## 5. Definition of success (testable)
+A change committed to the repo engine becomes available to every registered project
+automatically at the next safe boundary, with: zero manual file copies, project
+configuration/state untouched (hash-verified before/after), rollback demonstrated on
+injected failure, and pin respected. Demonstrated across >= 2 independent projects (C005).
