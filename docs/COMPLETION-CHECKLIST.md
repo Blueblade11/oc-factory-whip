@@ -14,7 +14,7 @@ work is out of scope for the finish line (frozen; future optional).
 | C6 | Failures recover without corrupting project state (bounded recovery; no unblock bypass; journal-ordering integrity; snapshot rebuild). | #12 (D2), #5 (D3/Y001) | in progress - D2+D3 implemented and independently verified (PR #49, suite 147/147 both editions, T-25/T-26 regression; merge owner-gated); snapshot rebuild (Y001) pending |
 | C7 | Long-running work resumes after interruption/compaction (state on disk is the source of truth; `report` rehydrates). | engine resume path | covered by design; confirm in E2E |
 | C8 | Complete workflow passes an end-to-end test on a real project (fresh clone → init → plan → dispatch → worktree implement → verify → integrate → resume after interruption → clean stop). | new E2E task at checklist run | pending |
-| C9 | Documented functionality matches the actual implementation (docs sweep against engine verbs/flags; live mirror consistent). | #27, #28 (triage: only gaps masking core defects) | open — essential |
+| C9 | Documented functionality matches the actual implementation (docs sweep against engine verbs/flags; live mirror consistent). | #27, #28 (triage: only gaps masking core defects) | closed - triage record: no core-defect-masking gaps; engine verb list matches dispatch exactly; live mirror content-identical (agents/AGENTS.md/config); #27/#28 deferred as enhancements (evidence .harness/evidence/C9-triage-20261215.md); live-engine deploy sync deferred until PR #49 merges |
 
 ## Essential open issues (finish-line scope)
 
@@ -23,8 +23,8 @@ work is out of scope for the finish line (frozen; future optional).
 - #33 — clean-machine install separation → C1
 - #12 — D2 unblock-bypass removal + bounded recovery (fix verified in PR #49; closes on merge) → C6
 - #5 — D3 journal write-order + snapshot rebuild (board Y001) (write-order fixed in PR #49; rebuild pending) → C6
-- #27 — docs-consistency enforcement + live-drift visibility → C9
-- #28 — test-coverage gaps: triage only defects-masking gaps → C9
+- #27 — docs-consistency enforcement + live-drift visibility → C9 [closed - deferred enhancement]
+- #28 — test-coverage gaps: triage only defects-masking gaps → C9 [closed - deferred enhancement]
 
 ## Deferred (self-improvement / optional sophistication — frozen 2026-12-14)
 
