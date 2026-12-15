@@ -11,7 +11,7 @@ Items not exercised in verification are marked *assumed*.
 |---|---|---|
 | OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/swift-qwen4`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
 | Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
-| Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 139/139 self-tests) |
+| Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 147/147 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
 | Basalt-Ada inference | External: `C:\Users\Blu\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; profiles `swift-qwen4` (global default) and `qwen4-local` (selectable) (audit §2.5, `config/AGENTS.md`) |
 | Global instructions | `config/AGENTS.md` | Personas, Basalt-Ada hard rules, agent roster, harness protocol summary |
@@ -105,7 +105,7 @@ side states: Blocked (block/unblock), Failed (fail / verify-fail)
 Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
 ```
 
-Key invariants (engine-enforced, 139/139 self-tested):
+Key invariants (engine-enforced, 147/147 self-tested):
 
 - **Verification gate**: `complete` is refused unless the task is Verified — all
   declared stages 1–6 resolved with evidence. Stages: (1) implementation checks,
