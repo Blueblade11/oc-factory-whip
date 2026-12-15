@@ -77,10 +77,14 @@ conversion risk checked and cleared.
   one-model-resident rule (`config/AGENTS.md` hard rule 2) across both backends.
 - **Delegation is disabled by default**: the worker entries (`qwen3.5-4b`,
   `qwen3.5-9b`) exist in the router for capability/routing only. The
-  delegated-worker workstream remains on HOLD (issue #9, decision D-010); no
-  agent is configured to run workloads on a worker model through this router.
-  Enabling delegation requires an explicit human decision — Phase 1 does not
-  enable it.
+  delegated-worker workstream resumed under a bounded scope via D-012 (the
+  D-010 serving-path hold is superseded for llama-swap only); worker agent
+  defs are repo-portable since PR #58 (merged, owner-reviewed) and
+  live-verified (PH5: zero co-residency). No agent is configured to run
+  workloads on a worker model through this router by default.
+  Enabling delegation requires an explicit human decision backed by the PH6
+  measurement (and issue #60's larger-scale benchmark); smaller-scale
+  delegation showed no wall-clock benefit.
 - **Never kill Basalt-Ada**: the stop script targets only the llama-swap PID;
   Basalt is verified, never touched.
 
