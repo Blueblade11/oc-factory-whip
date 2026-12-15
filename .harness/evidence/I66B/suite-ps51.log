@@ -1,0 +1,176 @@
+harness.ps1 self-tests  (temp root: C:\Users\Blu\AppData\Local\Temp\harness-tests-c66afb5f)
+
+PASS  T-01a init creates state
+PASS  T-01b state shape (version, maxParallel)
+PASS  T-01c templates + evidence dir seeded
+PASS  T-01d re-init without -Force refused
+PASS  T-01e re-init with -Force preserves state
+PASS  T-01f -Force did not destroy state
+PASS  T-02a add T1 (no deps) -> Ready
+PASS  T-02b duplicate id refused
+PASS  T-02c unknown dependency refused
+PASS  T-02d dependent task stays Pending
+PASS  T-02e T002 persisted Pending
+PASS  T-03a complete before verification refused
+PASS  T-03b claim T001
+PASS  T-03c claim twice refused
+PASS  T-03d impl-done before start refused
+PASS  T-03e start T001
+PASS  T-03f impl-done T001
+PASS  T-03g verify stage 1 pass
+PASS  T-03h all stages resolved -> Verified
+PASS  T-03i complete T001
+PASS  T-03j dependency released: T002 Ready
+PASS  T-03k deliverable reference recorded
+PASS  T-04a undeclared stage refused
+PASS  T-04b skip without justification refused
+PASS  T-04c skip with justification accepted
+PASS  T-04d verify fail -> Failed
+PASS  T-04e Failed persisted
+PASS  T-04f attempt counter incremented
+PASS  T-04g verify on Failed task refused
+PASS  T-04h reopen after 1 attempt
+PASS  T-04i reopen clears verification records
+PASS  T-05a reopen after 2 attempts
+PASS  T-05b reopen at attempt limit escalates to Blocked
+PASS  T-05c escalated task is Blocked
+PASS  T-06a claim overlapping file refused
+PASS  T-06b claim overlapping directory refused
+PASS  T-06c disjoint file claim allowed
+PASS  T-06d claim allowed after release
+PASS  T-06e -Force override allowed (journalled)
+PASS  T-07a maxParallel=1: no free slots
+PASS  T-07b slot freed -> T002 dispatchable, T003 dep-blocked
+PASS  T-08a block
+PASS  T-08b Blocked persisted
+PASS  T-08c unblock
+PASS  T-08d unblock twice refused
+PASS  T-09a report renders
+PASS  T-09b TASKS.md content
+PASS  T-09c PROJECT_STATE.md content
+PASS  T-09d DELIVERABLES.md content
+PASS  T-09e journal audit trail (16 entries)
+PASS  T-09f cross-process resume: statuses persisted
+PASS  T-10a no temp files left after writes
+PASS  T-10b state parses after atomic rename
+[harness] tasks.json corrupted (unparseable JSON: Invalid JSON primitive: not-valid-json.) - rebuilt from journal.jsonl (3 event(s), 1 task(s)). Corrupt snapshot preserved at: C:\Users\Blu\AppData\Local\Temp\harness-tests-c66afb5f\proj-atomic\.harness\tasks.json.corrupt-20261215-200722
+PASS  T-10c corrupted state auto-rebuilt from journal (snapshot preserved)
+PASS  T-11a dead worker pid -> requeued
+PASS  T-11b requeued task is Ready
+PASS  T-11c reap decision journalled
+PASS  T-11d live worker pid -> held
+PASS  T-11e live-pid task stays Assigned
+PASS  T-11f no-pid young claims held
+PASS  T-11g no-pid aged claim reaped
+PASS  T-11h aged claim requeued to Ready
+PASS  T-11i reap is idempotent
+PASS  T-11j completed task untouched by reap
+PASS  T-12a reaped task re-claimable
+PASS  T-12b double claim after re-reap refused
+PASS  T-13a unreachable service + failOpen=false -> dispatch paused
+PASS  T-13b refused work stays Ready (queued, not lost)
+PASS  T-13c failOpen=true -> dispatch proceeds with warning
+PASS  T-13d reachable service (even 401) -> admission granted
+PASS  T-14a dependency released after completion
+PASS  T-14b parallel admission within budget
+PASS  T-14c crashed worker task recovered to Ready
+PASS  T-14d verify failure blocks completion
+PASS  T-14e recovery path completes cleanly
+      (E2E scenario elapsed: 2s - simulated infrastructure, no live model calls)
+PASS  T-15a live pid + verified identity -> held
+PASS  T-15b start-time mismatch (pid reuse) -> requeued
+PASS  T-15b2 reuse-detected task is Ready
+PASS  T-15c legacy no-start-time + live pid -> held (fail-safe)
+PASS  T-15d missing process -> requeued
+PASS  T-15e repeated reap idempotent after reuse recovery
+PASS  T-15f corrupt start time -> held (fail-safe, no requeue on unknown identity)
+PASS  T-15f2 corrupt-identity task stays Assigned
+PASS  T-16a fail -Kind transient recorded in state
+PASS  T-16a2 fail journalled with kind
+PASS  T-16a3 reopen surfaces previous failure kind
+PASS  T-16b fail without kind stays null (compat)
+PASS  T-16c invalid -Kind rejected
+PASS  T-16d verify-fail -Kind permanent recorded
+PASS  T-17a concurrent claim: exactly one winner (state lock)
+PASS  T-17a2 winner claim persisted coherently
+PASS  T-17b paused task untouched by reap
+PASS  T-17b2 resumed task requeueable
+PASS  T-17b3 pause/resume journalled
+PASS  T-17c unknown command exit code non-zero
+PASS  T-17d stale orphan tmp GC'd
+PASS  T-17e add -Paused seeds marker
+PASS  T-17e2 pause on Completed refused
+PASS  T-18a checkpoint rendered
+PASS  T-18a2 checkpoint contains active/blocked/dispatchable + objective + authority disclaimer
+PASS  T-18a3 checkpoint journalled
+PASS  T-18b checkpoint write atomic (no tmp leftover)
+PASS  T-18c paused tasks flagged in checkpoint
+PASS  T-18d checkpoint timestamp renders
+PASS  T-19a impl-done without -Files refused
+PASS  T-19a2 impl-done without -Tests refused
+PASS  T-19b handoff schema persisted on task
+PASS  T-19b2 impl-done journalled with handoff summary
+PASS  T-19c verify -By identity recorded
+PASS  T-19d verify without -By stays null (compat)
+PASS  T-20a event journalled, state untouched
+PASS  T-20b complete -Tokens/-Usage persisted
+PASS  T-20b2 stats aggregates tokens + status counts
+PASS  T-20c verify -By/-Tokens recorded
+PASS  T-20d empty-board stats safe
+PASS  T-21a newer-schema board refused
+PASS  T-21b stats exposes engine + schema version
+PASS  T-21c same-version board accepted (no false refusal)
+PASS  T-22a init -Register writes registry entry
+PASS  T-22b idempotent re-registration + second-project append
+PASS  T-22c corrupted registry refused
+PASS  T-23a update refused while active task
+PASS  T-23a2 target untouched after refusal
+PASS  T-23b/c paused update proceeds; target == source with .prev backups
+PASS  T-23e state hashes unchanged; engine-update journalled
+PASS  T-23d rollback restores all files from .prev
+PASS  T-23f stale staging reclaimed; update applied
+PASS  T-23g contended lock refuses update
+PASS  T-23h -Check reports delta, changes nothing
+PASS  T-23i update adds missing target parent dirs (D1)
+PASS  T-23j trailing-separator -Source tolerated (D2)
+PASS  T-23k short-form -Source tolerated (8.3 FullName normalization)
+PASS  T-24a next refuses with unmet pin
+PASS  T-24a2 claim refuses with unmet pin
+PASS  T-24b satisfied pin allows next
+PASS  T-24c exact matching pin allows claim
+PASS  T-24d newer engine refused by exact older pin
+PASS  T-24e unpinned next unaffected
+PASS  T-24f malformed pin refuses (fail-safe)
+PASS  T-25a unblock at attempt limit refused
+PASS  T-25b refused unblock leaves task Blocked
+PASS  T-25c blockReason preserved after refused unblock
+PASS  T-25d below-limit blocked task unblocks normally
+PASS  T-26a every status transition is journalled (journal-only replay == tasks.json)
+PASS  T-26b list promotes Pending task with Completed dep
+PASS  T-26b2 sync promotion journalled before state write
+PASS  T-26c Set-TaskStatus journals before writing state (static ordering)
+PASS  T-27a corrupt state rebuilt from journal (notice on stderr)
+PASS  T-27a2 rebuilt statuses match the journal-derived board
+PASS  T-27a3 corrupt snapshot preserved byte-identical
+PASS  T-27a4 no tmp-* orphans after rebuild (atomic write)
+PASS  T-27a5 full add-detail lossless across rebuild
+PASS  T-27a6 completion note + FR-09 usage restored from journal
+PASS  T-27b schema-invalid state rebuilt from journal
+PASS  T-27c missing journal -> hard stop, state untouched, nothing preserved
+PASS  T-27d unknown journal event -> recovery refused, state untouched
+PASS  T-27d2 unparseable journal line -> recovery refused, state untouched
+PASS  T-27e idempotent replay (two rebuilds identical; journal untouched)
+PASS  T-27f journal fully validated before any write (zero side effects on refusal)
+PASS  T-27g newer-schema board refused (gate precedes rebuild path)
+PASS  T-27h legacy add-detail falls back to engine defaults
+PASS  T-66a title without prefix -> FAIL, exit 1
+PASS  T-66b unknown task ID + issue-number/task-ID confusion wording
+PASS  T-66c duplicate task-ID mapping fails every issue carrying the ID
+PASS  T-66d body lacking the ID token -> FAIL
+PASS  T-66e fully valid issue -> PASS, exit 0, state + journal untouched
+PASS  T-66f CLOSED issue with violations ignored by default
+PASS  T-66f2 -All includes CLOSED issues (exit 1)
+PASS  T-66h malformed + missing issues file -> error, exit 2
+PASS  T-66i .issues wrapper + case-insensitive state accepted
+
+Results: 170 passed, 0 failed
