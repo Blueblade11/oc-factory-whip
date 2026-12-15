@@ -112,6 +112,10 @@ A reusable project execution harness now lives at
   routes completed work through an independent verifier, records verdicts,
   integrates in dependency order, and resumes from persisted state after any
   interruption. Per-project docs: `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
+- **Issue titles (global rule, 2026-12-15)**: every GitHub issue for a board
+  task carries the task ID as its title prefix (`Tnnn: Category — Description`),
+  allocated on the board first and validated with `harness.ps1 issue-map`
+  before dispatch. Full spec: harness README "GitHub issue tracking".
 
 ## GitHub identity and repo workflow (2026-12-14)
 
