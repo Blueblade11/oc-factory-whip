@@ -1,4 +1,4 @@
-# oc-harness-whip
+# oc-factory-whip
 
 A reusable **Qwen4-led OpenCode v2 execution harness**: Oscar is the primary
 orchestrator, coordinating specialised agents over a deterministic PowerShell
@@ -29,7 +29,7 @@ is declared complete.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/swift-qwen4`) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; pinned `basalt/swift-qwen4`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
@@ -45,7 +45,9 @@ D-006 — see `INSTALLATION.md` and `BACKUP_AND_RECOVERY.md`.
 ## Agent roster
 
 Isolation status per D-004 (`docs/DECISIONS.md`): isolated = file-modifying coding
-agents (`implementer`, `general`, `build`); everything else runs in the live tree.
+agents (`implementer`, `general`, `build`); the optional workers are isolated when
+listed in the live plugin config (`isolatedAgents`); everything else runs in the
+live tree.
 
 | Agent | Mode | Default model | Responsibility | Writes files? | Worktree-isolated |
 |---|---|---|---|---|---|
@@ -57,6 +59,8 @@ agents (`implementer`, `general`, `build`); everything else runs in the live tre
 | `documenter` | subagent | Qwen4 default | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
 | `plan` (Perry) | primary | Qwen4 default | Read-only planning | No | No |
 | `explore` | subagent | Qwen4 default | Read-only codebase search | No | No |
+| `worker-4b` (optional) | subagent | Qwen3.5-4B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
+| `worker-9b` (optional) | subagent | Qwen3.5-9B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
 
 Standard agents use Qwen4 by default. Optional Qwen3.5 worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
@@ -69,7 +73,7 @@ exclusive model residency; workers do not run concurrently with the Qwen4 pack.
 | Goal | Where |
 |---|---|
 | Install on a new machine | [`INSTALLATION.md`](INSTALLATION.md) |
-| Migrate from the retired multi-model stack | [`MIGRATION.md`](MIGRATION.md) |
+| Move the harness to a new Windows PC | [`MIGRATION.md`](MIGRATION.md) |
 | Run the engine self-tests | `pwsh orchestration/harness/harness-tests.ps1` (deterministic; exits non-zero on failure; run after any engine change) |
 | Harness command reference | `pwsh orchestration/harness/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume, checkpoint, event, stats, update, reap, report, sync` |
 | Initialise a project's task board | `harness.ps1 init -Project <path>` → creates `<project>\.harness\` |
@@ -166,7 +170,8 @@ this repo is now the designated target, D-001).
 
 | Document | Content |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-011 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-013 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries, bounded delegation via llama-swap, repo rename) |
+| [`docs/workflow/bounded-delegation.md`](docs/workflow/bounded-delegation.md) | Bounded worker delegation: yield/dispatch/drain/resume discipline, completion barrier, default-off policy (D-012) |
 | [`docs/ISSUE_POLICY.md`](docs/ISSUE_POLICY.md) | Issue classification and backlog policy (GitHub Issues = source of truth) |
 | [`SECURITY.md`](SECURITY.md) | Security posture and reporting |
 | [`docs/SANDBOX_INVENTORY.md`](docs/SANDBOX_INVENTORY.md) | Inventory of stale `D:\` sandboxes (D-005: inventory only, no deletions) |
