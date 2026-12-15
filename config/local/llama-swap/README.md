@@ -7,11 +7,15 @@ and llama.cpp worker models. Design: **hold + direct proxy** — recorded in
 `docs/workflow/llama-swap-integration.md`; runtime proof P1–P7 PASSED and verified
 (evidence: `<project>/.harness/evidence/P1-P7/`).
 
-The four verified artefacts below are **byte-identical copies** of the machine-local
-source of truth (`C:\Users\Blu\llama-swap\`), hash-verified on 2026-12-15. They are
-**not templated or parameterised** — `config/local/` is machine-local by convention
-(see `config/local/README.md`). Do not edit them here or in the runtime dir without
-re-running the P1–P7 proof.
+The artefacts below are copies of the machine-local source of truth
+(`C:\Users\Blu\llama-swap\`). `basalt-hold.ps1`, `sampler.ps1` and `conn-sampler.ps1`
+are **byte-identical** to the P1–P7 proof originals (hash-verified 2026-12-15);
+`swap.yaml` evolved at PH4 (issue #55: `qwen3.5-9b` worker registration, live-verified
+2026-12-14/15 — evidence `<project>/.harness/evidence/PH4/`), the three proof
+artefacts it references are unchanged. They are **not templated or parameterised** —
+`config/local/` is machine-local by convention (see `config/local/README.md`). Do
+not edit the three proof artefacts here or in the runtime dir without re-running the
+P1–P7 proof; `swap.yaml` worker-set changes require the PH4-style live verification.
 
 ## Endpoint map
 
@@ -23,12 +27,15 @@ re-running the P1–P7 proof.
 
 ## Files
 
-| File | SHA256 (verified 2026-12-15) |
+| File | SHA256 (LF blob, verified 2026-12-15; swap.yaml updated at PH4) |
 |---|---|
-| `swap.yaml` | `BBEF0C1B98F76AB52A49309E2254BE5197A69054C4B0F877BB66B80FD9B48F56` |
+| `swap.yaml` | `B6D0113A31D3924C2811D2CEBC86D4CCB371B61858E7A43B3BB158DAC1B58527` |
 | `basalt-hold.ps1` | `CA3DDCADA7CEFDF438C7EE41B358C3F1622C1578E5919BAB91CFF6D29D99BC23` |
 | `sampler.ps1` | `EAAEB7E92FEFA29DE3CCE9C9756B8FB27F3A79FDB7BC6F5A982C109D0329A960` |
 | `conn-sampler.ps1` | `E2461E062D917E052F67F71DDA34989121F50EDCCF2C617F16DB229B0444F293` |
+
+Runtime-dir copies are CRLF-normalised on sync (`core.autocrlf=true`; line-endings
+only — content identical; runtime SHA256s recorded in the PH4 evidence dir).
 
 Operational scripts (not part of the verified set): `start-llama-swap.ps1`
 (idempotent install/start: hash-syncs the artefacts into the runtime dir, validates
@@ -49,17 +56,31 @@ C:\Users\Blu\llama-swap\
 └── phase1-start.log / phase1-stop.log
 ```
 
+## Worker models
+
+| Entry | Model | Source / quant | Size | Licence | Worker-exclusive VRAM (32k ctx) |
+|---|---|---|---|---|---|
+| `qwen3.5-4b` | Qwen3.5-4B | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) | 3,032,091,584 B | — | ~5,274 MiB (P1–P7 run 7) |
+| `qwen3.5-9b` | Qwen3.5-9B | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) | 5,966,095,584 B | Apache 2.0 (base model) | 7,623 MiB measured (PH4, issue #55) |
+
+Both fit the 12 GiB worker-exclusive budget with Qwen4 fully unloaded during
+worker windows (exclusive-residency invariant, PH4 sampler: zero co-residency
+rows). 9B quality verified post-install in both thinking modes (coherent output;
+`enable_thinking:false` honoured by llama-server) — llama.cpp#23758 garbled-
+conversion risk checked and cleared.
+
 ## Invariants
 
 - **Exclusive residency**: no `groups` section = llama-swap's default instance-wide
   exclusive group — exactly **one resident model at a time**; loading a model stops
   siblings first; concurrent requests queue FIFO. This mirrors the Basalt-Ada
   one-model-resident rule (`config/AGENTS.md` hard rule 2) across both backends.
-- **Delegation is disabled by default**: the worker entry (`qwen3.5-4b`) exists in
-  the router for capability/routing only. The delegated-worker workstream remains
-  on HOLD (issue #9, decision D-010); no agent is configured to run workloads on a
-  worker model through this router. Enabling delegation requires an explicit human
-  decision — Phase 1 does not enable it.
+- **Delegation is disabled by default**: the worker entries (`qwen3.5-4b`,
+  `qwen3.5-9b`) exist in the router for capability/routing only. The
+  delegated-worker workstream remains on HOLD (issue #9, decision D-010); no
+  agent is configured to run workloads on a worker model through this router.
+  Enabling delegation requires an explicit human decision — Phase 1 does not
+  enable it.
 - **Never kill Basalt-Ada**: the stop script targets only the llama-swap PID;
   Basalt is verified, never touched.
 
