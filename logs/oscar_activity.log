@@ -104,3 +104,23 @@
 [2026-12-14] OWNER DIRECTIVE - direction change: FINISH THE HARNESS. New mission recorded (README + .harness/PROJECT.md + docs/COMPLETION-CHECKLIST.md): deliver a complete, reliable, reusable OpenCode execution harness; self-improvement frozen (DEFERRED banners on docs/improvement/*; board Y002/Y003/Z002-Z007 deferred; issues #6,#7,#9,#10,#11,#13,#14,#16,#19 deferred-closed). Essential finish-line scope: #42(PR #43), #38/#41 (G4: P002/P003/P004 PASS recorded+closed; P001 FAIL pending #43), #33, #12(D2), #5(D3/Y001), #27, #28(triage). Y001 stays active (data integrity). G4 phase results: P003 PASS, P002 PASS (dynamic pre-fix repro), P004 PASS, P001 FAIL (merge-readiness.ps1 no-BOM PS5.1 parse; fix PR #43 open). Phase 3 G6 prep: conversation resolution still False; proposal recorded (.harness/evidence/G6-prep-20261214/), not applied. Autonomous merging remains DISABLED.
 
 [2026-12-15] C6 failure-recovery COMPLETE (owner directive, finish-line scope): D2 unblock-bypass removed (Unblock-Task refuses at attempt limit, state untouched; T-25a-d) + D3 journal write-order integrity (journal-before-state in Set-TaskStatus/Reopen-escalation/add/claim/verify/fail/pause/resume; Sync-Statuses journalled 'sync' per promotion; 14-site audit; T-26a-c). Issues #12 + #5 (prerequisite); board P007/P008 Completed. PR #49 (feat/c6-failure-recovery, c4ca445): independent verifier verdict READY both fixes - suite 147 passed/0 failed both PS 5.1 and pwsh 7; pre-fix proof reproduces exactly T-25a/b/c + T-26a/b2/c failures on origin/main engine; live behavior checks (refusal leaves tasks.json+journal SHA256 unchanged; journal-only replay consistent). Evidence: .harness/evidence/P007-P008/VERIFICATION-REPORT.md. CI selftest green (run 49423596137). Merge owner-gated (G6 conversation-resolution authorization pending); autonomous merging remains DISABLED. Suite count 139 -> 147 synced across 8 active doc sites; historical records untouched.
+
+[2026-12-15] G6 protection change APPLIED (owner authorization 'remove manual merge bottleneck'): required_conversation_resolution false->true via owner credential (single field; all other protection fields byte-identical; Oscar remains non-admin; evidence .harness/evidence/G6-applied-20261215/APPLIED.md).
+
+[2026-12-15] PR #43 MERGED (merge-readiness.ps1 BOM fix, 33506fd -> main 86239e1); first autonomous merge under new G6; G8 audit comment + board event.
+
+[2026-12-15] PR #44 MERGED (mission completion docs/checklist, head 412b885 = verified 328b763 + currency merge -> main 65bf5c3); G8 audit.
+
+[2026-12-15] PR #48 MERGED (cleanup report, head 4b87608 -> main ef1f1d6); selftest confirmed on merged head; G8 audit.
+
+[2026-12-15] PR #49 MERGED (C6 D2+D3 failure recovery, head 5801b4e = 2b81fb6 + main-currency merge; activity-log append conflict resolved chronological union; engine/test blobs byte-identical to verified 2b81fb6; suite 147/147 both editions -> main de33eab); G8 audit; closes #12.
+
+[2026-12-15] PR #50 MERGED (C1 install-separation docs, head f0a704a = 2288f47 + main-currency merges; INSTALLATION conflict resolved: C1 layout kept + count 139->147; #50 content byte-preserved -> main 109ffec); G8 audit; closes #33.
+
+[2026-12-15] PR #51 MERGED (Y001 IMP-005 journal-derived rebuild, head 571a3e1 = 1587989 + main-currency merges; base retargeted feat/c6-failure-recovery->main via PR API; INSTALLATION conflict resolved C1 layout + count 161; engine/test blobs byte-identical; suite 161/161 both editions -> main 5076393); G8 audit; closes #5.
+
+[2026-12-15] C5 CLOSED: P001 re-verified PASS after #43 merge + full-stack integration (attempt 2/3; stage-2 blocker provably fixed: BOM-only change, 0 parse errors both editions, 161/161, live smoke); board P001 Completed; #38 closed.
+
+[2026-12-15] C8 CLOSED: full-lifecycle E2E PASS on integrated main 5076393 (fresh clone -> init -> plan -> dispatch -> worktree implement -> verify -> integrate -> interruption/rebuild -> clean stop; suite 161/161 both editions; interruption test: corrupt tasks.json -> journal rebuild, snapshot preserved, journal untouched, idempotent; 8/8 independent audit checks); board C8E2E Completed; #46 closed.
+
+[2026-12-15] MISSION COMPLETE DECLARATION: C1-C9 all pass with evidence (see docs/COMPLETION-CHECKLIST.md); autonomous PR integration lifecycle operational (G6 applied; 6 PRs merged via API with G8 audits); harness complete per owner directive 2026-12-14 'FINISH THE HARNESS' + 2026-12-15 merge-release directive. Stop condition reached: no further development without new owner directive.
