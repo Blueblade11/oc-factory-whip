@@ -1,5 +1,8 @@
 # Continuous Improvement System — Design
 
+> **DEFERRED (owner directive 2026-12-14):** frozen historical design record;
+> self-improvement is not an active objective. Preserved, not implemented as roadmap.
+
 **Date:** 2026-12-14 · **Initiative:** overnight mission §5
 **Scope:** a governed loop that improves both the central engine and the agents operating it, without ever weakening independent verification or safety gates.
 

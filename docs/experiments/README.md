@@ -1,5 +1,7 @@
 # Experiments
 
+> **FROZEN (owner directive 2026-12-14):** experiment work deferred; record preserved. Not active scope.
+
 Individual reports for meaningful experiments live here, one file per experiment:
 `EXP-NNN-short-name.md` with: hypothesis, motivation, implementation, test
 methodology, results, failures, performance impact, final decision.

@@ -25,7 +25,13 @@ dependencies are restored **out-of-band**.
 - Model packs and runtime artefacts (category D) — ~43 GB per profile; restored
   out-of-band, never committed, never zipped into the ops backup.
 
-## 3. Restore the runtime OUT-OF-BAND (category D)
+## 3. Restore the runtime OUT-OF-BAND (category D) — same-machine path
+
+This is the combined **same-machine** migration path: inference is restored on the
+target machine itself. If inference will instead be hosted on another machine,
+skip the GPU/Basalt-Ada/pack steps below and point the harness at the remote
+endpoint instead (`INSTALLATION.md` §2.2, remote variant); categories A–C move
+unchanged either way.
 
 Do this **before** touching the repo, so inference is available the moment the
 harness comes up.
@@ -51,7 +57,11 @@ harness comes up.
    Hard rules (see `config/AGENTS.md`): never terminate the server process; one
    model resident at a time; config changes need a coordinated restart.
 
-## 4. Step-by-step move to a new Windows PC
+## 4. Step-by-step move to a new Windows PC (combined same-machine path)
+
+Steps 4.1–4.2 below assume inference is restored on the new machine (§3). With a
+remote inference endpoint, replace §3's runtime restore with the remote endpoint
+configuration; the category A–C steps are unchanged.
 
 ### 4.1 On the OLD machine (collect)
 

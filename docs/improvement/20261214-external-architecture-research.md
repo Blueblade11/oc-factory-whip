@@ -1,5 +1,8 @@
 # External Agent-Architecture Research Report
 
+> **DEFERRED (owner directive 2026-12-14):** frozen historical research record;
+> self-improvement is not an active objective. Preserved, not acted upon.
+
 **Date:** 2026-12-14 · **Initiative:** overnight mission — OC Harness quality & continuous improvement
 **Method:** web research on publicly documented systems; every claim below is sourced. Facts vs hypotheses are marked. Adaptation verdicts are Oscar's judgement, to be validated by measurement before adoption.
 
