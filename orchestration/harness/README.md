@@ -157,11 +157,10 @@ the enforced core; `Category — Description` is the canonical recommended style
   then update the issue title/body.
 - **Validate before dispatch**: `harness.ps1 -Project <p> issue-map -Issues
   <gh-export.json> [-All]` takes a gh JSON export — an array of
-  `{number,title,body,state}` objects (a single object or a `{issues:[...]}`
-  wrapper is also accepted); it checks OPEN issues by default (`-All`
-  includes closed), and exits 0 (all pass) / 1 (any failure) / 2 (malformed
-  input) with a per-issue report. It must pass for every issue referenced by
-  dispatched work.
+  `{number,title,body,state}` objects, or an object with an `issues` array;
+  it checks OPEN issues by default (`-All` includes closed), and exits 0
+  (all pass) / 1 (any failure) / 2 (malformed input) with a per-issue report.
+  It must pass for every issue referenced by dispatched work.
 - **Global + remediation**: applies to new and existing projects at
   onboarding/update; projects inherit the rule without restating it. Existing
   actionable issues lacking task IDs: edit title/body (`gh issue edit`),
