@@ -67,12 +67,15 @@ param(
     # C003 engine update (issue #24)
     [string]$Source,
     [string]$TargetDir,
-    [switch]$Check
+    [switch]$Check,
+    # Issue #66 (D-013): GitHub issue -> board task-ID mapping validation (issue-map verb)
+    [string]$Issues,
+    [switch]$All
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry)
+$script:EngineVersion = '2.2.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013)
 
 # ---------------------------------------------------------------- utilities
 
@@ -1445,6 +1448,116 @@ function Show-Stats {
     }
 }
 
+function Show-IssueMap {
+    # Issue #66 (D-013): read-only validator for the GitHub issue -> board task-ID
+    # mapping. Checks OPEN issues (all issues with -All) against the board:
+    #   IM-1 title carries a 'T<digits>:' prefix;
+    #   IM-2 the extracted ID exists among board task ids (issue-number/task-ID
+    #        confusion is called out explicitly);
+    #   IM-3 the body references the ID as a whole token;
+    #   IM-4 no two CHECKED issues map to the same ID (uniqueness).
+    # Read-only like stats: no journal, no state writes. Exits 0 = all pass,
+    # 1 = any failure, 2 = unreadable/malformed issues input.
+    param([string]$ProjectPath)
+    if (-not $Issues) { throw 'Missing -Issues' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
+
+    # ---- Load + validate the issues input (fail fast; exit 2 on any defect).
+    # Edition note: PS 7.6's ConvertFrom-Json unwraps a single-element JSON array
+    # to its element (PSCustomObject), while PS 5.1 keeps Object[]. The raw text's
+    # leading '[' disambiguates the array form, so @() re-wrapping is safe on both.
+    # NAMING note: the local list is $issueList, NOT $issues — PowerShell variables
+    # are case-insensitive, so a local $issues would shadow the script param $Issues.
+    $issueList = @()
+    try {
+        if (-not (Test-Path -LiteralPath $Issues)) { throw "issues file not found: $Issues" }
+        $raw = Get-Content -LiteralPath $Issues -Raw -Encoding UTF8
+        $head = ([string]$raw).TrimStart([char]0xFEFF).TrimStart()
+        if ($head.StartsWith('[')) {
+            $parsed = $raw | ConvertFrom-Json
+            if ($null -eq $parsed) { $issueList = @() }   # '[]' can parse to $null
+            else { $issueList = @($parsed) }
+        }
+        elseif ($head.StartsWith('{')) {
+            $obj = $raw | ConvertFrom-Json
+            if ($obj -isnot [System.Management.Automation.PSCustomObject] -or -not $obj.PSObject.Properties['issues']) {
+                throw "expected an object with an '.issues' array: $Issues"
+            }
+            $issueList = @($obj.issues)
+        }
+        else { throw "expected a JSON array of issues (or an object with an '.issues' array): $Issues" }
+    }
+    catch {
+        [Console]::Error.WriteLine("issue-map: $($_.Exception.Message)")
+        exit 2
+    }
+
+    $entries = @()
+    $idx = 0
+    foreach ($it in $issueList) {
+        $idx++
+        if ($it -isnot [System.Management.Automation.PSCustomObject]) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx is not a JSON object: $Issues")
+            exit 2
+        }
+        $num = 0
+        if (-not [int]::TryParse([string]$it.number, [ref]$num)) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx has no integer 'number': $Issues")
+            exit 2
+        }
+        $stateUp = ([string]$it.state).ToUpperInvariant()
+        if ($stateUp -notin @('OPEN', 'CLOSED')) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx has state '$($it.state)' (expected OPEN or CLOSED): $Issues")
+            exit 2
+        }
+        $entries += [pscustomobject]@{ Number = $num; State = $stateUp; Title = [string]$it.title; Body = [string]$it.body }
+    }
+
+    # ---- Checks (OPEN by default; -All includes CLOSED in checks AND uniqueness).
+    $State = Read-State $harnessDir
+    $boardIds = @($State.tasks | ForEach-Object { [string]$_.id })
+    $results = @()
+    foreach ($e in $entries) {
+        if (-not ($All -or $e.State -eq 'OPEN')) { continue }
+        $fails = @()
+        $taskId = $null
+        $m = [regex]::Match($e.Title, '^T(\d+):')
+        if ($m.Success) { $taskId = 'T' + $m.Groups[1].Value }
+        else { $fails += 'missing task-ID prefix' }
+        if ($taskId) {
+            if ($boardIds -notcontains $taskId) {
+                $reason = "unknown task ID $taskId"
+                $idNum = 0
+                [void][int]::TryParse($m.Groups[1].Value, [ref]$idNum)
+                if ($idNum -eq $e.Number) { $reason += ' (possible issue-number/task-ID confusion)' }
+                $fails += $reason
+            }
+            if (-not [regex]::IsMatch($e.Body, "\b$taskId\b")) { $fails += 'body does not reference the task ID' }
+        }
+        $results += [pscustomobject]@{ Number = $e.Number; Id = $taskId; Fails = $fails }
+    }
+    $idCounts = @{}
+    foreach ($r in $results) {
+        if ($r.Id) { if (-not $idCounts.ContainsKey($r.Id)) { $idCounts[$r.Id] = 0 }; $idCounts[$r.Id] = $idCounts[$r.Id] + 1 }
+    }
+    foreach ($r in $results) {
+        if ($r.Id -and $idCounts[$r.Id] -gt 1) { $r.Fails += 'duplicate task-ID mapping' }
+    }
+
+    $failed = 0
+    foreach ($r in $results) {
+        $idText = if ($r.Id) { $r.Id } else { '-' }
+        if ($r.Fails.Count) {
+            $failed++
+            Write-Output ("[FAIL] #{0} {1} - {2}" -f $r.Number, $idText, ($r.Fails -join '; '))
+        }
+        else { Write-Output ("[PASS] #{0} {1} - ok" -f $r.Number, $idText) }
+    }
+    Write-Output "issue-map: $($results.Count) checked, $failed failed"
+    if ($failed -gt 0) { exit 1 }
+}
+
 function Write-Checkpoint {
     # FR-07 (issue #15): durable continuation snapshot for compaction/interruption
     # recovery. Board-derived + git-state; the board stays the source of truth -
@@ -1761,6 +1874,7 @@ try {
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
+        'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
@@ -1797,6 +1911,8 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
+  issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013): validate GitHub issue title/body
+            task-ID mapping against the board (read-only; OPEN issues only unless -All)
   update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
                                                         C003: engine update at a safe boundary (staging +
                                                         atomic swap + *.prev rollback; -Check = report only)

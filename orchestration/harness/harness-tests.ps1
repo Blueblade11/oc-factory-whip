@@ -1274,6 +1274,109 @@ if ($r.Exit -eq 0 -and $stH -and $tH.agent -eq 'implementer' -and [int]$tH.prior
 }
 else { $script:Fail++; $script:Failures += 'T-27h'; Write-Host "FAIL  T-27h — agent=$($tH.agent) prio=$($tH.priority) desc='$($tH.description)'" }
 
+# ---------------------------------------------------------------- T-66 issue-map verb (issue #66, D-013)
+# GitHub issue titles must carry the board task-ID prefix ('T<digits>:'); issue-map
+# validates a gh-exported issues JSON (array, or an object with an .issues array)
+# against the board. Read-only: no journal/state writes. Exits 0/1/2 = pass/fail/malformed.
+# Board fixture: T001 + T002. NB: the board-side uniqueness guard (duplicate -Id on
+# add refused) is already covered by T-02b in this suite; per the brief T-66g is NOT
+# duplicated here — T-02b staying green is that regression check.
+$p = New-TestProject 'proj-issuemap'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'issue map target one', '-Files', 'a.txt')   # T001
+Run-H $p @('add', '-Title', 'issue map target two', '-Files', 'b.txt')   # T002
+$imDir = Join-Path $p 'issues'
+New-Item -ItemType Directory -Force -Path $imDir | Out-Null
+
+# a: title without prefix -> FAIL, exit 1
+$imA = Join-Path $imDir 'a.json'
+Set-Content $imA -Value '[{"number":1,"title":"no prefix here","body":"see T001","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imA)
+if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #1') -and $r.Out.Contains('missing task-ID prefix') -and
+    $r.Out.Contains('issue-map: 1 checked, 1 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-66a title without prefix -> FAIL, exit 1'
+}
+else { $script:Fail++; $script:Failures += 'T-66a'; Write-Host "FAIL  T-66a — exit=$($r.Exit) out='$($r.Out)'" }
+
+# b: title T014: where the issue number is 14 and no board task T014 exists
+#    -> FAIL 'unknown task ID' + issue-number/task-ID confusion wording
+$imB = Join-Path $imDir 'b.json'
+Set-Content $imB -Value '[{"number":14,"title":"T014: something","body":"T014","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imB)
+if ($r.Exit -eq 1 -and $r.Out.Contains('unknown task ID') -and $r.Out.Contains('possible issue-number/task-ID confusion')) {
+    $script:Pass++; Write-Host 'PASS  T-66b unknown task ID + issue-number/task-ID confusion wording'
+}
+else { $script:Fail++; $script:Failures += 'T-66b'; Write-Host "FAIL  T-66b — exit=$($r.Exit) out='$($r.Out)'" }
+
+# c: two OPEN issues with the same valid board ID -> BOTH FAIL 'duplicate task-ID mapping'
+$imC = Join-Path $imDir 'c.json'
+Set-Content $imC -Value '[{"number":21,"title":"T001: first","body":"ref T001 here","state":"OPEN"},{"number":22,"title":"T001: second","body":"ref T001 here","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imC)
+$dupCount = [regex]::Matches($r.Out, 'duplicate task-ID mapping').Count
+if ($r.Exit -eq 1 -and $dupCount -eq 2 -and $r.Out.Contains('[FAIL] #21') -and $r.Out.Contains('[FAIL] #22') -and
+    $r.Out.Contains('issue-map: 2 checked, 2 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-66c duplicate task-ID mapping fails every issue carrying the ID'
+}
+else { $script:Fail++; $script:Failures += 'T-66c'; Write-Host "FAIL  T-66c — exit=$($r.Exit) dups=$dupCount out='$($r.Out)'" }
+
+# d: valid title but the body lacks the ID token -> FAIL 'body does not reference'
+$imD = Join-Path $imDir 'd.json'
+Set-Content $imD -Value '[{"number":31,"title":"T002: work item","body":"no identifier in body","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imD)
+if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #31') -and $r.Out.Contains('body does not reference')) {
+    $script:Pass++; Write-Host 'PASS  T-66d body lacking the ID token -> FAIL'
+}
+else { $script:Fail++; $script:Failures += 'T-66d'; Write-Host "FAIL  T-66d — exit=$($r.Exit) out='$($r.Out)'" }
+
+# e: fully valid unique issue -> PASS, exit 0, correct summary; state + journal untouched (read-only)
+$imE = Join-Path $imDir 'e.json'
+Set-Content $imE -Value '[{"number":41,"title":"T001: implement thing","body":"fully covers T001 for real","state":"OPEN"}]' -Encoding UTF8
+$stHash0 = (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash
+$jrnHash0 = (Get-FileHash (Join-Path $p '.harness\journal.jsonl')).Hash
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imE)
+if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #41') -and $r.Out.Contains('issue-map: 1 checked, 0 failed') -and
+    (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash -eq $stHash0 -and
+    (Get-FileHash (Join-Path $p '.harness\journal.jsonl')).Hash -eq $jrnHash0) {
+    $script:Pass++; Write-Host 'PASS  T-66e fully valid issue -> PASS, exit 0, state + journal untouched'
+}
+else { $script:Fail++; $script:Failures += 'T-66e'; Write-Host "FAIL  T-66e — exit=$($r.Exit) out='$($r.Out)'" }
+
+# f: CLOSED issue with violations -> ignored by default (exit 0)
+$imF = Join-Path $imDir 'f.json'
+Set-Content $imF -Value '[{"number":51,"title":"bad title no prefix","body":"x","state":"CLOSED"}]' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imF)
+if ($r.Exit -eq 0 -and $r.Out.Contains('issue-map: 0 checked, 0 failed') -and -not $r.Out.Contains('[FAIL]')) {
+    $script:Pass++; Write-Host 'PASS  T-66f CLOSED issue with violations ignored by default'
+}
+else { $script:Fail++; $script:Failures += 'T-66f'; Write-Host "FAIL  T-66f — exit=$($r.Exit) out='$($r.Out)'" }
+
+# f2: the same CLOSED issue IS checked with -All (exit 1)
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imF, '-All')
+if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #51') -and $r.Out.Contains('missing task-ID prefix') -and
+    $r.Out.Contains('issue-map: 1 checked, 1 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-66f2 -All includes CLOSED issues (exit 1)'
+}
+else { $script:Fail++; $script:Failures += 'T-66f2'; Write-Host "FAIL  T-66f2 — exit=$($r.Exit) out='$($r.Out)'" }
+
+# h: malformed issues file (unparseable) and missing file -> clear error, exit 2
+$imH = Join-Path $imDir 'broken.json'
+Set-Content $imH -Value '{ broken json' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imH)
+$r2 = Invoke-HFile $p @('issue-map', '-Issues', (Join-Path $imDir 'does-not-exist.json'))
+if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map') -and $r2.Exit -eq 2 -and $r2.Err.Contains('not found')) {
+    $script:Pass++; Write-Host 'PASS  T-66h malformed + missing issues file -> error, exit 2'
+}
+else { $script:Fail++; $script:Failures += 'T-66h'; Write-Host "FAIL  T-66h — exits=$($r.Exit)/$($r2.Exit) err='$($r.Err)'/'$($r2.Err)'" }
+
+# i: '.issues' wrapper accepted; state matching is case-insensitive ('open' is checked)
+$imI = Join-Path $imDir 'i.json'
+Set-Content $imI -Value '{"issues":[{"number":61,"title":"T002: wrapped","body":"mentions T002 here","state":"open"}]}' -Encoding UTF8
+$r = Invoke-HFile $p @('issue-map', '-Issues', $imI)
+if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #61') -and $r.Out.Contains('issue-map: 1 checked, 0 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-66i .issues wrapper + case-insensitive state accepted'
+}
+else { $script:Fail++; $script:Failures += 'T-66i'; Write-Host "FAIL  T-66i — exit=$($r.Exit) out='$($r.Out)'" }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
