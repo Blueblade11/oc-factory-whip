@@ -137,6 +137,35 @@ never replaces an issue.
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
+### Task-ID mapping (mandatory — issue #66, 2026-12-15)
+
+Every issue created for a board task carries the task's canonical board ID in
+its title: `Tnnn: Category — Description`. The `Tnnn:` prefix + board match is
+the enforced core; `Category — Description` is the canonical recommended style
+(historical titles are preserved, not rewritten).
+
+- **Allocate first**: allocate/confirm the board task ID before creating the
+  issue; the same ID goes in the issue title AND body and stays consistent in
+  the task record, PR title/body, evidence paths and journal references (this
+  subsumes the Cross-link bullet's title/board reference).
+- **Never derive IDs**: task IDs are distinct from GitHub issue numbers; never
+  derive one from the other.
+- **Reuse first**: search existing issues and verify/correct their task-ID
+  mapping instead of creating duplicates.
+- **Issue before task record**: when an issue exists before its task record,
+  resolve and record the task ID on the board before implementation/dispatch,
+  then update the issue title/body.
+- **Validate before dispatch**: `harness.ps1 -Project <p> issue-map -Issues
+  <gh-export.json> [-All]` takes a gh JSON export
+  (`{number,title,body,state}`); it checks OPEN issues by default (`-All`
+  includes closed) and exits 0/1 with a per-issue report. It must pass for
+  every issue referenced by dispatched work.
+- **Global + remediation**: applies to new and existing projects at
+  onboarding/update; projects inherit the rule without restating it. Existing
+  actionable issues lacking task IDs: edit title/body (`gh issue edit`),
+  record the board ID first, never renumber tasks, never duplicate issues,
+  preserve history.
+
 ## Reliability features (2026-12-14 upgrade)
 
 - **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
