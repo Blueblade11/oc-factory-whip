@@ -23,9 +23,9 @@ copies of the verified source of truth, hash-recorded in its README).
    swift-qwen4    | proxy: hold + direct           | cmd: llama-server ${PORT}
                   v                                v
    http://127.0.0.1:8080  Basalt-Ada        llama-server 127.0.0.1:${PORT}
-   basalt-hold.ps1 serve/sleep adapter      (qwen3.5-4b worker entry;
-   (status-first, exit-sentinel, 409        delegation DISABLED by default)
-    recheck, compensating unload)
+   basalt-hold.ps1 serve/sleep adapter      (qwen3.5-4b + qwen3.5-9b worker
+   (status-first, exit-sentinel, 409        entries; delegation DISABLED by
+    recheck, compensating unload)           default)
                   ^
                   |
    recovery: clients may point directly at :8080/v1 at any time
@@ -81,7 +81,7 @@ orchestrator/human step; it is never performed by the scripts in this PR.
    `llama-swap.exe -config swap.yaml -validate`, starts on `127.0.0.1:8090`
    only if the port is free, health-gates `GET :8090/health`.
 2. **Router up**: `GET http://127.0.0.1:8090/health` → 200; `GET :8090/v1/models`
-   lists `swift-qwen4` and `qwen3.5-4b`.
+   lists `swift-qwen4`, `qwen3.5-4b` and `qwen3.5-9b`.
 3. **Stop/recovery**: run `stop-llama-swap.ps1` → `:8090` closed, Basalt
    `:8080/health` → 200 (script enforces and reports).
 4. **No leftovers**: `Get-Process llama-swap, llama-server` → nothing started by
