@@ -59,8 +59,9 @@ avoidance plus a guardrail, not a security sandbox against a hostile agent.
 
 `oc-factory-whip` is **public** (since 2026-12-14, D-011) and must remain so. It contains internal
 architecture, agent prompts and machine-layout examples (`config/AGENTS.md`
-references `C:\Users\Blu\...` paths — documentation only, no secrets). Do not
-make it public, fork it publicly, or paste its contents into public issues.
+references `C:\Users\Blu\...` paths - documentation only, no secrets). Do not
+fork it publicly or paste its contents into public issues. (The repo is already
+public since D-011; the pre-rename "do not make it public" clause is superseded.)
 
 ## 7. Reporting a vulnerability
 
