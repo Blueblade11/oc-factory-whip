@@ -9,6 +9,20 @@ swaps, no lightweight-model exceptions.
 - Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - Audit: [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md)
+- Finish line: [`docs/COMPLETION-CHECKLIST.md`](docs/COMPLETION-CHECKLIST.md)
+
+## Mission (owner directive 2026-12-14)
+
+Deliver a complete, reliable, reusable OpenCode execution harness that allows
+Oscar to plan, delegate, implement, verify and integrate software projects
+with minimal human supervision.
+
+Continuous self-improvement is **not** an active objective: improvement
+research, audits, experiments and proposals are frozen (historical records
+preserved under `docs/improvement/`, marked DEFERRED). It is future optional
+work, not an acceptance criterion. The project is finished when every item of
+`docs/COMPLETION-CHECKLIST.md` passes; development then stops and the harness
+is declared complete.
 
 ## Repository layout
 

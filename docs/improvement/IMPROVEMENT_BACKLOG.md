@@ -1,5 +1,12 @@
 # Improvement Backlog
 
+> **DEFERRED (owner directive 2026-12-14):** continuous self-improvement is no
+> longer an active objective. This backlog is frozen; no new items are
+> generated and no deferred item is started without a new owner directive.
+> Records below are preserved as history. Finish-line essentials (core
+> reliability, data integrity, clean install, docs accuracy) are tracked in
+> `docs/COMPLETION-CHECKLIST.md`, not here.
+>
 > Evidence-driven backlog for continuous harness improvement. Items arise from audit
 > findings, verifier observations, operational pain, and external research — never from
 > busywork. Status: `proposed | accepted | in-progress | done | rejected | deferred`.
