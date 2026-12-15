@@ -111,7 +111,12 @@ function Convert-JsonToHashtable {
 }
 
 function Read-State {
-    param([string]$HarnessDir)
+    # -ReadOnly (PR #71 review fix, issue #66): genuinely non-mutating board read
+    # for read-only verbs (issue-map). Parse + version gate + schema validation are
+    # IDENTICAL to the default path; the only difference is the corrupt/schema-invalid
+    # branch: instead of the journal-derived rebuild (backup write + state rebuild),
+    # it THROWS a clear error and writes nothing.
+    param([string]$HarnessDir, [switch]$ReadOnly)
     $p = Get-StatePath $HarnessDir
     if (-not (Test-Path $p)) { throw "Harness not initialized in '$HarnessDir'. Run: harness.ps1 init -Project <path>" }
     $raw = Get-Content $p -Raw -Encoding UTF8
@@ -142,6 +147,11 @@ function Read-State {
     # The journal is the ultimate authority: every event is replayed in order and
     # the full snapshot is reconstructed. The corrupt snapshot is preserved as a
     # tasks.json.corrupt-<timestamp> backup; the rebuild is atomic and idempotent.
+    # EXCEPTION: -ReadOnly verbs (issue-map) must never repair/rebuild/modify -
+    # they fail safe with a clear error instead (PR #71 review, issue #66).
+    if ($ReadOnly) {
+        throw "tasks.json is $corrupt; a -ReadOnly read refuses to repair, rebuild, or modify board state (no journal replay, no backup write). Restore tasks.json from backup, or run a state-changing command to trigger the journal-derived rebuild, then re-run."
+    }
     return (Repair-StateFromJournal -HarnessDir $HarnessDir -CorruptReason $corrupt)
 }
 
@@ -1456,8 +1466,11 @@ function Show-IssueMap {
     #        confusion is called out explicitly);
     #   IM-3 the body references the ID as a whole token;
     #   IM-4 no two CHECKED issues map to the same ID (uniqueness).
-    # Read-only like stats: no journal, no state writes. Exits 0 = all pass,
-    # 1 = any failure, 2 = unreadable/malformed issues input.
+    # Read-only like stats: no journal, no state writes - the board read uses
+    # Read-State -ReadOnly, so a corrupt/schema-invalid tasks.json is a clear
+    # error, never repaired (PR #71 review, issue #66). Exits 0 = all pass,
+    # 1 = any failure, 2 = unreadable/malformed issues input or unreadable
+    # board state.
     param([string]$ProjectPath)
     if (-not $Issues) { throw 'Missing -Issues' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -1515,7 +1528,14 @@ function Show-IssueMap {
     }
 
     # ---- Checks (OPEN by default; -All includes CLOSED in checks AND uniqueness).
-    $State = Read-State $harnessDir
+    # Board read is STRICTLY read-only (PR #71 review): -ReadOnly turns a
+    # corrupt/schema-invalid tasks.json into a clear error (exit 2) instead of
+    # the journal-derived repair that would write a backup + rebuilt snapshot.
+    try { $State = Read-State $harnessDir -ReadOnly }
+    catch {
+        [Console]::Error.WriteLine("issue-map: $($_.Exception.Message)")
+        exit 2
+    }
     $boardIds = @($State.tasks | ForEach-Object { [string]$_.id })
     $results = @()
     foreach ($e in $entries) {

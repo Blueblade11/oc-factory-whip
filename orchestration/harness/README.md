@@ -159,7 +159,9 @@ the enforced core; `Category — Description` is the canonical recommended style
   <gh-export.json> [-All]` takes a gh JSON export — an array of
   `{number,title,body,state}` objects, or an object with an `issues` array;
   it checks OPEN issues by default (`-All` includes closed), and exits 0
-  (all pass) / 1 (any failure) / 2 (malformed input) with a per-issue report.
+  (all pass) / 1 (any failure) / 2 (malformed input or unreadable board
+  state — a corrupt/schema-invalid `tasks.json` is reported, never repaired)
+  with a per-issue report.
   It must pass for every issue referenced by dispatched work.
 - **Global + remediation**: applies to new and existing projects at
   onboarding/update; projects inherit the rule without restating it. Existing
@@ -282,7 +284,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 170 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 172 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 

@@ -1277,7 +1277,9 @@ else { $script:Fail++; $script:Failures += 'T-27h'; Write-Host "FAIL  T-27h — 
 # ---------------------------------------------------------------- T-66 issue-map verb (issue #66, D-013)
 # GitHub issue titles must carry the board task-ID prefix ('T<digits>:'); issue-map
 # validates a gh-exported issues JSON (array, or an object with an .issues array)
-# against the board. Read-only: no journal/state writes. Exits 0/1/2 = pass/fail/malformed.
+# against the board. Read-only: no journal/state writes; corrupt/schema-invalid
+# board state is a clear error, never repaired. Exits 0/1/2 = pass/fail/
+# malformed input or unreadable board state.
 # Board fixture: T001 + T002. NB: the board-side uniqueness guard (duplicate -Id on
 # add refused) is already covered by T-02b in this suite; per the brief T-66g is NOT
 # duplicated here — T-02b staying green is that regression check.
@@ -1376,6 +1378,51 @@ if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #61') -and $r.Out.Contains('issue
     $script:Pass++; Write-Host 'PASS  T-66i .issues wrapper + case-insensitive state accepted'
 }
 else { $script:Fail++; $script:Failures += 'T-66i'; Write-Host "FAIL  T-66i — exit=$($r.Exit) out='$($r.Out)'" }
+
+# j + k (PR #71 review regression, issue #66): issue-map must NEVER repair a
+# corrupt or schema-invalid tasks.json (Read-State -ReadOnly). It fails safe
+# (exit 2, clear error) leaving tasks.json + journal.jsonl byte-identical and
+# creating NO tasks.json.corrupt-* backup. Separate project so the shared
+# fixture board above stays intact; a valid journal is present on purpose -
+# the pre-fix engine would have replayed it (rebuild) and exited 0.
+$pJ = New-TestProject 'proj-issuemap-strict'
+Run-H $pJ @('init')
+Run-H $pJ @('add', '-Title', 'strict board task', '-Files', 'c.txt')   # T001
+$imJ = Join-Path $pJ 'issues'
+New-Item -ItemType Directory -Force -Path $imJ | Out-Null
+$imJFile = Join-Path $imJ 'strict.json'
+Set-Content $imJFile -Value '[{"number":91,"title":"T001: strict read-only","body":"refs T001","state":"OPEN"}]' -Encoding UTF8
+$stJ = Join-Path $pJ '.harness\tasks.json'
+$jrnJ = Join-Path $pJ '.harness\journal.jsonl'
+$hDirJ = Join-Path $pJ '.harness'
+
+# j: corrupt tasks.json (unparseable JSON) -> exit 2, nothing written
+Set-Content $stJ -Value '{"version": 1, "tasks": [ OOPS not json' -Encoding UTF8
+$stH0 = (Get-FileHash $stJ).Hash
+$jrnH0 = (Get-FileHash $jrnJ).Hash
+$bk0 = @(Get-ChildItem $hDirJ -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+$r = Invoke-HFile $pJ @('issue-map', '-Issues', $imJFile)
+$bk1 = @(Get-ChildItem $hDirJ -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map') -and $r.Err.Contains('unparseable') -and
+    $r.Err.Contains('refuses to repair') -and
+    (Get-FileHash $stJ).Hash -eq $stH0 -and (Get-FileHash $jrnJ).Hash -eq $jrnH0 -and
+    $bk1 -eq $bk0 -and $bk1 -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-66j corrupt tasks.json -> exit 2, state+journal untouched, no backup (no repair)'
+}
+else { $script:Fail++; $script:Failures += 'T-66j'; Write-Host "FAIL  T-66j — exit=$($r.Exit) st=$stH0=>$((Get-FileHash $stJ).Hash) jrn=$jrnH0=>$((Get-FileHash $jrnJ).Hash) bk=$bk0=>$bk1 err='$($r.Err)'" }
+
+# k: schema-invalid tasks.json (valid JSON, missing required field) -> same contract
+Set-Content $stJ -Value '{"version":1,"project":"proj-issuemap-strict","tasks":[]}' -Encoding UTF8
+$stH0 = (Get-FileHash $stJ).Hash
+$r = Invoke-HFile $pJ @('issue-map', '-Issues', $imJFile)
+$bk1 = @(Get-ChildItem $hDirJ -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map') -and $r.Err.Contains('schema violation') -and
+    $r.Err.Contains('refuses to repair') -and
+    (Get-FileHash $stJ).Hash -eq $stH0 -and (Get-FileHash $jrnJ).Hash -eq $jrnH0 -and
+    $bk1 -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-66k schema-invalid tasks.json -> exit 2, state+journal untouched, no backup (no repair)'
+}
+else { $script:Fail++; $script:Failures += 'T-66k'; Write-Host "FAIL  T-66k — exit=$($r.Exit) st=$stH0=>$((Get-FileHash $stJ).Hash) bk=$bk1 err='$($r.Err)'" }
 
 # ---------------------------------------------------------------- summary
 Write-Host ''
