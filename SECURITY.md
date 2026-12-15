@@ -20,7 +20,7 @@ protected, how, and the rules that must never be broken.
 
 ## 2. Permission model (OpenCode)
 
-The global config declares 40 `effect: ask` rules gating destructive and
+The global config declares 39 `effect: ask` rules gating destructive and
 sensitive operations (secret reads, `Remove-Item`/`rm`/`del`, `git push`,
 `git reset --hard`, `git clean`, `git branch -D`, process/service kills,
 `reg`, `setx`, `winget`, `Invoke-Expression`, `scp`, `ssh`, …). Nothing is
