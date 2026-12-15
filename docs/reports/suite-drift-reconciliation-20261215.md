@@ -59,9 +59,9 @@ Per the P0 directive (factory issue #62, board P0A) and INSTALLATION.md §3:
     drift); "engine current: v2.1.0 (repo == live, hash-identical)";
     engine-pin scan clean.
   - Live engine suite (deployed copy), PS 5.1: **161 passed, 0 failed**
-    (`.harness/evidence/T61/live-suite-postsync-ps51.log`).
+    (`.harness/evidence/P0/live-suite-postsync-ps51.log`).
   - Live engine suite, pwsh 7: **161 passed, 0 failed**
-    (`.harness/evidence/T61/live-suite-postsync-pwsh7.log`).
+    (`.harness/evidence/P0/live-suite-postsync-pwsh7.log`).
   - Repo suite, PS 5.1: **161 passed, 0 failed** (`repo-suite-ps51.log`).
   - Repo suite, pwsh 7: **161 passed, 0 failed** (`repo-suite-pwsh7.log`).
 
