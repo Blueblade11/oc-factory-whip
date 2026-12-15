@@ -80,6 +80,36 @@ function Run-H {
     & $script:Harness @params | Out-Null
 }
 
+function Read-StateJson {
+    # tasks.json reader for rebuild tests: returns $null when the file is
+    # unparseable, so a pre-rebuild engine FAILS assertions instead of
+    # aborting the suite under $ErrorActionPreference='Stop'.
+    param([string]$Path)
+    try { return (Get-Content $Path -Raw | ConvertFrom-Json) } catch { return $null }
+}
+
+function Invoke-HFile {
+    # Native -File invocation of the engine (an in-process & does NOT set
+    # $LASTEXITCODE). Captures stdout/stderr separately and returns
+    # @{ Exit; Out; Err }. Runs under the same host edition as the suite.
+    # File redirection is byte-transparent; PS 5.1's `2>file` on a native call
+    # would instead wrap stderr lines in console-formatted ErrorRecords.
+    param([string]$Proj, [string[]]$Cmd)
+    $n = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $outF = Join-Path $script:TmpRoot "hfile-$n.out"
+    $errF = Join-Path $script:TmpRoot "hfile-$n.err"
+    $exe = (Get-Process -Id $PID).Path
+    $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness) + $Cmd + @('-Project', $Proj)
+    # PS 5.1 joins ArgumentList without quoting space-bearing tokens: quote them.
+    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+    $proc = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    [pscustomobject]@{
+        Exit = $proc.ExitCode
+        Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })
+        Err  = $(if (Test-Path $errF) { Get-Content $errF -Raw } else { '' })
+    }
+}
+
 Write-Host "harness.ps1 self-tests  (temp root: $script:TmpRoot)"
 Write-Host ''
 
@@ -244,10 +274,16 @@ $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
 if ($st.tasks.Count -eq 1) { $script:Pass++; Write-Host 'PASS  T-10b state parses after atomic rename' }
 else { $script:Fail++; $script:Failures += 'T-10b'; Write-Host 'FAIL  T-10b' }
 Set-Content (Join-Path $p '.harness\tasks.json') -Value 'not-valid-json{{{' -Encoding utf8
-$corruptMsg = ''
-try { $null = & $script:Harness list -Project $p 2>&1 | Out-String } catch { $corruptMsg = "$_" }
-if ($corruptMsg -like '*corrupted*') { $script:Pass++; Write-Host 'PASS  T-10c corrupted state gives clear recovery error' }
-else { $script:Fail++; $script:Failures += 'T-10c'; Write-Host "FAIL  T-10c — $corruptMsg" }
+# IMP-005: a corrupted snapshot is no longer a dead end - the next command
+# rebuilds it from journal.jsonl (corrupt snapshot preserved as tasks.json.corrupt-*).
+$rebuilt = $false
+try { $null = & $script:Harness list -Project $p 2>&1 | Out-String; $rebuilt = $true } catch { }
+$stAfter = Read-StateJson (Join-Path $p '.harness\tasks.json')
+$kept = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+if ($rebuilt -and $stAfter -and @($stAfter.tasks).Count -eq 1 -and $kept -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T-10c corrupted state auto-rebuilt from journal (snapshot preserved)'
+}
+else { $script:Fail++; $script:Failures += 'T-10c'; Write-Host "FAIL  T-10c — rebuilt=$rebuilt tasks=$(@($stAfter.tasks).Count) kept=$kept" }
 
 # ---------------------------------------------------------------- T-11 reap: stale claim recovery
 $p = New-TestProject 'proj-reap'
@@ -1045,6 +1081,198 @@ else {
         $script:Fail++; $script:Failures += 'T-26c'; Write-Host "FAIL  T-26c — Write-State not after Write-Journal (iJournal=$iJournal iState=$iState)"
     }
 }
+
+# ---------------------------------------------------------------- T-27 journal-derived rebuild (IMP-005, issue #5, board Y001)
+# The journal is the authority: a corrupt/unparseable/schema-invalid tasks.json of a
+# compatible schema version is rebuilt by replaying journal.jsonl (corrupt snapshot
+# preserved, atomic write, idempotent). Missing/invalid journal -> hard stop, no write.
+$p = New-TestProject 'proj-rebuild'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'rebuild target', '-Agent', 'implX', '-Priority', '2', '-Desc', 'desc text', '-Outcome', 'outcome text', '-Accept', 'accept text', '-Files', 'a.txt')   # T001
+Run-H $p @('add', '-Title', 'dependent task', '-Deps', 'T001', '-Files', 'b.txt')   # T002 Pending
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implX')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass') }
+Run-H $p @('complete', '-Id', 'T001', '-Note', 'shipped v1', '-Tokens', '1234', '-Files', 'a.txt')   # T001 Completed; T002 promoted
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implY')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('fail', '-Id', 'T002', '-Reason', 'boom', '-Kind', 'transient')   # T002 Failed
+Run-H $p @('add', '-Title', 'plain task', '-Files', 'c.txt')   # T003 Ready
+$statePath = Join-Path $p '.harness\tasks.json'
+$journalPath = Join-Path $p '.harness\journal.jsonl'
+$journalBackup = Get-Content $journalPath -Raw
+$corruptPayload = 'not-valid-json{{{'
+
+# a: unparseable tasks.json -> journal-derived rebuild via the next command
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$corruptBefore = [System.IO.File]::ReadAllText($statePath)
+$r = Invoke-HFile $p @('list')
+if ($r.Exit -eq 0 -and $r.Err -like '*rebuilt from journal.jsonl*') { $script:Pass++; Write-Host 'PASS  T-27a corrupt state rebuilt from journal (notice on stderr)' }
+else { $script:Fail++; $script:Failures += 'T-27a'; Write-Host "FAIL  T-27a — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+
+# a2: restored state matches the pre-corruption board
+$st = Read-StateJson $statePath
+$t1 = @($st.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$t2 = @($st.tasks | Where-Object { $_.id -eq 'T002' })[0]
+$t3 = @($st.tasks | Where-Object { $_.id -eq 'T003' })[0]
+if ($st -and @($st.tasks).Count -eq 3 -and $t1.status -eq 'Completed' -and $t2.status -eq 'Failed' -and $t3.status -eq 'Ready') {
+    $script:Pass++; Write-Host 'PASS  T-27a2 rebuilt statuses match the journal-derived board'
+}
+else { $script:Fail++; $script:Failures += 'T-27a2'; Write-Host "FAIL  T-27a2 — T001=$($t1.status) T002=$($t2.status) T003=$($t3.status)" }
+
+# a3: the corrupt snapshot is preserved byte-identical as tasks.json.corrupt-*
+$backups = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*')
+if ($backups.Count -eq 1 -and [System.IO.File]::ReadAllText($backups[0].FullName) -eq $corruptBefore) {
+    $script:Pass++; Write-Host 'PASS  T-27a3 corrupt snapshot preserved byte-identical'
+}
+else { $script:Fail++; $script:Failures += 'T-27a3'; Write-Host "FAIL  T-27a3 — backups=$($backups.Count)" }
+
+# a4: atomic reconstruction leaves no orphan temp files
+if (@(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.tmp-*').Count -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-27a4 no tmp-* orphans after rebuild (atomic write)'
+}
+else { $script:Fail++; $script:Failures += 'T-27a4'; Write-Host 'FAIL  T-27a4 — tmp orphans left behind' }
+
+# a5: full add-detail (agent/priority/desc/outcome/accept) survives the rebuild losslessly
+if ($t1.agent -eq 'implX' -and [int]$t1.priority -eq 2 -and $t1.description -eq 'desc text' -and $t1.outcome -eq 'outcome text' -and $t1.accept -eq 'accept text') {
+    $script:Pass++; Write-Host 'PASS  T-27a5 full add-detail lossless across rebuild'
+}
+else { $script:Fail++; $script:Failures += 'T-27a5'; Write-Host "FAIL  T-27a5 — agent=$($t1.agent) prio=$($t1.priority) desc='$($t1.description)'" }
+
+# a6: complete-note + FR-09 usage telemetry restored (journal carries both)
+if ($t1.notes -eq 'shipped v1' -and $t1.usage -and $t1.usage.tokens -eq '1234') {
+    $script:Pass++; Write-Host 'PASS  T-27a6 completion note + FR-09 usage restored from journal'
+}
+else { $script:Fail++; $script:Failures += 'T-27a6'; Write-Host "FAIL  T-27a6 — notes='$($t1.notes)' usage=$($t1.usage)" }
+
+# b: schema-invalid tasks.json (bad status) -> rebuild
+$stB = Read-StateJson $statePath
+if ($stB) {
+    @($stB.tasks | Where-Object { $_.id -eq 'T002' })[0].status = 'BogusStatus'
+    $stB | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+}
+$r = Invoke-HFile $p @('list')
+$stB2 = Read-StateJson $statePath
+if ($r.Exit -eq 0 -and $r.Err -like '*schema violation*' -and $stB2 -and
+    @($stB2.tasks | Where-Object { $_.id -eq 'T002' })[0].status -eq 'Failed') {
+    $script:Pass++; Write-Host 'PASS  T-27b schema-invalid state rebuilt from journal'
+}
+else { $script:Fail++; $script:Failures += 'T-27b'; Write-Host "FAIL  T-27b — exit=$($r.Exit) status=$(@($stB2.tasks | Where-Object { $_.id -eq 'T002' })[0].status)" }
+
+# c: MISSING journal -> hard stop; state NOT written/clobbered, nothing preserved
+Remove-Item $journalPath -Force
+Set-Content $statePath -Value 'corrupt-again-xyz' -Encoding utf8
+$beforeC = [System.IO.File]::ReadAllText($statePath)
+$bbC = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count
+$r = Invoke-HFile $p @('list')
+if ($r.Exit -ne 0 -and $r.Err -like '*Recovery refused*' -and $r.Err -like '*journal.jsonl is missing*' -and
+    [System.IO.File]::ReadAllText($statePath) -eq $beforeC -and
+    @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbC) {
+    $script:Pass++; Write-Host 'PASS  T-27c missing journal -> hard stop, state untouched, nothing preserved'
+}
+else { $script:Fail++; $script:Failures += 'T-27c'; Write-Host "FAIL  T-27c — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+Set-Content $journalPath -Value $journalBackup -Encoding utf8   # restore for later cases
+
+# d: malformed journal event (unknown cmd) -> defined recovery failure; no silent corruption
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$beforeD = [System.IO.File]::ReadAllText($statePath)
+$bbD = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count
+Add-Content $journalPath -Value '{"at":"2026-12-14T00:00:00.0000000Z","cmd":"bogus-cmd","task":"T003","detail":"x"}' -Encoding utf8
+$r = Invoke-HFile $p @('list')
+if ($r.Exit -ne 0 -and $r.Err -like '*unknown event type*' -and [System.IO.File]::ReadAllText($statePath) -eq $beforeD -and
+    @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbD) {
+    $script:Pass++; Write-Host 'PASS  T-27d unknown journal event -> recovery refused, state untouched'
+}
+else { $script:Fail++; $script:Failures += 'T-27d'; Write-Host "FAIL  T-27d — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+Set-Content $journalPath -Value $journalBackup -Encoding utf8
+
+# d2: unparseable journal line -> defined recovery failure (line number), no silent corruption
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$beforeD2 = [System.IO.File]::ReadAllText($statePath)
+$bbD2 = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count
+Add-Content $journalPath -Value 'this-is-not-json{{{' -Encoding utf8
+$r = Invoke-HFile $p @('list')
+if ($r.Exit -ne 0 -and $r.Err -like '*corrupted at line*' -and [System.IO.File]::ReadAllText($statePath) -eq $beforeD2 -and
+    @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbD2) {
+    $script:Pass++; Write-Host 'PASS  T-27d2 unparseable journal line -> recovery refused, state untouched'
+}
+else { $script:Fail++; $script:Failures += 'T-27d2'; Write-Host "FAIL  T-27d2 — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+Set-Content $journalPath -Value $journalBackup -Encoding utf8
+
+# e: IDEMPOTENT replay - rebuilding twice from the same journal yields identical state;
+#    the rebuild itself never writes the journal.
+$jHash0 = (Get-FileHash $journalPath).Hash
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$r1 = Invoke-HFile $p @('list')
+$st1 = Read-StateJson $statePath
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$r2 = Invoke-HFile $p @('list')
+$st2 = Read-StateJson $statePath
+if ($r1.Exit -eq 0 -and $r2.Exit -eq 0 -and $st1 -and $st2 -and
+    ($st1.tasks | ConvertTo-Json -Depth 25) -eq ($st2.tasks | ConvertTo-Json -Depth 25) -and
+    $st1.version -eq $st2.version -and $st1.maxParallel -eq $st2.maxParallel -and $st1.createdAt -eq $st2.createdAt -and
+    (Get-FileHash $journalPath).Hash -eq $jHash0) {
+    $script:Pass++; Write-Host 'PASS  T-27e idempotent replay (two rebuilds identical; journal untouched)'
+}
+else { $script:Fail++; $script:Failures += 'T-27e'; Write-Host "FAIL  T-27e — exits=$($r1.Exit)/$($r2.Exit) journal-changed=$((Get-FileHash $journalPath).Hash -ne $jHash0)" }
+
+# f: the ENTIRE journal is validated before ANY write - a trailing garbage line must
+#    refuse with zero side effects (no corrupt-* preservation, no tmp, state byte-identical).
+Set-Content $statePath -Value 'validate-before-write' -Encoding utf8
+$beforeF = [System.IO.File]::ReadAllText($statePath)
+$bbF = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count
+Add-Content $journalPath -Value 'trailing-garbage-line' -Encoding utf8
+$r = Invoke-HFile $p @('list')
+if ($r.Exit -ne 0 -and $r.Err -like '*Recovery refused*' -and
+    @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbF -and
+    @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.tmp-*').Count -eq 0 -and
+    [System.IO.File]::ReadAllText($statePath) -eq $beforeF) {
+    $script:Pass++; Write-Host 'PASS  T-27f journal fully validated before any write (zero side effects on refusal)'
+}
+else { $script:Fail++; $script:Failures += 'T-27f'; Write-Host "FAIL  T-27f — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+Set-Content $journalPath -Value $journalBackup -Encoding utf8
+
+# g: C001 version gate keeps precedence - a NEWER-schema board is refused, never rebuilt
+$null = Invoke-HFile $p @('list')   # rebuild first (T-27f left the state corrupt + refused)
+$stG = Read-StateJson $statePath
+if (-not $stG) {
+    $script:Fail++; $script:Failures += 'T-27g'; Write-Host 'FAIL  T-27g — state unparseable after rebuild attempt (no journal-derived rebuild on this engine)'
+}
+else {
+    $stG.version = 99
+    $stG | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    $beforeG = [System.IO.File]::ReadAllText($statePath)
+    $bbG = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count
+    $r = Invoke-HFile $p @('list')
+    if ($r.Exit -ne 0 -and $r.Err -like '*NEWER*' -and [System.IO.File]::ReadAllText($statePath) -eq $beforeG -and
+        @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbG) {
+        $script:Pass++; Write-Host 'PASS  T-27g newer-schema board refused (gate precedes rebuild path)'
+    }
+    else { $script:Fail++; $script:Failures += 'T-27g'; Write-Host "FAIL  T-27g — exit=$($r.Exit) err='$($r.Err.Trim())'" }
+}
+
+# h: legacy (pre-IMP-005) add-detail format -> engine defaults, rest of journal replays.
+# Rewrite at the DECODED level: PS 5.1 journals escape ' as \u0027, PS 7 does not -
+# raw-text regex would be edition-dependent.
+$jLines = Get-Content $journalPath | ForEach-Object {
+    $e = $_ | ConvertFrom-Json
+    if ($e.cmd -eq 'add' -and $e.detail -match " agent=\S+ priority=\d+ desc='.*' outcome='.*' accept='.*'$") {
+        $e.detail = $e.detail -replace " agent=\S+ priority=\d+ desc='.*' outcome='.*' accept='[^']*'$", ''
+        $e | ConvertTo-Json -Compress
+    }
+    else { $_ }
+}
+Set-Content $journalPath -Value $jLines -Encoding utf8
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$r = Invoke-HFile $p @('list')
+$stH = Read-StateJson $statePath
+$tH = @($stH.tasks | Where-Object { $_.id -eq 'T001' })[0]
+if ($r.Exit -eq 0 -and $stH -and $tH.agent -eq 'implementer' -and [int]$tH.priority -eq 5 -and $tH.description -eq '' -and
+    $tH.title -eq 'rebuild target' -and $tH.status -eq 'Completed') {
+    $script:Pass++; Write-Host 'PASS  T-27h legacy add-detail falls back to engine defaults'
+}
+else { $script:Fail++; $script:Failures += 'T-27h'; Write-Host "FAIL  T-27h — agent=$($tH.agent) prio=$($tH.priority) desc='$($tH.description)'" }
 
 # ---------------------------------------------------------------- summary
 Write-Host ''

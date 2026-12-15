@@ -99,6 +99,14 @@ One engine instance serves every registered project (design:
 - **Pins** — `.harness/engine-pin` (`>=X.Y[.Z]` minimum or exact `X.Y[.Z]`) is
   enforced by `next`/`claim`; `doctor -EngineUpdate` reports version drift and
   pin violations (warn-only).
+- **Journal-derived rebuild (IMP-005)** — `journal.jsonl` is the authority: every
+  mutation is journalled before the state write. A corrupt/unparseable/
+  schema-invalid `tasks.json` (compatible schema version) is rebuilt on the next
+  command by replaying the journal; the corrupt snapshot is preserved as
+  `tasks.json.corrupt-<timestamp>`, the rebuild is atomic and idempotent. The
+  entire journal is validated before anything is written; a missing or invalid
+  journal hard-stops with `Recovery refused` and writes nothing. Newer-schema
+  boards are refused (never rebuilt).
 - **Demonstration** — `tools/demo-central-engine.ps1` (mission test 7): two
   independent projects on one engine, update applied once, both inherit;
   state + journals hash-verified; 9/9 on PS 5.1 + 7.
@@ -116,8 +124,8 @@ native router behaviour. Historic artefacts (`orchestration/retired/`,
 
 **Verified:**
 
-- **Harness engine** - 147/147 self-tests passing (recorded 2026-12-14, both editions,
-  T-01..T-26); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
+- **Harness engine** - 161/161 self-tests passing (recorded 2026-12-15, both editions,
+  T-01..T-27); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):
