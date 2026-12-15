@@ -11,7 +11,7 @@ work is out of scope for the finish line (frozen; future optional).
 | C3 | Oscar can plan and dispatch tasks to agents (board `next`/`claim`, briefs, parallel budget). | suite + E2E | covered by suite; re-confirm in E2E |
 | C4 | Agents implement safely in isolated worktrees (plugin isolation, file claims, merge-back). | worktree workflow | E2E |
 | C5 | Results are independently verified (verifier role, stages 1-6, evidence on disk) and integrated in dependency order. | #42/#43 (tool parse fix), #38 (P001 reopen after #43), P004 PASS | in progress |
-| C6 | Failures recover without corrupting project state (bounded recovery; no unblock bypass; journal-ordering integrity; snapshot rebuild). | #12 (D2), #5 (D3/Y001) | open — essential |
+| C6 | Failures recover without corrupting project state (bounded recovery; no unblock bypass; journal-ordering integrity; snapshot rebuild). | #12 (D2), #5 (D3/Y001) | in progress - D2+D3 implemented and independently verified (PR #49, suite 147/147 both editions, T-25/T-26 regression; merge owner-gated); snapshot rebuild (Y001) pending |
 | C7 | Long-running work resumes after interruption/compaction (state on disk is the source of truth; `report` rehydrates). | engine resume path | covered by design; confirm in E2E |
 | C8 | Complete workflow passes an end-to-end test on a real project (fresh clone → init → plan → dispatch → worktree implement → verify → integrate → resume after interruption → clean stop). | new E2E task at checklist run | pending |
 | C9 | Documented functionality matches the actual implementation (docs sweep against engine verbs/flags; live mirror consistent). | #27, #28 (triage: only gaps masking core defects) | open — essential |
@@ -21,8 +21,8 @@ work is out of scope for the finish line (frozen; future optional).
 - #42 — merge-readiness.ps1 PS 5.1 parse fix (PR #43 open) → C5
 - #38 — G4 retrospective verifier report for 261a20d (P001 FAIL recorded → reopen after #43 lands) → C5
 - #33 — clean-machine install separation → C1
-- #12 — D2 unblock-bypass removal + bounded recovery → C6
-- #5 — D3 journal write-order + snapshot rebuild (board Y001) → C6
+- #12 — D2 unblock-bypass removal + bounded recovery (fix verified in PR #49; closes on merge) → C6
+- #5 — D3 journal write-order + snapshot rebuild (board Y001) (write-order fixed in PR #49; rebuild pending) → C6
 - #27 — docs-consistency enforcement + live-drift visibility → C9
 - #28 — test-coverage gaps: triage only defects-masking gaps → C9
 
