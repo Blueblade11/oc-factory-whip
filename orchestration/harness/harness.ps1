@@ -9,6 +9,11 @@
 # State lives in <project>\.harness\ (tasks.json + journal.jsonl + evidence\),
 # so work survives session restarts and context compaction.
 #
+# Crash consistency (IMP-005): the journal is the ultimate authority. A
+# corrupted/unparseable/schema-invalid tasks.json is rebuilt automatically by
+# replaying journal.jsonl (corrupt snapshot preserved as tasks.json.corrupt-*);
+# if the journal itself is unreadable the engine hard-stops without writing.
+#
 # Usage: pwsh harness.ps1 <command> [args]   (see `help` / harness README.md)
 
 [CmdletBinding()]
@@ -109,21 +114,412 @@ function Read-State {
     $raw = Get-Content $p -Raw -Encoding UTF8
     # -AsHashtable: mutable plain hashtables (PSCustomObject from ConvertFrom-Json
     # rejects new property assignment; the engine mutates task records heavily).
-    $s = $null
+    $state = $null
+    $corrupt = $null
     try {
-        if ($PSVersionTable.PSVersion.Major -ge 6) { $s = ($raw | ConvertFrom-Json -AsHashtable) }
-        else { $s = (Convert-JsonToHashtable ($raw | ConvertFrom-Json)) }
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $state = ($raw | ConvertFrom-Json -AsHashtable) }
+        else { $state = (Convert-JsonToHashtable ($raw | ConvertFrom-Json)) }
     }
-    catch {
-        throw "State file corrupted at '$p': $($_.Exception.Message). Restore from backup, or re-init with -Force (state is rebuilt from journal evidence)."
+    catch { $corrupt = "unparseable JSON: $($_.Exception.Message)" }
+    if (-not $corrupt) {
+        # C001 (audit F4 fix): the state-schema version is written but was never validated.
+        # A board written by a NEWER engine must not be silently read/written by an OLDER one.
+        # IMP-005 ordering: the version gate runs FIRST - a too-new board is refused outright
+        # and never rebuilt; only corrupt/schema-invalid snapshots of a COMPATIBLE version
+        # take the journal-derived rebuild path below.
+        $sv = 0
+        if ($state.version -and [int]::TryParse("$($state.version)", [ref]$sv) -and $sv -gt [int]$script:HarnessVersion) {
+            throw "State schema v$sv is NEWER than engine-supported v$($script:HarnessVersion): this engine is too old for this board. Upgrade the engine (newer checkout); breaking schema changes require migration. Refusing to read/write."
+        }
+        $schemaErr = Test-StateSchema $state
+        if (-not $schemaErr) { return $state }
+        $corrupt = "schema violation: $schemaErr"
     }
-    # C001 (audit F4 fix): the state-schema version is written but was never validated.
-    # A board written by a NEWER engine must not be silently read/written by an OLDER one.
-    $sv = 0
-    if ($s.version -and [int]::TryParse("$($s.version)", [ref]$sv) -and $sv -gt [int]$script:HarnessVersion) {
-        throw "State schema v$sv is NEWER than engine-supported v$($script:HarnessVersion): this engine is too old for this board. Upgrade the engine (newer checkout); breaking schema changes require migration. Refusing to read/write."
+    # Unparseable or schema-invalid snapshot -> journal-derived rebuild (IMP-005).
+    # The journal is the ultimate authority: every event is replayed in order and
+    # the full snapshot is reconstructed. The corrupt snapshot is preserved as a
+    # tasks.json.corrupt-<timestamp> backup; the rebuild is atomic and idempotent.
+    return (Repair-StateFromJournal -HarnessDir $HarnessDir -CorruptReason $corrupt)
+}
+
+function Test-StateSchema {
+    # Returns $null when the parsed state satisfies the engine schema; otherwise
+    # a human-readable reason (the trigger for a journal-derived rebuild).
+    param($State)
+    if (-not ($State -is [System.Collections.IDictionary])) { return 'top level is not a JSON object' }
+    if (-not $State.Contains('version')) { return 'missing required field: version' }
+    if (-not $State.Contains('project')) { return 'missing required field: project' }
+    if (-not $State.Contains('maxParallel')) { return 'missing required field: maxParallel' }
+    if (-not $State.Contains('tasks')) { return 'missing required field: tasks' }
+    $tasks = $State['tasks']
+    if (-not ($tasks -is [System.Array])) { return "'tasks' is not a JSON array" }
+    $known = @('Pending', 'Ready', 'Assigned', 'InProgress', 'AwaitingVerification', 'Verified', 'Completed', 'Blocked', 'Failed')
+    $idx = 0
+    foreach ($t in $tasks) {
+        $idx++
+        if (-not ($t -is [System.Collections.IDictionary])) { return "task #$idx is not a JSON object" }
+        if (-not $t.Contains('id') -or -not $t['id']) { return "task #$idx is missing 'id'" }
+        foreach ($k in @('title', 'status')) {
+            if (-not $t.Contains($k)) { return "task '$($t['id'])' is missing required field '$k'" }
+        }
+        if ($t['title'] -isnot [string]) { return "task '$($t['id'])' field 'title' is not a string" }
+        if ($t['status'] -isnot [string] -or $t['status'] -notin $known) { return "task '$($t['id'])' has invalid status '$($t['status'])'" }
+        foreach ($k in @('attempts', 'priority', 'maxAttempts')) {
+            if (-not $t.Contains($k)) { return "task '$($t['id'])' is missing required field '$k'" }
+            $n = 0
+            if (-not [int]::TryParse([string]$t[$k], [ref]$n)) { return "task '$($t['id'])' field '$k' is not an integer" }
+        }
+        foreach ($k in @('deps', 'files', 'verify', 'verification', 'deliverables')) {
+            if (-not $t.Contains($k)) { return "task '$($t['id'])' is missing required field '$k'" }
+            if (-not ($t[$k] -is [System.Array])) { return "task '$($t['id'])' field '$k' is not a JSON array" }
+        }
     }
-    return $s
+    return $null
+}
+
+function New-RebuiltTask {
+    # Reconstructs a task record from a journal 'add' event detail.
+    # Full format (since IMP-005): title='..' deps=[..] files=[..] verify=[..]
+    #   agent=.. priority=.. desc='..' outcome='..' accept='..'
+    # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
+    #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
+    param([string]$Id, [string]$Detail, [string]$At)
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*)'$")
+    if ($full.Success) {
+        $agent = $full.Groups[5].Value
+        $priority = [int]$full.Groups[6].Value
+        $desc = $full.Groups[7].Value
+        $outcome = $full.Groups[8].Value
+        $accept = $full.Groups[9].Value
+    }
+    else {
+        $legacy = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\]$")
+        if (-not $legacy.Success) { throw "Recovery refused: unparseable 'add' journal event detail for '$Id': $Detail" }
+        $full = $legacy
+        $agent = 'implementer'
+        $priority = 5
+        $desc = ''
+        $outcome = ''
+        $accept = ''
+    }
+    $title = $full.Groups[1].Value
+    $deps = @()
+    if ($full.Groups[2].Value) { $deps = @($full.Groups[2].Value -split ',') }
+    $files = @()
+    if ($full.Groups[3].Value) { $files = @($full.Groups[3].Value -split ',') }
+    $verify = @()
+    if ($full.Groups[4].Value) { $verify = @($full.Groups[4].Value -split ',' | ForEach-Object { [int]$_ }) }
+    return [ordered]@{
+        id           = $Id
+        title        = $title
+        description  = $desc
+        outcome      = $outcome
+        accept       = $accept
+        agent        = $agent
+        deps         = $deps
+        priority     = $priority
+        status       = 'Pending'
+        files        = $files
+        verify       = $verify
+        attempts     = 0
+        maxAttempts  = 3
+        verification = @()
+        handoff      = $null
+        usage        = $null
+        deliverables = @()
+        blockReason  = $null
+        paused       = $false
+        notes        = $null
+        createdAt    = $At
+        updatedAt    = $At
+    }
+}
+
+function Add-RebuiltVerifyRecord {
+    # Mirrors Record-Verify's replace-on-rerun semantics: any previous record
+    # for the stage is removed, the new record is appended. FR-10 verifier
+    # identity (by) and FR-09 token telemetry (usage) are restored from the
+    # journal detail so the rebuilt record matches the live record shape.
+    param($Task, [int]$Stage, [string]$Result, [string]$Note, [string]$Evidence, [string]$By, [string]$Tokens, [string]$At)
+    $recs = @($Task['verification'] | Where-Object { [int]$_['stage'] -ne $Stage })
+    $recs += ,[ordered]@{
+        stage    = $Stage
+        result   = $Result
+        note     = $Note
+        evidence = $Evidence
+        by       = $(if ($By) { $By } else { $null })
+        usage    = $(if ($Tokens) { $Tokens } else { $null })
+        at       = $At
+    }
+    $Task['verification'] = $recs
+}
+
+function Get-JournalEventTime {
+    # PS 7 ConvertFrom-Json infers ISO-8601 'at' values as DateTime (Kind=Utc);
+    # PS 5.1 keeps the raw string. Normalise both to the exact 'o'-format ISO
+    # string so the rebuilt snapshot carries identical timestamps everywhere.
+    param($At)
+    if ($At -is [datetime]) { return $At.ToUniversalTime().ToString('o') }
+    return [string]$At
+}
+
+function Repair-StateFromJournal {
+    # Journal-derived rebuild of tasks.json (IMP-005). Hard safety rules:
+    #   - journal missing / corrupt / unknown-event -> throw BEFORE any file
+    #     write is attempted (never guess state);
+    #   - the corrupt snapshot is preserved as tasks.json.corrupt-<timestamp>
+    #     before being replaced;
+    #   - the rebuilt snapshot is written atomically (temp + rename, Write-State);
+    #   - replaying the same journal is idempotent (same board every time).
+    param([string]$HarnessDir, [string]$CorruptReason)
+    $statePath = Get-StatePath $HarnessDir
+    $journalPath = Get-JournalPath $HarnessDir
+
+    # ---- 1. Read + validate the journal BEFORE touching any file.
+    if (-not (Test-Path $journalPath)) {
+        throw "Recovery refused: tasks.json is corrupted ($CorruptReason) and journal.jsonl is missing at '$journalPath'. Refusing to guess state - restore tasks.json from backup or restore journal.jsonl, then re-run."
+    }
+    $lines = @(Get-Content $journalPath -Encoding UTF8)
+    $events = @()
+    $lineNo = 0
+    foreach ($line in $lines) {
+        $lineNo++
+        if (-not $line.Trim()) { continue }   # blank lines carry no events
+        $e = $null
+        try { $e = ($line | ConvertFrom-Json) } catch { $e = $null }
+        if ($null -eq $e -or $e -isnot [System.Management.Automation.PSCustomObject]) {
+            throw "Recovery refused: journal.jsonl is corrupted at line $lineNo (unparseable JSON) while tasks.json is corrupted ($CorruptReason). Refusing to guess state - restore journal.jsonl from backup, then re-run."
+        }
+        foreach ($k in @('at', 'cmd', 'task', 'detail')) {
+            $prop = $e.PSObject.Properties[$k]
+            if ($null -eq $prop) {
+                throw "Recovery refused: journal.jsonl line $lineNo is missing string field '$k'. Refusing to guess state - restore journal.jsonl from backup, then re-run."
+            }
+            # PS 7 ConvertFrom-Json infers ISO-8601 'at' values as DateTime;
+            # accept that (it is normalised back to 'o' format below). PS 5.1
+            # keeps them as strings; either way the value round-trips exactly.
+            $okType = ($e.$k -is [string]) -or ($k -eq 'at' -and $e.$k -is [datetime])
+            if (-not $okType) {
+                throw "Recovery refused: journal.jsonl line $lineNo has a non-string field '$k'. Refusing to guess state - restore journal.jsonl from backup, then re-run."
+            }
+        }
+        if (-not $e.cmd) { throw "Recovery refused: journal.jsonl line $lineNo has an empty 'cmd'. Refusing to guess state - restore journal.jsonl from backup, then re-run." }
+        $events += ,$e
+    }
+    if (-not $events.Count) {
+        throw "Recovery refused: journal.jsonl contains no events while tasks.json is corrupted ($CorruptReason). Refusing to guess state."
+    }
+
+    # ---- 2. Base state from the first 'init' event; project path from disk.
+    $initEvent = $null
+    foreach ($e in $events) { if ($e.cmd -eq 'init') { $initEvent = $e; break } }
+    if (-not $initEvent) {
+        throw "Recovery refused: journal.jsonl has $($events.Count) event(s) but no 'init' event, so the base board cannot be established (tasks.json corrupted: $CorruptReason). Refusing to guess state."
+    }
+    $maxParallel = 3
+    if ($initEvent.detail -match 'maxParallel=(\d+)') { $maxParallel = [int]$Matches[1] }
+    $projectRoot = (Get-Item $HarnessDir).Parent.FullName
+    $state = [ordered]@{
+        version     = $script:HarnessVersion
+        project     = $projectRoot
+        maxParallel = $maxParallel
+        createdAt   = (Get-JournalEventTime $initEvent.at)
+        updatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+        tasks       = @()
+    }
+    $tasks = @()
+    $byId = @{}
+
+    # ---- 3. Replay every event in journal order (exact engine semantics).
+    foreach ($e in $events) {
+        $cmd = [string]$e.cmd
+        $id = [string]$e.task
+        $detail = [string]$e.detail
+        $at = Get-JournalEventTime $e.at
+        $t = $null
+        if ($id -and $cmd -ne 'add') {
+            if (-not $byId.ContainsKey($id)) {
+                throw "Recovery refused: journal event 'cmd=$cmd task=$id' references an unknown task while tasks.json is corrupted ($CorruptReason). Refusing to guess state."
+            }
+            $t = $byId[$id]
+        }
+        switch ($cmd) {
+            'health-config' {
+                $m = [regex]::Match($detail, '^health probe enabled url=(\S+) ttl=(\d+)s failOpen=(True|False)$')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'health-config' journal event detail: $detail" }
+                $state['health'] = [ordered]@{
+                    url       = $m.Groups[1].Value
+                    enabled   = $true
+                    ttlSec    = [int]$m.Groups[2].Value
+                    failOpen  = ($m.Groups[3].Value -eq 'True')
+                    lastProbe = $null
+                    lastOk    = $null
+                }
+            }
+            'add' {
+                if ($byId.ContainsKey($id)) { throw "Recovery refused: duplicate 'add' for task '$id' while tasks.json is corrupted ($CorruptReason). Refusing to guess state." }
+                $task = New-RebuiltTask -Id $id -Detail $detail -At $at
+                $tasks += ,$task
+                $byId[$id] = $task
+            }
+            'claim' {
+                $m = [regex]::Match($detail, '^agent=(\S+) pid=(\d+)')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'claim' journal event for '$id': $detail" }
+                $t['status'] = 'Assigned'
+                $t['assignedAgent'] = $m.Groups[1].Value
+                $t['claimedAt'] = $at
+                $pid0 = [int]$m.Groups[2].Value
+                if ($pid0 -gt 0) { $t['workerPid'] = $pid0 } else { $t['workerPid'] = $null }
+                # A past process start time is not recoverable from the journal;
+                # reap treats a missing start time fail-safe (hold), so null is safe.
+                $t['workerPidStart'] = $null
+                $t['updatedAt'] = $at
+            }
+            'start' { $t['status'] = 'InProgress'; $t['updatedAt'] = $at }
+            'impl-done' {
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['implDoneAt'] = $at
+                $t['status'] = 'AwaitingVerification'
+                $t['updatedAt'] = $at
+            }
+            'verify' {
+                # Live journal format (FR-09/FR-10): ... by='..' [ tokens='..' ][; all declared stages resolved]
+                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*)'(?: tokens='(.*?)')?(?:; all declared stages resolved)?$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'verify' journal event for '$id': $detail" }
+                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[2].Value -Note $m.Groups[3].Value -Evidence $m.Groups[4].Value -By $m.Groups[5].Value -Tokens $m.Groups[6].Value -At $at
+                $declared = @($t['verify'])
+                $resolved = @($t['verification'] | Where-Object { [int]$_['stage'] -in $declared -and $_['result'] -in @('pass', 'skip') })
+                if ($resolved.Count -eq $declared.Count) { $t['status'] = 'Verified'; $t['updatedAt'] = $at }
+            }
+            'verify-fail' {
+                # Live journal format (FR-09/FR-10): ... by='..' [ tokens='..' ] kind='..'
+                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*)'(?: tokens='(.*?)')? kind='(transient|permanent|)?$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'verify-fail' journal event for '$id': $detail" }
+                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[3].Value -Note $m.Groups[4].Value -Evidence $m.Groups[5].Value -By $m.Groups[6].Value -Tokens $m.Groups[7].Value -At $at
+                $kind = $m.Groups[8].Value
+                if (-not $kind) { $kind = $null }
+                $t['attempts'] = [int]$t['attempts'] + 1
+                $t['failedAt'] = $at
+                $t['lastFailureKind'] = $kind
+                $t['status'] = 'Failed'
+                $t['updatedAt'] = $at
+            }
+            'complete' {
+                $m = [regex]::Match($detail, '^deliverables=\[(.*?)\]')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'complete' journal event for '$id': $detail" }
+                $dl = @()
+                if ($m.Groups[1].Value) { $dl = @($m.Groups[1].Value -split ',') }
+                if ($dl.Count -gt 0) { $t['deliverables'] = @(@($t['deliverables']) + $dl | Select-Object -Unique) }
+                # Fixed detail order (engine-written): deliverables, [tokens], [usage], [note].
+                # Strip note/usage/tokens from the END so each anchored regex matches exactly one.
+                $rest = $detail
+                $mn = [regex]::Match($rest, " note='(.*)'$")
+                if ($mn.Success) { if ($mn.Groups[1].Value) { $t['notes'] = $mn.Groups[1].Value }; $rest = $rest.Substring(0, $mn.Index) }
+                $um = [regex]::Match($rest, " usage='(.*)'$")
+                $tm = [regex]::Match($rest, " tokens='(.*)'$")
+                if ($um.Success -or $tm.Success) {
+                    $t['usage'] = [ordered]@{
+                        tokens = $(if ($tm.Success) { $tm.Groups[1].Value } else { $null })
+                        raw    = $(if ($um.Success) { $um.Groups[1].Value } else { $null })
+                        at     = $at
+                    }
+                }
+                $t['status'] = 'Completed'
+                $t['updatedAt'] = $at
+            }
+            'fail' {
+                $m = [regex]::Match($detail, "^reason='(.*)' rootCause='(.*)' kind='(.*)' attempts=(\d+)$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'fail' journal event for '$id': $detail" }
+                $t['attempts'] = [int]$t['attempts'] + 1
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['failedAt'] = $at
+                $t['failureReason'] = $m.Groups[1].Value
+                $kind = $m.Groups[3].Value
+                if (-not $kind) { $kind = $null }
+                $t['lastFailureKind'] = $kind
+                $rc = $m.Groups[2].Value
+                if ($rc) { $t['rootCause'] = $rc }
+                $t['status'] = 'Failed'
+                $t['updatedAt'] = $at
+            }
+            'reopen' {
+                # The engine only journals 'reopen' when attempts < maxAttempts
+                # (the escalation path journals 'reopen-escalated' instead).
+                $t['verification'] = @()
+                $mn = [regex]::Match($detail, " note='(.*)'$")
+                if ($mn.Success -and $mn.Groups[1].Value) { $t['notes'] = $mn.Groups[1].Value }
+                $t['status'] = 'Ready'
+                $t['updatedAt'] = $at
+            }
+            'reopen-escalated' {
+                $t['status'] = 'Blocked'
+                $t['blockReason'] = $detail
+                $t['updatedAt'] = $at
+            }
+            'block' {
+                $m = [regex]::Match($detail, "^reason='(.*)'$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'block' journal event for '$id': $detail" }
+                $t['blockReason'] = $m.Groups[1].Value
+                $t['status'] = 'Blocked'
+                $t['updatedAt'] = $at
+            }
+            'unblock' { $t['blockReason'] = $null; $t['status'] = 'Ready'; $t['updatedAt'] = $at }
+            'pause' { $t['paused'] = $true; $t['updatedAt'] = $at }
+            'resume' { $t['paused'] = $false; $t['updatedAt'] = $at }
+            'reap' {
+                $t['status'] = 'Ready'
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['assignedAgent'] = $null
+                $t['reapedAt'] = $at
+            }
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event') } {
+                # Journal-only events: no snapshot effect (the health probe cache
+                # is deliberately left empty so the next dispatch re-probes;
+                # CHECKPOINT.md is a reconstruction aid, never the authority;
+                # engine-update replaces engine files; 'event' is a free-form
+                # audit note).
+                # A second 'init' is also a no-op (base state comes from the
+                # first init event; re-init preserves existing tasks).
+                break
+            }
+            default {
+                throw "Recovery refused: journal contains unknown event type '$cmd' while tasks.json is corrupted ($CorruptReason). Refusing to guess state."
+            }
+        }
+    }
+
+    # ---- 4. Mirror Sync-Statuses: promote Pending -> Ready where all deps Completed.
+    foreach ($t in $tasks) {
+        if ($t['status'] -ne 'Pending') { continue }
+        $depsOk = $true
+        foreach ($d in @($t['deps'])) {
+            $dep = $null
+            if ($byId.ContainsKey([string]$d)) { $dep = $byId[[string]$d] }
+            if (-not $dep -or $dep['status'] -ne 'Completed') { $depsOk = $false; break }
+        }
+        if ($depsOk) { $t['status'] = 'Ready' }
+    }
+    $state['tasks'] = @($tasks)
+
+    # ---- 5. Preserve the corrupt snapshot BEFORE replacing it.
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
+    $backupPath = "$statePath.corrupt-$stamp"
+    if (Test-Path $backupPath) { $backupPath = "$statePath.corrupt-$stamp-$PID" }
+    try { Copy-Item -LiteralPath $statePath -Destination $backupPath -ErrorAction Stop }
+    catch { throw "Recovery failed: could not preserve the corrupt snapshot as '$backupPath': $($_.Exception.Message)" }
+
+    # ---- 6. Atomic write of the rebuilt snapshot (temp + rename).
+    Write-State $state $HarnessDir
+
+    # ---- 7. Notify on stderr; the invoking command continues on the rebuilt board.
+    [Console]::Error.WriteLine("[harness] tasks.json corrupted ($CorruptReason) - rebuilt from journal.jsonl ($($events.Count) event(s), $($tasks.Count) task(s)). Corrupt snapshot preserved at: $backupPath")
+    return $state
 }
 
 function Write-State {
@@ -412,8 +808,10 @@ function Add-Task {
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
     $State.tasks += $task
-    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
-    Write-Journal $harnessDir 'add' $taskId "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')]"
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses). The detail carries
+    # EVERY add field (agent/priority/desc/outcome/accept included) so a
+    # journal-derived rebuild (IMP-005) can reconstruct the task losslessly.
+    Write-Journal $harnessDir 'add' $taskId "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')] agent=$($task.agent) priority=$($task.priority) desc='$($task.description)' outcome='$($task.outcome)' accept='$($task.accept)'"
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -711,9 +1109,13 @@ function Complete-Task {
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
     if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = (Get-Date).ToUniversalTime().ToString('o') } }
+    # The journal carries the completion note (and the FR-09 telemetry) too, so a
+    # journal-derived rebuild (IMP-005) restores notes + usage losslessly.
+    # Fixed detail order (replay strips from the END): deliverables, [tokens], [usage], [note].
     $cd = "deliverables=[$($t.deliverables -join ',')]"
     if ($Tokens) { $cd += " tokens='$Tokens'" }
     if ($Usage) { $cd += " usage='$Usage'" }
+    if ($Note) { $cd += " note='$Note'" }
     Set-TaskStatus $State $t 'Completed' $harnessDir 'complete' $cd
     # Release dependents immediately.
     $State = Read-State $harnessDir
@@ -762,7 +1164,10 @@ function Reopen-Task {
     }
     $t.verification = @()   # fresh verification pass required after rework
     if ($Note) { $t.notes = $Note }
-    Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
+    # Journal carries the reopen note too, so a journal-derived rebuild
+    # (IMP-005) restores task notes losslessly.
+    $notePart = if ($Note) { " note='$Note'" } else { '' }
+    Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "reopened (attempts=$($t.attempts)/$($t.maxAttempts))$notePart"
     $kindHint = if ($t.lastFailureKind) { "; previous failure kind: $($t.lastFailureKind)" } else { '' }
     Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared$kindHint)"
 }

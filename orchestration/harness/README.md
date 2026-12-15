@@ -140,8 +140,22 @@ never replaces an issue.
 ## Reliability features (2026-12-14 upgrade)
 
 - **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
-  over the target; a crash mid-write can never leave a truncated state file. A
-  corrupted state file produces a clear recovery error instead of silent corruption.
+  over the target; a crash mid-write can never leave a truncated state file.
+- **Journal-derived rebuild (IMP-005, issue #5, 2026-12-15)** — `journal.jsonl`
+  is the authority: every mutation is journalled BEFORE the state write (P008).
+  If `tasks.json` is corrupt, unparseable, or schema-invalid (compatible schema
+  version), the next command rebuilds the whole board by replaying the journal:
+  the corrupt snapshot is preserved as `tasks.json.corrupt-<timestamp>`, the
+  rebuilt snapshot is written atomically (temp + rename), and replay is
+  idempotent (same journal → same board; the journal is never rewritten).
+  Add-details carry every task field (agent/priority/desc/outcome/accept) and
+  completion carries the note + FR-09 telemetry, so the rebuild is lossless;
+  pre-IMP-005 journals replay with engine defaults for missing fields. The
+  ENTIRE journal is validated before anything is written; a missing or invalid
+  journal (no events, unknown event type, unparseable line, unknown task,
+  malformed detail) hard-stops the command with `Recovery refused` and writes
+  nothing — no clobbering, no guessing. Boards from a NEWER schema version are
+  refused (C001 gate runs first), never rebuilt.
 - **Worker process tracking** — `claim -WorkerPid <pid>` records the worker's OS
   process id, so `reap` can tell a live worker from an abandoned claim.
 - **Stale-claim recovery (`reap`)** — reconciles Assigned/InProgress claims with
@@ -238,7 +252,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 147 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 161 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
