@@ -281,7 +281,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 161 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 170 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -310,7 +310,7 @@ on failure; 161 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.0, C001) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.2.0, C001 mechanism) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
