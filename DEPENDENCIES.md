@@ -23,14 +23,20 @@ secrets and runtime **out-of-band**.
 | PowerShell | 5.1 (Windows default) | Runs the harness scripts (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`, `harness.ps1`) | **Required** | Ships with Windows |
 | PowerShell 7 (`pwsh`) | any recent | Engine self-tests are documented via `pwsh harness-tests.ps1` | Optional | Upstream PowerShell installer |
 | opencode-worktrees plugin | **v0.2.2 (pinned)** | Worktree isolation for coding subagents (`implementer`, `general`, `build`); bundled `worktree-isolation` skill | **Required** for isolation | GitHub `github:KelpHect/opencode-worktrees#v0.2.2`, declared in the rendered config's `plugins` array; hot-reloads on config change |
-| Basalt-Ada | local inference server | Single inference path for **all** agents; one resident model enforced by its router | **Required** | **Out-of-band** — NOT in this repo, NOT on GitHub (`C:\Users\<you>\Basalt-Ada`, `start-basalt.ps1`, `basalt_config.json` v2) |
-| — profile `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (~43 GB) | The single model for every OpenCode agent (global default); DFlash2 drafter grafted, spec 8 | **Required** | Out-of-band pack copy into `Basalt-Ada\models\` |
+| Basalt-Ada | local inference server | Single inference path for **all** agents; one resident model enforced by its router | **Required only for the local inference role** (same-machine deployment; not needed when the endpoint is remote) | **Out-of-band** — NOT in this repo, NOT on GitHub (`C:\Users\<you>\Basalt-Ada`, `start-basalt.ps1`, `basalt_config.json` v2) |
+| — profile `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (~43 GB) | The single model for every OpenCode agent (global default); DFlash2 drafter grafted, spec 8 | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
 | — profile `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (~43 GB) | Selectable profile; not any agent's default since the 2026-12-13 Q4 swap-in | Optional (selectable) | Out-of-band pack copy |
-| GPU drivers | current NVIDIA stack | VRAM for the resident model pack | **Required** | Vendor installer / package manager |
+| GPU drivers | current NVIDIA stack | VRAM for the resident model pack | Required only for the local inference role | Vendor installer / package manager |
 | gh CLI | 2.106.x | GitHub Issues backlog (D-001); needs `repo` scope, plus `read:project` for Projects v2 | Optional | Upstream gh installer + `gh auth login` (keyring) |
 | Python | 3.12 | godot-ai MCP host (via `pythonw` launcher wrapper in config) | Optional | Upstream Python installer; path is machine-specific (`{{PYTHONW_PATH}}`) |
 | uvx | any recent | Isolated runtime for godot-ai MCP (`uvx --isolated ... godot-ai==4.5.3`) | Optional | Upstream uv install; path is machine-specific (`{{UVX_PATH}}`) |
 | godot-ai | 4.5.3 (pinned via `--exclude-newer 2026-12-07`) | Godot editor bridge MCP (ports 8000/9500; 47 tools observed) | Optional | PyPI, fetched by uvx at MCP startup |
+
+> Remote-inference note (issue #33): when the inference endpoint is hosted on
+> another machine, the harness control plane needs no GPU and no Basalt-Ada — the
+> Basalt-Ada, model-pack and GPU-driver rows above are required only for the
+> local/same-machine inference role. The A–D category model (`MIGRATION.md` §1)
+> already supports this split.
 
 ## 2. Notes per dependency
 
