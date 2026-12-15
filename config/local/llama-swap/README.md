@@ -3,7 +3,7 @@
 Phase 1 of the llama-swap integration (issue #53): **llama-swap v282** runs as the
 single client-facing model router coordinating Basalt-Ada (Qwen4 primary, `:8080`)
 and llama.cpp worker models. Design: **hold + direct proxy** — recorded in
-`docs/DECISIONS.md` (entry "2026-12-15 — llama-swap adapter design"); full guide in
+`.harness/DECISIONS.md` (entry "2026-12-15 — llama-swap adapter design"); full guide in
 `docs/workflow/llama-swap-integration.md`; runtime proof P1–P7 PASSED and verified
 (evidence: `<project>/.harness/evidence/P1-P7/`).
 
