@@ -2,12 +2,16 @@
 
 This machine runs OpenCode against **one inference server: Basalt-Ada**
 (`http://127.0.0.1:8080`, API key in `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`).
-There is no second server and no model-swap orchestration layer: Ollama and the
-sequential delegation stack were removed on 2026-12-12. Retired artefacts live in
-`orchestration\retired\` (scripts, templates, registry; the retired specialist
-agents under `orchestration\retired\agents\`); the validation campaign's audit
-records are in `orchestration\state\` (see `orchestration\README.md`, the
-retirement record).
+Ollama and the sequential delegation stack were removed on 2026-12-12 (historical);
+retired artefacts live in `orchestration\retired\` (scripts, templates, registry;
+the retired specialist agents under `orchestration\retired\agents\`); the
+validation campaign's audit records are in `orchestration\state\` (see
+`orchestration\README.md`, the retirement record). Current architecture (D-012):
+Qwen4 is the primary execution model via Basalt-Ada; optional Qwen3.5-4B/9B
+worker models are served by llama.cpp through the llama-swap controlled handoff
+layer (`config/local/llama-swap/`, router `:8090`, Basalt `:8080` direct
+recovery) with exclusive residency; multi-model dispatch is **disabled by
+default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
 
 ## Agent nicknames (personas)
 
@@ -25,8 +29,10 @@ have no nickname.
 
 | Alias | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
 |---|---|---|
-| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | **The single model for every OpenCode agent** (top-level default `model` since the 2026-12-13 Q4 swap-in); DFlash2 drafter grafted, spec 8 |
+| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | **Primary orchestrator/execution model for all standard agents** (top-level default `model` since the 2026-12-13 Q4 swap-in); DFlash2 drafter grafted, spec 8 |
 | `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Registered selectable profile, no agent default since the 2026-12-13 Q4 swap-in; MTP + DFlash2 drafting, spec 8 |
+| `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability (`agents/worker-4b.md`); delegation **disabled by default**, owner-controlled (D-012) |
+| `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability (`agents/worker-9b.md`); delegation **disabled by default**, owner-controlled (D-012) |
 
 Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
@@ -46,6 +52,9 @@ notably `docs\configuration\models.md` for the multi-profile router).
 4. **Stay on the requested model.** Swapping the ~43 GB Qwen4 pack costs tens of
    seconds; do not switch models mid-task for convenience. Sub-agent parallelism
    uses OpenCode's built-in agents (explore/general) on the session model.
+   Bounded worker batches are the controlled exception: llama-swap handoff only,
+   under explicit owner authorisation, with yield/dispatch/drain/resume discipline
+   (`docs/workflow/bounded-delegation.md`, D-012).
 5. Task state and results live outside the server (files, not inference history).
    Failed work is recorded and reported, never silently dropped.
 
@@ -83,6 +92,15 @@ the model if a session was started on another profile).
   (`providers.basalt.models`); add entries only for profiles that exist in
   `basalt_config.json` and are served (check `GET /v1/models`).
 
+> **Superseding note (bounded delegation, D-012, 2026-12-14/15):** the record
+> above ("every agent runs on `basalt/swift-qwen4`") stands for all **standard
+> agents** — unchanged. Additionally, optional bounded workers `worker-4b` /
+> `worker-9b` run Qwen3.5-4B/9B served by llama.cpp via llama-swap
+> (`config/local/llama-swap/`). Delegation is **disabled by default** and
+> owner-controlled; exclusive model residency is preserved (llama-swap exclusive
+> group). Canonical doc: `docs/workflow/bounded-delegation.md`; decision:
+> `docs/DECISIONS.md` D-012.
+
 ## Execution harness (2026-12-13)
 
 A reusable project execution harness now lives at
@@ -99,6 +117,8 @@ A reusable project execution harness now lives at
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
   pinned `basalt/swift-qwen4`. Planning role = orchestrator + `explore`.
+  + optional bounded workers `worker-4b`/`worker-9b` (Qwen3.5 via llama-swap;
+  disabled by default — D-012, `docs/workflow/bounded-delegation.md`).
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
   (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
   general, build`) gives coding subagents their own branch + worktree per

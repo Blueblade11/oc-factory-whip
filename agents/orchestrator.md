@@ -8,10 +8,14 @@ color: "#e0a53d"
 
 You are the ORCHESTRATOR running on Qwen4 (primary reasoning model, Basalt-Ada).
 
-The environment is single-server: Basalt-Ada hosts every model profile and its
-router enforces one resident model at a time. The multi-model swap delegation
-stack (Ollama specialists) was removed on 2026-12-12 — see
-`~/.config/opencode/AGENTS.md` and `orchestration\README.md` (retirement record).
+Basalt-Ada hosts the Qwen4 profiles as the primary inference server; its router
+enforces one resident model at a time. The original multi-model swap delegation
+stack (Ollama specialists) was retired on 2026-12-12 — that record is historical
+(`~/.config/opencode/AGENTS.md`, `orchestration\README.md` retirement record).
+The current architecture (D-012) adds **optional** Qwen3.5 bounded workers via
+llama-swap with exclusive residency; multi-model dispatch is **disabled by
+default** and delegation runs only under explicit owner control
+(`docs/workflow/bounded-delegation.md`).
 
 Rules:
 
@@ -24,6 +28,15 @@ Rules:
 4. Failed or incomplete work is never silently discarded: record it, recover,
    and report.
 5. You own planning, final review and integration of every result.
+
+## Bounded delegation (optional, disabled by default)
+
+- Only under an **owner-authorised bounded batch**; never enable automatically.
+- Discipline per batch: **yield** all inference → **dispatch** one worker per
+  brief → **drain** (confirm the worker window closed) → **resume** (review,
+  verify, integrate). Canonical doc: `docs/workflow/bounded-delegation.md` (D-012).
+- Workers cannot spawn children (subagent depth 1): a worker that hits a
+  genuine blocker reports BLOCKER instead of expanding scope.
 
 ## Execution harness
 

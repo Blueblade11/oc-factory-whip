@@ -3,12 +3,15 @@
 Reusable autonomous-execution harness: one orchestrator (the session's primary
 agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
-over a deterministic task-board engine. **Every agent runs
-`basalt/swift-qwen4`** (single Basalt-Ada server; no model swaps, no
-lightweight-model exceptions).
+over a deterministic task-board engine. **Standard agents run
+`basalt/swift-qwen4`** (Basalt-Ada primary inference). Optional bounded workers
+(`worker-4b`/`worker-9b`) run Qwen3.5 via llama-swap (`config/local/llama-swap/`),
+**disabled by default**, enabled only under explicit owner control; exclusive
+residency is preserved across both backends (D-012 —
+`docs/workflow/bounded-delegation.md`).
 
 Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
-Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
+Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md` (+ optional `worker-4b.md`/`worker-9b.md`)
 Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
 
 ## Components
@@ -18,7 +21,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Engine | `harness.ps1` | Task graph, statuses, dependency resolution, file-claim conflict control, verification gating, retry escalation, journal, report rendering |
 | Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
-| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/swift-qwen4` |
+| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents) — core agents `basalt/swift-qwen4`; optional bounded workers worker-4b/worker-9b on llama-swap worker entries (Qwen3.5; disabled by default, D-012) |
 
 ## Per-project state
 

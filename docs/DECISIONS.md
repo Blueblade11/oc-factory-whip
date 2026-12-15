@@ -241,3 +241,18 @@ decision references the PH6 measurement and requires the PR #58 owner review.
 > independently verified; issue #55 is closed; D-012 itself merged via PR #59
 > (`e343bc0`). The PH6 measured state and the default-off policy are unchanged
 > by the merge; larger-scale benchmarking is tracked in issue #60.
+
+## D-013 — 2026-12-15 — Repository renamed to oc-factory-whip
+
+**Decision:** the GitHub repository was renamed in place from
+`Blueblade11/oc-harness-whip` to `Blueblade11/oc-factory-whip` (owner-directed;
+"Factory" branding; confirmed 2026-12-15 via GitHub API redirect — issue #68
+created against the old URL landed at the new name; repo `updatedAt`
+2026-12-15T12:42:30Z). No replacement repo; all branches/tags/issues/PRs/history
+preserved; GitHub old-URL redirects work. Local checkout path stays
+`D:\opencode-harness`; local origin URL updated to the canonical name.
+Current-facing docs reference the new name; historical records keep the old name
+as written.
+
+**Consequences:** D-011's name is superseded forward-only (append-only log);
+doc name references updated in T019 (issue #69).
