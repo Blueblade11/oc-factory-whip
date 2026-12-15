@@ -39,7 +39,9 @@ authored by `Blu` and are **not** retroactively reassigned.
    `docs/workflow/autonomous-merge-policy.md` (G1–G8) passes**, and only via the
    PR merge API (never direct push, never bypass flags). PRs touching G7
    human-approval-required paths need explicit human review/merge. PR #30, #31,
-   #32 and the policy PR itself stay unmerged until explicitly released. Any
+   #32 and the policy PR (#34) were explicitly released and merged on
+   2026-12-14 (follow-up corrections #35/#37); merge authority remains
+   policy-controlled. Any
    unverifiable gate fails closed (no merge, escalate). This supersedes both the
    earlier direct-to-main practice and the interim human-only-merge rule.
 5. **Human authority** — `Blueblade11` retains repository settings/permissions,

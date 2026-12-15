@@ -231,3 +231,13 @@ BOUNDED scope: worker capability + orchestrator discipline only. Delegation rema
 capabilities, not default serving paths; the exclusive-residency invariant and
 the direct :8080 recovery path are permanent fixtures; any future enablement
 decision references the PH6 measurement and requires the PR #58 owner review.
+
+> **Post-merge status (addendum, 2026-12-15 — the decision text above is
+> preserved exactly as written at decision time):** the "intentionally unmerged"
+> state of PR #58 was resolved by owner action: PR #58 was reviewed and merged
+> (merge commit `c9236a3`), with the worker defs + delegation doc rebased on
+> this record in `71bf683`. The G7 human-review requirement was honoured;
+> nothing under `agents/**` was merged autonomously. PH0–PH7 are complete and
+> independently verified; issue #55 is closed; D-012 itself merged via PR #59
+> (`e343bc0`). The PH6 measured state and the default-off policy are unchanged
+> by the merge; larger-scale benchmarking is tracked in issue #60.
