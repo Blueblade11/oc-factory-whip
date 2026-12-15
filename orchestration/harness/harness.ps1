@@ -245,16 +245,26 @@ function Test-FileConflict {
 
 function Sync-Statuses {
     # Promote Pending -> Ready when all dependencies are Completed.
+    # P008 (issue #5): journal-first — the journal is the recovery source of truth and
+    # state is a projection. Every promotion is journalled (one entry per promoted task)
+    # BEFORE the state write, so an interruption between the two can never leave state
+    # ahead of the journal: a journal-derived rebuild recovers FORWARD.
     param($State, [string]$HarnessDir)
     $changed = $false
     foreach ($t in $State.tasks) {
         if ($t.status -ne 'Pending') { continue }
         $depsOk = $true
+        $depDone = @()
         foreach ($d in @($t.deps)) {
             $dep = $State.tasks | Where-Object { $_.id -eq $d }
             if (-not $dep -or $dep.status -ne 'Completed') { $depsOk = $false; break }
+            $depDone += $d
         }
-        if ($depsOk) { $t.status = 'Ready'; $changed = $true }
+        if ($depsOk) {
+            $t.status = 'Ready'
+            $changed = $true
+            Write-Journal $HarnessDir 'sync' $t.id "promoted Pending -> Ready; deps completed=[$($depDone -join ',')]"
+        }
     }
     if ($changed) { Write-State $State $HarnessDir }
     return $changed
@@ -264,8 +274,11 @@ function Set-TaskStatus {
     param($State, $Task, [string]$NewStatus, [string]$HarnessDir, [string]$Cmd, [string]$Detail)
     $Task.status = $NewStatus
     $Task.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
-    Write-State $State $HarnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses): if interrupted between
+    # the two writes the journal leads, so a journal-derived rebuild recovers the
+    # transition FORWARD; a state-first board would silently lose it on rebuild.
     Write-Journal $HarnessDir $Cmd $Task.id $Detail
+    Write-State $State $HarnessDir
 }
 
 # ---------------------------------------------------------------- commands
@@ -399,8 +412,9 @@ function Add-Task {
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
     $State.tasks += $task
-    Write-State $State $harnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'add' $taskId "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')]"
+    Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
     $new = Find-Task $State $taskId
@@ -581,8 +595,9 @@ function Claim-Task {
         }
     }
     else { $t.workerPid = $null; $t.workerPidStart = $null }
-    Write-State $State $harnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]"
+    Write-State $State $harnessDir
     Write-Output "$Id -> Assigned ($Agent)"
 }
 
@@ -660,8 +675,9 @@ function Record-Verify {
         $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
         $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
         $t.status = 'Failed'
-        Write-State $State $harnessDir
+        # P008 (issue #5): journal-first ordering (see Sync-Statuses).
         Write-Journal $harnessDir 'verify-fail' $Id "$detail kind='$Kind'"
+        Write-State $State $harnessDir
         Write-Output "$Id -> Failed (verification stage $Stage failed; attempts=$($t.attempts)/$($t.maxAttempts)). Create a corrective task or reopen."
         return
     }
@@ -673,8 +689,9 @@ function Record-Verify {
         Write-Output "$Id -> Verified (all declared stages resolved)"
     }
     else {
-        Write-State $State $harnessDir
+        # P008 (issue #5): journal-first ordering (see Sync-Statuses).
         Write-Journal $harnessDir 'verify' $Id $detail
+        Write-State $State $harnessDir
         Write-Output "${Id}: stage $Stage recorded ($Result); pending stages: $((($declared | Where-Object { $_ -notin @($resolved.stage) }) | Sort-Object) -join ',')"
     }
 }
@@ -723,8 +740,9 @@ function Fail-Task {
     $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
     if ($Note) { $t.rootCause = $Note }
     $t.status = 'Failed'
-    Write-State $State $harnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'fail' $Id "reason='$Reason' rootCause='$Note' kind='$Kind' attempts=$($t.attempts)"
+    Write-State $State $harnessDir
     Write-Output "$Id -> Failed (attempts=$($t.attempts)/$($t.maxAttempts))"
 }
 
@@ -737,8 +755,9 @@ function Reopen-Task {
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
         $t.status = 'Blocked'
         $t.blockReason = "Escalation: attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Orchestrator must re-strategize (split task, change approach) or escalate to the user."
-        Write-State $State $harnessDir
+        # P008 (issue #5): journal-first ordering (see Sync-Statuses).
         Write-Journal $harnessDir 'reopen-escalated' $Id $t.blockReason
+        Write-State $State $harnessDir
         throw $t.blockReason
     }
     $t.verification = @()   # fresh verification pass required after rework
@@ -766,6 +785,11 @@ function Unblock-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Blocked') { throw "Only Blocked tasks can be unblocked (status: $($t.status))." }
+    # Issue #12 (P007): unblock must not bypass bounded recovery — an escalated
+    # task (attempts >= maxAttempts) stays Blocked; refuse BEFORE any mutation.
+    if ([int]$t.attempts -ge [int]$t.maxAttempts) {
+        throw "Cannot unblock task '$Id': attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Split into a new task or escalate to the owner."
+    }
     $t.blockReason = $null
     Set-TaskStatus $State $t 'Ready' $harnessDir 'unblock' $(if ($Note) { "note='$Note'" } else { '' })
     Write-Output "$Id -> Ready"
@@ -782,8 +806,9 @@ function Pause-Task {
     if ($t.paused) { Write-Output "$Id already paused."; return }
     $t.paused = $true
     $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
-    Write-State $State $harnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'pause' $Id $(if ($Reason) { "reason='$Reason'" } else { 'deliberate hold' })
+    Write-State $State $harnessDir
     Write-Output "$Id -> paused (reap-proof)"
 }
 
@@ -795,8 +820,9 @@ function Resume-Task {
     if (-not $t.paused) { Write-Output "$Id not paused."; return }
     $t.paused = $false
     $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
-    Write-State $State $harnessDir
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'resume' $Id $(if ($Note) { "note='$Note'" } else { 'hold released' })
+    Write-State $State $harnessDir
     Write-Output "$Id -> resumed"
 }
 

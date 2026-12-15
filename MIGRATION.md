@@ -118,7 +118,7 @@ configuration; the category A–C steps are unchanged.
    pwsh <path>\oc-harness-whip\orchestration\harness\harness-tests.ps1
    ```
 
-   Engine self-tests must report 139 passed / 0 failed.
+   Engine self-tests must report 147 passed / 0 failed.
 8. **Smoke**: model residency check (§3.4) and an inference smoke with
    `max_tokens >= 64`.
 9. **Optional**: gh CLI re-authentication (`repo` scope; `read:project` for

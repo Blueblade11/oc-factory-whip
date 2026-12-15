@@ -133,7 +133,7 @@ unavailable (no GPU, no Basalt-Ada needed):
    pwsh <repo>\orchestration\harness\harness-tests.ps1
    ```
 
-   Expect 139 passed / 0 failed; exits non-zero on failure.
+   Expect 147 passed / 0 failed; exits non-zero on failure.
 
 **Inference checks** — require a reachable inference endpoint (local or remote):
 
