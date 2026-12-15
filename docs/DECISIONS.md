@@ -200,3 +200,34 @@ entry (append-only log); local remotes and doc references updated; GitHub's
 git/CLI/API-level redirect from the old URL works (web redirect delayed).
 SECURITY.md updated: the repo is public and must remain so; contents are
 architecture/agent-prompts only — no secrets, no machine credentials.
+
+## D-012 - 2026-12-15 - Bounded delegation resumed via llama-swap (supersedes the D-010 serving-path hold; owner directive 2026-12-14, issue #53)
+
+**Decision:** the Qwen3.5 delegation workstream resumes under the owner directive
+2026-12-14 ("resume Qwen3.5 delegation using llama-swap", issue #53 epic) within a
+BOUNDED scope: worker capability + orchestrator discipline only. Delegation remains
+**disabled by default**; enabling is a human decision.
+
+- **Architectural resolution:** D-010's conflict (serving workers without a second
+  serving path / GPU contention) is resolved by the llama-swap v282 hold + direct
+  proxy adapter: exclusive residency, race-safe hold + exit-sentinel protocol,
+  direct :8080 recovery. Verified: P1-P7 ALL PASS (run 7) + independent READY;
+  live repoint (PH3); Qwen3.5-9B registration (PH4: 7,623 MiB worker-exclusive
+  VRAM, Qwen4 recovery intact); bounded delegation e2e (PH5: 4B + 9B batches,
+  zero co-residency rows).
+- **Supersession scope:** D-010's HOLD is superseded ONLY for the llama-swap
+  serving path. D-009's DO-NOT-PROCEED (Vice #1, lightweight sub-4B workers #8)
+  is preserved as history; the DO-NOT-ADOPT records (#1, #8) are unchanged.
+  D-009/D-010/#9 history is never edited - this entry only supersedes forward.
+- **Measured state (PH6):** at a small-workload scale, delegation was SLOWER in
+  wall-clock (273 s / 269 s vs 75 s baseline); correctness parity is real (12/12
+  all modes, verifier 3/3, zero rework). Value at larger scale is UNPROVEN -
+  no autonomous enablement is justified by the current data.
+- **Deliverables:** live worker agent defs + isolatedAgents (machine-local);
+  repo-portable defs + delegation doc = PR #58 (G7 agents/** - owner review,
+  intentionally unmerged); integration config + docs = PR #56/#57 (merged).
+
+**Consequences:** worker models (qwen3.5-4b, qwen3.5-9b) are registered router
+capabilities, not default serving paths; the exclusive-residency invariant and
+the direct :8080 recovery path are permanent fixtures; any future enablement
+decision references the PH6 measurement and requires the PR #58 owner review.
