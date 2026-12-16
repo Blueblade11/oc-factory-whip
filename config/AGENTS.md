@@ -112,7 +112,10 @@ A reusable project execution harness now lives at
   (`complete` refused unless every declared verification stage 1–6 is
   resolved with evidence), attempt-limited retry escalation, rendered
   TASKS/PROJECT_STATE/DELIVERABLES. Self-tests: `harness-tests.ps1`
-  (172 assertions; run after any engine change).
+  (as of engine 2.2.2 (2026-12-16): 299 passed; run after any engine change -
+  the live count is machine-checked by `tools\doctor.ps1 -SelfTest` against the
+  README pin; this file's claim is as-of-scoped so it does not re-stale on
+  every engine bump).
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
