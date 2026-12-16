@@ -12,7 +12,7 @@ dependencies are restored **out-of-band**.
 
 | Category | What it is | Where it lives | How it moves |
 |---|---|---|---|
-| **A — Version-controlled source** | Agent definitions, harness engine + templates + self-tests, orchestration docs, audit/verification reports, config **templates** | This repo (`oc-harness-whip`) | `git clone` / `git pull` from GitHub |
+| **A — Version-controlled source** | Agent definitions, harness engine + templates + self-tests, orchestration docs, audit/verification reports, config **templates** | This repo (`oc-factory-whip`) | `git clone` / `git pull` from GitHub |
 | **B — Machine-specific config** | Rendered template values, environment, hardware paths | Rendered `opencode.json` at `~/.config/opencode`, env vars | Re-render via `tools/bootstrap.ps1` with the new machine's values |
 | **C — Persistent operational state** | `.harness/` task boards (per project), `orchestration/state/` campaign records | Project directories + `orchestration/state/` | `tools/backup.ps1` → archive → `tools/restore.ps1` (never via git — `.gitignore` excludes these) |
 | **D — Runtime dependencies** | Basalt-Ada inference server + model packs (~43 GB per profile), GPU drivers, Python/uvx for godot-ai MCP | `C:\Users\<you>\Basalt-Ada`, system installs | **Out-of-band only** — never via GitHub |
@@ -40,7 +40,7 @@ harness comes up.
 2. **Basalt-Ada install**: copy/restore the Basalt-Ada installation
    (`C:\Users\<you>\Basalt-Ada`: source checkout, `start-basalt.ps1`,
    `basalt_config.json` v2, its `docs\`) by your usual file-transfer method.
-   This is **not** part of `oc-harness-whip` and is not on GitHub.
+   This is **not** part of `oc-factory-whip` and is not on GitHub.
 3. **Model packs**: restore the profile packs into
    `C:\Users\<you>\Basalt-Ada\models\`:
    - `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (alias `swift-qwen4`, explicitly selectable
@@ -86,13 +86,13 @@ configuration; the category A–C steps are unchanged.
 3. **Clone the repo** (category A):
 
    ```powershell
-   git clone <repo-url> <path>\oc-harness-whip
+   git clone <repo-url> <path>\oc-factory-whip
    ```
 
 4. **Deploy + render config** (category B):
 
    ```powershell
-   <path>\oc-harness-whip\tools\bootstrap.ps1          # -DryRun to preview
+   <path>\oc-factory-whip\tools\bootstrap.ps1          # -DryRun to preview
    ```
 
    Supply the new machine's values for the four template placeholders
@@ -104,7 +104,7 @@ configuration; the category A–C steps are unchanged.
    `.harness/` board, and for `orchestration/state/`:
 
    ```powershell
-   <path>\oc-harness-whip\tools\restore.ps1 -Archive <zip> -Target <dir>
+   <path>\oc-factory-whip\tools\restore.ps1 -Archive <zip> -Target <dir>
    ```
 
    `restore.ps1` takes a pre-backup of the target before restoring. Layout note
@@ -114,8 +114,8 @@ configuration; the category A–C steps are unchanged.
 7. **Verify**:
 
    ```powershell
-   <path>\oc-harness-whip\tools\doctor.ps1 -SelfTest
-   pwsh <path>\oc-harness-whip\orchestration\harness\harness-tests.ps1
+   <path>\oc-factory-whip\tools\doctor.ps1 -SelfTest
+   pwsh <path>\oc-factory-whip\orchestration\harness\harness-tests.ps1
    ```
 
    Engine self-tests must report 161 passed / 0 failed.

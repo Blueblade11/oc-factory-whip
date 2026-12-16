@@ -1,4 +1,4 @@
-# Architecture — oc-harness-whip
+# Architecture — oc-factory-whip
 
 Evidence basis: `orchestration/harness/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
 (audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-011), `docs/reports/20261214-worktree-isolation-verification.md`,
