@@ -4,8 +4,10 @@ Reusable autonomous-execution harness: one orchestrator (the session's primary
 agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
 over a deterministic task-board engine. **Every agent runs
-`basalt/swift-qwen4`** (single Basalt-Ada server; no model swaps, no
-lightweight-model exceptions).
+`basalt/qwen4-local`** (single Basalt-Ada server; no model swaps, no
+lightweight-model exceptions; restored 2026-12-16 per owner directive —
+`basalt/swift-qwen4` stays registered as an explicitly selectable
+experimental option, never the default).
 
 Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
 Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
@@ -18,7 +20,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Engine | `harness.ps1` | Task graph, statuses, dependency resolution, file-claim conflict control, verification gating, retry escalation, journal, report rendering |
 | Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
-| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/swift-qwen4` |
+| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/qwen4-local` (2026-12-16 restoration; swift = selectable experimental) |
 
 ## Per-project state
 
@@ -373,6 +375,62 @@ anything else**. Three pieces:
   missing/corrupt-manifest and missing-identity fail-closed; rebuild tolerance +
   malformed-detail refusal; admission/event merge linkage.
 
+### Automated drift & coverage safeguards (I85F, issue #85 batch 5, 2026-12-16)
+
+Engine 2.1.5. Issue #85 work order 5 (historical refs #27/#28): documentation
+claims that can be mechanically checked are checked mechanically, and the
+#28-residual coverage gaps that protect lifecycle/recovery/safety invariants are
+closed. Enforcement boundaries for the new checks (what enforces what):
+
+- **`tools\doctor.ps1` (read-only health tool — reports, never enforces):**
+  - `-CompareLive` now also hash-compares `config\AGENTS.md` against the live
+    `AGENTS.md` (the mapping `tools\bootstrap.ps1` deploys), so fresh installs
+    get drift detection for the global agent instructions too — alongside the
+    existing `agents\` + `orchestration\harness\` tree comparisons (untouched).
+  - Always-on **doc/engine claim consistency** (repo-internal): the README's
+    canonical engine-version pin must equal `$script:EngineVersion` (FAIL on
+    drift or a missing pin); the README assertion-count pin must exist exactly
+    once (FAIL on missing/ambiguous), and its VALUE is verified under
+    `-SelfTest` against the suite-reported count (passed + failed).
+  - **Stale repo-name claims** (`oc-harness-whip`; current name
+    `oc-factory-whip`): report-only WARN everywhere, never FAIL — design call,
+    because the repo-wide name sweep is PR #91's job (unmerged) and issue #85
+    forbids failing on pre-existing old-name lines outside the change areas
+    (e.g. `orchestration\harness\SKILLS.md` carries one from before the
+    rename). Hits inside the compared trees are listed first; historical/audit
+    artefacts (`logs\`, `selftest-results\`, `orchestration\retired\`,
+    `orchestration\state\`, `.git\`) are excluded (a record, not a claim);
+    local path refs (`D:\opencode-harness`) are never flagged (the checkout dir
+    keeps its name). When the PR #91 sweep lands, promoting the compared-doc
+    hits to hard FAIL is a deliberate one-line change in doctor.ps1.
+- **Engine-side enforcement is unchanged** by this batch: the engine still
+  enforces every lifecycle/policy gate (risk classes, worker-death gates,
+  verification gating, journal-first ordering). I85F adds detection + tests,
+  no new engine behaviour.
+- **Coverage close-out (T-85t, issue #28 residual, inventory 5.6):** the
+  still-untested invariant paths are now tested — lock-TIMEOUT error path
+  (bounded wait ends in a side-effect-free refusal naming the lock; T-17a only
+  proved the race serialises); stage re-run REPLACEMENT on the live path (one
+  record per stage, latest verdict; T-27/T-85r5 covered the rebuild path only);
+  `list -Status`/`-Json` + `next -Count` filters (dispatch automation parses
+  them); empty-board `checkpoint` (recovery aid must not crash on zero tasks);
+  `init -Force` on corrupt state (never clobbers the snapshot; the journal
+  stays authoritative and the board still rebuilds); `fail -Note` rootCause
+  live-path persistence + journal detail (rebuild-side preservation was already
+  asserted by T-85r8 — not duplicated); `start` wrong-status guard (Ready and
+  double-start refusals); path-overlap normalisation variants (case/slash/
+  leading-separator bypass attempts refused; lookalike directories do NOT
+  false-positive); fresh-tmp GC direction (a live writer's non-stale tmp
+  survives; T-17d covered stale-removal only). Skipped as low-value padding:
+  none of the inventory items were skipped — each protects a named invariant.
+- **Documented limitation (not deferred silently):** suite-result ARCHIVING is
+  NOT automated. A safe minimal archive needs decisions this architecture does
+  not have (where results live, retention, format) and would add a write path
+  to a deliberately read-only tool or the suite; run results are archived per
+  task through the existing verification-evidence convention
+  (`.harness\evidence\<TASK>\`) instead. Left open deliberately per issue #85's
+  "do not silently mark deferred items complete".
+
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
 - **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
@@ -427,10 +485,16 @@ Coding subagents run in their own git worktree + branch via the global
 
 ## Agent → model guarantee
 
-Top-level `opencode.json` default is `basalt/swift-qwen4`; `build`/`plan`/
-`general`/`explore` carry no per-agent override; `orchestrator`, `implementer`,
-`verifier`, `documenter` pin `model: basalt/swift-qwen4` explicitly. No agent
-resolves to any other model. Do not add model overrides or alternative models.
+**Model restoration (2026-12-16, owner directive): every agent runs
+`basalt/qwen4-local`** (Qwen4-35B-A3B UD Q5_K_XL). Top-level `opencode.json`
+default is `basalt/qwen4-local`; `orchestrator`, `implementer`, `verifier`,
+`documenter` pin `model: basalt/qwen4-local` explicitly; `build`/`plan`/
+`general`/`explore` carry no per-agent override (they inherit the default). No
+agent resolves to any other model. `basalt/swift-qwen4` stays registered as an
+explicitly selectable experimental option, never the default. Do not add model
+overrides or alternative models. Historical: the 2026-12-13 Q4 swap-in had
+standardised agents on `basalt/swift-qwen4` (pre-swap configs archived in the
+Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 
 ## Hard safety rules (inherited)
 
@@ -445,7 +509,9 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 253 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 280 assertions, PS 5.1 + 7). Run after any engine change. The count
+is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
+suite-reported count (I85F).
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -479,9 +545,11 @@ on failure; 253 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.4, C001; 2.1.4 = I85E issue #85
-  batch 4: reversible integration checkpoints) exposed via `help` +
-  `stats`; state-schema version validated on read (newer-schema boards refused).
+- Engine version: `$script:EngineVersion` (2.1.5, C001; 2.1.5 = I85F issue #85
+  batch 5: automated drift/coverage safeguards + docs reconciliation) exposed via
+  `help` + `stats`; state-schema version validated on read (newer-schema boards
+  refused). The canonical pin in this section is mechanically checked by
+  `tools\doctor.ps1` against the engine source (I85F).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
 

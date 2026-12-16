@@ -2139,6 +2139,222 @@ if ($hMal.Exit -ne 0 -and $hMal.Err -like "*unparseable 'restore'*" -and [System
 else { $script:Fail++; $script:Failures += 'T-85s16'; Write-Host "FAIL  T-85s16 — exit=$($hMal.Exit) err=$($hMal.Err.Trim())" }
 Set-Content -LiteralPath $jrnPathS -Value $jrnBackupS16 -Encoding utf8   # restore for tidiness
 
+# ---------------------------------------------------------------- T-85t coverage close-out (I85F, issue #85 batch 5, inventory 5.6)
+# Issue #85 work order 5 / issue #28 residual: close the still-untested paths
+# that protect lifecycle, recovery, or safety invariants. Each item names the
+# invariant it pins (skipped-as-low-value items are documented in the report,
+# not padded here).
+$pT = New-TestProject 'proj-i85f'
+
+# t1: lock-TIMEOUT error path (single-writer safety: a bounded wait that ends
+#     in a clear refusal, never an unbounded hang and never a silent second
+#     writer; the refusal must be side-effect free; the lock frees for the next
+#     command). A separate process holds state.lock exclusively past the
+#     engine's 10s bounded wait; the timed-out command must refuse and touch
+#     nothing. (T-17a proves the race serialises; this proves the timeout path.)
+$lockHolder = @'
+param([string]$LockPath, [int]$HoldSec)
+$ErrorActionPreference = 'Stop'
+$s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+Start-Sleep -Seconds $HoldSec
+$s.Dispose()
+'@
+$holderPs1 = Join-Path $script:TmpRoot 'lock-holder.ps1'
+Set-Content -LiteralPath $holderPs1 -Value $lockHolder -Encoding utf8
+Run-H $pT @('init')
+Run-H $pT @('add', '-Title', 'lock timeout target', '-Files', 'a.txt')   # T001 Ready
+$jrnPathT1 = Join-Path $pT '.harness\journal.jsonl'
+$lockPathT1 = Join-Path $pT '.harness\state.lock'
+$jrnCountT1 = @(Get-Content $jrnPathT1).Count
+$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '16') -NoNewWindow -PassThru
+try {
+    Start-Sleep -Seconds 2   # let the holder acquire the exclusive lock
+    $hLock = Invoke-HFile $pT @('list')
+    if ($hLock.Exit -ne 0 -and $hLock.Err -like '*locked by another command*') {
+        $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
+    }
+    else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$($hLock.Exit) err=$($hLock.Err.Trim())" }
+    if ($hLock.Err -like '*state.lock*') {
+        $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
+    }
+    else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLock.Err.Trim())" }
+    if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
+        $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
+    }
+    else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
+}
+finally { $holder.WaitForExit() }
+Assert-Ok 'T-85t1d lock released: the next command proceeds' $pT @('list') 'T001'
+
+# t2: stage re-run REPLACEMENT on the LIVE path (lifecycle invariant: a stage
+#     re-run replaces its prior record - one record per stage, latest verdict -
+#     while the task is still in the verification window; the rebuild-path
+#     replacement is separately covered by T-27/T-85r5).
+$pT2 = New-TestProject 'proj-i85f-stage-rerun'
+Run-H $pT2 @('init')
+Run-H $pT2 @('add', '-Title', 'stage re-run', '-Verify', '1,2', '-Files', 'a.txt')   # T001
+Run-H $pT2 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT2 @('start', '-Id', 'T001')
+Run-H $pT2 @('impl-done', '-Id', 'T001', '-Files', 'src/a.txt', '-Tests', 'suite green')
+Run-H $pT2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'first')
+Run-H $pT2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'second')
+$stT2 = Get-Content (Join-Path $pT2 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$vrT2 = @(($stT2.tasks | Where-Object { $_.id -eq 'T001' }).verification)
+$recT2 = @($vrT2 | Where-Object { $_.stage -eq 1 })
+if ($recT2.Count -eq 1 -and $recT2[0].note -eq 'second' -and $recT2[0].result -eq 'pass') {
+    $script:Pass++; Write-Host 'PASS  T-85t2a live stage re-run replaces the prior record (one record, latest note)'
+}
+else { $script:Fail++; $script:Failures += 'T-85t2a'; Write-Host "FAIL  T-85t2a - stage-1 records=$($recT2.Count) notes=$($recT2.note -join ',')" }
+Run-H $pT2 @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'skip', '-Note', 'no linter')
+$stT2 = Get-Content (Join-Path $pT2 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tT2 = $stT2.tasks | Where-Object { $_.id -eq 'T001' }
+$vrT2b = @($tT2.verification)
+if ($tT2.status -eq 'Verified' -and $vrT2b.Count -eq 2 -and
+    (@($vrT2b | Where-Object { $_.stage -eq 1 -and $_.note -eq 'second' }).Count -eq 1) -and
+    (@($vrT2b | Where-Object { $_.stage -eq 2 -and $_.result -eq 'skip' -and $_.note -eq 'no linter' }).Count -eq 1)) {
+    $script:Pass++; Write-Host 'PASS  T-85t2b record set stable across the window: 2 stages, replaced record not duplicated'
+}
+else { $script:Fail++; $script:Failures += 'T-85t2b'; Write-Host "FAIL  T-85t2b - status=$($tT2.status) records=$($vrT2b.Count)" }
+
+# t3: list -Status / -Json filters + next -Count (dispatcher surface: filters
+#     select exactly what they claim - automation parses -Json and bounds
+#     dispatch with -Count; a mis-selecting filter misdirects dispatch).
+$pT3 = New-TestProject 'proj-i85f-filters'
+Run-H $pT3 @('init', '-MaxParallel', '3')
+Run-H $pT3 @('add', '-Title', 'f1', '-Files', 'a.txt')                    # T001 Ready
+Run-H $pT3 @('add', '-Title', 'f2', '-Files', 'b.txt')                    # T002 Ready
+Run-H $pT3 @('add', '-Title', 'f3 dep', '-Deps', 'T001', '-Files', 'c.txt')   # T003 Pending
+Run-H $pT3 @('add', '-Title', 'f4', '-Files', 'd.txt')                    # T004 Ready
+Run-H $pT3 @('claim', '-Id', 'T001', '-Agent', 'implementer')             # T001 Assigned
+$outT3 = & $script:Harness list -Project $pT3 -Status Ready 2>&1 | Out-String
+if (($outT3 -like '*T002*') -and ($outT3 -like '*T004*') -and ($outT3 -notlike '*T001*') -and ($outT3 -notlike '*T003*')) {
+    $script:Pass++; Write-Host 'PASS  T-85t3a list -Status Ready selects exactly the Ready tasks'
+}
+else { $script:Fail++; $script:Failures += 'T-85t3a'; Write-Host "FAIL  T-85t3a - $outT3" }
+$jT3 = & $script:Harness list -Project $pT3 -Status Ready -Json 2>&1 | Out-String | ConvertFrom-Json
+$idT3 = @($jT3 | ForEach-Object { $_.id })
+if (@($jT3).Count -eq 2 -and ($idT3 -contains 'T002') -and ($idT3 -contains 'T004')) {
+    $script:Pass++; Write-Host 'PASS  T-85t3b list -Status -Json emits a parseable, correctly filtered set'
+}
+else { $script:Fail++; $script:Failures += 'T-85t3b'; Write-Host "FAIL  T-85t3b - ids=$($idT3 -join ',')" }
+$jCountT3 = & $script:Harness next -Project $pT3 -Count 1 -Json 2>&1 | Out-String | ConvertFrom-Json
+$idC1 = @($jCountT3.tasks | ForEach-Object { $_.id })
+if (@($jCountT3.tasks).Count -eq 1 -and $idC1[0] -eq 'T002') {
+    $script:Pass++; Write-Host 'PASS  T-85t3c next -Count 1 bounds the dispatch selection'
+}
+else { $script:Fail++; $script:Failures += 'T-85t3c'; Write-Host "FAIL  T-85t3c - count=$(@($jCountT3.tasks).Count) ids=$($idC1 -join ',')" }
+$jAllT3 = & $script:Harness next -Project $pT3 -Json 2>&1 | Out-String | ConvertFrom-Json
+$idAll = @($jAllT3.tasks | ForEach-Object { $_.id })
+if (@($jAllT3.tasks).Count -eq 2 -and ($idAll -contains 'T002') -and ($idAll -contains 'T004')) {
+    $script:Pass++; Write-Host 'PASS  T-85t3d next without -Count uses the full slot budget'
+}
+else { $script:Fail++; $script:Failures += 'T-85t3d'; Write-Host "FAIL  T-85t3d - count=$(@($jAllT3.tasks).Count) ids=$($idAll -join ',')" }
+
+# t4: empty-board checkpoint (recovery-aid robustness: checkpoint must render
+#     a valid continuation snapshot on a board with zero tasks, not crash).
+$pT4 = New-TestProject 'proj-i85f-cp-empty'
+Run-H $pT4 @('init')
+Assert-Ok 'T-85t4a checkpoint on an empty board renders' $pT4 @('checkpoint') 'Checkpoint rendered'
+$cpT4 = Get-Content (Join-Path $pT4 '.harness\CHECKPOINT.md') -Raw
+$jrnT4 = Get-Content (Join-Path $pT4 '.harness\journal.jsonl')
+if (($cpT4 -match '\(none\)') -and ($cpT4 -match 'NOT the source of truth')) {
+    $script:Pass++; Write-Host 'PASS  T-85t4b empty-board checkpoint carries (none) sections + authority disclaimer'
+}
+else { $script:Fail++; $script:Failures += 'T-85t4b'; Write-Host 'FAIL  T-85t4b - content' }
+if (@($jrnT4 | Where-Object { $_ -like '*"cmd":"checkpoint"*' }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T-85t4c empty-board checkpoint journalled'
+}
+else { $script:Fail++; $script:Failures += 'T-85t4c'; Write-Host 'FAIL  T-85t4c - journal' }
+
+# t5: init -Force on CORRUPT state (recovery invariant: re-init must never
+#     clobber the corrupt snapshot - the journal stays authoritative and the
+#     next command still rebuilds; T-01e covers -Force on healthy state,
+#     T-10c covers rebuild without the -Force step).
+$pT5 = New-TestProject 'proj-i85f-force-corrupt'
+Run-H $pT5 @('init')
+Run-H $pT5 @('add', '-Title', 'force over corrupt', '-Files', 'a.txt')   # T001
+$spT5 = Join-Path $pT5 '.harness\tasks.json'
+Set-Content -LiteralPath $spT5 -Value 'corrupt-init-force' -Encoding utf8
+$corruptTxtT5 = [System.IO.File]::ReadAllText($spT5)   # exact bytes incl. Set-Content's trailing newline
+Assert-Ok 'T-85t5a init -Force over corrupt state succeeds (no refusal, no clobber)' $pT5 @('init', '-Force') 'Harness initialized'
+if ([System.IO.File]::ReadAllText($spT5) -eq $corruptTxtT5) {
+    $script:Pass++; Write-Host 'PASS  T-85t5b init -Force left the corrupt snapshot untouched (journal stays authoritative)'
+}
+else { $script:Fail++; $script:Failures += 'T-85t5b'; Write-Host 'FAIL  T-85t5b - corrupt state was overwritten' }
+$hRebT5 = Invoke-HFile $pT5 @('list')
+$stT5 = Read-StateJson $spT5
+if ($hRebT5.Exit -eq 0 -and $hRebT5.Err -like '*rebuilt from journal.jsonl*' -and $stT5 -and
+    @(($stT5.tasks | Where-Object { $_.id -eq 'T001' -and $_.status -eq 'Ready' })).Count -eq 1) {
+    $script:Pass++; Write-Host 'PASS  T-85t5c the board still rebuilds from the journal after -Force over corrupt state'
+}
+else { $script:Fail++; $script:Failures += 'T-85t5c'; Write-Host "FAIL  T-85t5c - exit=$($hRebT5.Exit) err=$($hRebT5.Err.Trim())" }
+
+# t6: fail -Note rootCause persistence on the LIVE path + journal detail
+#     (journal-completeness invariant: the fail event carries the root cause,
+#     so the failure narrative survives; rebuild-side preservation of the same
+#     metadata is already asserted by T-85r8 and is not duplicated here).
+$pT6 = New-TestProject 'proj-i85f-fail-note'
+Run-H $pT6 @('init')
+Run-H $pT6 @('add', '-Title', 'fail with root cause', '-Files', 'a.txt')   # T001
+Run-H $pT6 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT6 @('start', '-Id', 'T001')
+Run-H $pT6 @('fail', '-Id', 'T001', '-Reason', 'boom F', '-Note', 'root cause F')
+$stT6 = Get-Content (Join-Path $pT6 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$tT6 = $stT6.tasks | Where-Object { $_.id -eq 'T001' }
+if ($tT6.status -eq 'Failed' -and $tT6.rootCause -eq 'root cause F' -and $tT6.failureReason -eq 'boom F') {
+    $script:Pass++; Write-Host 'PASS  T-85t6a fail -Note persists rootCause on the task (live path)'
+}
+else { $script:Fail++; $script:Failures += 'T-85t6a'; Write-Host "FAIL  T-85t6a - status=$($tT6.status) rootCause=$($tT6.rootCause)" }
+# Decode first: PS 5.1's ConvertTo-Json escapes single quotes as \u0027 (T-85s9c pattern).
+$evT6 = @(Get-Content (Join-Path $pT6 '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.cmd -eq 'fail' -and "$($_.detail)".Contains("rootCause='root cause F'") })
+if ($evT6.Count -eq 1) {
+    $script:Pass++; Write-Host 'PASS  T-85t6b fail event journals the root cause (journal completeness)'
+}
+else { $script:Fail++; $script:Failures += 'T-85t6b'; Write-Host "FAIL  T-85t6b - matches=$($evT6.Count)" }
+
+# t7: start wrong-status guard (lifecycle invariant: start only from Assigned -
+#     a Ready task skipped straight to InProgress would bypass the claim record).
+$pT7 = New-TestProject 'proj-i85f-start-guard'
+Run-H $pT7 @('init')
+Run-H $pT7 @('add', '-Title', 'start guard', '-Files', 'a.txt')   # T001 Ready
+Assert-Throws 'T-85t7a start on a Ready (unclaimed) task refused' $pT7 @('start', '-Id', 'T001')
+Assert-Status 'T-85t7a2 refused start left task Ready' $pT7 'T001' 'Ready'
+Run-H $pT7 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT7 @('start', '-Id', 'T001')
+Assert-Throws 'T-85t7b double start refused' $pT7 @('start', '-Id', 'T001')
+Assert-Status 'T-85t7b2 refused double start left task InProgress' $pT7 'T001' 'InProgress'
+
+# t8: path-overlap NORMALISATION variants (safety invariant: claim conflict
+#     control cannot be bypassed by case or slash variants of the same path -
+#     T-06 covers the literal-equality shapes only).
+$pT8 = New-TestProject 'proj-i85f-overlap-variants'
+Run-H $pT8 @('init')
+Run-H $pT8 @('add', '-Title', 'holder', '-Files', 'src\a.txt')        # T001
+Run-H $pT8 @('add', '-Title', 'case+slash variant', '-Files', 'SRC/A.TXT')   # T002
+Run-H $pT8 @('add', '-Title', 'dir containment', '-Files', 'src')     # T003
+Run-H $pT8 @('add', '-Title', 'leading-sep variant', '-Files', '\src\a.txt')  # T004
+Run-H $pT8 @('add', '-Title', 'lookalike dir', '-Files', 'srcx\a.txt') # T005 (must NOT conflict)
+Run-H $pT8 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT8 @('start', '-Id', 'T001')
+Assert-Throws 'T-85t8a case+slash variant of an in-flight file refused' $pT8 @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Assert-Throws 'T-85t8b directory-containment variant refused' $pT8 @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Assert-Throws 'T-85t8c leading-separator variant refused' $pT8 @('claim', '-Id', 'T004', '-Agent', 'implementer')
+Assert-Ok 'T-85t8d lookalike directory does NOT false-positive (no over-match)' $pT8 @('claim', '-Id', 'T005', '-Agent', 'documenter') 'T005 -> Assigned'
+
+# t9: fresh-tmp GC direction (safety invariant: orphan tmp GC removes only
+#     STALE files - a live writer's fresh tmp must survive; T-17d covers the
+#     stale-removal direction only).
+$pT9 = New-TestProject 'proj-i85f-tmp-fresh'
+Run-H $pT9 @('init')
+$tmpFresh = Join-Path $pT9 '.harness\tasks.json.tmp-live-writer'
+Set-Content -LiteralPath $tmpFresh -Value 'live writer in progress'
+Run-H $pT9 @('list')
+if (Test-Path -LiteralPath $tmpFresh) {
+    $script:Pass++; Write-Host 'PASS  T-85t9 fresh (non-stale) tmp file survives the GC pass'
+}
+else { $script:Fail++; $script:Failures += 'T-85t9'; Write-Host 'FAIL  T-85t9 - live writer tmp was garbage-collected' }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

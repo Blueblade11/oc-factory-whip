@@ -90,7 +90,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.4'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E (issue #85 batch 4): reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb
+$script:EngineVersion = '2.1.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E (issue #85 batch 4): reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F (issue #85 batch 5): automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged)
 
 # ---------------------------------------------------------------- utilities
 
