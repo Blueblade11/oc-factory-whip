@@ -24,7 +24,7 @@ param(
     [string]$ExpectedBase,
     [string]$ExpectedFiles,
     [string]$Owner = 'Blueblade11',
-    [string]$Repo = 'oc-harness-whip'
+    [string]$Repo = 'oc-factory-whip'
 )
 
 $ErrorActionPreference = 'Stop'
