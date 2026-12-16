@@ -1,32 +1,47 @@
 # Oscar — Continuous Status
 
-> **Current audit snapshot — 2026-12-16.** Canonical `main` head at audit: `23b0753a60acd02600b9f2bf704284063a27f7ae`. This snapshot records GitHub PR state only; it does not claim local deployment or runtime verification.
+> **Current audit snapshot — 2026-12-16 (post-cleanup refresh).** Canonical `main` head at refresh: `3c322fe` (merge of PR #95; engine 2.2.1). Every state below was verified directly from GitHub on 2026-12-16 (PR/issue queries, check-runs, merge commits) — not from cached claims. Implementation, verification, merge, and deployment are distinguished per item; nothing here claims live deployment or runtime verification beyond what is stated.
 
-## Current remediation state
+## Merged this cycle (2026-12-16)
 
-- **T032 / Issue #84 — false tool-completion safeguards:** PR #99 is open, targeting PR #97's branch. Its description reports receipt enforcement and identifies a parallel tool-call handling defect in the evaluation runner as the reproduced E3 root cause. Treat this as an implementation claim pending independent runtime verification.
-- **T033 / Issue #85 — process-integrity remediation:** PR #97 is open against `main`. It reports all five work-orders implemented and 280 assertions passing on PowerShell 5.1 and 7. Independent review and deployed-state verification remain required.
-- **Issue #66 — task-ID issue-title contract:** PR #71 is open against `main`. Its latest description reports the issue-map read-only fix and 172/172 tests passing on both PowerShell editions. The `agents/orchestrator.md` G7 owner review remains required. PR #95 depends on this branch and must not be integrated ahead of it.
-- **F010 / Issue #94 — doctor default-model profile:** PR #98 is open and stacked on PR #97. Independent verification remains required.
-- **F007 / Issue #89 — production model default:** PR #86 is open against `main`. The intended production default is `basalt/qwen4-local`; Swift-Qwen4 remains available for experiments. Protected configuration review and owner approval remain required before merge or deployment.
-- **F005 / Issue #87:** PR #91 is open; repository rename cleanup.
-- **F006 / Issue #88:** PR #92 is open; installation documentation accuracy.
-- **F008 / Issue #90:** PR #95 is open; issue-map validation, dependent on PR #71.
-- **F009 / Issue #93:** PR #96 is open; stale Swift-Qwen4 live-default documentation.
-- **T018 / PR #70** and **T019 / PR #72** remain open documentation changes.
+| PR | Subject | Merge commit | Issue closed |
+|----|---------|--------------|--------------|
+| #71 | Issue #66 — task-ID issue-title contract + issue-map validator (owner-merged **with owner approval**; G7 boundary satisfied by the owner) | `263812e` | #66 |
+| #91 | F005 / #87 — stale `oc-harness-whip` repo-name sweep | `b5405be` | #87 |
+| #92 | F006 / #88 — INSTALLATION.md targets + self-test count accuracy | `92e958d` | #88 |
+| #96 | F009 / #93 — stale Swift-Qwen4 live-default claims | `2029022` | #93 |
+| #95 | F008 / #90 — issue-map validates any canonical board ID (2.2.1) | `3c322fe` | #90 |
+
+Issues #66, #87, #88, #90, #93 are closed with acceptance-criteria evidence on file. Issues #84, #85, #89, #94 remain **open** — their PRs (#99, #97, #86, #98) are not merged yet.
+
+## Open PRs — exact verified state and blockers
+
+- **#97 (T033 / #85 — process-integrity remediation):** `feat/issue85` → `main` @ `7291035`. **MERGEABLE/CLEAN**, CI selftest green. The CONFLICTING state is resolved: origin/main (2.2.1) merged into `feat/issue85` with all five conflict files resolved at pin level; unified **engine 2.2.2**. Fresh verification 2026-12-16: full suite **299/299** on PowerShell 5.1 + 7 (exit 0), `doctor -SelfTest` all checks passed (engine pin 2.2.2 == source; count pin 299 == suite-reported). **Blocker:** touches protected path `tools/doctor.ps1` → owner approval required. This is the foundation of the chain — merge it first.
+- **#98 (F010 / #94 — doctor default-model profile):** `fix/issue94-doctor-default-profile` → `feat/issue85` @ `46b7cee`. **MERGEABLE/CLEAN**, CI green. Re-stacked onto integrated #97 (clean merge; F010 dynamic-profile fix intact in merged `doctor.ps1`). Fresh verification: suite 299/299 both editions, doctor all checks passed. **Blockers:** depends on #97 (merge after it, then retarget base to `main`); protected `tools/doctor.ps1` → owner approval required.
+- **#99 (T032 / #84 — tool-execution receipts):** `fix/issue84-tool-receipts` → `feat/issue85` @ `7bcac51`. MERGEABLE; CI selftest was still running at refresh time (locally verified). Re-stacked onto integrated #97: 3 conflicts resolved; unified **engine 2.2.3** (2.2.2 integration + T032 receipts). Fresh verification: full suite **357/357** on PS 5.1 + pwsh 7 (exit 0), doctor all checks passed (pins 2.2.3 / 357). **Blocker:** behind protected #97 (base = `feat/issue85`; retarget to `main` after #97 merges). Not protected (engine/docs whitelist only).
+- **#86 (F007 / #89 — model-restoration backport):** MERGEABLE/BEHIND. Protected (`agents/**`, `config/opencode.json.template`) → owner approval required. Recommended **first** among the model-default PRs: its 2026-12-16 `basalt/qwen4-local` restoration is the authoritative state that #70/#72 predate.
+- **#72 (T019 — architecture docs reconciliation):** CONFLICTING/DIRTY — main moved (via #96) after its last conflict resolution (`ceddb07`); needs one more main-merge when its turn comes. Overlaps #86's model-default claims; #86-first sequencing recommended (review-ready comment posted).
+- **#70 (T018 — README Qwen4-led architecture):** MERGEABLE/BEHIND. Holds open citing the #72 dependency and #86 sequencing (review-ready comment posted); merges cleanly with main today.
+- **#100 (F011 — this file):** owner PR; refreshed and main-merged in this pass (BEHIND resolved).
+
+## Implementation vs verification vs merge vs deployment
+
+- **Implemented + locally verified (fresh reruns, 2026-12-16):** the #97 chain (#97 299/299 + doctor green; #98 299/299 + doctor green; #99 357/357 + doctor green) and the #86/#70/#72 documentation content (verified against the current architecture; stale-vs-authoritative claims flagged, not rewritten).
+- **Merged:** the five PRs above; `main` = `3c322fe`, engine **2.2.1**, suite 180/180-era pins superseded by the chain's 299/357 once #97/#99 land.
+- **Not merged:** every PR in the open list — each blocked by an owner gate (protected-path approval, dependency order, or sequencing), never by unresolved conflicts or red CI (except #99's CI still computing at refresh time).
+- **Deployment:** the live engine remains **2.1.0** — untouched this cycle. Deployment is a separate owner-approved step (C003 `update` verb / `bootstrap.ps1`); no Basalt-Ada or llama-swap process restarts occurred; live config unchanged (`basalt/qwen4-local` everywhere per the 2026-12-16 restoration).
 
 ## PR title normalization
 
-The following open PR titles now carry their canonical task/issue identifiers: #86, #91, #92, #95, #96, #97, #98, and #99. PRs #70 and #72 already carried T018 and T019. PR #71 retains its descriptive title because it implements multiple I66 sub-work items and has a G7 owner-review boundary; no unsupported canonical task ID was invented.
+Canonical task/issue identifiers on open PR titles: #86 (F007), #97 (T033), #98 (F010), #99 (T032); #70 and #72 carry T018 and T019. The merged PRs #91/#92/#95/#96 carried F005/F006/F008/F009. PR #71 retained its descriptive title (multi-item I66 work, G7 owner-review boundary); no unsupported canonical task ID was invented.
 
 ## Outstanding boundaries
 
-- No PRs were merged during this audit.
-- No local deployment, PowerShell execution, OpenCode configuration inspection, Basalt restart, or JRPG filesystem migration was performed by this GitHub audit.
-- Do not merge PR #86 or alter protected configuration without owner approval.
-- Do not merge PR #71 until the required G7 review is satisfied.
-- Do not integrate PR #95 before its PR #71 dependency.
-- Keep T027/T028 experiments and other deferred work deferred.
+- Do not merge #97/#98 (protected `tools/doctor.ps1`) or #86 (protected `agents/**` + template) without owner approval.
+- Merge order for the #97 chain: **#97 first**, then retarget #98/#99 base to `main` and merge those.
+- #70/#72: reconcile after #86 lands (#86's restoration is authoritative for model-default claims).
+- No local deployment, PowerShell deployment sync, OpenCode configuration change, Basalt-Ada/llama-swap restart, or JRPG filesystem migration was performed by this refresh.
+- Keep T027/T028/T029/T030 experiments and other deferred work deferred.
 
 ---
 
