@@ -25,8 +25,8 @@ have no nickname.
 
 | Alias | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
 |---|---|---|
-| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | **The single model for every OpenCode agent** (top-level default `model` since the 2026-12-13 Q4 swap-in); DFlash2 drafter grafted, spec 8 |
-| `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Registered selectable profile, no agent default since the 2026-12-13 Q4 swap-in; MTP + DFlash2 drafting, spec 8 |
+| `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | **Oscar's production inference model** — top-level default `model` + agent pins, restored 2026-12-16 (owner directive); MTP + DFlash2 drafting, spec 8 |
+| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | Explicitly selectable **experimental** option (was the default 2026-12-13 → 2026-12-16); DFlash2 drafter grafted, spec 8 |
 
 Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
@@ -51,23 +51,25 @@ notably `docs\configuration\models.md` for the multi-profile router).
 
 ## Agents
 
-**Q4 swap-in (2026-12-13): every agent runs on `basalt/swift-qwen4`
-(Swift-Qwen4-35B-A3B Q4_K_XL, DFlash2 drafter, spec 8).** This supersedes the
-2026-12-13 single-model record that standardised on `basalt/qwen4-local`
-(`backups\migration-20261212\OPENCODE_AGENT_ROUTING.md`; pre-swap configs in
-`backups\q4-swap-20261213\`).
+**Model restoration (2026-12-16, owner directive): every agent runs on
+`basalt/qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL).** This reverts the 2026-12-13
+Q4 swap-in that had standardised every agent on `basalt/swift-qwen4`
+(pre-swap configs in `backups\q4-swap-20261213\`; the pre-restoration live
+config is archived in `backups\model-restoration-20261216\`). Swift-Qwen4 stays
+registered as an explicitly selectable experimental option, never the default.
 
 - **Build** (implementation, testing, commands), **Plan** (investigation,
   planning, review; read-only), **general** and **explore** carry no per-agent
   model overrides in `opencode.json` — they all inherit the top-level default
-  `model: basalt/swift-qwen4`. Do not re-add per-agent `model` overrides.
-- **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/swift-qwen4`,
+  `model: basalt/qwen4-local`. Do not re-add per-agent `model` overrides.
+- **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/qwen4-local`,
   mode all; does not delegate to Build/Plan.
 - Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
   own: they inherit the parent session's model — parallel sub-agents never cause
   model swaps.
-- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) stays registered as a selectable
-  profile but is no longer any agent's default. The Q4 pack's DFlash2 graft
+- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) is the restored default for every
+  agent (2026-12-16). `swift-qwen4` stays selectable as an experimental profile.
+  The Q4 pack's DFlash2 graft
   rollback, if ever needed: `tools/convert/convert.py --roll-back --into
   models/Swift-Qwen4-35B-A3B-Q4_K_XL.basalt --undo-dir
   models/undo_dflash2_swift_q4`.
@@ -101,7 +103,7 @@ A reusable project execution harness now lives at
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
-  pinned `basalt/swift-qwen4`. Planning role = orchestrator + `explore`.
+  pinned `basalt/qwen4-local`. Planning role = orchestrator + `explore`.
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
   (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
   general, build`) gives coding subagents their own branch + worktree per

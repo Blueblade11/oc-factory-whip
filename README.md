@@ -1,11 +1,12 @@
 # oc-factory-whip
 
-A reusable **Qwen4-led OpenCode v2 execution harness**: Oscar is the primary
-orchestrator, coordinating specialised agents over a deterministic PowerShell
-task-board engine, with git worktree isolation for coding subagents. Qwen4 is
-the default execution model. Optional Qwen3.5 worker profiles are available for
-explicitly controlled delegation through llama-swap; multi-model dispatch is
-disabled by default and is never enabled automatically.
+A reusable **Qwen4-led OpenCode v2 execution harness**: one orchestrator agent (Oscar)
+coordinates specialised subagents over a deterministic PowerShell task-board engine,
+with git worktree isolation for coding subagents. Every standard agent runs
+`basalt/qwen4-local` on a single local inference server (Basalt-Ada) - no model
+swaps, no lightweight-model exceptions. Optional Qwen3.5 worker profiles exist for
+explicitly controlled bounded delegation through llama-swap; multi-model dispatch is
+**disabled by default** and never enabled automatically (D-012).
 
 - Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -29,7 +30,7 @@ is declared complete.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; pinned `basalt/swift-qwen4`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
@@ -51,18 +52,23 @@ live tree.
 
 | Agent | Mode | Default model | Responsibility | Writes files? | Worktree-isolated |
 |---|---|---|---|---|---|
-| `orchestrator` (Oscar) | all (primary) | Qwen4 (`swift-qwen4`) | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
-| `implementer` | subagent | Qwen4 default | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
-| `general` | subagent | Qwen4 default | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
-| `build` | primary-capable | Qwen4 default | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
-| `verifier` | subagent | Qwen4 default | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
-| `documenter` | subagent | Qwen4 default | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
-| `plan` (Perry) | primary | Qwen4 default | Read-only planning | No | No |
-| `explore` | subagent | Qwen4 default | Read-only codebase search | No | No |
+| `orchestrator` (Oscar) | all (primary) | qwen4-local | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
+| `implementer` | subagent | qwen4-local | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
+| `general` | subagent | qwen4-local | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
+| `build` | primary-capable | qwen4-local | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
+| `verifier` | subagent | qwen4-local | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
+| `documenter` | subagent | qwen4-local | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
+| `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
+| `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
+
 | `worker-4b` (optional) | subagent | Qwen3.5-4B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
 | `worker-9b` (optional) | subagent | Qwen3.5-9B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
 
-Standard agents use Qwen4 by default. Optional Qwen3.5 worker profiles are
+Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
+they inherit the global default `basalt/qwen4-local`. Custom agents pin it
+explicitly. No standard agent resolves to any other model.
+
+Optional Qwen3.5 worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
 they are not the default route and are not selected automatically. Delegation
 remains disabled unless explicitly enabled by the owner. The router maintains
