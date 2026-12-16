@@ -38,7 +38,8 @@
 #                 reports which model is resident vs the configured default, and
 #                 prints actionable hints. Never loads/unloads/swaps models.
 #   -CheckCompaction  scan the OpenCode log (read-only) for compaction failure
-#                 signatures; correlates with the config output limit (FU.1 fix).
+#                 signatures; correlates with the configured default model's
+#                 output limit (FU.1 fix; issue #94: profile resolved dynamically).
 #   -LogPath      override the OpenCode log path used by -CheckCompaction.
 #   -ServiceUrl   override endpoint (defaults to baseURL from live opencode.json)
 #   -ServiceKey   override API key (defaults to the file referenced in opencode.json
@@ -319,7 +320,8 @@ if ($CheckService) {
             $ids = @($resp.data | ForEach-Object { $_.id })
             Write-Ok "service reachable at $baseUrl; resident model(s): $($ids -join ', ')"
 
-            # Expected model = top-level default in opencode.json (e.g. basalt/swift-qwen4).
+            # Expected model = top-level default in opencode.json (profile-agnostic,
+            # read from $cfg.model; e.g. basalt/qwen4-local).
             $expected = $null
             if ($cfg -and $cfg.model -is [string] -and $cfg.model -match '^basalt/(.+)$') { $expected = $Matches[1] }
             if ($expected) {
@@ -343,6 +345,37 @@ if ($CheckCompaction) {
         Write-Warn2 "OpenCode log not found at $logFile - compaction health unknown (pass -LogPath)."
     }
     else {
+        # Issue #94 (F010): resolve the DEFAULT MODEL's profile dynamically. This
+        # used to hardcode models.'swift-qwen4'.limit.output - stale after the
+        # 2026-12-16 restoration (benign while both profiles shared output=65536,
+        # wrong in principle). Config source follows doctor's existing convention:
+        # the live opencode.json already parsed into $cfg (the same source
+        # -CheckService reads for the expected model), so the check works in the
+        # default repo-tree run and against any -LiveDir. Top-level "model"
+        # (e.g. "basalt/qwen4-local") -> provider + profile key under
+        # providers.<provider>.models.<profile>.limit.output.
+        # Graceful degradation: unresolvable model or missing limit.output -> WARN
+        # only; correlation is best-effort and never FAILs on a missing key.
+        $defProvider = $null; $defProfile = $null; $lim = $null
+        if (-not $cfg) {
+            Write-Warn2 'live config unavailable (see "live config" section) - cannot resolve default profile for output-limit correlation'
+        }
+        elseif ($cfg.model -is [string] -and $cfg.model -match '^([^/]+)/(.+)$') {
+            $defProvider = $Matches[1]
+            $defProfile = $Matches[2]
+            try { $lim = $cfg.providers.($defProvider).models.($defProfile).limit.output }
+            catch { $lim = $null }
+            if ($null -eq $lim) {
+                Write-Warn2 "limit.output not set in config for default model '$($cfg.model)' (provider '$defProvider', profile '$defProfile') - cannot correlate; inspect manually"
+            }
+            else {
+                Write-Info "default model = $($cfg.model); limit.output = $lim"
+            }
+        }
+        else {
+            Write-Warn2 'top-level "model" missing/unparseable in live config - cannot resolve default profile for output-limit correlation; inspect manually'
+        }
+
         # Failure signatures only: success-event signatures are not yet confirmed in
         # this environment's logs, so no success count is claimed (honesty rule).
         $fails = @(Select-String -LiteralPath $logFile -Pattern 'Compaction summary reached the output token limit|compaction\.failed' -ErrorAction SilentlyContinue)
@@ -353,21 +386,13 @@ if ($CheckCompaction) {
             $lastLine = $fails[-1].Line
             $ts = if ($lastLine -match 'timestamp=(\S+)') { $Matches[1] } else { '?' }
             Write-Warn2 "$($fails.Count) compaction failure signature(s) in log; most recent: $ts"
-            if ($cfg) {
-                try {
-                    $lim = $cfg.providers.basalt.models.'swift-qwen4'.limit.output
-                    if ($null -eq $lim) {
-                        Write-Warn2 'limit.output not set in config for swift-qwen4 - cannot correlate; inspect manually'
-                    }
-                    elseif ($lim -lt 65536) {
-                        Write-Fail "compaction failures present AND limit.output still $lim (< 65536) - apply the audit FU.1 output-limit fix."
-                    }
-                    else {
-                        Write-Info "limit.output = $lim (FU.1 fix applied); failures listed are historical - re-scan after the next long session to confirm no new occurrences."
-                    }
-                }
-                catch { Write-Warn2 'could not read limit.output from config for correlation' }
+            if ($null -ne $lim -and $lim -lt 65536) {
+                Write-Fail "compaction failures present AND limit.output still $lim (< 65536) for default model $($cfg.model) - apply the audit FU.1 output-limit fix."
             }
+            elseif ($null -ne $lim) {
+                Write-Info "limit.output = $lim for $($cfg.model) (FU.1 fix applied); failures listed are historical - re-scan after the next long session to confirm no new occurrences."
+            }
+            # $lim still $null -> the resolution block above already warned.
         }
     }
 }
