@@ -42,6 +42,12 @@ existing install), `BACKUP_AND_RECOVERY.md` (operational state).
 |---|---|---|---|
 | Basalt-Ada | local inference server + model packs | **Required only for the local deployment** | **Not** part of this repo — installed out-of-band (`C:\Users\<you>\Basalt-Ada`, started with `start-basalt.ps1`). See `MIGRATION.md` §3. For remote inference, skip this row and point `bootstrap.ps1 -InferenceBaseUrl` at the remote endpoint (§2.2) |
 
+> **Optional — bounded-delegation worker stack** (llama-swap + llama.cpp +
+> Qwen3.5-4B/9B worker models): only for machines where the owner enables
+> bounded delegation; **disabled by default** (D-012). Not a required row —
+> see `config/local/llama-swap/README.md` and
+> `docs/workflow/bounded-delegation.md`.
+
 Git identity must be configured (`git config user.name` / `user.email`) before any
 committing agent runs.
 
@@ -152,11 +158,11 @@ unavailable (no GPU, no Basalt-Ada needed):
    Invoke-RestMethod http://127.0.0.1:8080/v1/models -Headers @{Authorization="Bearer $((Get-Content "$env:LOCALAPPDATA\Basalt-Ada\api-key.txt" -Raw).Trim())"}
    ```
 
-   Expect `swift-qwen4` (the global default) to be listed/resident. **Never** kill or
+   Expect `qwen4-local` (the global default) to be listed/resident. **Never** kill or
    restart the server process from this check — it is read-only (hard rule, see
    `config/AGENTS.md`).
 2. **Inference smoke**: send a prompt with `max_tokens >= 64` (the reasoning channel
-   can consume tiny budgets) against `basalt/swift-qwen4`.
+   can consume tiny budgets) against `basalt/qwen4-local`.
 
 ## 3. Safe update of an existing install
 

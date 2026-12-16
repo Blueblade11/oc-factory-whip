@@ -1,10 +1,12 @@
 # oc-factory-whip
 
-A reusable **single-model OpenCode v2 execution harness**: one orchestrator agent
+A reusable **Qwen4-led OpenCode v2 execution harness**: one orchestrator agent (Oscar)
 coordinates specialised subagents over a deterministic PowerShell task-board engine,
-with git worktree isolation for coding subagents. Every agent runs
-`basalt/swift-qwen4` on a single local inference server (Basalt-Ada) — no model
-swaps, no lightweight-model exceptions.
+with git worktree isolation for coding subagents. Every standard agent runs
+`basalt/qwen4-local` on a single local inference server (Basalt-Ada) - no model
+swaps, no lightweight-model exceptions. Optional Qwen3.5 worker profiles exist for
+explicitly controlled bounded delegation through llama-swap; multi-model dispatch is
+**disabled by default** and never enabled automatically (D-012).
 
 - Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -28,11 +30,11 @@ is declared complete.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/swift-qwen4`) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
-| `orchestration/retired/` | Immutable history of the retired 2026-12-12 multi-model (Ollama) stack — scripts, templates, registry, two specialist agent defs. Do not use or re-point. |
+| `orchestration/retired/` | Immutable history of the retired 2026-12-12 Ollama-based delegation stack — scripts, templates, registry and specialist definitions. Do not use or re-point. |
 | `orchestration/state/` | *(excluded from git)* validation-campaign records and verification evidence |
 | `.gitignore` | Excludes operational state, secrets, backups, runtime/model artefacts (see D-006 in `docs/DECISIONS.md`) |
 
@@ -44,29 +46,40 @@ D-006 — see `INSTALLATION.md` and `BACKUP_AND_RECOVERY.md`.
 ## Agent roster
 
 Isolation status per D-004 (`docs/DECISIONS.md`): isolated = file-modifying coding
-agents (`implementer`, `general`, `build`); everything else runs in the live tree.
+agents (`implementer`, `general`, `build`); the optional workers are isolated when
+listed in the live plugin config (`isolatedAgents`); everything else runs in the
+live tree.
 
-| Agent | Mode | Model | Responsibility | Writes files? | Worktree-isolated |
+| Agent | Mode | Default model | Responsibility | Writes files? | Worktree-isolated |
 |---|---|---|---|---|---|
-| `orchestrator` (Oscar) | all (primary) | swift-qwen4 | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
-| `implementer` | subagent | swift-qwen4 | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
-| `general` | subagent | swift-qwen4 | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
-| `build` | primary-capable | swift-qwen4 | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
-| `verifier` | subagent | swift-qwen4 | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
-| `documenter` | subagent | swift-qwen4 | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
-| `plan` (Perry) | primary | swift-qwen4 | Read-only planning | No | No |
-| `explore` | subagent | swift-qwen4 | Read-only codebase search | No | No |
+| `orchestrator` (Oscar) | all (primary) | qwen4-local | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
+| `implementer` | subagent | qwen4-local | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
+| `general` | subagent | qwen4-local | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
+| `build` | primary-capable | qwen4-local | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
+| `verifier` | subagent | qwen4-local | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
+| `documenter` | subagent | qwen4-local | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
+| `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
+| `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
+
+| `worker-4b` (optional) | subagent | Qwen3.5-4B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
+| `worker-9b` (optional) | subagent | Qwen3.5-9B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
 
 Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
-they inherit the global default `basalt/swift-qwen4`. Custom agents pin it
-explicitly. No agent resolves to any other model.
+they inherit the global default `basalt/qwen4-local`. Custom agents pin it
+explicitly. No standard agent resolves to any other model.
+
+Optional Qwen3.5 worker profiles are
+separately registered capabilities for bounded delegation through llama-swap;
+they are not the default route and are not selected automatically. Delegation
+remains disabled unless explicitly enabled by the owner. The router maintains
+exclusive model residency; workers do not run concurrently with the Qwen4 pack.
 
 ## Quick start
 
 | Goal | Where |
 |---|---|
 | Install on a new machine | [`INSTALLATION.md`](INSTALLATION.md) |
-| Migrate from the retired multi-model stack | [`MIGRATION.md`](MIGRATION.md) |
+| Move the harness to a new Windows PC | [`MIGRATION.md`](MIGRATION.md) |
 | Run the engine self-tests | `pwsh orchestration/harness/harness-tests.ps1` (deterministic; exits non-zero on failure; run after any engine change) |
 | Harness command reference | `pwsh orchestration/harness/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume, checkpoint, event, stats, update, reap, report, sync` |
 | Initialise a project's task board | `harness.ps1 init -Project <path>` → creates `<project>\.harness\` |
@@ -127,12 +140,13 @@ One engine instance serves every registered project (design:
 
 ## Relation to the retired stack
 
-The 2026-12-12 multi-model delegation stack (Qwen4 orchestrator + Ollama
-specialists) was validated end-to-end, then retired: Ollama was removed and
-Basalt-Ada now hosts every model as a profile on one server, so model switching is
-native router behaviour. Historic artefacts (`orchestration/retired/`,
-`orchestration/state/`) are immutable; see `orchestration/README.md` and
-`MIGRATION.md`.
+The original 2026-12-12 Ollama-based delegation stack was retired. The current
+architecture is distinct: Qwen4 remains Oscar's primary/default model, while
+Qwen3.5 worker profiles are optional, explicitly controlled capabilities routed
+through llama-swap with exclusive model residency. Multi-model dispatch is
+disabled by default; its availability does not imply automatic delegation.
+Historic Ollama artefacts (`orchestration/retired/`, `orchestration/state/`) are
+immutable; see `orchestration/README.md` and `MIGRATION.md`.
 
 ## Verified vs accepted status
 
@@ -162,7 +176,8 @@ this repo is now the designated target, D-001).
 
 | Document | Content |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-011 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Append-only decision log D-001..D-013 (backlog target, model alignment, branch naming, isolation classification, sandboxes, repository boundaries, bounded delegation via llama-swap, repo rename) |
+| [`docs/workflow/bounded-delegation.md`](docs/workflow/bounded-delegation.md) | Bounded worker delegation: yield/dispatch/drain/resume discipline, completion barrier, default-off policy (D-012) |
 | [`docs/ISSUE_POLICY.md`](docs/ISSUE_POLICY.md) | Issue classification and backlog policy (GitHub Issues = source of truth) |
 | [`SECURITY.md`](SECURITY.md) | Security posture and reporting |
 | [`docs/SANDBOX_INVENTORY.md`](docs/SANDBOX_INVENTORY.md) | Inventory of stale `D:\` sandboxes (D-005: inventory only, no deletions) |
@@ -173,8 +188,9 @@ this repo is now the designated target, D-001).
 
 ## Hard safety rules (inherited)
 
-- Never terminate/restart the Basalt-Ada server; model changes only via the API router.
-- One model resident at a time; stay on the session model (no mid-task swaps).
+- Never terminate/restart the Basalt-Ada server; model changes only through the authorised routing path.
+- Exclusive model residency: do not attempt concurrent model residency or bypass llama-swap's controlled handoff.
+- Qwen4 remains the primary/default orchestrator model; optional Qwen3.5 delegation is owner-controlled and disabled by default.
 - Destructive git/shell operations stay behind the `ask` permission gate.
 - Retired artefacts (`orchestration/retired/`, `orchestration/state/`) are immutable history.
 - Failed work is recorded and reported, never silently dropped.
