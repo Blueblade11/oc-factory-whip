@@ -1,5 +1,57 @@
 # Oscar — Continuous Status
 
+> **Current audit snapshot — 2026-12-16 (final post-#70 refresh; integration queue complete).** Canonical `main` head at refresh: `8057f93` (merge of PR #70); engine **2.2.3**, suite pins 357/357 current. Every state below was verified directly from GitHub on 2026-12-16 (PR/issue queries, check-runs, merge commits) and by fresh local test reruns on the exact merged heads — not from cached claims. Implementation, verification, merge, and deployment are distinguished per item; nothing here claims live deployment or runtime verification beyond what is stated. This PR (#100) is the only queue PR left open; its merge will advance `main` by one merge commit beyond the SHAs cited here.
+
+## Merged this cycle (2026-12-16)
+
+| PR | Subject | Merge commit | Issue closed |
+|----|---------|--------------|--------------|
+| #71 | Issue #66 — task-ID issue-title contract + issue-map validator (owner-merged **with owner approval**; G7 boundary satisfied by the owner) | `263812e` | #66 |
+| #91 | F005 / #87 — stale `oc-harness-whip` repo-name sweep | `b5405be` | #87 |
+| #92 | F006 / #88 — INSTALLATION.md targets + self-test count accuracy | `92e958d` | #88 |
+| #96 | F009 / #93 — stale Swift-Qwen4 live-default claims | `2029022` | #93 |
+| #95 | F008 / #90 — issue-map validates any canonical board ID (2.2.1) | `3c322fe` | #90 |
+| #97 | T033 / #85 — process-integrity remediation: I85 hardening series (lifecycle enforcement, merge-admission gate, journal integrity, checkpoints, drift safeguards) integrated with main; engine **2.2.2** (owner-merged 16:49Z, protected `tools/doctor.ps1` reviewed by owner) | `cd048c8` | #85 |
+| #86 | F007 / #89 — 2026-12-16 model-restoration backport (`basalt/qwen4-local` in template, agent pins, AGENTS.md, README, INSTALLATION §2.5) (owner-merged 17:43Z; G7 `agents/**` + template reviewed by owner) | `c987ff8` | #89 (closed with AC audit, T045) |
+| #98 | F010 / #94 — doctor default-model profile (dynamic resolution; protected `tools/doctor.ps1`; owner refreshed the branch, then merged under the one-time integration authorization 17:58Z) | `d56b485` | #94 (auto-closed) |
+| #99 | T032 / #84 — tool-execution receipts (invoke/result/verify distinct records, receipt gates, forensic claim scan); engine **2.2.3** (merged under the one-time integration authorization 18:09Z after a required up-to-date refresh `749664c` + fresh 357/357 ×2 verification) | `1762595` | #84 (closed with regression-coverage audit, T045) |
+| #72 | T019 — architecture docs reconciliation (D-012 bounded-delegation content; conflicts resolved twice: post-#86 `50ecf0c`, post-#99 `d1790d5`; merged under the one-time integration authorization 18:22Z; G7 `agents/orchestrator.md` covered by that authorization) | `1a41af2` | — |
+| #70 | T018 / #68 — README Qwen4-led architecture with optional workers (README conflict resolved post-#86 `fb67427`; refreshed to final main `3590d01`; merged under the one-time integration authorization 18:33Z; the flagged pre-restoration `swift-qwen4` naming is superseded — zero swift refs remain) | `8057f93` | #68 (auto-closed) |
+
+Issues #66, #68, #84, #85, #87, #88, #89, #90, #93, #94 are closed with acceptance-criteria evidence on file (#84/#85/#89 carry full AC audit comments; #68/#94 auto-closed by their PR merges). Remaining open issues are the deliberately deferred set (#79/T027, #80/T028, #81/T029, #82/T030, #83/T031), the bounded-delegation benchmark (#60), and the new human-auth skill request (#101/T046) — none in this queue, none touched.
+
+## Queue status — complete except this PR
+
+- **#98, #99, #86, #72, #70: MERGED** (merge commits + verification evidence in the table above and the audit comments on each PR). The dependency-aware order actually executed: #86 (owner) → #98 (owner-refreshed, verified, merged) → #99 (required up-to-date refresh, verified, merged) → #72 (refreshed, verified, merged) → #70 (refreshed, verified, merged) → #100 (this file, last, so its snapshot reflects the final merged state).
+- **Up-to-date enforcement observed (G6-adjacent finding, kept visible):** despite no branch protection/rulesets existing (G6 gap below), the merge API refused behind-head PRs ("head branch is not up to date with the base branch") — each remaining PR therefore received exactly one necessary refresh immediately before its merge, minimizing head churn; no verified head was invalidated unnecessarily.
+- **#100 (F011 — this file):** refreshed to the final post-#70 state and main-merged (`25ec900` lineage); merge is the last step of the queue.
+
+## Implementation vs verification vs merge vs deployment
+
+- **Implemented + verified + merged (fresh reruns on the exact merged heads, 2026-12-16):** #98 (`1efa930`: 299/299 both editions + doctor all-pass), #99 (`749664c`: 357/357 both editions + doctor all-pass), #86 (`21f9967`: doctor all-pass + template render valid, model `basalt/qwen4-local`), #72 (`d1790d5`: doctor all-pass, pins 2.2.3/357, content integrity checks), #70 (`3590d01`: doctor all-pass + content verification, zero swift refs). All CI green on their exact heads at merge time.
+- **Merged:** every queue PR except this one; `main` = `8057f93`, engine **2.2.3**, suite 357/357 pins current on main.
+- **Not merged:** #100 only (this file) — refreshed, main-merged, pending its own merge as the queue's last step.
+- **Deployment:** the live engine remains **2.1.0** — untouched this pass. Deployment is a separate owner-approved step (C003 `update` verb / `bootstrap.ps1`); no Basalt-Ada or llama-swap process restarts occurred; live config unchanged (`basalt/qwen4-local` everywhere per the 2026-12-16 restoration).
+
+## PR title normalization
+
+Canonical task/issue identifiers were preserved on every merged PR title: #86 (F007), #98 (F010), #99 (T032), #70 (T018), #72 (T019). The merged PRs #91/#92/#95/#96/#97 carried F005/F006/F008/F009/T033. PR #71 retained its descriptive title (multi-item I66 work, G7 owner-review boundary); no unsupported canonical task ID was invented. This refresh renames nothing.
+
+## Outstanding boundaries
+
+- The owner's merge authorization for this integration pass was **one-time and explicitly bounded**; it was used only for the queue merges (#98, #99, #72, #70) and their necessary GitHub operations (issue audits/closures, conflict-resolution pushes). It grants no standing merge authority; this PR's merge and anything beyond the queue remains an owner decision.
+- **G6 gap (kept visible, not resolved):** no branch protection/rulesets exist on this repo — the protection-absence gate fails closed per the 2026-12-14 audit precedent. New observation (2026-12-16): the merge API nonetheless refuses behind-head PRs ("head branch is not up to date with the base branch"), so up-to-date enforcement is active in practice without configurable protection; recommend the owner add real branch protection + required checks.
+- **Doctor WARN residuals (kept visible, not resolved):** report-only stale-name checker strings + historical DECISIONS/audit records in the scanned tree — pre-existing, not regressions; candidate follow-up issue.
+- No local deployment, PowerShell deployment sync, OpenCode configuration change, Basalt-Ada/llama-swap restart, or JRPG filesystem migration was performed by this refresh.
+- Keep T027/T028/T029/T030 experiments (#79/#80/#81/#82), the T031 audit (#83), F001 stage-6 re-verification, #60 (bounded-delegation benchmark), and #101/T046 (human-auth skill) deferred/untouched — none were modified by this pass.
+
+---
+
+## Historical snapshot — 2026-12-15
+
+The sections below preserve the prior status report as historical context. They are not a statement of current repository head, engine version, deployment state, or current issue/PR status.
+
+
 > Current repository and workstream state. GitHub `main` is the canonical committed source;
 > working-tree reports are explicitly distinguished from committed state.
 > History: `logs/oscar_activity.log`, audits in `orchestration/harness/HARNESS_AUDIT_REPORT.md` (+ `docs/reports/`).
