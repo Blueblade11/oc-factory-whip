@@ -1,7 +1,7 @@
 ---
 description: "Harness verifier: independent verification of completed work — implementation checks, static validation, automated tests, build, runtime, and review. Evidence-based pass/fail; never fixes code."
 mode: subagent
-model: basalt/swift-qwen4
+model: basalt/qwen4-local
 steps: 300
 color: "#58b368"
 ---

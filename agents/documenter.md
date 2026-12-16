@@ -1,7 +1,7 @@
 ---
 description: "Harness documenter: project brief, decision log, test-result log, changelog, deliverables and implementation reports — written strictly from verified evidence."
 mode: subagent
-model: basalt/swift-qwen4
+model: basalt/qwen4-local
 steps: 300
 color: "#b085d8"
 ---

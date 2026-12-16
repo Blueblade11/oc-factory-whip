@@ -1,7 +1,7 @@
 ---
 description: "Harness implementer: feature development, bug fixes, refactoring, code integration, and debugging (reproduce, root-cause, fix, regression-proof). Dispatched by the orchestrator via task briefs."
 mode: subagent
-model: basalt/swift-qwen4
+model: basalt/qwen4-local
 steps: 300
 color: "#4a9eda"
 ---
