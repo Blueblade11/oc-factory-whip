@@ -72,7 +72,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry)
+$script:EngineVersion = '2.1.1'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table
 
 # ---------------------------------------------------------------- utilities
 
@@ -961,6 +961,91 @@ function Get-EnginePinViolation {
     return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') — refusing dispatch (fail-safe)"
 }
 
+# ---------------------------------------------------------------- I85B (issue #85 batch 1): operation policy
+
+# Single in-engine classification of the engine's consequential operations by
+# the documented risk classes (destructive / external / deployment-publishing /
+# configuration-dependency / ordinary write). This table is the codification;
+# the enforcement hooks are the guards named below — policy enforced by engine
+# code, not prompts/docs. Anything classified destructive must carry a guard
+# here (refuse-by-default: Get-OperationRiskClass refuses unclassified ops).
+$script:OperationRiskTable = [ordered]@{
+    'claim-force'   = 'destructive'              # guard: Claim-Task — -Force requires -Reason, journalled
+    'block'         = 'destructive'              # guard: Block-Task — worker-death gate (Assert-WorkerDead)
+    'fail'          = 'destructive'              # guard: Fail-Task — worker-death gate (Assert-WorkerDead)
+    'reap'          = 'destructive'              # guard: Reap-StaleTasks — pid+start-time identity, fail-safe holds
+    'update'        = 'deployment-publishing'    # guard: Invoke-EngineUpdate — safe-boundary scan (unchanged)
+    'init-register' = 'configuration-dependency' # guard: Init-Harness -Register — atomic registry write, corrupt refused
+    'health-probe'  = 'external'                 # read-only dispatch admission probe (next); no mutation
+    'add'           = 'ordinary write'
+    'claim'         = 'ordinary write'
+    'start'         = 'ordinary write'
+    'impl-done'     = 'ordinary write'
+    'verify'        = 'ordinary write'
+    'complete'      = 'ordinary write'
+    'reopen'        = 'ordinary write'
+    'unblock'       = 'ordinary write'
+    'pause'         = 'ordinary write'
+    'resume'        = 'ordinary write'
+    'sync'          = 'ordinary write'
+    'event'         = 'ordinary write'
+    'checkpoint'    = 'ordinary write'
+}
+
+function Get-OperationRiskClass {
+    # Refuse-by-default: an unclassified operation is an error (classify it in
+    # the table with its guard first), never a silent pass.
+    param([string]$Operation)
+    if (-not $script:OperationRiskTable.Contains($Operation)) {
+        throw "operation risk table: '$Operation' is not classified (fail closed — add it to the table with its guard)"
+    }
+    return $script:OperationRiskTable[$Operation]
+}
+
+function Get-WorkerLiveness {
+    # I85B (issue #85 batch 1): pid+start-time identity check shared by the
+    # block/fail worker-death gates — same logic Reap-StaleTasks uses. The
+    # engine NEVER terminates processes (hard rule): this only observes.
+    # Returns: 'none' (no worker recorded) | 'dead' (pid gone) | 'alive'
+    # (pid alive, identity verified) | 'abandoned' (pid alive, start-time
+    # mismatch = pid reuse, original owner gone) | 'unknown' (liveness or
+    # identity indeterminate — callers must fail closed).
+    param($Task)
+    $pid0 = [int]$Task.workerPid
+    if ($pid0 -le 0) { return 'none' }
+    $proc = Get-Process -Id $pid0 -ErrorAction SilentlyContinue
+    if (-not $proc) { return 'dead' }
+    # StartTime may be inaccessible (access denied) -> indeterminate, fail closed.
+    $procStart = $null
+    try { $procStart = $proc.StartTime.ToUniversalTime() } catch { return 'unknown' }
+    if (-not $Task.workerPidStart) { return 'unknown' }   # legacy record: identity unconfirmable
+    try {
+        $recStart = [datetime]$Task.workerPidStart
+        # PS5.1 [datetime] cast mislabels a 'Z'-suffixed ISO string as Local
+        # kind; normalise to UTC before comparing (same as Reap-StaleTasks).
+        if ($recStart.Kind -ne 'Utc') { $recStart = $recStart.ToUniversalTime() }
+    }
+    catch { return 'unknown' }                            # corrupt recorded start time
+    if ([Math]::Abs(($procStart - $recStart).TotalSeconds) -lt 2) { return 'alive' }
+    return 'abandoned'
+}
+
+function Assert-WorkerDead {
+    # I85B (issue #85 batch 1): refuse block/fail while the recorded worker is
+    # still alive — a task that is "safely blocked" must not have a live worker
+    # continuing to write. Fail closed on indeterminate liveness. Never
+    # terminates anything (hard rule): the worker must be stopped externally.
+    param($Task, [string]$Verb)
+    $liveness = Get-WorkerLiveness $Task
+    if ($liveness -eq 'alive') {
+        throw "Cannot $Verb task '$($Task.id)': recorded worker pid $($Task.workerPid) is STILL ALIVE (identity verified). The engine never terminates processes — stop the worker externally, obtain death evidence (e.g. a reap-style pid check showing the pid gone), then retry $Verb."
+    }
+    if ($liveness -eq 'unknown') {
+        throw "Cannot $Verb task '$($Task.id)': worker liveness indeterminate (pid $($Task.workerPid); fail closed). Determine liveness externally, then retry $Verb."
+    }
+    # 'none' / 'dead' / 'abandoned' (pid reuse): no live original owner -> allow.
+}
+
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -976,6 +1061,12 @@ function Claim-Task {
     $conflicts = Test-FileConflict $State $t
     if ($conflicts.Count -gt 0 -and -not $Force) {
         throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap or pass -Force."
+    }
+    if ($Force -and (Get-OperationRiskClass 'claim-force') -eq 'destructive' -and -not $Reason) {
+        # I85B (issue #85 batch 1): destructive/bypass class — a -Force claim needs an
+        # explicit justification (safe-boundary pattern from `update`). Refuse before
+        # ANY state change and ANY journal write.
+        throw "claim -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
@@ -994,7 +1085,10 @@ function Claim-Task {
     }
     else { $t.workerPid = $null; $t.workerPidStart = $null }
     # P008 (issue #5): journal-first ordering (see Sync-Statuses).
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]"
+    # I85B (issue #85 batch 1): a forced claim's reason is journalled alongside
+    # the conflicts detail (destructive/bypass class — justification is evidence).
+    $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]$forcePart"
     Write-State $State $harnessDir
     Write-Output "$Id -> Assigned ($Agent)"
 }
@@ -1133,6 +1227,9 @@ function Fail-Task {
     if ($t.status -notin @('Assigned', 'InProgress', 'AwaitingVerification')) {
         throw "Cannot fail task '$Id' in status $($t.status)."
     }
+    # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
+    # worker is still alive (fail carries the same exposure as block).
+    if ((Get-OperationRiskClass 'fail') -eq 'destructive') { Assert-WorkerDead $t 'fail' }
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
     $t.workerPid = $null
@@ -1179,6 +1276,9 @@ function Block-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -in @('Completed')) { throw "Cannot block completed task '$Id'." }
+    # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
+    # worker is still alive (a "safely blocked" task must not keep writing).
+    if ((Get-OperationRiskClass 'block') -eq 'destructive') { Assert-WorkerDead $t 'block' }
     $t.blockReason = $Reason
     Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
     Write-Output "$Id -> Blocked ($Reason)"
@@ -1299,6 +1399,9 @@ function Invoke-EngineUpdate {
 
     # 1. Safe-boundary scan: refuse while ANY registered (or the anchor) project has
     #    unpaused Assigned/InProgress work. Unreadable board = refuse (fail-safe).
+    #    I85B (issue #85 batch 1): risk class 'deployment-publishing' — this scan IS
+    #    the enforcement gate for that class (see $script:OperationRiskTable); kept
+    #    as-is, referenced from the table.
     $regPath = $Registry
     if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $tgtEngine) 'state\projects.json' }
     $boards = @()
@@ -1779,7 +1882,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
   list      -Project <path> [-Status <s>] [-Json]       show task board
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now (engine-pin gate)
-  claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force]  Ready -> Assigned (conflict-checked; engine-pin gate; -WorkerPid records worker process)
+  claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force -Reason <why>]
+            Ready -> Assigned (conflict-checked; engine-pin gate; -WorkerPid records worker process;
+            -Force requires -Reason — destructive/bypass class, reason journalled; I85B)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..]         InProgress -> AwaitingVerification
@@ -1788,8 +1893,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
+            (worker-death gate: refused while the recorded worker pid is alive — I85B)
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
-  block     -Project <path> -Id .. -Reason ..           -> Blocked
+  block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive — I85B)
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
   resume    -Project <path> -Id .. [-Note ..]           release a pause

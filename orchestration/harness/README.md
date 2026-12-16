@@ -100,8 +100,9 @@ default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 
 - Independent tasks → parallel (bounded by `maxParallel`); dependent → sequential.
 - File-ownership claims prevent conflicting concurrent writes (engine refuses
-  overlapping claims between Assigned/InProgress tasks; `-Force` overrides with
-  journal record).
+  overlapping claims between Assigned/InProgress tasks; `-Force` overrides only
+  with a required `-Reason` justification, journalled alongside the conflicts
+  detail — destructive/bypass class, I85B).
 - One subagent per task; never spawn agents to inflate activity counts.
 - Prefer dedicated agents (`implementer`/`verifier`/`documenter`); if unavailable
   in the current session, use `general`/`explore` with the same role brief.
@@ -157,7 +158,9 @@ never replaces an issue.
   nothing — no clobbering, no guessing. Boards from a NEWER schema version are
   refused (C001 gate runs first), never rebuilt.
 - **Worker process tracking** — `claim -WorkerPid <pid>` records the worker's OS
-  process id, so `reap` can tell a live worker from an abandoned claim.
+  process id (+ start time for identity), so `reap` can tell a live worker from
+  an abandoned claim — and `block`/`fail` refuse while the recorded worker is
+  still alive (worker-death gate, I85B — see "Operation policy & risk classes").
 - **Stale-claim recovery (`reap`)** — reconciles Assigned/InProgress claims with
   actual worker liveness. A dead pid = conclusively abandoned → requeued to Ready;
   a live pid → held; no pid + young → held; no pid + old (≥ `-ThresholdMinutes`,
@@ -190,6 +193,38 @@ never replaces an issue.
   of printing help with exit 0.
 - **Orphan tmp GC** — stale `tasks.json.tmp-*` files (>1 h, from crashed
   writes) are removed on every command; live writers' tmp files untouched.
+
+### Operation policy & risk classes (I85B, issue #85 batch 1, 2026-12-16)
+
+The documented risk classes are **codified in one in-engine table**
+(`$script:OperationRiskTable` in `harness.ps1`) and enforced by engine code —
+not by prompts/docs. Lookup refuses by default: an unclassified consequential
+operation is an error, never a silent pass (`Get-OperationRiskClass`).
+
+| Risk class | Engine operations | Enforcement (engine code) |
+|---|---|---|
+| destructive | `claim -Force`, `block`, `fail`, `reap` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity |
+| external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
+| deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
+| configuration-dependency | `init -Register` | atomic registry write; corrupted registry refused, never guessed over |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `sync`, `event`, `checkpoint` | normal transition gates (status guards, verification gating, single-writer lock) |
+
+- **Worker-death gate** — `block`/`fail` refuse while the task's recorded
+  worker pid (`claim -WorkerPid`) is alive with a matching start time: a
+  "safely blocked" task must not have a live worker continuing to write. The
+  engine **never terminates processes** (hard rule) — the error tells the
+  operator to stop the worker externally and retry after death evidence
+  (pid gone, reap-style). Allowed: dead pid, start-time mismatch (pid reuse =
+  original owner gone), no recorded pid. **Fail closed**: indeterminate
+  liveness (access denied, corrupt/unparseable recorded start time, legacy
+  record with a live pid) refuses, same as reap's holds.
+- **Force justification** — `claim -Force` without `-Reason` is a hard error
+  with no state change and no journal write; with `-Reason` the claim proceeds
+  and the reason is journalled next to the `conflicts=[...]` detail.
+- Negative regression tests: T-06e (reasoned force), T-85a–h (force without
+  reason, side-effect-free refusal, journalled reason, live-worker block/fail
+  refusal, fail-closed indeterminate liveness, pid-reuse allowance, gates
+  clearing on worker death).
 
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
@@ -252,7 +287,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 161 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 175 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -281,7 +316,8 @@ on failure; 161 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.0, C001) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.1.1, C001; 2.1.1 = I85B issue #85
+  batch 1) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)

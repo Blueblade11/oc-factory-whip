@@ -201,7 +201,7 @@ Assert-Throws 'T-06b claim overlapping directory refused' $p @('claim', '-Id', '
 Assert-Ok 'T-06c disjoint file claim allowed' $p @('claim', '-Id', 'T004', '-Agent', 'documenter') 'T004 -> Assigned'
 Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/x.ps1', '-Tests', 'suite green')   # T001 releases claims (leaves InProgress window)
 Assert-Ok 'T-06d claim allowed after release' $p @('claim', '-Id', 'T002', '-Agent', 'implementer') 'T002 -> Assigned'
-Assert-Ok 'T-06e -Force override allowed (journalled)' $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Force') 'T003 -> Assigned'
+Assert-Ok 'T-06e -Force override allowed (journalled)' $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Force', '-Reason', 'overlap acknowledged') 'T003 -> Assigned'
 
 # ---------------------------------------------------------------- T-07 next / parallelism budget
 $p = New-TestProject 'proj-next'
@@ -1273,6 +1273,77 @@ if ($r.Exit -eq 0 -and $stH -and $tH.agent -eq 'implementer' -and [int]$tH.prior
     $script:Pass++; Write-Host 'PASS  T-27h legacy add-detail falls back to engine defaults'
 }
 else { $script:Fail++; $script:Failures += 'T-27h'; Write-Host "FAIL  T-27h — agent=$($tH.agent) prio=$($tH.priority) desc='$($tH.description)'" }
+
+# ---------------------------------------------------------------- T-85 lifecycle & operation-policy enforcement (I85B, issue #85 batch 1)
+# a/b: claim -Force is the destructive/bypass class — it requires -Reason; a
+#      refusal must be side-effect free (no state change, no journal write);
+#      an allowed forced claim journals the reason alongside the conflicts detail.
+$p = New-TestProject 'proj-force-reason'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'A', '-Files', 'src/a.txt')            # T001
+Run-H $p @('add', '-Title', 'B same file', '-Files', 'src/a.txt')  # T002
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+$statePath = Join-Path $p '.harness\tasks.json'
+$journalPath = Join-Path $p '.harness\journal.jsonl'
+$beforeState = [System.IO.File]::ReadAllText($statePath)
+$journalLinesBefore = @(Get-Content $journalPath).Count
+Assert-Throws 'T-85a force-without-reason refused' $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Force')
+Assert-Status 'T-85a2 refused claim left task Ready' $p 'T002' 'Ready'
+$afterState = [System.IO.File]::ReadAllText($statePath)
+$journalLinesAfter = @(Get-Content $journalPath).Count
+if ($afterState -eq $beforeState -and $journalLinesAfter -eq $journalLinesBefore) {
+    $script:Pass++; Write-Host 'PASS  T-85a3 force-without-reason refusal is side-effect free (state + journal untouched)'
+}
+else { $script:Fail++; $script:Failures += 'T-85a3'; Write-Host 'FAIL  T-85a3 — refusal mutated state/journal' }
+Assert-Ok 'T-85b force-with-reason allowed' $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Force', '-Reason', 'overlap acknowledged by orchestrator') 'T002 -> Assigned'
+$jrn = @(Get-Content $journalPath | Where-Object { $_ -like '*"cmd":"claim"*' -and $_ -like '*T002*' -and $_ -like '*overlap acknowledged by orchestrator*' -and $_ -like '*conflicts=*' })
+if ($jrn.Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-85b2 force reason journalled alongside conflicts detail' }
+else { $script:Fail++; $script:Failures += 'T-85b2'; Write-Host 'FAIL  T-85b2 — reason missing from claim journal entry' }
+
+# c–h: worker-death gates — block/fail (destructive class) refuse while the
+#      recorded worker pid is alive with matching start-time; they allow dead
+#      pids / pid reuse / no recorded pid (T-08a covers the no-pid case), and
+#      fail closed when liveness is indeterminate. The engine NEVER terminates
+#      processes (hard rule) — the gates only observe; death evidence is
+#      observational (pid gone), exactly like reap.
+$p = New-TestProject 'proj-worker-death'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'worker A', '-Files', 'a.txt')   # T001
+Run-H $p @('add', '-Title', 'worker B', '-Files', 'b.txt')   # T002
+Run-H $p @('add', '-Title', 'worker C', '-Files', 'c.txt')   # T003
+Run-H $p @('add', '-Title', 'worker D', '-Files', 'd.txt')   # T004
+$statePath = Join-Path $p '.harness\tasks.json'
+# Dummy long-lived worker of THIS suite's edition; exits on its own after 25s.
+$sleeper = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25' -PassThru -WindowStyle Hidden
+try {
+    # a: block refused while the worker is alive; the task stays Assigned.
+    Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    Assert-Throws 'T-85c block with live worker refused' $p @('block', '-Id', 'T001', '-Reason', 'waiting on user')
+    Assert-Status 'T-85c2 refused block left task Assigned' $p 'T001' 'Assigned'
+    # b: fail carries the same exposure -> refused while the worker is alive.
+    Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    Assert-Throws 'T-85d fail with live worker refused' $p @('fail', '-Id', 'T002', '-Reason', 'boom')
+    Assert-Status 'T-85d2 refused fail left task Assigned' $p 'T002' 'Assigned'
+    # c: indeterminate liveness (pid alive, corrupt recorded start time) -> fail closed.
+    Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    $st = Get-Content $statePath -Raw | ConvertFrom-Json
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T003') { $t.workerPidStart = 'not-a-date' } }
+    $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    Assert-Throws 'T-85e block with indeterminate worker liveness refused (fail closed)' $p @('block', '-Id', 'T003', '-Reason', 'cannot tell')
+    Assert-Status 'T-85e2 fail-closed refusal left task Assigned' $p 'T003' 'Assigned'
+    # d: start-time mismatch (pid reuse) -> original owner gone -> allowed.
+    Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
+    $st = Get-Content $statePath -Raw | ConvertFrom-Json
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+    Assert-Ok 'T-85f block allowed on start-time mismatch (pid reuse)' $p @('block', '-Id', 'T004', '-Reason', 'owner abandoned') 'T004 -> Blocked'
+    # e: once the worker exits on its own (pid gone = death evidence), the gates clear.
+    $sleeper.WaitForExit()
+    Assert-Ok 'T-85g block succeeds once worker is dead' $p @('block', '-Id', 'T001', '-Reason', 'waiting on user') 'T001 -> Blocked'
+    Assert-Ok 'T-85h fail succeeds once worker is dead' $p @('fail', '-Id', 'T002', '-Reason', 'boom') 'T002 -> Failed'
+}
+finally { if (-not $sleeper.HasExited) { $sleeper.Kill(); $sleeper.WaitForExit() } }
 
 # ---------------------------------------------------------------- summary
 Write-Host ''
