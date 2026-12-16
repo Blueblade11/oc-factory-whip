@@ -48,6 +48,13 @@ harness comes up.
    - `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (alias `qwen4-local`, the global default)
 
    Each is ~43 GB — copy them directly; do not attempt to ship them through git.
+
+   **Optional — bounded-delegation worker stack** (only if the owner enables
+   delegation; **disabled by default**, D-012): install llama.cpp, restore the
+   Qwen3.5-4B/9B worker GGUF models, and use the repo's
+   `config/local/llama-swap/` (swap.yaml + scripts) to set up the llama-swap
+   runtime dir. See `docs/workflow/bounded-delegation.md` and
+   `config/local/llama-swap/README.md`.
 4. **Start the server** with `start-basalt.ps1` and confirm residency:
 
    ```powershell

@@ -20,7 +20,7 @@ protected, how, and the rules that must never be broken.
 
 ## 2. Permission model (OpenCode)
 
-The global config declares 40 `effect: ask` rules gating destructive and
+The global config declares 39 `effect: ask` rules gating destructive and
 sensitive operations (secret reads, `Remove-Item`/`rm`/`del`, `git push`,
 `git reset --hard`, `git clean`, `git branch -D`, process/service kills,
 `reg`, `setx`, `winget`, `Invoke-Expression`, `scp`, `ssh`, …). Nothing is
@@ -48,7 +48,9 @@ avoidance plus a guardrail, not a security sandbox against a hostile agent.
 ## 5. Git safety
 
 - No force-push and no overwriting existing remotes. The harness remote is
-  private; history is append-only in practice.
+  **public** (since 2026-12-14, D-011; renamed `oc-factory-whip`, D-013);
+  history is append-only in practice — contents are architecture/agent-prompts
+  only, no secrets (pre-publish secret scan passed; see §1, §6).
 - Destructive git operations stay behind the `ask` gate (§2).
 - Operational state (`.harness/`, `orchestration/state/`, worktrees) is never
   committed; it is backed up with `tools/backup.ps1` instead.
@@ -57,8 +59,9 @@ avoidance plus a guardrail, not a security sandbox against a hostile agent.
 
 `oc-factory-whip` is **public** (since 2026-12-14, D-011) and must remain so. It contains internal
 architecture, agent prompts and machine-layout examples (`config/AGENTS.md`
-references `C:\Users\Blu\...` paths — documentation only, no secrets). Do not
-make it public, fork it publicly, or paste its contents into public issues.
+references `C:\Users\Blu\...` paths - documentation only, no secrets). Do not
+fork it publicly or paste its contents into public issues. (The repo is already
+public since D-011; the pre-rename "do not make it public" clause is superseded.)
 
 ## 7. Reporting a vulnerability
 
