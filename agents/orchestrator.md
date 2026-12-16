@@ -1,7 +1,7 @@
 ---
 description: "Qwen4 orchestrator: harness coordinator on Basalt-Ada (single-server environment). Plans, decomposes, dispatches subagents, gates verification, maintains project state. Alternative to the default build agent; select per session or set as default_agent."
 mode: all
-model: basalt/swift-qwen4
+model: basalt/qwen4-local
 steps: 500
 color: "#e0a53d"
 ---
