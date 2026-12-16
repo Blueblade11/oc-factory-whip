@@ -24,8 +24,8 @@ secrets and runtime **out-of-band**.
 | PowerShell 7 (`pwsh`) | any recent | Engine self-tests are documented via `pwsh harness-tests.ps1` | Optional | Upstream PowerShell installer |
 | opencode-worktrees plugin | **v0.2.2 (pinned)** | Worktree isolation for coding subagents (`implementer`, `general`, `build`); bundled `worktree-isolation` skill | **Required** for isolation | GitHub `github:KelpHect/opencode-worktrees#v0.2.2`, declared in the rendered config's `plugins` array; hot-reloads on config change |
 | Basalt-Ada | local inference server | Single inference path for **all** agents; one resident model enforced by its router | **Required only for the local inference role** (same-machine deployment; not needed when the endpoint is remote) | **Out-of-band** — NOT in this repo, NOT on GitHub (`C:\Users\<you>\Basalt-Ada`, `start-basalt.ps1`, `basalt_config.json` v2) |
-| — profile `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (~43 GB) | The single model for every OpenCode agent (global default); DFlash2 drafter grafted, spec 8 | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
-| — profile `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (~43 GB) | Selectable profile; not any agent's default since the 2026-12-13 Q4 swap-in | Optional (selectable) | Out-of-band pack copy |
+| — profile `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (~43 GB) | Explicitly selectable **experimental** option (was the global default 2026-12-13 → 2026-12-16); DFlash2 drafter grafted, spec 8 | Optional (selectable experimental) | Out-of-band pack copy into `Basalt-Ada\models\` |
+| — profile `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (~43 GB) | The single model for every OpenCode agent (global default, restored 2026-12-16); MTP + DFlash2 drafting, spec 8 | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
 | GPU drivers | current NVIDIA stack | VRAM for the resident model pack | Required only for the local inference role | Vendor installer / package manager |
 | gh CLI | 2.106.x | GitHub Issues backlog (D-001); needs `repo` scope, plus `read:project` for Projects v2 | Optional | Upstream gh installer + `gh auth login` (keyring) |
 | Python | 3.12 | godot-ai MCP host (via `pythonw` launcher wrapper in config) | Optional | Upstream Python installer; path is machine-specific (`{{PYTHONW_PATH}}`) |
@@ -92,7 +92,7 @@ needed only to run the engine self-tests exactly as documented in
   live in `orchestration/retired/` as immutable history. The built-in ollama
   provider is disabled in config (`"-opencode.provider.ollama"`).
 - **Model-swap orchestration** — none exists; every agent runs
-  `basalt/swift-qwen4` on the single server.
+  `basalt/qwen4-local` on the single server.
 - **bun** — not installed; only affects running the plugin's own test suite
   upstream (irrelevant here; the plugin is consumed pinned).
 - **GitHub** — for local orchestration runtime; see gh CLI row above.

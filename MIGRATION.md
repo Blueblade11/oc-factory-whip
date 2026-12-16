@@ -43,9 +43,9 @@ harness comes up.
    This is **not** part of `oc-factory-whip` and is not on GitHub.
 3. **Model packs**: restore the profile packs into
    `C:\Users\<you>\Basalt-Ada\models\`:
-   - `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (alias `swift-qwen4`, the global default;
-     DFlash2 drafter grafted, spec 8)
-   - `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (alias `qwen4-local`, selectable profile)
+   - `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` (alias `swift-qwen4`, explicitly selectable
+     experimental option; DFlash2 drafter grafted, spec 8)
+   - `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (alias `qwen4-local`, the global default)
 
    Each is ~43 GB — copy them directly; do not attempt to ship them through git.
 4. **Start the server** with `start-basalt.ps1` and confirm residency:
