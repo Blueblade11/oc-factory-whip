@@ -3,7 +3,7 @@
 A reusable **single-model OpenCode v2 execution harness**: one orchestrator agent
 coordinates specialised subagents over a deterministic PowerShell task-board engine,
 with git worktree isolation for coding subagents. Every agent runs
-`basalt/swift-qwen4` on a single local inference server (Basalt-Ada) — no model
+`basalt/qwen4-local` on a single local inference server (Basalt-Ada) — no model
 swaps, no lightweight-model exceptions.
 
 - Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
@@ -28,7 +28,7 @@ is declared complete.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/swift-qwen4`) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
@@ -48,17 +48,17 @@ agents (`implementer`, `general`, `build`); everything else runs in the live tre
 
 | Agent | Mode | Model | Responsibility | Writes files? | Worktree-isolated |
 |---|---|---|---|---|---|
-| `orchestrator` (Oscar) | all (primary) | swift-qwen4 | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
-| `implementer` | subagent | swift-qwen4 | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
-| `general` | subagent | swift-qwen4 | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
-| `build` | primary-capable | swift-qwen4 | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
-| `verifier` | subagent | swift-qwen4 | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
-| `documenter` | subagent | swift-qwen4 | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
-| `plan` (Perry) | primary | swift-qwen4 | Read-only planning | No | No |
-| `explore` | subagent | swift-qwen4 | Read-only codebase search | No | No |
+| `orchestrator` (Oscar) | all (primary) | qwen4-local | Plan, decompose, dispatch, gate verification, integrate, report | via integration merges only | No (primary) |
+| `implementer` | subagent | qwen4-local | Features, fixes, refactors, debugging | Yes (code) | **Yes** |
+| `general` | subagent | qwen4-local | General coding fallback (carries harness role briefs) | Yes (code) | **Yes** |
+| `build` | primary-capable | qwen4-local | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
+| `verifier` | subagent | qwen4-local | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
+| `documenter` | subagent | qwen4-local | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
+| `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
+| `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
 
 Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
-they inherit the global default `basalt/swift-qwen4`. Custom agents pin it
+they inherit the global default `basalt/qwen4-local`. Custom agents pin it
 explicitly. No agent resolves to any other model.
 
 ## Quick start
