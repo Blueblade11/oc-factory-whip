@@ -40,12 +40,19 @@ For multi-step project work, run the harness
 - **Issue intake**: every new task (user-requested *and* independently found)
   gets a GitHub Issue **before implementation** — search existing issues first
   and reuse rather than duplicate; include title, objective, expected outcome,
-  acceptance criteria, labels. Cross-link issue ↔ board id; commits reference
-  `#N`, PRs use `Closes #N`; update progress; close only after verification is
-  complete. The board remains the execution engine — the issue is the tracking
-  layer, never a competing system. If GitHub is unavailable, report the
-  limitation instead of skipping. Full convention: harness README "GitHub issue
-  tracking".
+  acceptance criteria, labels. Allocate/confirm the board task ID before
+  creating the issue; the title carries it as a prefix (`Tnnn: Category —
+  Description`), the body repeats the same ID, and it stays consistent in the
+  task record, PR title/body and evidence (task IDs are never derived from
+  issue numbers). An issue created before its task record exists: resolve and
+  record the ID on the board before dispatch, then update the issue
+  title/body. Validate the title/body/board mapping with `harness.ps1
+  -Project <p> issue-map -Issues <gh-export.json>` before dispatch. Cross-link
+  issue ↔ board id; commits reference `#N`, PRs use `Closes #N`; update
+  progress; close only after verification is complete. The board remains the
+  execution engine — the issue is the tracking layer, never a competing
+  system. If GitHub is unavailable, report the limitation instead of skipping.
+  Full convention: harness README "GitHub issue tracking".
 - **Dispatch**: `next` lists conflict-free, dependency-ready tasks within the
   parallelism budget (`maxParallel`, default 3). Spawn one subagent per task
   with a self-contained brief from `templates/task-brief.md`. Subagent depth is

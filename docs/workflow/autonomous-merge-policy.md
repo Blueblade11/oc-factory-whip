@@ -87,6 +87,15 @@ closed**: no merge, escalate to the human with the evidence gap.
   (pre-policy protection application/removal, owner-merged PRs) are archived
   as-is; gaps found in them are recorded as historical audit findings
   (see `docs/workflow/merge-gate-audit-20261214.md`), not G8 violations.
+- **Admission record (engine/tool layer — issue #85 batch 2, I85C, 2026-12-16):**
+  every merge requires a persisted `merge-admission` record with verdict
+  `ACCEPT`, produced from the PR diff by `harness.ps1 merge-admission -Project
+  <p> -Id <task> -Ref <ref> (-Files .. | -Base .. -Head ..)` and stored at
+  `.harness/evidence/admission/<task>-<ref>/record.json`.
+  `tools/merge-readiness.ps1` REQUIRES it and fails closed when absent —
+  missing evidence is rejection, not a skip. G1–G8 remain the human
+  confirmation layer; the engine/tool layer mechanically enforces the admission
+  artifact (a REJECT verdict exits non-zero by design).
 
 ## Branch protection — exact settings (applied by Blueblade11; Oscar cannot)
 
@@ -110,10 +119,10 @@ rule; or the REST calls below — owner only):
 Verification commands (run after application; Oscar runs the read-only ones):
 
 ```powershell
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection   # settings present
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection   # settings present
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
 # Conversation resolution MUST be read back explicitly (top-level field; do not infer):
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection --jq '.required_conversation_resolution.enabled'   # must be True
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection --jq '.required_conversation_resolution.enabled'   # must be True
 # Direct-push rejection: verified via the read-only method in G6 above
 # (require-PR + enforce_admins + restrictions=null + Oscar admin=false).
 # No push probe of any kind (dry-run proves nothing; real push is forbidden).
@@ -123,9 +132,11 @@ gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
 
 ## Merge readiness checklist (run per PR; `tools/merge-readiness.ps1`)
 
-1. `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <f1,f2,...>` — G3/G4/G5
-   GitHub-side checks (base match, mergeable/clean, review state, check rollup,
-   diff-scope containment).
+1. `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <f1,f2,...> -Project <p>
+   -AdmissionTask <id> -AdmissionRef <ref>` — the REQUIRED admission-record
+   gate (fail closed; produced by `harness.ps1 merge-admission`, see above) +
+   G3/G4/G5 GitHub-side checks (base match, mergeable/clean, review state,
+   check rollup, diff-scope containment).
 2. G1 board + G2 suite evidence: confirm on the board and in evidence archives.
 3. G7 path check: every changed file inside autonomous scope.
 4. G6: protection verified (above) and PR merged **via API only**.

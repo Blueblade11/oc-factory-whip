@@ -1,4 +1,4 @@
-# oc-harness-whip
+# oc-factory-whip
 
 A reusable **single-model OpenCode v2 execution harness**: one orchestrator agent
 coordinates specialised subagents over a deterministic PowerShell task-board engine,
