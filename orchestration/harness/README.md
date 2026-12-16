@@ -33,6 +33,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
   tasks.json        task graph — THE source of truth           (engine-managed)
   journal.jsonl     append-only audit trail of every mutation  (engine-managed)
   evidence\<TASK>\  verification evidence (verifier writes)    (verifier)
+  evidence\checkpoints\<id>\  per-task checkpoint manifest     (engine, at impl-done — I85E)
   TASKS.md          rendered task board                        (engine `report`)
   PROJECT_STATE.md  rendered state (PROJECT.md + engine data)  (engine `report`)
   DELIVERABLES.md   rendered deliverables                      (engine `report`)
@@ -219,11 +220,11 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 
 | Risk class | Engine operations | Enforcement (engine code) |
 |---|---|---|
-| destructive | `claim -Force`, `block`, `fail`, `reap` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity |
+| destructive | `claim -Force`, `block`, `fail`, `reap`, `restore -Force` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity; `restore -Force` requires `-Reason` (conflict bypass; reason journalled with the restore event — I85E) |
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
-| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `sync`, `event`, `checkpoint` | normal transition gates (status guards, verification gating, single-writer lock) |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
 
 - **Worker-death gate** — `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
@@ -321,6 +322,57 @@ at every boundary (issue #85 work order 3):
   completion telemetry, dependency promotion — on a board exercising every
   fixed path (including verify-fail records carrying tokens).
 
+### Reversible integration checkpoints (I85E, issue #85 batch 4, 2026-12-16)
+
+Engine 2.1.4. Issue #85 work order 4 (underlying requirement #19): a completed
+task's changes are recoverable from a recorded checkpoint **without disturbing
+anything else**. Three pieces:
+
+- **Integration identity at `impl-done`** — the task's branch + full HEAD commit
+  are recorded on the handoff (`handoff.branch`/`handoff.commit`) and journalled
+  with the handoff. Source: `-Ref <branch>` (resolved REPO-WIDE — a kept
+  worktree branch resolves from the board's repo; unresolvable = hard error,
+  never a silent null) or a best-effort probe of the project's checkout (the
+  Write-Checkpoint pattern: not a repo / no commits → nulls and impl-done still
+  proceeds; `restore` then fails closed). Write-Checkpoint's probe stays
+  project-level and unlinked; this one is TASK-linked.
+- **Checkpoint manifest** — `.harness\evidence\checkpoints\<id>\manifest.json`
+  (the I85C evidence-tree convention), written at impl-done: joins
+  task ↔ branch ↔ commit ↔ declared files (add-time scope) ↔ changed files
+  (impl-done handoff — what `restore` owns) ↔ merge record. It is the DURABLE
+  identity carrier: a journal rebuild does not reconstruct handoff blocks, so
+  identity recorded only on tasks.json would not survive recovery. Merge
+  linkage is additive and journal-first: `merge-admission` ACCEPT and
+  `event -Type merge -Id ..` stamp the `merge` field (ref / admissionRecord /
+  detail) when a manifest exists; a task without a manifest stays
+  record/journal-only.
+- **`restore -Id <task> [-Check] [-Force -Reason ..]`** — task-scoped restore of
+  ONLY the task's owned changes (the manifest's CHANGED files, not the declared
+  scope) from the recorded commit: files present in the commit are restored from
+  it (git checkout — content-exact, staged so the restored set is visible as a
+  diff against HEAD); a file the task deleted is removed; the board is NEVER
+  mutated (a journal-only `restore` event, replay-validated fail-closed like
+  every I85D event type). Safety:
+  - **fail closed** on a missing/corrupt manifest, missing branch or commit
+    identity, unresolvable commit, or empty changed-file list;
+  - **refuses** while an owned file carries uncommitted/untracked work the
+    restore would clobber (per-file `git status --porcelain`), unless `-Force`;
+  - **`-Force` requires `-Reason`** (conflict bypass = destructive class — the
+    claim-force gate, I85B); the reason is journalled with the event;
+  - **`-Check`** = dry-run classification report with ZERO side effects.
+  - Scope note (issue #19): restore RECOVERS/re-applies task-owned work from the
+    recorded identity; it is not `git revert` — the pre-task base commit is not
+    recorded, so undoing an integration goes through normal git tooling.
+  The kept-worktree-branch convention is the restore SOURCE: a kept branch's
+  manifest commit identity locates the exact content to restore (never delete a
+  kept branch before the orchestrator's review/merge is done with it).
+- Regression tests: T-85s — manifest linkage + identity on handoff/journal;
+  `-Ref` repo-wide resolution + unresolvable-refusal side-effect freedom; the
+  mandated rollback round-trip (unrelated committed AND uncommitted work
+  preserved, board untouched); dirty-tree refusal; force justification;
+  missing/corrupt-manifest and missing-identity fail-closed; rebuild tolerance +
+  malformed-detail refusal; admission/event merge linkage.
+
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
 - **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
@@ -333,6 +385,11 @@ at every boundary (issue #85 work order 3):
   session. Recovery flow: run `checkpoint` → read it → `reap` to reconcile
   stale claims (paused holds are protected) → validate the git state it
   reports against reality → continue with the dispatchable list.
+- **Task work lost after an interruption?** `restore -Id <task> [-Check]`
+  re-applies exactly that task's owned changes from its checkpoint manifest
+  (branch + commit recorded at impl-done), preserving all unrelated work —
+  see "Reversible integration checkpoints" (I85E). `-Check` first to see the
+  plan without side effects.
 
 ## Worktree isolation for coding subagents (since 2026-12-14)
 
@@ -359,6 +416,12 @@ Coding subagents run in their own git worktree + branch via the global
   tests, merge approved work (`git merge --no-ff <branch>` from the main
   checkout), re-verify affected stages, then `git worktree remove <path>` and
   `git branch -d <branch>`. Never merge unreviewed subagent changes.
+- **Kept branches are the restore source (I85E):** a kept worktree branch is
+  what `restore` recovers from — record its identity at `impl-done`
+  (`impl-done -Ref worktree-<agent>-<id>`, resolved repo-wide from the board's
+  repo), keep the branch until review/merge is done with it, and link the merge
+  via `event -Type merge -Id <task>` / `merge-admission` (both stamp the task's
+  checkpoint manifest). See "Reversible integration checkpoints".
 - **Briefs:** repo-root-relative paths only; isolated agents cannot see the
   orchestrator's uncommitted changes (worktrees start from the default branch).
 
@@ -380,16 +443,20 @@ resolves to any other model. Do not add model overrides or alternative models.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, event, merge-admission, stats, update, reap, report, sync`. Self-tests:
+checkpoint, event, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 219 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 253 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
 - **Structured handoff (`impl-done`)** — requires `-Files` (what changed) and
   `-Tests` (what was run); optional `-Commands/-Failures/-Assumptions/
   -VerifyNeeds` persist on the task and journal. Verifiers get a machine-checkable
-  completion report instead of prose.
+  completion report instead of prose. I85E: the handoff also carries the task's
+  integration identity (`branch`/`commit` — `-Ref <branch>` or a best-effort repo
+  probe) and writes the checkpoint manifest
+  `.harness\evidence\checkpoints\<id>\manifest.json` (see "Reversible
+  integration checkpoints").
 - **Verifier identity (`verify -By`)** — attribution recorded on the verification
   record (null when absent; legacy records unaffected).
 - **Board authority for failures (L8 process rule)** — every verifier FAIL must be
@@ -412,8 +479,8 @@ on failure; 219 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.3, C001; 2.1.3 = I85D issue #85
-  batch 3: journal integrity) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.1.4, C001; 2.1.4 = I85E issue #85
+  batch 4: reversible integration checkpoints) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)

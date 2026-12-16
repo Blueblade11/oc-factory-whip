@@ -18,6 +18,13 @@
 # the init -Register registry write) journals its event BEFORE the state
 # write, so an interrupted write never leaves state ahead of the journal and a
 # journal-derived rebuild always recovers forward.
+# I85E (issue #85 batch 4): reversible integration checkpoints - impl-done
+# records the task's integration identity (branch + commit, task-linked) on the
+# handoff and writes the per-task checkpoint manifest
+# (.harness\evidence\checkpoints\<id>\manifest.json, joining task<->branch<->
+# commit<->files<->merge record); `restore` re-applies ONLY the task's owned
+# changes from that manifest and refuses (fail closed) rather than clobber
+# unrelated work.
 #
 # Usage: pwsh harness.ps1 <command> [args]   (see `help` / harness README.md)
 
@@ -74,14 +81,16 @@ param(
     [string]$TargetDir,
     [switch]$Check,
     # I85C merge admission (issue #85 batch 2)
-    [string]$Ref,             # diff reference label (branch name / diff id) — required by merge-admission
+    [string]$Ref,             # diff reference label (branch name / diff id) — required by merge-admission;
+                              # impl-done (I85E): optional explicit integration branch (resolved repo-wide,
+                              # so a kept worktree branch resolves from the board's repo)
     [string]$Base,            # git base ref — diff derivation for merge-admission
     [string]$Head             # git head ref — diff derivation for merge-admission
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.3'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests
+$script:EngineVersion = '2.1.4'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E (issue #85 batch 4): reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb
 
 # ---------------------------------------------------------------- utilities
 
@@ -515,6 +524,15 @@ function Repair-StateFromJournal {
                 $t['workerPidStart'] = $null
                 $t['assignedAgent'] = $null
                 $t['reapedAt'] = $at
+            }
+            'restore' {
+                # I85E (issue #85 batch 4): journal-only event - restore NEVER
+                # mutates the board (the git-side worktree change is the mutation;
+                # the checkpoint manifest carries the durable record). Strict
+                # detail validation, fail closed like every other event type: an
+                # unparseable detail refuses the rebuild.
+                $m = [regex]::Match($detail, "^commit='(.*)' branch='(.*)' files=(\d+) applied=(\d+) force=(True|False)(?: reason='(.*)')?$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'restore' journal event for '$id': $detail" }
             }
             { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event') } {
                 # Journal-only events: no snapshot effect (the health probe cache
@@ -1049,6 +1067,10 @@ $script:OperationRiskTable = [ordered]@{
     'checkpoint'    = 'ordinary write'
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission — board read-only; persists the admission
                                         # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
+    'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) — board read-only; fail-closed
+                                        # manifest/identity gates; dirty-owned-file refusal; journal-only event
+    'restore-force' = 'destructive'      # guard: Restore-TaskChanges — -Force requires -Reason (conflict
+                                        # bypass), reason journalled with the restore event (I85B pattern)
 }
 
 function Get-OperationRiskClass {
@@ -1265,7 +1287,282 @@ function Invoke-MergeAdmission {
     }
     # ACCEPT: journal the reference (FR-09 'event' pattern) — the only journal write.
     Write-Journal $harnessDir 'event' $Id "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    # I85E (4.4): link the admission record to the task's checkpoint manifest when
+    # one exists (task <-> admission <-> checkpoint linkage). Additive; journal-
+    # first — the event above is the authoritative record, the manifest the derived
+    # link. A REJECT never gets here (it threw before any write), so a refused
+    # admission is never linked as a merge record.
+    $admAt = (Get-Date).ToUniversalTime().ToString('o')
+    $null = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
+        param($m, $at, $rec, $refx)
+        $prev = $m.merge
+        $m.merge = [ordered]@{
+            at              = $at
+            detail          = $(if ($prev -and $prev.detail) { [string]$prev.detail } else { $null })
+            ref             = $refx
+            admissionRecord = $rec
+        }
+    } -MutatorArgs @($admAt, $recordRel, [string]$Ref)
     Write-Output "merge-admission ACCEPT: task=$Id ref=$Ref record=$recordRel (files=$($changed.Count), flags=$($flags.Count))"
+}
+
+# ---------------------------------------------------------------- I85E (issue #85 batch 4): reversible integration checkpoints
+# Issue #85 work order 4 (underlying requirement issue #19): a completed task's
+# changes must be recoverable without disturbing anything else. Three pieces:
+#   A. integration identity — impl-done records the task's branch + full HEAD
+#      commit on the handoff (task-linked; Write-Checkpoint's probe is
+#      project-level and unlinked) and journals it with the handoff;
+#   B. checkpoint manifest — the durable per-task artifact joining
+#      task <-> branch <-> commit <-> declared/changed files <-> merge record
+#      (.harness\evidence\checkpoints\<id>\manifest.json, the I85C evidence-tree
+#      convention). It is the DURABLE carrier of the identity: the handoff block
+#      is NOT journal-reconstructed on a rebuild (New-RebuiltTask hands back a
+#      null handoff), so identity recorded only on tasks.json would be lost.
+#   C. restore verb — task-scoped restore of ONLY the task's owned changes from
+#      the recorded identity; unrelated work is never touched (core acceptance).
+
+function Invoke-GitProbe {
+    # git probe with the EAP relaxed around the call: PS 5.1 turns native stderr
+    # lines into ErrorRecords and $ErrorActionPreference='Stop' would make
+    # informational stderr (or a failed probe's own message) a terminating error.
+    # Returns @{ Exit; Out } (Out = string array). NEVER throws on a non-zero
+    # exit — what a failed probe MEANS (fail closed vs best-effort) is decided by
+    # the calling verb, never here.
+    param([string]$ProjectRoot, [string[]]$GitArgs)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = & git -C $ProjectRoot @GitArgs 2>&1 }
+    finally { $ErrorActionPreference = $prevEap }
+    return @{ Exit = $LASTEXITCODE; Out = @($out | ForEach-Object { "$_" }) }
+}
+
+function Get-IntegrationIdentity {
+    # I85E (A): the task's INTEGRATION identity — the branch + full HEAD commit
+    # hash its changes integrate from.
+    # Source: -Ref when given — an explicit branch, resolved REPO-WIDE (git
+    #   worktrees share the object database, so a kept worktree branch resolves
+    #   from the board's repo). An unresolvable -Ref is a HARD error: an explicit
+    #   identity request must never silently record null.
+    # Otherwise: a best-effort probe of the project's own checkout (the
+    #   Write-Checkpoint pattern — git unavailable / not a repo / no commits ->
+    #   null fields and impl-done still proceeds; `restore` then fails closed on
+    #   the missing identity). Detached HEAD records the commit, no branch.
+    param([string]$ProjectRoot, [string]$Ref)
+    $identity = [ordered]@{ branch = $null; commit = $null }
+    if ($Ref) {
+        $r = Invoke-GitProbe $ProjectRoot @('rev-parse', '--verify', "$Ref^{commit}")
+        if ($r.Exit -ne 0 -or -not $r.Out.Count -or -not "$($r.Out[0])".Trim()) {
+            throw "impl-done: -Ref '$Ref' does not resolve to a commit in the project repo; refusing to record an unverifiable integration identity."
+        }
+        $identity.branch = [string]$Ref
+        $identity.commit = "$($r.Out[0])".Trim()
+        return $identity
+    }
+    $c = Invoke-GitProbe $ProjectRoot @('rev-parse', 'HEAD')
+    if ($c.Exit -eq 0 -and $c.Out.Count -and "$($c.Out[0])".Trim()) {
+        $identity.commit = "$($c.Out[0])".Trim()
+        $b = Invoke-GitProbe $ProjectRoot @('rev-parse', '--abbrev-ref', 'HEAD')
+        if ($b.Exit -eq 0 -and $b.Out.Count) {
+            $bn = "$($b.Out[0])".Trim()
+            if ($bn -and $bn -ne 'HEAD') { $identity.branch = $bn }
+        }
+    }
+    return $identity
+}
+
+function Get-CheckpointManifestPath {
+    # Per-task checkpoint manifest location (I85E, B): the I85C evidence-tree
+    # convention (.harness\evidence\<kind>\<key>\record.json), one directory per
+    # task id (ids are unique per board).
+    param([string]$HarnessDir, [string]$Id)
+    return (Join-Path $harnessDir (Join-Path 'evidence' (Join-Path 'checkpoints' (Join-Path $Id 'manifest.json'))))
+}
+
+function Read-CheckpointManifest {
+    # STRICT manifest reader (fail closed): missing file / unparseable JSON /
+    # non-object -> throw. No consumer ever guesses over a corrupt manifest.
+    param([string]$HarnessDir, [string]$Id)
+    $path = Get-CheckpointManifestPath $HarnessDir $Id
+    if (-not (Test-Path -LiteralPath $path)) {
+        throw "no checkpoint manifest for task '$Id' (expected: $path). Manifests are written at impl-done (I85E); refusing (fail closed)."
+    }
+    $m = $null
+    try { $m = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json) } catch { $m = $null }
+    if ($null -eq $m -or $m -isnot [System.Management.Automation.PSCustomObject]) {
+        throw "checkpoint manifest for task '$Id' is corrupt/unparseable ($path). Refusing (fail closed)."
+    }
+    return $m
+}
+
+function Write-CheckpointManifest {
+    # Atomic artifact write (temp + rename, the Write-State shape). The manifest
+    # is an evidence ARTIFACT, not board state — the P008 journal-first ordering
+    # governs tasks.json/journal, and is unaffected by this write.
+    param($Manifest, [string]$HarnessDir, [string]$Id)
+    $path = Get-CheckpointManifestPath $HarnessDir $Id
+    New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
+    $json = $Manifest | ConvertTo-Json -Depth 15
+    $tmp = "$path.tmp-$PID"
+    Set-Content -Path $tmp -Value $json -Encoding utf8
+    try {
+        Move-Item -Path $tmp -Destination $path -Force
+    }
+    catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        throw "checkpoint manifest write failed for '$path': $($_.Exception.Message)"
+    }
+}
+
+function Update-CheckpointManifest {
+    # I85E linkage helper: applies $Mutator (invoked as `& $Mutator $manifest
+    # @MutatorArgs`) to the task's checkpoint manifest IF one exists; returns
+    # $false when the task has none — the linkage paths are ADDITIVE (a merge
+    # event / admission for a task without a manifest stays journal/record-only).
+    # A corrupt manifest is never guessed over (the strict reader throws).
+    param([string]$HarnessDir, [string]$Id, [scriptblock]$Mutator, [object[]]$MutatorArgs = @())
+    $path = Get-CheckpointManifestPath $HarnessDir $Id
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    $m = Read-CheckpointManifest -HarnessDir $HarnessDir -Id $Id
+    & $Mutator $m @MutatorArgs
+    $m.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-CheckpointManifest $m $HarnessDir $Id
+    return $true
+}
+
+function Normalize-FileList {
+    # -Files convention: comma-separated project-relative paths -> a normalised
+    # unique array (forward slashes, trimmed; git pathspec compatible).
+    param([string]$List)
+    if (-not $List) { return @() }
+    return @($List -split ',' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Restore-TaskChanges {
+    # I85E (C; issue #85 batch 4 work order 4 / issue #19): TASK-SCOPED restore of
+    # the task's OWNED changes from its recorded integration identity (the
+    # checkpoint manifest: branch + commit + changed files).
+    #
+    # Semantics: re-applies the task's recorded version of EXACTLY the files the
+    # task changed at impl-done (the changed-file manifest — NOT the declared
+    # scope: a declared-but-unchanged file was never task-owned work, and
+    # restoring it could clobber later legitimate work). Files present in the
+    # commit are restored from it (git checkout — content-exact, binary-safe,
+    # staged so the restored set is visible as a diff against HEAD); a file the
+    # task DELETED (absent from the commit, present locally) is removed; a file
+    # absent from both is a no-op. Board state is NEVER mutated (journal-only
+    # 'restore' event — the event/FR-09 pattern).
+    #
+    # Safety (tools\restore.ps1 conflict-vs-Force precedent + I85B force
+    # justification):
+    #   - fail closed: missing/corrupt manifest, missing branch or commit
+    #     identity, unresolvable commit, empty changed-file list;
+    #   - refuses while an owned file carries uncommitted or untracked work the
+    #     restore would clobber (per-file `git status --porcelain`), unless -Force;
+    #   - restore -Force without -Reason is refused (conflict bypass = destructive
+    #     class — the claim-force gate, I85B); the reason is journalled with the
+    #     event;
+    #   - -Check = dry-run classification report, ZERO side effects (no file,
+    #     journal or manifest write; stdout only).
+    #
+    # Scope note (issue #19): restore RECOVERS/re-applies task-owned work from
+    # the recorded identity; it is not `git revert` — the pre-task base commit is
+    # not recorded, so undoing an integration goes through normal git tooling.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
+    $State = Read-State $harnessDir
+    $null = Find-Task $State $Id          # unknown task -> throw (the board stays authoritative)
+    $manifest = Read-CheckpointManifest -HarnessDir $harnessDir -Id $Id   # fail closed
+    $branch = $(if ($manifest.branch) { [string]$manifest.branch } else { $null })
+    $commit = $(if ($manifest.commit) { [string]$manifest.commit } else { $null })
+    $manifestPath = Get-CheckpointManifestPath $harnessDir $Id
+    if (-not $branch) {
+        throw "restore: task '$Id' has no recorded integration branch on its checkpoint manifest ($manifestPath). Record it at impl-done (-Ref <branch> or a repo probe; I85E). Refusing (fail closed)."
+    }
+    if (-not $commit) {
+        throw "restore: task '$Id' has no recorded integration commit on its checkpoint manifest ($manifestPath; branch '$branch'). Record it at impl-done (I85E). Refusing (fail closed)."
+    }
+    $cv = Invoke-GitProbe $projectRoot @('rev-parse', '--verify', "$commit^{commit}")
+    if ($cv.Exit -ne 0) {
+        throw "restore: recorded commit '$commit' does not resolve in the project repo at '$projectRoot'. Refusing (fail closed)."
+    }
+    $owned = @($manifest.changedFiles | ForEach-Object { "$_".Trim().Replace('\', '/') } | Where-Object { $_ })
+    if (-not $owned.Count) {
+        throw "restore: checkpoint manifest for '$Id' lists no changed files. Refusing (fail closed)."
+    }
+    if ($Force -and (Get-OperationRiskClass 'restore-force') -eq 'destructive' -and -not $Reason) {
+        # I85B (issue #85 batch 1): destructive/bypass class — same gate as
+        # claim -Force. Refuse BEFORE any file, journal or manifest write.
+        throw "restore -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
+    }
+
+    # Classify EVERY owned file BEFORE any write (a refusal must be side-effect
+    # free; the plan is computed in full, then applied or not at all).
+    $plan = @()
+    foreach ($f in $owned) {
+        $inCommit = (Invoke-GitProbe $projectRoot @('cat-file', '-e', "${commit}:$f")).Exit -eq 0
+        $fsPath = Join-Path $projectRoot ($f -replace '/', '\')
+        $inWorktree = Test-Path -LiteralPath $fsPath
+        $st = Invoke-GitProbe $projectRoot @('status', '--porcelain', '--', $f)
+        $dirty = ($st.Exit -eq 0) -and (@($st.Out | Where-Object { "$_".Trim() }).Count -gt 0)
+        $action = 'noop'
+        if ($inCommit -and $inWorktree) { $action = 'restore' }        # overwrite with the recorded version
+        elseif ($inCommit -and -not $inWorktree) { $action = 'create' } # the task added it; re-create it
+        elseif (-not $inCommit -and $inWorktree) { $action = 'delete' } # the task deleted it; remove it
+        $plan += ,[ordered]@{ path = $f; action = $action; dirty = $dirty }
+    }
+    $conflicts = @($plan | Where-Object { $_.action -ne 'noop' -and $_.dirty })
+    if ($conflicts.Count -and -not $Force) {
+        $cl = ($conflicts | ForEach-Object { "$($_.path)[$($_.action)]" }) -join ', '
+        throw "restore: refusing — owned file(s) carry uncommitted/untracked work the restore would clobber: $cl. Commit/stash/remove it and retry, or pass -Force -Reason <why> (bypass is journalled). Nothing was changed."
+    }
+
+    if ($Check) {
+        # Dry run: report and return. NO writes of any kind (no file, journal,
+        # manifest, state).
+        $nR = @($plan | Where-Object { $_.action -eq 'restore' }).Count
+        $nC = @($plan | Where-Object { $_.action -eq 'create' }).Count
+        $nD = @($plan | Where-Object { $_.action -eq 'delete' }).Count
+        $nN = @($plan | Where-Object { $_.action -eq 'noop' }).Count
+        Write-Output "restore CHECK (dry run - no changes made): task=$Id branch=$branch commit=$($commit.Substring(0, [Math]::Min(12, $commit.Length)))"
+        foreach ($p in $plan) {
+            Write-Output "  $($p.action): $($p.path)$(if ($p.dirty) { ' [DIRTY - would need -Force]' })"
+        }
+        Write-Output "plan: restore=$nR create=$nC delete=$nD noop=$nN conflicts=$($conflicts.Count)"
+        return
+    }
+
+    # Apply (only after EVERY refusal check passed — nothing above wrote anything).
+    $applied = 0
+    $nR = 0; $nC = 0; $nD = 0
+    foreach ($p in $plan) {
+        if ($p.action -eq 'noop') { continue }
+        if ($p.action -eq 'delete') {
+            Remove-Item -LiteralPath (Join-Path $projectRoot ($p.path -replace '/', '\')) -Force
+            $nD++
+        }
+        else {
+            $r = Invoke-GitProbe $projectRoot @('checkout', $commit, '--', $p.path)
+            if ($r.Exit -ne 0) {
+                throw "restore: git checkout '$commit' -- '$($p.path)' failed (exit $($r.Exit)): $($r.Out -join ' '). Files applied BEFORE this point were already restored; inspect the git state before retrying."
+            }
+            if ($p.action -eq 'restore') { $nR++ } else { $nC++ }
+        }
+        $applied++
+    }
+
+    # Stamp the manifest (durable linkage: who restored what, when) — journal-first
+    # pattern: the restore fact is journalled after the artifact writes, like the
+    # checkpoint render and the merge-admission record.
+    $restoreAt = (Get-Date).ToUniversalTime().ToString('o')
+    $null = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
+        param($m, $at, $c, $ap)
+        $m.lastRestore = [ordered]@{ at = $at; commit = $c; applied = $ap }
+    } -MutatorArgs @($restoreAt, $commit, $applied)
+    $reasonPart = if ($Force -and $Reason) { " reason='$Reason'" } else { '' }
+    Write-Journal $harnessDir 'restore' $Id "commit='$commit' branch='$branch' files=$($owned.Count) applied=$applied force=$([bool]$Force)$reasonPart"
+    Write-Output "restore applied: task=$Id applied=$applied (restore=$nR create=$nC delete=$nD noop=$($owned.Count - $applied)) branch=$branch commit=$($commit.Substring(0, [Math]::Min(12, $commit.Length)))"
 }
 
 function Claim-Task {
@@ -1328,6 +1625,7 @@ function Start-Task {
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
@@ -1335,6 +1633,11 @@ function Complete-Impl {
     # an implementer must declare what changed, what was run, and what verification needs.
     if (-not $Files) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
+    # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
+    # recorded BEFORE integration — -Ref <branch> when given (resolved repo-wide,
+    # hard error when unresolvable), else a best-effort probe of the project's
+    # checkout (Write-Checkpoint pattern; nulls proceed, `restore` fails closed).
+    $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
@@ -1346,11 +1649,37 @@ function Complete-Impl {
         failures    = $Failures
         assumptions = $Assumptions
         verifyNeeds = $VerifyNeeds
+        branch      = $identity.branch   # I85E: integration identity on the handoff (task-linked)
+        commit      = $identity.commit   # (Write-Checkpoint's probe is project-level, unlinked)
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
-    $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests'"
+    $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
+    # I85E (B): the per-task checkpoint manifest — the DURABLE artifact joining
+    # task <-> branch <-> commit <-> declared/changed files <-> merge record.
+    # Written BEFORE the journalled state transition: a crash between the two
+    # leaves a harmless orphan manifest (re-running impl-done rewrites it), the
+    # reverse order would leave a committed impl-done with NO restorable
+    # identity. It is the durable carrier because the handoff block is NOT
+    # journal-reconstructed on a rebuild (New-RebuiltTask hands back a null
+    # handoff). declaredFiles = the add-time claim scope; changedFiles = the
+    # impl-done handoff (the files the task ACTUALLY changed — what `restore`
+    # owns; normalised to forward slashes).
+    $manifestAt = (Get-Date).ToUniversalTime().ToString('o')
+    $manifest = [ordered]@{
+        task          = [string]$Id
+        branch        = $identity.branch
+        commit        = $identity.commit
+        declaredFiles = @(Normalize-FileList -List ($t.files -join ','))
+        changedFiles  = @(Normalize-FileList -List $Files)
+        engineVersion = $script:EngineVersion
+        createdAt     = $manifestAt
+        updatedAt     = $manifestAt
+        merge         = $null     # stamped by the linkage paths: `event -Type merge`, merge-admission ACCEPT
+        lastRestore   = $null     # stamped by `restore`
+    }
+    Write-CheckpointManifest $manifest $harnessDir $Id
     Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' $hd
     Write-Output "$Id -> AwaitingVerification"
 }
@@ -1723,11 +2052,31 @@ function Invoke-EngineUpdate {
 function Write-Event {
     # FR-09 (issue #17): journal-only event for dispatch/merge/notes — records an
     # external fact without mutating board state (no Write-State call).
+    # I85E (issue #85 batch 4, 4.4): `-Type merge` with `-Id` ALSO stamps the
+    # task's checkpoint manifest merge record (journal-first: the event is
+    # journalled first; the manifest is a derived, ADDITIVE linkage — a merge for
+    # a task without a manifest stays journal-only; board state is still never
+    # mutated here).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     if (-not $Type) { $Type = 'note' }
     Write-Journal $harnessDir 'event' $Id "type=$Type detail=$Detail"
-    Write-Output "event journalled: type=$Type task=$Id"
+    $linked = $false
+    if ($Type -eq 'merge' -and $Id) {
+        $evAt = (Get-Date).ToUniversalTime().ToString('o')
+        $linked = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
+            param($m, $at, $detail)
+            $prev = $m.merge
+            $m.merge = [ordered]@{
+                at              = $at
+                detail          = $detail
+                ref             = $(if ($prev -and $prev.ref) { [string]$prev.ref } else { $null })
+                admissionRecord = $(if ($prev -and $prev.admissionRecord) { [string]$prev.admissionRecord } else { $null })
+            }
+        } -MutatorArgs @($evAt, $Detail)
+    }
+    $note = if ($linked) { '; checkpoint manifest merge record stamped' } else { '' }
+    Write-Output "event journalled: type=$Type task=$Id$note"
 }
 
 function Show-Stats {
@@ -2086,6 +2435,7 @@ try {
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
+        'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -2110,8 +2460,12 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             -Force requires -Reason — destructive/bypass class, reason journalled; I85B)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
-            [-Assumptions ..] [-VerifyNeeds ..]         InProgress -> AwaitingVerification
-            (FR-10: structured handoff required - files changed + what was run)
+            [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+            (FR-10: structured handoff required - files changed + what was run;
+            I85E: records the integration identity - -Ref branch (resolved repo-wide,
+            hard error when unresolvable) or a best-effort repo probe - on the handoff,
+            journalled with it, and writes the checkpoint manifest
+            .harness\evidence\checkpoints\<id>\manifest.json)
   verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] [-By <verifier>]
   complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09)
@@ -2124,13 +2478,27 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   resume    -Project <path> -Id .. [-Note ..]           release a pause
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
-                                                       journal-only event (no state mutation); FR-09
+                                                       journal-only event (no state mutation); FR-09;
+                                                       I85E: -Type merge with -Id stamps the task's
+                                                       checkpoint manifest merge record (additive)
   merge-admission -Project <path> -Id .. -Ref .. [-Files a,b | -Base .. -Head ..]
                                                         I85C: REQUIRED pre-merge admission gate — derives
                                                         the changed-file set from the diff, checks overlap
                                                         vs in-flight claims + interface flags + coverage
                                                         evidence; persists .harness\evidence\admission\
-                                                        <id>-<ref>\record.json; REJECT exits non-zero
+                                                        <id>-<ref>\record.json; REJECT exits non-zero;
+                                                        ACCEPT links the record to the task's checkpoint
+                                                        manifest (I85E) when one exists
+  restore   -Project <path> -Id .. [-Check] [-Force -Reason <why>]
+                                                        I85E: task-scoped restore of the task's OWNED
+                                                        changes from its checkpoint manifest (branch +
+                                                        commit + changed files, recorded at impl-done):
+                                                        re-applies exactly those files, NEVER touches
+                                                        unrelated work; board state never mutated;
+                                                        -Check = side-effect-free dry run; refuses on
+                                                        owned files with uncommitted/untracked work
+                                                        unless -Force -Reason (journalled); fail-closed
+                                                        on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
   update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
                                                         C003: engine update at a safe boundary (staging +

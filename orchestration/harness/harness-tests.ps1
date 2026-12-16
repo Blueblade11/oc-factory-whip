@@ -1848,6 +1848,297 @@ if ($stR.version -eq 1 -and $stR.maxParallel -eq 3 -and $stR.project -eq $rootR 
 }
 else { $script:Fail++; $script:Failures += 'T-85r11'; Write-Host "FAIL  T-85r11 - version=$($stR.version) project=$($stR.project)" }
 
+# ---------------------------------------------------------------- T-85s reversible integration checkpoints (I85E, issue #85 batch 4)
+# Issue #85 work order 4 / issue #19: task-owned integration checkpoints.
+#   s:  impl-done records the integration identity (repo probe / -Ref) on the
+#       handoff + journal and writes the checkpoint manifest (task<->branch<->
+#       commit<->declared/changed files);
+#   s6: `restore -Check` is a side-effect-free dry run;
+#   s7: THE MANDATED ROLLBACK ROUND-TRIP — restoring the task's owned changes
+#       from the recorded identity preserves ALL unrelated work (committed AND
+#       uncommitted), and never mutates the board;
+#   s8/s9: dirty-owned-file refusal (conflict-vs-Force precedent) + -Force needs
+#       -Reason (I85B force justification, reason journalled);
+#   s10/s11: fail-closed on missing/corrupt manifest and on missing identity;
+#   s12-s14: checkpoint manifest <-> merge record linkage (merge-admission
+#       ACCEPT + `event -Type merge`, additive);
+#   s15/s16: the 'restore' journal event replays (journal-only, strict detail
+#       validation — I85D treatment). The linkage tests run BEFORE the rebuild
+#       tests on purpose: a journal rebuild does not reconstruct handoff blocks
+#       (by design — the manifest is the durable identity carrier), and merge
+#       admission's coverage gate reads handoff.tests from the live record.
+$pS = New-TestProject 'proj-checkpoints'
+Run-H $pS @('init')
+Invoke-GitIn $pS @('init') | Out-Null
+# The repo convention: .harness state is NEVER committed — without this ignore
+# the fixture's `git add -A` would track the board, and branch switches below
+# would be refused while harness verbs dirty it (exactly what the real repo's
+# .gitignore prevents).
+Set-Content (Join-Path $pS '.gitignore') -Value '.harness/'
+New-Item -ItemType Directory -Force -Path (Join-Path $pS 'src') | Out-Null
+Set-Content (Join-Path $pS 'src\a.txt') 'a'
+Set-Content (Join-Path $pS 'src\b.txt') 'b'
+Set-Content (Join-Path $pS 'src\c.txt') 'c'
+Invoke-GitIn $pS @('add', '-A') | Out-Null
+Invoke-GitIn $pS @('commit', '-m', 'base') | Out-Null
+$baseS = (Invoke-GitIn $pS @('rev-parse', 'HEAD')).Out.Trim()
+$mainS = (Invoke-GitIn $pS @('rev-parse', '--abbrev-ref', 'HEAD')).Out.Trim()
+# T001: declared scope a+b+c; the task ACTUALLY changes only a+b (c stays
+# declared-but-unchanged — restore must not touch it via the declared scope).
+Run-H $pS @('add', '-Title', 'checkpoint target', '-Files', 'src/a.txt,src/b.txt,src/c.txt')
+Run-H $pS @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pS @('start', '-Id', 'T001')
+# Task work on a branch (the kept-worktree-branch analogue).
+Invoke-GitIn $pS @('checkout', '-b', 'feat-t85s') | Out-Null
+Set-Content (Join-Path $pS 'src\a.txt') 'a-task'
+Set-Content (Join-Path $pS 'src\b.txt') 'b-task'
+Invoke-GitIn $pS @('commit', '-am', 'T001 task work') | Out-Null
+$taskCommitS = (Invoke-GitIn $pS @('rev-parse', 'HEAD')).Out.Trim()
+# impl-done WITHOUT -Ref: the best-effort repo probe records branch + HEAD.
+Run-H $pS @('impl-done', '-Id', 'T001', '-Files', 'src/a.txt,src/b.txt', '-Tests', 'suite green')
+$mfPathS = Join-Path $pS '.harness\evidence\checkpoints\T001\manifest.json'
+$jrnPathS = Join-Path $pS '.harness\journal.jsonl'
+$mfS = if (Test-Path -LiteralPath $mfPathS) { Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json } else { $null }
+if ($mfS -and $mfS.task -eq 'T001' -and $mfS.branch -eq 'feat-t85s' -and $mfS.commit -eq $taskCommitS -and
+    ((@($mfS.changedFiles)) -join ',') -eq 'src/a.txt,src/b.txt' -and
+    ((@($mfS.declaredFiles)) -join ',') -eq 'src/a.txt,src/b.txt,src/c.txt' -and $mfS.merge -eq $null) {
+    $script:Pass++; Write-Host 'PASS  T-85s checkpoint manifest links task<->branch<->commit<->declared/changed files'
+}
+else { $script:Fail++; $script:Failures += 'T-85s'; Write-Host "FAIL  T-85s — manifest: $($mfS | ConvertTo-Json -Compress -Depth 5)" }
+$thS = ((Get-Content (Join-Path $pS '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }).handoff
+if ($thS -and $thS.branch -eq 'feat-t85s' -and $thS.commit -eq $taskCommitS) {
+    $script:Pass++; Write-Host 'PASS  T-85s2 integration identity recorded on the handoff (task-linked)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s2'; Write-Host "FAIL  T-85s2 — handoff: $($thS | ConvertTo-Json -Compress)" }
+$evS = @(Get-Content $jrnPathS | Where-Object { $_ -like '*"cmd":"impl-done"*' } | ForEach-Object { $_ | ConvertFrom-Json })
+if ($evS.Count -ge 1 -and $evS[-1].detail.Contains($taskCommitS) -and $evS[-1].detail.Contains("branch='feat-t85s'")) {
+    $script:Pass++; Write-Host 'PASS  T-85s3 impl-done journal event carries the integration identity'
+}
+else { $script:Fail++; $script:Failures += 'T-85s3'; Write-Host "FAIL  T-85s3 — journal: $($evS | ConvertTo-Json -Compress)" }
+# s4: -Ref names an explicit branch, resolved REPO-WIDE (worktree-branch analogue:
+# the named branch resolves even though HEAD is on a different branch).
+Invoke-GitIn $pS @('branch', 'feat-t85s-ref', $taskCommitS) | Out-Null
+Run-H $pS @('add', '-Title', 'ref target')                        # T002
+Run-H $pS @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $pS @('start', '-Id', 'T002')
+Run-H $pS @('impl-done', '-Id', 'T002', '-Files', 'src/a.txt', '-Tests', 'x', '-Ref', 'feat-t85s-ref')
+$mfS2 = Get-Content (Join-Path $pS '.harness\evidence\checkpoints\T002\manifest.json') -Raw | ConvertFrom-Json
+if ($mfS2.branch -eq 'feat-t85s-ref' -and $mfS2.commit -eq $taskCommitS) {
+    $script:Pass++; Write-Host 'PASS  T-85s4 impl-done -Ref records the named branch, resolved repo-wide'
+}
+else { $script:Fail++; $script:Failures += 'T-85s4'; Write-Host "FAIL  T-85s4 — $($mfS2 | ConvertTo-Json -Compress)" }
+# s5: an unresolvable -Ref is a hard error, side-effect free (no manifest, no
+# journal, status unchanged).
+Run-H $pS @('add', '-Title', 'bad ref target')                    # T003
+Run-H $pS @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $pS @('start', '-Id', 'T003')
+Assert-Throws 'T-85s5 impl-done -Ref unresolvable is refused' $pS @('impl-done', '-Id', 'T003', '-Files', 'x.txt', '-Tests', 'y', '-Ref', 'no-such-branch-zzz')
+Assert-Status 'T-85s5b refused -Ref leaves T003 InProgress (no state change)' $pS 'T003' 'InProgress'
+if (-not (Test-Path (Join-Path $pS '.harness\evidence\checkpoints\T003\manifest.json'))) {
+    $script:Pass++; Write-Host 'PASS  T-85s5c refused -Ref wrote no checkpoint manifest (side-effect free)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s5c'; Write-Host 'FAIL  T-85s5c — manifest written despite refusal' }
+
+# Integration + unrelated work + a regression that LOSES the task work from the
+# tree (the round-trip scenario: work must be recoverable from the checkpoint).
+Invoke-GitIn $pS @('checkout', $mainS) | Out-Null
+Invoke-GitIn $pS @('merge', 'feat-t85s') | Out-Null
+Set-Content (Join-Path $pS 'src\c.txt') 'c-unrelated'
+Invoke-GitIn $pS @('commit', '-am', 'unrelated c work') | Out-Null
+Set-Content (Join-Path $pS 'unrelated.txt') 'unrelated-uncommitted'   # untracked + uncommitted
+Invoke-GitIn $pS @('checkout', $baseS, '--', 'src/a.txt', 'src/b.txt') | Out-Null
+Invoke-GitIn $pS @('commit', '-m', 'regression: task work lost') | Out-Null
+
+# s6: -Check is a dry run — reports the plan, ZERO side effects.
+$jrnCountS6 = @(Get-Content $jrnPathS).Count
+$mfHashS6 = (Get-FileHash -LiteralPath $mfPathS).Hash
+$aBeforeS6 = Get-Content (Join-Path $pS 'src\a.txt') -Raw
+$hChk = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Check')
+if ($hChk.Exit -eq 0 -and $hChk.Out -like '*restore CHECK*' -and $hChk.Out -like '*restore: src/a.txt*' -and $hChk.Out -like '*conflicts=0*') {
+    $script:Pass++; Write-Host 'PASS  T-85s6 restore -Check reports the plan (dry run)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s6'; Write-Host "FAIL  T-85s6 — exit=$($hChk.Exit) out=$($hChk.Out)" }
+if ((@(Get-Content $jrnPathS).Count -eq $jrnCountS6) -and ((Get-FileHash -LiteralPath $mfPathS).Hash -eq $mfHashS6) -and
+    ((Get-Content (Join-Path $pS 'src\a.txt') -Raw) -eq $aBeforeS6)) {
+    $script:Pass++; Write-Host 'PASS  T-85s6b restore -Check has zero side effects (journal/manifest/files untouched)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s6b'; Write-Host 'FAIL  T-85s6b — dry run changed something' }
+
+# s7: THE MANDATED ROLLBACK ROUND-TRIP — task-owned changes restored from the
+# recorded identity; ALL unrelated work preserved; board untouched.
+$hRes = Invoke-HFile $pS @('restore', '-Id', 'T001')
+if ($hRes.Exit -eq 0 -and $hRes.Out -like '*restore applied*') {
+    $script:Pass++; Write-Host 'PASS  T-85s7 restore applies the task-owned changes from the checkpoint'
+}
+else { $script:Fail++; $script:Failures += 'T-85s7'; Write-Host "FAIL  T-85s7 — exit=$($hRes.Exit) err=$($hRes.Err)" }
+$aNow = Get-Content (Join-Path $pS 'src\a.txt') -Raw
+$bNow = Get-Content (Join-Path $pS 'src\b.txt') -Raw
+if ($aNow -like '*a-task*' -and $bNow -like '*b-task*') {
+    $script:Pass++; Write-Host 'PASS  T-85s7b task-owned files carry the recorded task version again'
+}
+else { $script:Fail++; $script:Failures += 'T-85s7b'; Write-Host "FAIL  T-85s7b — a=$aNow b=$bNow" }
+$cNow = Get-Content (Join-Path $pS 'src\c.txt') -Raw
+$uNow = Get-Content (Join-Path $pS 'unrelated.txt') -Raw
+if ($cNow -like '*c-unrelated*' -and $uNow -like '*unrelated-uncommitted*') {
+    $script:Pass++; Write-Host 'PASS  T-85s7c RESTORE PRESERVES UNRELATED WORK (committed c + untracked uncommitted file)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s7c'; Write-Host "FAIL  T-85s7c — c=$cNow unrel=$uNow" }
+Assert-Status 'T-85s7d board untouched by restore (never mutates state)' $pS 'T001' 'AwaitingVerification'
+$evRes = @(Get-Content $jrnPathS | Where-Object { $_ -like '*"cmd":"restore"*' } | ForEach-Object { $_ | ConvertFrom-Json })
+if ($evRes.Count -eq 1 -and $evRes[0].detail.Contains($taskCommitS) -and $evRes[0].detail.Contains("branch='feat-t85s'") -and $evRes[0].detail.Contains('applied=2')) {
+    $script:Pass++; Write-Host 'PASS  T-85s7e restore journalled (commit + branch + applied count)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s7e'; Write-Host "FAIL  T-85s7e — events=$($evRes.Count)" }
+$mfAfterS7 = Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json
+if ($mfAfterS7.lastRestore -and $mfAfterS7.lastRestore.commit -eq $taskCommitS -and $mfAfterS7.lastRestore.applied -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T-85s7f manifest lastRestore stamped (durable linkage)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s7f'; Write-Host "FAIL  T-85s7f — lastRestore: $($mfAfterS7.lastRestore | ConvertTo-Json -Compress)" }
+
+# s8: an owned file with uncommitted work -> refusal (conflict-vs-Force pattern),
+# nothing clobbered, nothing journalled.
+Add-Content (Join-Path $pS 'src\a.txt') 'DIRTY-UNRELATED'
+$jrnCountS8 = @(Get-Content $jrnPathS).Count
+$hDirty = Invoke-HFile $pS @('restore', '-Id', 'T001')
+if ($hDirty.Exit -ne 0 -and $hDirty.Err -like '*would clobber*') {
+    $script:Pass++; Write-Host 'PASS  T-85s8 restore refuses on dirty owned files (fail-safe)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s8'; Write-Host "FAIL  T-85s8 — exit=$($hDirty.Exit) err=$($hDirty.Err)" }
+if ((Get-Content (Join-Path $pS 'src\a.txt') -Raw) -like '*DIRTY-UNRELATED*' -and (@(Get-Content $jrnPathS).Count -eq $jrnCountS8)) {
+    $script:Pass++; Write-Host 'PASS  T-85s8b dirty refusal is side-effect free (content + journal intact)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s8b'; Write-Host 'FAIL  T-85s8b — refusal touched the tree/journal' }
+
+# s9: conflict bypass needs -Reason (I85B force justification); the reason is
+# journalled with the restore event; the dirty work is then replaced as ordered.
+$hForceNo = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Force')
+if ($hForceNo.Exit -ne 0 -and $hForceNo.Err -like '*requires -Reason*') {
+    $script:Pass++; Write-Host 'PASS  T-85s9 restore -Force without -Reason is refused (destructive class)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s9'; Write-Host "FAIL  T-85s9 — exit=$($hForceNo.Exit) err=$($hForceNo.Err)" }
+$hForce = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Force', '-Reason', 'operator decision')
+$aForce = Get-Content (Join-Path $pS 'src\a.txt') -Raw
+if ($hForce.Exit -eq 0 -and $aForce -like '*a-task*' -and $aForce -notlike '*DIRTY-UNRELATED*') {
+    $script:Pass++; Write-Host 'PASS  T-85s9b reasoned -Force overrides the conflict and restores the task version'
+}
+else { $script:Fail++; $script:Failures += 'T-85s9b'; Write-Host "FAIL  T-85s9b — exit=$($hForce.Exit) a=$aForce" }
+# (Decode first: PS 5.1's ConvertTo-Json escapes the detail's single quotes as
+# \u0027, so a raw-line -like on quote characters is edition-fragile.)
+$evForce = @(Get-Content $jrnPathS | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.cmd -eq 'restore' -and "$($_.detail)".Contains("reason='operator decision'") })
+if ($evForce.Count -eq 1) {
+    $script:Pass++; Write-Host 'PASS  T-85s9c force justification journalled with the restore event'
+}
+else { $script:Fail++; $script:Failures += 'T-85s9c'; Write-Host "FAIL  T-85s9c — matches=$($evForce.Count)" }
+
+# s10: fail closed — unknown task, missing manifest, corrupt manifest.
+$hUnknown = Invoke-HFile $pS @('restore', '-Id', 'T999')
+if ($hUnknown.Exit -ne 0 -and $hUnknown.Err -like '*Task not found*') {
+    $script:Pass++; Write-Host 'PASS  T-85s10 restore on an unknown task is refused'
+}
+else { $script:Fail++; $script:Failures += 'T-85s10'; Write-Host "FAIL  T-85s10 — exit=$($hUnknown.Exit)" }
+Run-H $pS @('add', '-Title', 'never impl-done')                    # T004
+$hNoMf = Invoke-HFile $pS @('restore', '-Id', 'T004')
+if ($hNoMf.Exit -ne 0 -and $hNoMf.Err -like '*no checkpoint manifest*') {
+    $script:Pass++; Write-Host 'PASS  T-85s10b restore without a manifest fails closed'
+}
+else { $script:Fail++; $script:Failures += 'T-85s10b'; Write-Host "FAIL  T-85s10b — exit=$($hNoMf.Exit) err=$($hNoMf.Err)" }
+$mfBackupS10 = Get-Content -LiteralPath $mfPathS -Raw
+Set-Content -LiteralPath $mfPathS -Value 'not-json{' -Encoding utf8
+$hCorrupt = Invoke-HFile $pS @('restore', '-Id', 'T001')
+if ($hCorrupt.Exit -ne 0 -and $hCorrupt.Err -like '*corrupt*') {
+    $script:Pass++; Write-Host 'PASS  T-85s10c corrupt manifest fails closed'
+}
+else { $script:Fail++; $script:Failures += 'T-85s10c'; Write-Host "FAIL  T-85s10c — exit=$($hCorrupt.Exit) err=$($hCorrupt.Err)" }
+Set-Content -LiteralPath $mfPathS -Value $mfBackupS10 -Encoding utf8
+
+# s11: non-git project — impl-done proceeds (best-effort probe, null identity,
+# manifest written) and restore then FAILS CLOSED on the missing identity.
+$pS2 = New-TestProject 'proj-checkpoints-nogit'
+Run-H $pS2 @('init')
+Run-H $pS2 @('add', '-Title', 'nogit task')
+Run-H $pS2 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pS2 @('start', '-Id', 'T001')
+Run-H $pS2 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'x')
+$mfNoGit = Get-Content (Join-Path $pS2 '.harness\evidence\checkpoints\T001\manifest.json') -Raw | ConvertFrom-Json
+if ($mfNoGit -and -not $mfNoGit.branch -and -not $mfNoGit.commit) {
+    $script:Pass++; Write-Host 'PASS  T-85s11 impl-done without git proceeds (best-effort) + manifest records null identity'
+}
+else { $script:Fail++; $script:Failures += 'T-85s11'; Write-Host "FAIL  T-85s11 — $($mfNoGit | ConvertTo-Json -Compress)" }
+Assert-Status 'T-85s11b best-effort probe never blocks impl-done' $pS2 'T001' 'AwaitingVerification'
+$hNoId = Invoke-HFile $pS2 @('restore', '-Id', 'T001')
+if ($hNoId.Exit -ne 0 -and $hNoId.Err -like '*no recorded integration branch*') {
+    $script:Pass++; Write-Host 'PASS  T-85s11c restore fails closed without a recorded identity'
+}
+else { $script:Fail++; $script:Failures += 'T-85s11c'; Write-Host "FAIL  T-85s11c — exit=$($hNoId.Exit) err=$($hNoId.Err)" }
+
+# s12: merge-admission ACCEPT links the admission record to the manifest.
+# (Runs BEFORE the rebuild tests below on purpose: a journal rebuild does not
+# reconstruct handoff blocks — by design, the manifest is the durable carrier —
+# and merge admission's coverage gate reads handoff.tests from the live record.)
+$hAdm = Invoke-HFile $pS @('merge-admission', '-Id', 'T001', '-Ref', 't85s', '-Files', 'src/a.txt,src/b.txt')
+if ($hAdm.Exit -eq 0 -and $hAdm.Out -like '*merge-admission ACCEPT*') {
+    $script:Pass++; Write-Host 'PASS  T-85s12 merge-admission ACCEPT on the checkpointed task'
+}
+else { $script:Fail++; $script:Failures += 'T-85s12'; Write-Host "FAIL  T-85s12 — exit=$($hAdm.Exit) out=$($hAdm.Out) err=$($hAdm.Err)" }
+$mfAdm = Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json
+if ($mfAdm.merge -and $mfAdm.merge.ref -eq 't85s' -and "$($mfAdm.merge.admissionRecord)" -like '*admission*T001-t85s*record.json*') {
+    $script:Pass++; Write-Host 'PASS  T-85s12b admission record linked to the checkpoint manifest (ref + record path)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s12b'; Write-Host "FAIL  T-85s12b — merge: $($mfAdm.merge | ConvertTo-Json -Compress)" }
+
+# s13: `event -Type merge -Id ..` stamps the manifest merge record (journal-first;
+# prior linkage fields preserved).
+$hEvM = Invoke-HFile $pS @('event', '-Id', 'T001', '-Type', 'merge', '-Detail', 'merged via feat-t85s')
+if ($hEvM.Exit -eq 0 -and $hEvM.Out -like '*merge record stamped*') {
+    $script:Pass++; Write-Host 'PASS  T-85s13 event -Type merge stamps the checkpoint manifest'
+}
+else { $script:Fail++; $script:Failures += 'T-85s13'; Write-Host "FAIL  T-85s13 — exit=$($hEvM.Exit) out=$($hEvM.Out)" }
+$mfEv = Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json
+if ($mfEv.merge.detail -eq 'merged via feat-t85s' -and $mfEv.merge.at -and $mfEv.merge.ref -eq 't85s' -and
+    "$($mfEv.merge.admissionRecord)" -like '*record.json*') {
+    $script:Pass++; Write-Host 'PASS  T-85s13b merge event recorded on the manifest, admission linkage preserved'
+}
+else { $script:Fail++; $script:Failures += 'T-85s13b'; Write-Host "FAIL  T-85s13b — merge: $($mfEv.merge | ConvertTo-Json -Compress)" }
+
+# s14: a merge event for a task WITHOUT a manifest stays journal-only (additive
+# linkage; nothing created, nothing mutated).
+$hEvNo = Invoke-HFile $pS @('event', '-Id', 'T004', '-Type', 'merge', '-Detail', 'no manifest task')
+if ($hEvNo.Exit -eq 0 -and $hEvNo.Out -like '*event journalled*' -and $hEvNo.Out -notlike '*stamped*' -and
+    -not (Test-Path (Join-Path $pS '.harness\evidence\checkpoints\T004\manifest.json'))) {
+    $script:Pass++; Write-Host 'PASS  T-85s14 merge event without a manifest stays journal-only'
+}
+else { $script:Fail++; $script:Failures += 'T-85s14'; Write-Host "FAIL  T-85s14 — exit=$($hEvNo.Exit) out=$($hEvNo.Out)" }
+
+# s15: journal/replay treatment (I85D consistency) — the 'restore' event is
+# journal-only: a rebuild tolerates it and the board comes back correct.
+$spS = Join-Path $pS '.harness\tasks.json'
+Set-Content -LiteralPath $spS -Value 'corrupt-for-replay' -Encoding utf8
+$hReb = Invoke-HFile $pS @('list')
+if ($hReb.Exit -eq 0 -and $hReb.Err -like '*rebuilt from journal.jsonl*') {
+    $script:Pass++; Write-Host 'PASS  T-85s15 journal with restore events rebuilds cleanly (validator extended)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s15'; Write-Host "FAIL  T-85s15 — exit=$($hReb.Exit) err=$($hReb.Err.Trim())" }
+$tReb = (Read-StateJson $spS).tasks | Where-Object { $_.id -eq 'T001' }
+if ($tReb.status -eq 'AwaitingVerification') {
+    $script:Pass++; Write-Host 'PASS  T-85s15b rebuild replays restore events journal-only (board correct)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s15b'; Write-Host "FAIL  T-85s15b — status=$($tReb.status)" }
+
+# s16: malformed restore detail -> refusal, zero side effects (fail closed).
+$jrnBackupS16 = Get-Content -LiteralPath $jrnPathS -Raw
+Set-Content -LiteralPath $spS -Value 'corrupt-2' -Encoding utf8
+$beforeTxtS16 = [System.IO.File]::ReadAllText($spS)
+$bbS16 = @(Get-ChildItem (Join-Path $pS '.harness') -Filter 'tasks.json.corrupt-*').Count
+Add-Content -LiteralPath $jrnPathS -Value '{"at":"2026-12-16T00:00:00.0000000Z","cmd":"restore","task":"T001","detail":"garbage-no-format"}' -Encoding utf8
+$hMal = Invoke-HFile $pS @('list')
+if ($hMal.Exit -ne 0 -and $hMal.Err -like "*unparseable 'restore'*" -and [System.IO.File]::ReadAllText($spS) -eq $beforeTxtS16 -and
+    @(Get-ChildItem (Join-Path $pS '.harness') -Filter 'tasks.json.corrupt-*').Count -eq $bbS16) {
+    $script:Pass++; Write-Host 'PASS  T-85s16 malformed restore detail refused, state untouched (fail closed)'
+}
+else { $script:Fail++; $script:Failures += 'T-85s16'; Write-Host "FAIL  T-85s16 — exit=$($hMal.Exit) err=$($hMal.Err.Trim())" }
+Set-Content -LiteralPath $jrnPathS -Value $jrnBackupS16 -Encoding utf8   # restore for tidiness
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
