@@ -119,10 +119,10 @@ rule; or the REST calls below — owner only):
 Verification commands (run after application; Oscar runs the read-only ones):
 
 ```powershell
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection   # settings present
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection   # settings present
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection/required_status_checks   # strict=true, contexts=[selftest]
 # Conversation resolution MUST be read back explicitly (top-level field; do not infer):
-gh api repos/Blueblade11/oc-harness-whip/branches/main/protection --jq '.required_conversation_resolution.enabled'   # must be True
+gh api repos/Blueblade11/oc-factory-whip/branches/main/protection --jq '.required_conversation_resolution.enabled'   # must be True
 # Direct-push rejection: verified via the read-only method in G6 above
 # (require-PR + enforce_admins + restrictions=null + Oscar admin=false).
 # No push probe of any kind (dry-run proves nothing; real push is forbidden).

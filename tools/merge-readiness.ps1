@@ -31,7 +31,7 @@ param(
     [string]$ExpectedBase,
     [string]$ExpectedFiles,
     [string]$Owner = 'Blueblade11',
-    [string]$Repo = 'oc-harness-whip',
+    [string]$Repo = 'oc-factory-whip',
     # I85C (issue #85 batch 2): required admission-record gate parameters
     [string]$Project,          # project root whose .harness\evidence\admission\ holds the record
     [string]$AdmissionTask,    # owning board task id (record dir <task>-<ref>)
