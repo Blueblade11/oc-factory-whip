@@ -112,7 +112,7 @@ A reusable project execution harness now lives at
   (`complete` refused unless every declared verification stage 1–6 is
   resolved with evidence), attempt-limited retry escalation, rendered
   TASKS/PROJECT_STATE/DELIVERABLES. Self-tests: `harness-tests.ps1`
-  (161 assertions; run after any engine change).
+  (172 assertions; run after any engine change).
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
@@ -132,6 +132,10 @@ A reusable project execution harness now lives at
   routes completed work through an independent verifier, records verdicts,
   integrates in dependency order, and resumes from persisted state after any
   interruption. Per-project docs: `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
+- **Issue titles (global rule, 2026-12-15)**: every GitHub issue for a board
+  task carries the task ID as its title prefix (`Tnnn: Category — Description`),
+  allocated on the board first and validated with `harness.ps1 issue-map`
+  before dispatch. Full spec: harness README "GitHub issue tracking".
 
 ## GitHub identity and repo workflow (2026-12-14)
 

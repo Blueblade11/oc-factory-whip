@@ -66,7 +66,10 @@ D:\oc-factory-whip\tools\bootstrap.ps1          # preview with -DryRun first
 D:\oc-factory-whip\tools\bootstrap.ps1          # deploy for real
 ```
 
-`bootstrap.ps1` deploys the repo content into `~/.config/opencode` and renders
+`bootstrap.ps1` deploys the repo content into `~/.config/opencode` — `agents/*.md`
+into `agents/`, `config/AGENTS.md` verbatim into the live `AGENTS.md` (no
+placeholder substitution; a fresh machine's global instructions file comes from
+this copy), and `orchestration/` into `orchestration/` — and renders
 `config/opencode.json.template` into the live `opencode.json`. The template has
 four placeholders — you must supply the machine-specific values (category B, see
 `MIGRATION.md`):
@@ -139,7 +142,10 @@ unavailable (no GPU, no Basalt-Ada needed):
    pwsh <repo>\orchestration\harness\harness-tests.ps1
    ```
 
-   Expect 161 passed / 0 failed; exits non-zero on failure.
+   Expect all passed / 0 failed; exits non-zero on failure. The count is
+   engine-version-dependent: as of engine 2.1.0 (current `main`, 2026-12-16)
+   the suite reports 161 passed / 0 failed. `doctor.ps1 -SelfTest` (§2.3)
+   runs the same suite and should agree.
 
 **Inference checks** — require a reachable inference endpoint (local or remote):
 

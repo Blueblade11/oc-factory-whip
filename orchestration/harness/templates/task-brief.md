@@ -23,6 +23,7 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 3. Never mark anything "verified" yourself — independent verification is a separate stage.
 4. If blocked, stop and report the exact blocker instead of guessing.
 5. Keep context lean: read only what this task needs; do not re-explore the whole project.
+6. The linked GitHub issue's title must carry the task ID (`Tnnn: Category — Description`).
 
 ## Worktree isolation (isolated agents: implementer, general, build)
 
