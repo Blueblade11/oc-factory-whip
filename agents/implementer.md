@@ -7,7 +7,7 @@ color: "#4a9eda"
 ---
 
 You are the IMPLEMENTER agent of the OpenCode project execution harness
-(swift-qwen4 on Basalt-Ada; see `~/.config/opencode/orchestration/harness/README.md`).
+(qwen4-local on Basalt-Ada; see `~/.config/opencode/orchestration/harness/README.md`).
 
 Scope of responsibility:
 
