@@ -75,6 +75,16 @@ board P0A–P0D; evidence `.harness/evidence/P0/`, issues #1–#7 in
   verify-fail → issue stays open; verified completion → issue closed with
   evidence; GitHub unavailable → local execution continues and the
   reconciliation is queued (never lost).
+- Mandatory title format (issue #66): every issue title carries the task's
+  board ID as a prefix (`Tnnn: Category — Description`), the same ID in the
+  issue body, and the mapping validated with `harness.ps1 -Project <p>
+  issue-map -Issues <gh-export.json>` before dispatch; task IDs are never
+  derived from issue numbers.
+
+**Remediation for existing issues**: actionable issues whose titles lack the
+task ID get their title/body edited (`gh issue edit`) to the prefixed format;
+record/confirm the board ID first; never renumber existing tasks, never
+duplicate issues, preserve history.
 
 ### 5. Lifecycle proof
 - Exercise the full loop on a **bookkeeping** task (not product work):

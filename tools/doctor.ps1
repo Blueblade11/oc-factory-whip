@@ -5,11 +5,30 @@
 #   * ~/.config/opencode/opencode.json parses and carries the required keys:
 #       model, plugins (with an opencode-worktrees entry), experimental.subagent_depth
 #   * required agent files exist in the live agents/ dir
+#   * doc/engine claim consistency (repo-internal, read-only; I85F issue #85 batch 5):
+#       - harness README engine-version pin vs the engine's $script:EngineVersion (FAIL
+#         on drift or a missing pin);
+#       - harness README assertion-count pin: presence + uniqueness always; the VALUE
+#         is mechanically verified under -SelfTest against the suite-reported count;
+#       - stale repo-name claims ('oc-harness-whip'): report-only WARN everywhere
+#         (design call — the repo-wide name sweep is PR #91's job, and per issue #85
+#         this check must not fail on pre-existing old-name lines outside its change
+#         areas); hits inside the compared trees (agents/, orchestration/harness/,
+#         config/AGENTS.md) are listed first as higher priority. Historical/audit
+#         artefacts (logs/, selftest-results/, orchestration/retired/,
+#         orchestration/state/, .git/) are excluded: an old name there is a record,
+#         not a claim. Local path refs (D:\opencode-harness) are never flagged — the
+#         checkout dir keeps its name; only the GitHub repo name (superseded by
+#         'oc-factory-whip') is a claim.
 #
 # Optional flags:
 #   -SelfTest     run the repo's harness self-tests (orchestration/harness/harness-tests.ps1)
+#                 and verify the README assertion-count pin against the suite-reported
+#                 count (I85F)
 #   -CompareLive  hash-compare deployed agents/ + orchestration/harness against the repo
-#                 copies and list any drift (missing / differing files)
+#                 copies and list any drift (missing / differing files); also compares
+#                 config/AGENTS.md against the live AGENTS.md (the mapping
+#                 tools/bootstrap.ps1 deploys) for fresh-install config/agent drift (I85F)
 #   -EngineUpdate compare repo vs live engine version + hash (C002): report whether the
 #                 live deploy is current or an engine update is available (read-only);
 #                 also scans registered projects' .harness\engine-pin files against the
@@ -91,6 +110,15 @@ function Get-ToolVersion {
     catch { return 'present (version check failed)' }
 }
 
+function Get-EngineVersionOf {
+    # Returns the $script:EngineVersion string of a harness.ps1 file, or $null.
+    # Top-level since I85F: shared by the always-on doc-claim check and -EngineUpdate.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $m = Select-String -LiteralPath $Path -Pattern "\`$script:EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+    if ($m) { $m.Matches[0].Groups[1].Value } else { $null }
+}
+
 # --- 1. Tools -------------------------------------------------------------------
 
 Write-Info '=== tools ==='
@@ -142,6 +170,99 @@ foreach ($a in $requiredAgents) {
     $f = Join-Path (Join-Path $LiveDir 'agents') "$a.md"
     if (Test-Path -LiteralPath $f) { Write-Ok "agents/$a.md" }
     else { Write-Fail "agents/$a.md missing in live install." }
+}
+
+# --- 3b. Doc/engine claim consistency (repo-internal, always-on, read-only) -------
+# I85F (issue #85 batch 5; issue #85 work order 5, historical refs #27/#28):
+# documentation claims that can be MECHANICALLY checked are checked here instead
+# of trusted. Design calls (full rationale in the header comment + harness README):
+#   * the engine-version pin is compared against the engine source (FAIL on drift);
+#   * the assertion-count pin is presence-checked here, its VALUE is only
+#     mechanically verifiable by running the suite -> compared under -SelfTest;
+#   * stale repo-name claims are report-only (WARN) everywhere — detection stays
+#     automated but the check never fails on pre-existing old-name lines outside
+#     this change's areas (the repo-wide sweep is PR #91's job; promotion to a hard
+#     FAIL after it lands is a documented one-line change);
+Write-Info '=== doc/engine claim consistency ==='
+$repoHarnessDir = Join-Path $RepoRoot 'orchestration\harness'
+$readmePath = Join-Path $repoHarnessDir 'README.md'
+$enginePath = Join-Path $repoHarnessDir 'harness.ps1'
+if (-not ((Test-Path -LiteralPath $readmePath) -and (Test-Path -LiteralPath $enginePath))) {
+    Write-Warn2 "doc-claim checks skipped: repo harness README/engine not found under $RepoRoot"
+}
+else {
+    # (i) engine-version pin: the README's canonical "Engine version:" pin must
+    #     equal the engine's $script:EngineVersion.
+    $engV = Get-EngineVersionOf $enginePath
+    $pinLine = Select-String -LiteralPath $readmePath -Pattern 'Engine version:.*?\((\d+\.\d+(?:\.\d+)?)' | Select-Object -First 1
+    if (-not $engV) { Write-Warn2 'engine source carries no $script:EngineVersion — version-pin check skipped' }
+    elseif (-not $pinLine) { Write-Fail "harness README engine-version pin not found (expected 'Engine version: ... (X.Y.Z ...)'): $readmePath" }
+    else {
+        $readmeV = $pinLine.Matches[0].Groups[1].Value
+        $rvD = $null; $evD = $null
+        if ([version]::TryParse($readmeV, [ref]$rvD) -and [version]::TryParse($engV, [ref]$evD) -and ($rvD -eq $evD)) {
+            Write-Ok "engine-version pin consistent: README v$readmeV == engine v$engV"
+        }
+        else { Write-Fail "engine-version pin drift: README claims v$readmeV but harness.ps1 is v$engV (reconcile the README pin)" }
+    }
+
+    # (ii) assertion-count pin: exactly one "N assertions" claim must exist.
+    #      The value itself is checked under -SelfTest (suite-reported count).
+    $countHits = @(Select-String -LiteralPath $readmePath -Pattern '(\d+) assertions' -AllMatches |
+        ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value })
+    if ($countHits.Count -eq 0) { Write-Fail "harness README assertion-count pin missing (expected exactly one 'N assertions' claim): $readmePath" }
+    elseif ($countHits.Count -gt 1) { Write-Fail "harness README assertion-count pin ambiguous ($($countHits.Count) matches: $($countHits -join ', ')) — keep exactly one 'N assertions' claim" }
+    else { Write-Info "assertion-count pin: $($countHits[0]) (value is mechanically verified by -SelfTest: run tools/doctor.ps1 -SelfTest)" }
+
+    # (iii) stale repo-name claims ('oc-harness-whip'; current name 'oc-factory-whip').
+    #      DESIGN CALL (I85F, documented): report-only WARN EVERYWHERE, never FAIL.
+    #      The repo-wide name sweep is PR #91's job (unmerged), and per issue #85
+    #      this check must not fail on pre-existing old-name lines outside the
+    #      change areas — e.g. orchestration\harness\SKILLS.md carries one from
+    #      before the rename. Detection is still fully automated: every hit is
+    #      listed with file:line on every doctor run. Hits inside the trees doctor
+    #      COMPARES (agents/, orchestration/harness/, config/AGENTS.md) are listed
+    #      first as higher priority. When the PR #91 sweep lands, promoting this
+    #      to a hard FAIL for compared docs is a deliberate one-line change (the
+    #      harness README "Automated drift & coverage safeguards" records it).
+    #      Historical/audit artefacts (.git/, logs/, selftest-results/,
+    #      orchestration\retired/, orchestration\state\) are excluded: an old name
+    #      there is a record of the rename, not a current claim.
+    $repoFullD = [System.IO.Path]::GetFullPath($RepoRoot)
+    $comparedFiles = @()
+    foreach ($d in @((Join-Path $RepoRoot 'agents'), $repoHarnessDir)) {
+        if (Test-Path -LiteralPath $d) { $comparedFiles += @(Get-ChildItem -LiteralPath $d -Recurse -File) }
+    }
+    $repoAgentsCfg = Join-Path $RepoRoot 'config\AGENTS.md'
+    if (Test-Path -LiteralPath $repoAgentsCfg) { $comparedFiles += @(Get-Item -LiteralPath $repoAgentsCfg) }
+    $comparedSet = @{}
+    foreach ($f in $comparedFiles) { $comparedSet[$f.FullName] = $true }
+    $allNameHits = @(Get-ChildItem -LiteralPath $RepoRoot -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($repoFullD.Length).TrimStart('\', '/')
+        $segs = $rel.Split('\')
+        $hist = ($segs[0] -in @('.git', 'logs', 'selftest-results')) -or
+                $rel.StartsWith('orchestration\retired') -or $rel.StartsWith('orchestration\state')
+        if (-not $hist) { $_ }
+    } | Select-String -Pattern 'oc-harness-whip')
+    if ($allNameHits.Count -eq 0) {
+        Write-Ok 'no stale repo-name claims (oc-harness-whip) in the scanned tree'
+    }
+    else {
+        $comparedNameHits = @($allNameHits | Where-Object { $comparedSet.ContainsKey($_.Path) })
+        $otherNameHits = @($allNameHits | Where-Object { -not $comparedSet.ContainsKey($_.Path) })
+        Write-Warn2 "stale repo-name claims (report-only; the repo-wide name sweep — PR #91 — owns these): $($allNameHits.Count) hit(s), $($comparedNameHits.Count) in compared docs"
+        foreach ($h in @($comparedNameHits | Select-Object -First 5)) {
+            $relC = $h.Path.Substring($repoFullD.Length).TrimStart('\', '/')
+            Write-Warn2 "  [compared doc] ${relC}:$($h.LineNumber)"
+        }
+        $shown = [Math]::Min(10, $otherNameHits.Count)
+        foreach ($h in @($otherNameHits | Select-Object -First 10)) {
+            $relO = $h.Path.Substring($repoFullD.Length).TrimStart('\', '/')
+            Write-Warn2 "  ${relO}:$($h.LineNumber)"
+        }
+        $remaining = $comparedNameHits.Count + $otherNameHits.Count - $shown - @($comparedNameHits | Select-Object -First 5).Count
+        if ($remaining -gt 0) { Write-Warn2 "  ... +$remaining more" }
+    }
 }
 
 # --- 4. Inference service reachability (optional, read-only) ----------------------
@@ -262,12 +383,32 @@ if ($SelfTest) {
     else {
         $code = 0
         $out = ''
-        try { $out = & $test 2>&1 | Out-String } catch { $out = $_.Exception.Message; $code = 1 }
+        # I85F: merge the INFORMATION stream (6) as well as stderr — the suite's
+        # summary (and every PASS/FAIL line) goes to the console via Write-Host,
+        # which is stream 6; plain 2>&1 does NOT capture it (verified on PS 5.1 +
+        # 7.6), which would leave the count-pin check below nothing to parse.
+        try { $out = & $test 6>&1 2>&1 | Out-String } catch { $out = $_.Exception.Message; $code = 1 }
         if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
         $tail = @(($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 6)
         $tail | ForEach-Object { Write-Host "  | $_" }
         if ($code -eq 0) { Write-Ok 'harness self-tests passed' }
         else { Write-Fail "harness self-tests failed (exit $code)." }
+
+        # I85F: mechanically verify the README assertion-count pin against the
+        # suite's reported count (passed + failed == every assertion that ran).
+        # The always-on section checked pin presence/uniqueness; this checks the VALUE.
+        $mRes = [regex]::Match($out, 'Results:\s*(\d+) passed,\s*(\d+) failed')
+        if (-not $mRes.Success) { Write-Warn2 'could not parse the suite result counts — README assertion-count pin left unverified' }
+        else {
+            $totalAssertions = [int]$mRes.Groups[1].Value + [int]$mRes.Groups[2].Value
+            $pinHits = @(Select-String -LiteralPath (Join-Path $RepoRoot 'orchestration\harness\README.md') -Pattern '(\d+) assertions' -AllMatches -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value })
+            if ($pinHits.Count -ne 1) { Write-Warn2 "README assertion-count pin missing/ambiguous ($($pinHits.Count) match(es)) — cannot compare against suite count $totalAssertions" }
+            elseif ([int]$pinHits[0] -ne $totalAssertions) {
+                Write-Fail "README assertion-count pin drift: README claims $($pinHits[0]) assertions but the suite ran $totalAssertions (reconcile the README pin)"
+            }
+            else { Write-Ok "README assertion-count pin verified: $($pinHits[0]) == suite-reported $totalAssertions" }
+        }
     }
 }
 
@@ -299,10 +440,33 @@ function Compare-Tree {
     }
 }
 
+function Compare-File {
+    # Hash-compare ONE deployed file (repo copy vs live copy) with the same drift
+    # reporting conventions as Compare-Tree (missing/differing -> WARN + failure).
+    # Added by I85F (issue #85 batch 5) for single-file deploy mappings.
+    param([string]$RepoFile, [string]$LiveFile, [string]$Label)
+    if (-not (Test-Path -LiteralPath $RepoFile)) { Write-Fail "$Label : repo file not found at $RepoFile"; return }
+    if (-not (Test-Path -LiteralPath $LiveFile)) {
+        Write-Warn2 "$Label DRIFT (missing in live): $LiveFile"
+        $script:Failures += "$Label drift: missing file (re-run tools/bootstrap.ps1 -Force)."
+    }
+    elseif ((Get-FileHash -LiteralPath $RepoFile -Algorithm SHA256).Hash -ne
+             (Get-FileHash -LiteralPath $LiveFile -Algorithm SHA256).Hash) {
+        Write-Warn2 "$Label DRIFT (differs): $LiveFile"
+        $script:Failures += "$Label drift: differing file (re-run tools/bootstrap.ps1 -Force)."
+    }
+    else { Write-Ok "$Label : identical." }
+}
+
 if ($CompareLive) {
     Write-Info '=== live vs repo drift ==='
     Compare-Tree -RepoTree (Join-Path $RepoRoot 'agents') -LiveTree (Join-Path $LiveDir 'agents') -Label 'agents'
     Compare-Tree -RepoTree (Join-Path $RepoRoot 'orchestration\harness') -LiveTree (Join-Path $LiveDir 'orchestration\harness') -Label 'harness'
+    # I85F (issue #85 batch 5): config/AGENTS.md -> live AGENTS.md is the mapping
+    # tools/bootstrap.ps1 deploys (config/AGENTS.md -> LiveDir/AGENTS.md); comparing
+    # it gives fresh installs the same drift detection for the global agent
+    # instructions that agents/ and the harness tree already have.
+    Compare-File -RepoFile (Join-Path $RepoRoot 'config\AGENTS.md') -LiveFile (Join-Path $LiveDir 'AGENTS.md') -Label 'config/AGENTS.md'
 }
 
 if ($EngineUpdate) {
@@ -311,11 +475,7 @@ if ($EngineUpdate) {
     Write-Info '=== engine update check (repo vs live) ==='
     $repoEng = Join-Path $RepoRoot 'orchestration\harness\harness.ps1'
     $liveEng = Join-Path $LiveDir 'orchestration\harness\harness.ps1'
-    function Get-EngineVersionOf { param([string]$Path)
-        if (-not (Test-Path -LiteralPath $Path)) { return $null }
-        $m = Select-String -LiteralPath $Path -Pattern "\`$script:EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1
-        if ($m) { $m.Matches[0].Groups[1].Value } else { $null }
-    }
+    # Get-EngineVersionOf is top-level since I85F (shared with the doc-claim check).
     $repoV = Get-EngineVersionOf $repoEng
     $liveV = Get-EngineVersionOf $liveEng
     if (-not $repoV) { Write-Warn2 "repo engine version not found ($repoEng)" }
