@@ -1345,6 +1345,150 @@ try {
 }
 finally { if (-not $sleeper.HasExited) { $sleeper.Kill(); $sleeper.WaitForExit() } }
 
+# ---------------------------------------------------------------- T-85i–l merge admission gate (I85C, issue #85 batch 2)
+# Issue #85 work order 2 / inventory gap #3: pre-merge admission is a REQUIRED
+# engine gate, not prose. i: diff overlapping an in-flight file claim -> REJECT,
+# non-zero exit, record persisted, no journal write (the refusal touches nothing
+# else); j: interface-change flags recorded (rename/delete of a claimed file,
+# shared-state config path, dependency manifest); k: missing test-coverage
+# evidence -> REJECT (fail closed), and merge-readiness fails closed without /
+# minus the required admission-record parameters; l: clean disjoint diff with
+# complete evidence -> ACCEPT, record persisted, journal reference, board untouched.
+function Invoke-GitIn {
+    # git with a per-invocation identity so fixture commits need no global git config.
+    # EAP is relaxed around the call: PS 5.1 wraps native stderr lines in ErrorRecords
+    # and $ErrorActionPreference='Stop' would turn git's informational stderr
+    # ("Switched to a new branch ...", init hints) into a terminating error.
+    param([string]$Repo, [string[]]$GitArgs)
+    $all = @('-c', 'user.name=harness-test', '-c', 'user.email=harness@test.local', '-C', $Repo) + $GitArgs
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = & git @all 2>&1 }
+    finally { $ErrorActionPreference = $prevEap }
+    if ($LASTEXITCODE -ne 0) { throw "git fixture command failed (exit $LASTEXITCODE): $($out | Out-String)" }
+    return @{ Exit = $LASTEXITCODE; Out = ($out | Out-String) }
+}
+function Run-Tool {
+    # Native -File invocation of tools\merge-readiness.ps1 (same edition as the suite).
+    # The admission gate runs before the gh query: a missing record exits 1 locally;
+    # a passing gate proceeds to the query (whose outcome these tests do not assert).
+    param([string[]]$ToolArgs)
+    $tool = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\merge-readiness.ps1'
+    $n = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $outF = Join-Path $script:TmpRoot "tool-$n.out"
+    $errF = Join-Path $script:TmpRoot "tool-$n.err"
+    $exe = (Get-Process -Id $PID).Path
+    $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tool) + $ToolArgs
+    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+    $proc = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    [pscustomobject]@{
+        Exit = $proc.ExitCode
+        Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })
+    }
+}
+
+$p = New-TestProject 'proj-admission'
+Run-H $p @('init')
+# Git fixture: base commit -> head commit (modify/delete/rename/config/deps) plus a
+# clean branch off base touching only files no in-flight task claims.
+Invoke-GitIn $p @('init') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $p 'src'), (Join-Path $p 'config') | Out-Null
+Set-Content (Join-Path $p 'src\a.txt') 'a'
+Set-Content (Join-Path $p 'src\b.txt') 'b'
+Set-Content (Join-Path $p 'src\c.txt') 'c'
+Set-Content (Join-Path $p 'config\app.json') '{}'
+Set-Content (Join-Path $p 'package.json') '{}'
+Invoke-GitIn $p @('add', '-A') | Out-Null
+Invoke-GitIn $p @('commit', '-m', 'base') | Out-Null
+$base = (Invoke-GitIn $p @('rev-parse', 'HEAD')).Out.Trim()
+Set-Content (Join-Path $p 'src\a.txt') 'a2'
+Remove-Item (Join-Path $p 'src\b.txt')
+Invoke-GitIn $p @('mv', 'src\c.txt', 'src\d.txt') | Out-Null
+Set-Content (Join-Path $p 'config\app.json') '{"v":2}'
+Set-Content (Join-Path $p 'package.json') '{"v":2}'
+Invoke-GitIn $p @('add', '-A') | Out-Null
+Invoke-GitIn $p @('commit', '-m', 'head') | Out-Null
+$head = (Invoke-GitIn $p @('rev-parse', 'HEAD')).Out.Trim()
+Invoke-GitIn $p @('checkout', '-b', 'clean', $base) | Out-Null
+Set-Content (Join-Path $p 'src\b.txt') 'clean-change'
+Set-Content (Join-Path $p 'newfile.txt') 'new'
+Invoke-GitIn $p @('add', '-A') | Out-Null
+Invoke-GitIn $p @('commit', '-m', 'clean') | Out-Null
+$cleanHead = (Invoke-GitIn $p @('rev-parse', 'HEAD')).Out.Trim()
+# Board: T001 = owning task (impl-done: complete coverage evidence); T002/T003 =
+# in-flight claims over files the head diff touches (src/a.txt, src/c.txt);
+# T004 = task with no impl-done evidence.
+Run-H $p @('add', '-Title', 'owner task', '-Files', 'src/owner.txt')      # T001
+Run-H $p @('add', '-Title', 'overlap claimant', '-Files', 'src/a.txt')    # T002
+Run-H $p @('add', '-Title', 'rename claimant', '-Files', 'src/c.txt')     # T003
+Run-H $p @('add', '-Title', 'no evidence task')                           # T004
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'src/owner.txt', '-Tests', 'suite green x2', '-Commands', 'pwsh harness-tests.ps1')
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T002')
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T003')
+$admissionDir = Join-Path $p '.harness\evidence\admission'
+$jrnPath = Join-Path $p '.harness\journal.jsonl'
+$jrnLinesBefore = @(Get-Content $jrnPath).Count
+
+# i: overlapping in-flight claim -> REJECT + non-zero exit + record persisted + no journal event.
+Assert-Throws 'T-85i diff overlapping an in-flight claim is rejected' $p @('merge-admission', '-Id', 'T001', '-Ref', 't85i', '-Base', $base, '-Head', $head)
+$recI = Get-Content (Join-Path $admissionDir 'T001-t85i\record.json') -Raw | ConvertFrom-Json
+if ($recI.verdict -eq 'REJECT') { $script:Pass++; Write-Host 'PASS  T-85i2 REJECT record persisted with verdict REJECT' }
+else { $script:Fail++; $script:Failures += 'T-85i2'; Write-Host 'FAIL  T-85i2 — missing/incorrect verdict on the REJECT record' }
+if ((@($recI.reasons) -join ';') -like '*overlap:T002:src/a.txt*') { $script:Pass++; Write-Host 'PASS  T-85i3 overlap recorded as a reject reason' }
+else { $script:Fail++; $script:Failures += 'T-85i3'; Write-Host 'FAIL  T-85i3 — overlap reject reason missing' }
+$jrnAfter = @(Get-Content $jrnPath).Count
+if ($jrnAfter -eq $jrnLinesBefore -and -not @(Get-Content $jrnPath | Where-Object { $_ -like '*merge-admission*' }).Count) {
+    $script:Pass++; Write-Host 'PASS  T-85i4 rejection wrote no journal event (side-effect free)'
+}
+else { $script:Fail++; $script:Failures += 'T-85i4'; Write-Host 'FAIL  T-85i4 — rejection touched the journal' }
+$h = Invoke-HFile $p @('merge-admission', '-Id', 'T001', '-Ref', 't85i', '-Base', $base, '-Head', $head)
+if ($h.Exit -ne 0) { $script:Pass++; Write-Host 'PASS  T-85i5 REJECT exits non-zero (mechanically consumable)' }
+else { $script:Fail++; $script:Failures += 'T-85i5'; Write-Host 'FAIL  T-85i5 — REJECT exited 0' }
+
+# j: interface-change flags recorded on the same diff (the run REJECTs on overlap;
+# the record is the artifact under test).
+$h = Invoke-HFile $p @('merge-admission', '-Id', 'T001', '-Ref', 't85j', '-Base', $base, '-Head', $head)
+$recJ = Get-Content (Join-Path $admissionDir 'T001-t85j\record.json') -Raw | ConvertFrom-Json
+$flagsJ = @($recJ.interfaceFlags) -join '; '
+if ($flagsJ -like '*rename-delete-claimed:T003:src/c.txt*') { $script:Pass++; Write-Host 'PASS  T-85j rename of an in-flight claimed file recorded as an interface flag' }
+else { $script:Fail++; $script:Failures += 'T-85j'; Write-Host "FAIL  T-85j — rename-delete flag missing: $flagsJ" }
+if ($flagsJ -like '*shared-state:config/app.json*') { $script:Pass++; Write-Host 'PASS  T-85j2 shared-state config change flagged' }
+else { $script:Fail++; $script:Failures += 'T-85j2'; Write-Host "FAIL  T-85j2 — shared-state flag missing: $flagsJ" }
+if ($flagsJ -like '*dependency-manifest:package.json*') { $script:Pass++; Write-Host 'PASS  T-85j3 dependency-manifest change flagged' }
+else { $script:Fail++; $script:Failures += 'T-85j3'; Write-Host "FAIL  T-85j3 — dependency-manifest flag missing: $flagsJ" }
+
+# k: missing test-coverage evidence (owning task never impl-done) -> REJECT, fail closed.
+$h = Invoke-HFile $p @('merge-admission', '-Id', 'T004', '-Ref', 't85k', '-Base', $base, '-Head', $head)
+$recK = Get-Content (Join-Path $admissionDir 'T004-t85k\record.json') -Raw | ConvertFrom-Json
+if ($recK.verdict -eq 'REJECT' -and ((@($recK.reasons) -join ';') -like '*coverage:missing-tests*')) {
+    $script:Pass++; Write-Host 'PASS  T-85k missing coverage evidence rejected (fail closed)'
+}
+else { $script:Fail++; $script:Failures += 'T-85k'; Write-Host "FAIL  T-85k — missing-evidence rejection absent: $($recK.verdict) $(@($recK.reasons) -join ';')" }
+# merge-readiness: missing record = FAIL (exit 1); admission parameters are REQUIRED.
+$toolK = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T999', '-AdmissionRef', 'nope')
+if ($toolK.Exit -ne 0 -and $toolK.Out -like '*FAIL*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85k2 merge-readiness fails closed without an admission record' }
+else { $script:Fail++; $script:Failures += 'T-85k2'; Write-Host "FAIL  T-85k2 — tool exit=$($toolK.Exit) out=$($toolK.Out)" }
+$toolK3 = Run-Tool @('-Pr', '1')
+if ($toolK3.Exit -ne 0 -and $toolK3.Out -like '*fail closed*') { $script:Pass++; Write-Host 'PASS  T-85k3 merge-readiness admission gate is required (no params = fail closed)' }
+else { $script:Fail++; $script:Failures += 'T-85k3'; Write-Host "FAIL  T-85k3 — tool exit=$($toolK3.Exit) out=$($toolK3.Out)" }
+
+# l: clean disjoint diff with complete evidence -> ACCEPT + record + journal reference.
+Assert-Ok 'T-85l clean disjoint diff admitted' $p @('merge-admission', '-Id', 'T001', '-Ref', 't85l', '-Base', $base, '-Head', $cleanHead) 'merge-admission ACCEPT'
+$recL = Get-Content (Join-Path $admissionDir 'T001-t85l\record.json') -Raw | ConvertFrom-Json
+if ($recL.verdict -eq 'ACCEPT' -and @($recL.reasons).Count -eq 0) { $script:Pass++; Write-Host 'PASS  T-85l2 ACCEPT record persisted' }
+else { $script:Fail++; $script:Failures += 'T-85l2'; Write-Host "FAIL  T-85l2 — verdict=$($recL.verdict)" }
+$jrnL = @(Get-Content $jrnPath | Where-Object { $_ -like '*"cmd":"event"*' -and $_ -like '*merge-admission*' -and $_ -like '*T001-t85l*' })
+if ($jrnL.Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-85l3 journal event references the admission record' }
+else { $script:Fail++; $script:Failures += 'T-85l3'; Write-Host 'FAIL  T-85l3 — no merge-admission journal reference' }
+Assert-Status 'T-85l4 board untouched by admission' $p 'T001' 'AwaitingVerification'
+$toolL = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T001', '-AdmissionRef', 't85l')
+if ($toolL.Out -like '*PASS*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85l5 merge-readiness admission gate passes on an ACCEPT record' }
+else { $script:Fail++; $script:Failures += 'T-85l5'; Write-Host "FAIL  T-85l5 — out=$($toolL.Out)" }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

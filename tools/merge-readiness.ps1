@@ -2,18 +2,25 @@
 <#
 .SYNOPSIS
     Merge-readiness checker for the autonomous merge policy
-    (docs/workflow/autonomous-merge-policy.md). Mechanical GitHub-side gates
-    only: G3 (diff scope), G4 (review state), G5 (base + mergeable/clean),
-    G6-partial (status check rollup). G1/G2 (board + suite evidence), G7
-    (path whitelist) and G8 (audit) are process gates — the operator/Oscar
-    confirms them from the board, evidence archives, and the policy doc.
+    (docs/workflow/autonomous-merge-policy.md). Mechanical gates: the REQUIRED
+    admission-record gate (I85C, issue #85 work order 2 — a persisted
+    `harness.ps1 merge-admission` record with verdict ACCEPT; fail closed when
+    absent), then GitHub-side gates G3 (diff scope), G4 (review state),
+    G5 (base + mergeable/clean), G6-partial (status check rollup). G1/G2
+    (board + suite evidence), G7 (path whitelist) and G8 (audit) are process
+    gates — the operator/Oscar confirms them from the board, evidence archives,
+    and the policy doc.
 
 .DESCRIPTION
-    One GraphQL query fetches everything needed. Exits 0 when all checked
-    gates pass, 1 on any FAIL. Read-only: never merges, never mutates.
+    The admission gate runs FIRST (local evidence fails fast, no network call):
+    missing/unreadable/non-ACCEPT record = FAIL (missing evidence is rejection,
+    never a skip). One GraphQL query then fetches everything for the GitHub-side
+    gates. Exits 0 when all checked gates pass, 1 on any FAIL. Read-only: never
+    merges, never mutates.
 
 .EXAMPLE
-    pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1"
+    pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
+        -Project D:\repo -AdmissionTask T001 -AdmissionRef feat-branch
 
 .NOTES
     Compatibility: Windows PowerShell 5.1 and PowerShell 7.
@@ -24,7 +31,11 @@ param(
     [string]$ExpectedBase,
     [string]$ExpectedFiles,
     [string]$Owner = 'Blueblade11',
-    [string]$Repo = 'oc-harness-whip'
+    [string]$Repo = 'oc-harness-whip',
+    # I85C (issue #85 batch 2): required admission-record gate parameters
+    [string]$Project,          # project root whose .harness\evidence\admission\ holds the record
+    [string]$AdmissionTask,    # owning board task id (record dir <task>-<ref>)
+    [string]$AdmissionRef      # diff reference the admission record was produced for
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +44,36 @@ function Gate { param([string]$Name, [bool]$Ok, [string]$Detail)
     if ($Ok) { Write-Host "PASS  $Name — $Detail" }
     else { $script:fail++; Write-Host "FAIL  $Name — $Detail" -ForegroundColor Red }
 }
+
+# --- Admission record gate (I85C, issue #85 work order 2) — REQUIRED, fail closed.
+# A persisted `harness.ps1 merge-admission` record with verdict ACCEPT must exist
+# at the conventional path <Project>\.harness\evidence\admission\<task>-<ref>\record.json.
+# Missing / unreadable / non-ACCEPT = FAIL: missing evidence is rejection, never a
+# skip. Runs BEFORE the GitHub query so a local evidence gap fails fast (and can be
+# checked without a PR/network).
+function Get-AdmissionDirName { param([string]$TaskId, [string]$Ref)
+    # Must stay in sync with harness.ps1 Get-AdmissionRefDirName.
+    return "$TaskId-$Ref" -replace '[^A-Za-z0-9._-]', '-'
+}
+$admOk = $false
+$admDetail = '-Project/-AdmissionTask/-AdmissionRef not supplied (fail closed)'
+if ($Project -and $AdmissionTask -and $AdmissionRef) {
+    $admPath = Join-Path (Join-Path $Project '.harness\evidence\admission') `
+        (Join-Path (Get-AdmissionDirName $AdmissionTask $AdmissionRef) 'record.json')
+    if (-not (Test-Path -LiteralPath $admPath)) {
+        $admDetail = "no admission record at '$admPath' (fail closed)"
+    }
+    else {
+        try {
+            $rec = Get-Content -LiteralPath $admPath -Raw | ConvertFrom-Json
+            if ($rec.verdict -eq 'ACCEPT') { $admOk = $true; $admDetail = "verdict=ACCEPT task=$AdmissionTask ref=$AdmissionRef" }
+            else { $admDetail = "verdict=$($rec.verdict) reasons=$(@($rec.reasons) -join '; ')" }
+        }
+        catch { $admDetail = "admission record unreadable: $($_.Exception.Message)" }
+    }
+}
+Gate 'Admission record' $admOk $admDetail
+if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) — do NOT merge"; exit 1 }
 
 $query = @'
 query($owner:String!,$name:String!,$num:Int!){

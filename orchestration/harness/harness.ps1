@@ -67,12 +67,16 @@ param(
     # C003 engine update (issue #24)
     [string]$Source,
     [string]$TargetDir,
-    [switch]$Check
+    [switch]$Check,
+    # I85C merge admission (issue #85 batch 2)
+    [string]$Ref,             # diff reference label (branch name / diff id) — required by merge-admission
+    [string]$Base,            # git base ref — diff derivation for merge-admission
+    [string]$Head             # git head ref — diff derivation for merge-admission
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.1'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table
+$script:EngineVersion = '2.1.2'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate
 
 # ---------------------------------------------------------------- utilities
 
@@ -990,6 +994,8 @@ $script:OperationRiskTable = [ordered]@{
     'sync'          = 'ordinary write'
     'event'         = 'ordinary write'
     'checkpoint'    = 'ordinary write'
+    'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission — board read-only; persists the admission
+                                        # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
 }
 
 function Get-OperationRiskClass {
@@ -1044,6 +1050,169 @@ function Assert-WorkerDead {
         throw "Cannot $Verb task '$($Task.id)': worker liveness indeterminate (pid $($Task.workerPid); fail closed). Determine liveness externally, then retry $Verb."
     }
     # 'none' / 'dead' / 'abandoned' (pid reuse): no live original owner -> allow.
+}
+
+# ---------------------------------------------------------------- I85C (issue #85 batch 2): merge admission
+
+# Diff-derived pre-merge admission is a REQUIRED gate (issue #85 work order 2;
+# inventory gap #3). The verdict is mechanically consumable: REJECT exits
+# non-zero (suites/CI/merge tooling can enforce), the record is persisted for
+# independent review, and tools/merge-readiness.ps1 fails closed without one.
+
+# Mechanically checkable subset of "interface/compatibility changes" — kept
+# deliberately small; a match is an advisory FLAG on the record (reviewable),
+# never a silent auto-reject. Matching is case-insensitive on normalised
+# project-relative paths.
+$script:SharedStateDirPrefixes = @('.harness\', 'config\', 'agents\')
+$script:SharedStateFileNames = @('opencode.json', 'agents.md')
+$script:DependencyManifestNames = @('package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
+    'requirements.txt', 'pyproject.toml', 'cargo.toml', 'go.mod', 'composer.json', 'gemfile')
+
+function Get-AdmissionRefDirName {
+    # Filesystem-safe '<id>-<ref>' directory component for the admission record.
+    # tools/merge-readiness.ps1 must apply the SAME rule (keep in sync).
+    param([string]$Id, [string]$Ref)
+    return "$Id-$Ref" -replace '[^A-Za-z0-9._-]', '-'
+}
+
+function Get-AdmissionChangedFiles {
+    # Derive the diff's changed files (issue #85 work order 2: "branch/diff ref
+    # or file list"). Two sources:
+    #   -Files     : explicit comma-separated list (every entry treated as modified);
+    #   -Base/-Head: git diff --name-status -M (A/M/D/R with rename detection).
+    # Returns an array of [ordered]@{ path; status; oldPath }. Throws when no
+    # usable diff source exists — no diff, no admission (fail closed).
+    param([string]$ProjectRoot)
+    if ($Files) {
+        return @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } |
+                ForEach-Object { [ordered]@{ path = $_; status = 'M'; oldPath = $null } })
+    }
+    if (-not $Base -or -not $Head) {
+        throw 'merge-admission needs a diff source: -Files <list>, or -Base <ref> -Head <ref> (git diff). Refusing (fail closed).'
+    }
+    try { $out = @(git -C $ProjectRoot diff --name-status -M "$Base...$Head" 2>&1) }
+    catch { throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
+    if ($LASTEXITCODE -ne 0) {
+        throw "merge-admission: git diff '$Base...$Head' failed (exit $LASTEXITCODE): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
+    }
+    $result = @()
+    foreach ($line in $out) {
+        if (-not "$line".Trim()) { continue }
+        $parts = "$line" -split "`t"
+        if ($parts.Count -lt 2) { throw "merge-admission: unparseable git name-status line '$line'. Refusing (fail closed)." }
+        $st = $parts[0]
+        if ($st -match '^[RC]\d*$') {
+            # rename/copy: old path -> new path (both paths are "touched")
+            if ($parts.Count -lt 3) { throw "merge-admission: unparseable rename line '$line'. Refusing (fail closed)." }
+            $result += ,[ordered]@{ path = $parts[2]; status = 'R'; oldPath = $parts[1] }
+        }
+        elseif ($st -match '^[ADMTU]$') {
+            $result += ,[ordered]@{ path = $parts[1]; status = $st.Substring(0, 1); oldPath = $null }
+        }
+        else { throw "merge-admission: unknown git status '$st' in line '$line'. Refusing (fail closed)." }
+    }
+    if (-not $result.Count) { throw "merge-admission: diff '$Base...$Head' is empty — nothing to admit. Refusing (fail closed)." }
+    return $result
+}
+
+function Invoke-MergeAdmission {
+    # I85C (issue #85 batch 2, work order 2): diff-derived pre-merge admission —
+    # enforced HERE in engine code, not prose. Checks:
+    #   1. overlap with in-flight task file claims (reuses the claim-time
+    #      Test-FileConflict/Get-InFlightTasks logic against the diff's files);
+    #   2. interface/compatibility flags (mechanically checkable subset:
+    #      rename/delete of an in-flight claimed file; shared-state/config
+    #      paths; dependency manifests) — advisory, recorded on the record;
+    #   3. test-coverage evidence: the owning task's impl-done handoff must
+    #      carry 'tests' (missing = hard reject); 'commands' absence is a flag.
+    # Verdict ACCEPT/REJECT with reasons is persisted under
+    # .harness\evidence\admission\<id>-<ref>\record.json (linked to task + ref,
+    # independently reviewable). REJECT: record persisted (the refusal artifact),
+    # NO journal/state write, throw -> non-zero exit. ACCEPT: record + a journal
+    # 'event' reference (FR-09 pattern). Board state is NEVER mutated here.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'merge-admission requires -Id (the owning board task the admission record is linked to).' }
+    if (-not $Ref) { throw 'merge-admission requires -Ref (the diff reference: branch name or diff id).' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    $changed = @(Get-AdmissionChangedFiles -ProjectRoot $projectRoot)
+    $allPaths = @()
+    foreach ($ch in $changed) { $allPaths += $ch.path; if ($ch.oldPath) { $allPaths += $ch.oldPath } }
+    $reasons = @()
+    $flags = @()
+
+    # 1. Overlap vs in-flight claims — pseudo-task so the existing conflict logic
+    #    (directory-aware Test-PathOverlap, in-flight scope) is reused unchanged;
+    #    the owning task's own claims are skipped by design (id match).
+    $overlaps = @(Test-FileConflict $State ([ordered]@{ id = [string]$Id; files = $allPaths }))
+    foreach ($ov in $overlaps) { $reasons += "overlap:$ov" }
+
+    # 2a. Rename/delete of an in-flight claimed file (the owning task's own
+    #     rename/delete of a claimed file is caught here even though overlap
+    #     skips it).
+    foreach ($other in (Get-InFlightTasks $State)) {
+        foreach ($cf in @($other.files)) {
+            foreach ($ch in $changed) {
+                if ($ch.status -ne 'D' -and $ch.status -ne 'R') { continue }
+                $target = $(if ($ch.status -eq 'R') { $ch.oldPath } else { $ch.path })
+                if (Test-PathOverlap $cf $target) { $flags += "rename-delete-claimed:$($other.id):$target" }
+            }
+        }
+    }
+    # 2b. Shared-state/config paths + dependency manifests.
+    foreach ($pth in @($allPaths | Select-Object -Unique)) {
+        $np = $pth.Trim('\', '/').ToLowerInvariant().Replace('/', '\')
+        $leaf = Split-Path $np -Leaf
+        $shared = $false
+        foreach ($pre in $script:SharedStateDirPrefixes) { if ($np.StartsWith($pre)) { $shared = $true; break } }
+        if (-not $shared -and ($script:SharedStateFileNames -contains $leaf)) { $shared = $true }
+        if ($shared) { $flags += "shared-state:$pth" }
+        if ($script:DependencyManifestNames -contains $leaf) { $flags += "dependency-manifest:$pth" }
+    }
+
+    # 3. Test-coverage evidence on the owning task (impl-done handoff, FR-10).
+    $handoff = $t.handoff
+    if (-not ($handoff -and $handoff.tests)) { $reasons += 'coverage:missing-tests' }
+    if (-not ($handoff -and $handoff.commands)) { $flags += 'coverage:no-commands-recorded' }
+
+    # Verdict + persisted record (the artifact — written for BOTH outcomes so a
+    # rejection is as independently reviewable as an acceptance).
+    $verdict = $(if ($reasons.Count -gt 0) { 'REJECT' } else { 'ACCEPT' })
+    $dirName = Get-AdmissionRefDirName $Id $Ref
+    $evidDir = Join-Path $harnessDir (Join-Path 'evidence' (Join-Path 'admission' $dirName))
+    $recordRel = ".harness\evidence\admission\$dirName\record.json"
+    $record = [ordered]@{
+        verdict       = $verdict
+        task          = [string]$Id
+        ref           = [string]$Ref
+        base          = $(if ($Base) { [string]$Base } else { $null })
+        head          = $(if ($Head) { [string]$Head } else { $null })
+        diffSource    = $(if ($Files) { 'file-list' } else { 'git' })
+        engineVersion = $script:EngineVersion
+        generatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+        changedFiles  = $changed
+        overlaps      = $overlaps
+        interfaceFlags = $flags
+        coverage      = [ordered]@{
+            handoff  = [bool]$handoff
+            tests    = $(if ($handoff) { [string]$handoff.tests } else { $null })
+            commands = $(if ($handoff) { [string]$handoff.commands } else { $null })
+        }
+        reasons       = $reasons
+        recordPath    = $recordRel
+    }
+    New-Item -ItemType Directory -Force -Path $evidDir | Out-Null
+    $record | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $evidDir 'record.json') -Encoding UTF8
+
+    if ($verdict -eq 'REJECT') {
+        # Refusal artifact persisted; nothing else touched (no journal, no state).
+        throw "merge-admission REJECTED for task '$Id' ref '$Ref' (record: $recordRel): $($reasons -join '; '). Resolve the reasons and re-run."
+    }
+    # ACCEPT: journal the reference (FR-09 'event' pattern) — the only journal write.
+    Write-Journal $harnessDir 'event' $Id "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    Write-Output "merge-admission ACCEPT: task=$Id ref=$Ref record=$recordRel (files=$($changed.Count), flags=$($flags.Count))"
 }
 
 function Claim-Task {
@@ -1863,6 +2032,7 @@ try {
         'resume'     { Resume-Task -ProjectPath $Project }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
+        'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -1902,6 +2072,12 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09
+  merge-admission -Project <path> -Id .. -Ref .. [-Files a,b | -Base .. -Head ..]
+                                                        I85C: REQUIRED pre-merge admission gate — derives
+                                                        the changed-file set from the diff, checks overlap
+                                                        vs in-flight claims + interface flags + coverage
+                                                        evidence; persists .harness\evidence\admission\
+                                                        <id>-<ref>\record.json; REJECT exits non-zero
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
   update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
                                                         C003: engine update at a safe boundary (staging +

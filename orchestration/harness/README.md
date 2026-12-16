@@ -226,6 +226,36 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
   refusal, fail-closed indeterminate liveness, pid-reuse allowance, gates
   clearing on worker death).
 
+### Merge admission gate (I85C, issue #85 batch 2, 2026-12-16)
+
+Pre-merge admission is a **required engine gate**, not prose (issue #85 work
+order 2; inventory gap #3). `harness.ps1 merge-admission -Project <p> -Id <task>
+-Ref <ref> (-Files a,b | -Base <ref> -Head <ref>)` derives the changed-file set
+from the diff (explicit list, or `git diff --name-status -M`), then:
+
+- **Overlap vs in-flight claims** — reuses the claim-time conflict logic
+  (`Test-FileConflict`/`Get-InFlightTasks`, directory-aware) against every
+  Assigned/InProgress task's `files`; any overlap is a hard reject reason.
+- **Interface/compatibility flags** (mechanically checkable subset, advisory —
+  recorded for review, not auto-reject): rename/delete of an in-flight claimed
+  file; changes under shared-state/config paths (`.harness/`, `config/`,
+  `agents/`, `opencode.json`, `AGENTS.md`); dependency-manifest changes
+  (`package.json`, `requirements.txt`, `go.mod`, …).
+- **Test-coverage evidence** — the owning task's impl-done handoff must carry
+  `tests` (missing = hard reject); absent `commands` is an advisory flag.
+- Verdict **ACCEPT/REJECT with reasons**, persisted to
+  `.harness\evidence\admission\<id>-<ref>\record.json` (linked to task + ref,
+  independently reviewable). REJECT persists the record (the refusal artifact)
+  but writes no journal/state and exits **non-zero**; ACCEPT journals a
+  `merge-admission` event referencing the record. Board state is never mutated.
+- **Required wiring:** `tools\merge-readiness.ps1` REQUIRES a passing (ACCEPT)
+  admission record — `-Project/-AdmissionTask/-AdmissionRef` — and fails closed
+  when it is absent (missing evidence = reject, never a skip). The G1–G8 policy
+  doc remains the human layer; the engine/tool layer now has teeth.
+- Negative regression tests: T-85i–l (overlap reject + non-zero exit + no
+  journal write, interface flags recorded, missing-evidence fail-closed +
+  tool fail-closed, clean ACCEPT + persisted record + journal reference).
+
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
 - **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
@@ -285,9 +315,9 @@ resolves to any other model. Do not add model overrides or alternative models.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
-harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 175 assertions, PS 5.1 + 7). Run after any engine change.
+checkpoint, event, merge-admission, stats, update, reap, report, sync`. Self-tests:
+`pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
+on failure; 191 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -316,8 +346,8 @@ on failure; 175 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.1, C001; 2.1.1 = I85B issue #85
-  batch 1) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.1.2, C001; 2.1.2 = I85C issue #85
+  batch 2) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
