@@ -141,6 +141,47 @@ never replaces an issue.
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
+### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
+
+Every issue created for a board task carries the task's canonical board ID in
+its title: `<BoardID>: Category — Description`. Auto-generated board IDs take
+the `Tnnn:` form; manually allocated IDs keep their own form (`F005:`, `PH3:`,
+`I85C:`, …). The enforced core is a **board match**, not a `T\d+` grammar
+(F008 / issue #90): the validator extracts the prefix token — the exact text
+before the first `:` — and requires it to be an exact, case-sensitive member
+of the board's task IDs (the engine's `add -Id` grammar is exactly the set of
+board IDs — no separate prefix list), plus a whole-token reference to that ID
+in the issue body. `Category — Description` is the canonical recommended style
+(historical titles are preserved, not rewritten).
+
+- **Allocate first**: allocate/confirm the board task ID before creating the
+  issue; the same ID goes in the issue title AND body and stays consistent in
+  the task record, PR title/body, evidence paths and journal references (this
+  subsumes the Cross-link bullet's title/board reference).
+- **Never derive IDs**: task IDs are distinct from GitHub issue numbers; never
+  derive one from the other.
+- **Reuse first**: search existing issues and verify/correct their task-ID
+  mapping instead of creating duplicates.
+- **Issue before task record**: when an issue exists before its task record,
+  resolve and record the task ID on the board before implementation/dispatch,
+  then update the issue title/body.
+- **Validate before dispatch**: `harness.ps1 -Project <p> issue-map -Issues
+  <gh-export.json> [-All]` takes a gh JSON export — an array of
+  `{number,title,body,state}` objects, or an object with an `issues` array;
+  it checks OPEN issues by default (`-All` includes closed), matches each
+  title's prefix token (exact text before the first `:`) against the board's
+  task IDs — exact, case-sensitive, any board-ID form counts, `T###` included —
+  requires a whole-token body reference to the matched ID, and exits 0
+  (all pass) / 1 (any failure) / 2 (malformed input or unreadable board
+  state — a corrupt/schema-invalid `tasks.json` is reported, never repaired)
+  with a per-issue report.
+  It must pass for every issue referenced by dispatched work.
+- **Global + remediation**: applies to new and existing projects at
+  onboarding/update; projects inherit the rule without restating it. Existing
+  actionable issues lacking task IDs: edit title/body (`gh issue edit`),
+  record the board ID first, never renumber tasks, never duplicate issues,
+  preserve history.
+
 ## Reliability features (2026-12-14 upgrade)
 
 - **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
@@ -509,7 +550,7 @@ Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 280 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 299 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -545,11 +586,11 @@ suite-reported count (I85F).
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.5, C001; 2.1.5 = I85F issue #85
-  batch 5: automated drift/coverage safeguards + docs reconciliation) exposed via
-  `help` + `stats`; state-schema version validated on read (newer-schema boards
-  refused). The canonical pin in this section is mechanically checked by
-  `tools\doctor.ps1` against the engine source (I85F).
+- Engine version: `$script:EngineVersion` (2.2.2, C001; 2.2.2 = I85 integration
+  (issue #85): the 2.1.1-2.1.5 hardening series merged into the 2.2.x issue-map
+  line) exposed via `help` + `stats`; state-schema version validated on read
+  (newer-schema boards refused). The canonical pin in this section is mechanically
+  checked by `tools\doctor.ps1` against the engine source (I85F).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
 

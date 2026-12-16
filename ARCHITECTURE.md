@@ -1,4 +1,4 @@
-# Architecture — oc-harness-whip
+# Architecture — oc-factory-whip
 
 Evidence basis: `orchestration/harness/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
 (audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-011), `docs/reports/20261214-worktree-isolation-verification.md`,
@@ -9,11 +9,11 @@ Items not exercised in verification are marked *assumed*.
 
 | Component | Path / location | Role |
 |---|---|---|
-| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/swift-qwen4`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
+| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
 | Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
 | Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 161/161 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
-| Basalt-Ada inference | External: `C:\Users\Blu\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; profiles `swift-qwen4` (global default) and `qwen4-local` (selectable) (audit §2.5, `config/AGENTS.md`) |
+| Basalt-Ada inference | External: `C:\Users\Blu\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; profiles `qwen4-local` (global default) and `swift-qwen4` (explicitly selectable experimental option) (audit §2.5, `config/AGENTS.md`) |
 | Global instructions | `config/AGENTS.md` | Personas, Basalt-Ada hard rules, agent roster, harness protocol summary |
 
 The repo is the canonical source; the live directory is the deployed copy (D-006).
@@ -21,13 +21,13 @@ Retired history: `orchestration/retired/` (2026-12-12 multi-model stack), `orche
 
 ## 2. Agent interaction
 
-Adapted from audit §4.2. Every agent runs on `basalt/swift-qwen4`; subagent depth is 1
+Adapted from audit §4.2. Every agent runs on `basalt/qwen4-local`; subagent depth is 1
 (`experimental.subagent_depth: 1`) — subagents cannot spawn children, so briefs are self-contained.
 
 ```mermaid
 flowchart TD
     H[Human: goals, feedback, priorities] --> O
-    subgraph Session[OpenCode session - model basalt/swift-qwen4]
+    subgraph Session[OpenCode session - model basalt/qwen4-local]
         O[orchestrator Oscar - primary]
         O -- "subagent tool (depth 1)" --> I[implementer / general / build - ISOLATED worktree+branch]
         O -- "subagent tool" --> V[verifier - live tree, .harness/evidence]
@@ -199,7 +199,7 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
 
 - The Basalt-Ada router enforces **one model resident at a time**; the ~43 GB Qwen4
   pack swap costs tens of seconds, so agents never swap mid-task. All eight agents
-  resolve to `basalt/swift-qwen4` (global default + explicit pins), so ordinary
+  resolve to `basalt/qwen4-local` (global default + explicit pins), so ordinary
   usage causes no swaps (`config/AGENTS.md`, audit §3.C).
 - **Throughput implication (audit §4.4, §6):** "parallel" subagents share one
   resident model — requests interleave on a single inference server. Wall-clock
