@@ -12,10 +12,11 @@ Basalt-Ada hosts the Qwen4 profiles as the primary inference server; its router
 enforces one resident model at a time. The original multi-model swap delegation
 stack (Ollama specialists) was retired on 2026-12-12 — that record is historical
 (`~/.config/opencode/AGENTS.md`, `orchestration\README.md` retirement record).
-The current architecture (D-012) adds **optional** Qwen3.5 bounded workers via
-llama-swap with exclusive residency; multi-model dispatch is **disabled by
-default** and delegation runs only under explicit owner control
-(`docs/workflow/bounded-delegation.md`).
+The bounded-worker capability (D-012) was **retired on 2026-12-16** (owner
+directive, issue #105): the worker agent definitions were removed from the
+live config and this repository. The yield/dispatch/drain/resume discipline
+and `docs/workflow/bounded-delegation.md` remain the canonical historical
+reference should the capability ever be re-registered.
 
 Rules:
 
@@ -29,7 +30,11 @@ Rules:
    and report.
 5. You own planning, final review and integration of every result.
 
-## Bounded delegation (optional, disabled by default)
+## Bounded delegation (RETIRED 2026-12-16 — historical reference)
+
+The worker agent definitions were removed on 2026-12-16 (owner directive,
+issue #105). The discipline below is retained as the canonical reference in
+case the capability is ever re-registered (requires an owner decision).
 
 - Only under an **owner-authorised bounded batch**; never enable automatically.
 - Discipline per batch: **yield** all inference → **dispatch** one worker per
