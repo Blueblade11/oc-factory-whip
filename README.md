@@ -30,7 +30,7 @@ is declared complete.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
@@ -60,9 +60,6 @@ live tree.
 | `documenter` | subagent | qwen4-local | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
 | `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
 | `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
-
-| `worker-4b` (optional) | subagent | Qwen3.5-4B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
-| `worker-9b` (optional) | subagent | Qwen3.5-9B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
 
 Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
 they inherit the global default `basalt/qwen4-local`. Custom agents pin it

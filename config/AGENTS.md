@@ -31,8 +31,8 @@ have no nickname.
 |---|---|---|
 | `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | **Oscar's production inference model** — top-level default `model` + agent pins, restored 2026-12-16 (owner directive); MTP + DFlash2 drafting, spec 8 |
 | `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | Explicitly selectable **experimental** option (was the default 2026-12-13 → 2026-12-16); DFlash2 drafter grafted, spec 8 |
-| `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability (`agents/worker-4b.md`); delegation **disabled by default**, owner-controlled (D-012) |
-| `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability (`agents/worker-9b.md`); delegation **disabled by default**, owner-controlled (D-012) |
+| `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
+| `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 
 Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
@@ -96,11 +96,13 @@ the model if a session was started on another profile).
 
 > **Superseding note (bounded delegation, D-012, 2026-12-14/15):** the record
 > above ("every agent runs on `basalt/qwen4-local`") stands for all **standard
-> agents** — unchanged. Additionally, optional bounded workers `worker-4b` /
-> `worker-9b` run Qwen3.5-4B/9B served by llama.cpp via llama-swap
-> (`config/local/llama-swap/`). Delegation is **disabled by default** and
-> owner-controlled; exclusive model residency is preserved (llama-swap exclusive
-> group). Canonical doc: `docs/workflow/bounded-delegation.md`; decision:
+> agents** — unchanged. The optional bounded workers (Qwen3.5-4B/9B served by
+> llama.cpp via llama-swap, `config/local/llama-swap/`) were later registered
+> but their agent definitions were **removed 2026-12-16** (owner directive,
+> issue #105) — capability dormant; the llama-swap router entries are
+> preserved. Delegation was **disabled by default** and owner-controlled;
+> exclusive model residency is preserved (llama-swap exclusive group).
+> Canonical doc: `docs/workflow/bounded-delegation.md`; decision:
 > `docs/DECISIONS.md` D-012.
 
 ## Execution harness (2026-12-13)
@@ -122,8 +124,8 @@ A reusable project execution harness now lives at
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
   pinned `basalt/qwen4-local`. Planning role = orchestrator + `explore`.
-  + optional bounded workers `worker-4b`/`worker-9b` (Qwen3.5 via llama-swap;
-  disabled by default — D-012, `docs/workflow/bounded-delegation.md`).
+  (The optional bounded workers were removed 2026-12-16 — owner directive,
+  issue #105; historical protocol: `docs/workflow/bounded-delegation.md`.)
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
   (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
   general, build`) gives coding subagents their own branch + worktree per

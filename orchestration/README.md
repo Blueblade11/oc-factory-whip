@@ -2,10 +2,10 @@
 
 > **ACTIVE (2026-12-13):** the project execution harness lives in `harness\`
 > (engine `harness.ps1` + self-tests + templates; agent definitions in
-> `..\agents\{orchestrator,implementer,verifier,documenter}.md` + optional
-> bounded workers `worker-4b`/`worker-9b`; protocol in
-> `harness\README.md`). Everything below records the RETIRED multi-model
-> stack and its immutable state.
+> `..\agents\{orchestrator,implementer,verifier,documenter}.md`; protocol in
+> `harness\README.md`). The optional bounded workers were removed 2026-12-16
+> (owner directive, issue #105). Everything below records the RETIRED
+> multi-model stack and its immutable state.
 
 ## RETIRED multi-model stack (2026-12-12)
 
@@ -19,9 +19,10 @@ orchestration layer is needed or wanted.
 
 > **Subsequent development (D-012, 2026-12-14/15 — supersedes nothing above;
 > the retired stack stays retired and immutable):** a distinct later architecture
-> exists — optional Qwen3.5 bounded workers (`worker-4b`/`worker-9b`) served by
-> llama.cpp via llama-swap with exclusive model residency; multi-model dispatch
-> is **disabled by default** and delegation is owner-controlled. Links:
+> existed — optional Qwen3.5 bounded workers served by llama.cpp via llama-swap
+> with exclusive model residency; multi-model dispatch was **disabled by
+> default** and delegation was owner-controlled. The worker agent definitions
+> were removed 2026-12-16 (owner directive, issue #105). Links:
 > `docs/workflow/bounded-delegation.md`, `docs/DECISIONS.md` D-012.
 
 ## Where things are

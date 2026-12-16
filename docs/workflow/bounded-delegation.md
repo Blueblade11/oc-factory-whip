@@ -1,5 +1,12 @@
 # Bounded delegation (worker agents)
 
+> **RETIRED (2026-12-16, issue #105):** the `worker-4b`/`worker-9b` agent
+> definitions were removed from the live OpenCode config and this repository
+> on owner directive. The llama-swap router entries (`qwen3.5-4b`/`qwen3.5-9b`)
+> and all historical records below are preserved. This document remains the
+> canonical protocol reference should the capability ever be re-registered
+> (requires owner decision + #60 evidence).
+
 Part of issue #53 (epic), board task PH5. Evidence: `.harness/evidence/PH5/`
 (live-verified 2026-12-14/15). This document records the repo-portable design of
 bounded worker delegation on the **existing harness** — no new supervisor, no
