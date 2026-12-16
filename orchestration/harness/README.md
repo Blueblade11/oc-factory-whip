@@ -137,11 +137,17 @@ never replaces an issue.
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
-### Task-ID mapping (mandatory — issue #66, 2026-12-15)
+### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
 
 Every issue created for a board task carries the task's canonical board ID in
-its title: `Tnnn: Category — Description`. The `Tnnn:` prefix + board match is
-the enforced core; `Category — Description` is the canonical recommended style
+its title: `<BoardID>: Category — Description`. Auto-generated board IDs take
+the `Tnnn:` form; manually allocated IDs keep their own form (`F005:`, `PH3:`,
+`I85C:`, …). The enforced core is a **board match**, not a `T\d+` grammar
+(F008 / issue #90): the validator extracts the prefix token — the exact text
+before the first `:` — and requires it to be an exact, case-sensitive member
+of the board's task IDs (the engine's `add -Id` grammar is exactly the set of
+board IDs — no separate prefix list), plus a whole-token reference to that ID
+in the issue body. `Category — Description` is the canonical recommended style
 (historical titles are preserved, not rewritten).
 
 - **Allocate first**: allocate/confirm the board task ID before creating the
@@ -158,7 +164,10 @@ the enforced core; `Category — Description` is the canonical recommended style
 - **Validate before dispatch**: `harness.ps1 -Project <p> issue-map -Issues
   <gh-export.json> [-All]` takes a gh JSON export — an array of
   `{number,title,body,state}` objects, or an object with an `issues` array;
-  it checks OPEN issues by default (`-All` includes closed), and exits 0
+  it checks OPEN issues by default (`-All` includes closed), matches each
+  title's prefix token (exact text before the first `:`) against the board's
+  task IDs — exact, case-sensitive, any board-ID form counts, `T###` included —
+  requires a whole-token body reference to the matched ID, and exits 0
   (all pass) / 1 (any failure) / 2 (malformed input or unreadable board
   state — a corrupt/schema-invalid `tasks.json` is reported, never repaired)
   with a per-issue report.
@@ -284,7 +293,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, stats, update, reap, report, sync`. Self-tests: `pwsh
 harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 172 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 180 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -313,7 +322,7 @@ on failure; 172 assertions, PS 5.1 + 7). Run after any engine change.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.2.0, C001 mechanism) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.2.1, C001 mechanism) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)

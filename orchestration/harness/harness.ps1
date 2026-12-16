@@ -75,7 +75,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013)
+$script:EngineVersion = '2.2.1'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90): issue-map validates any canonical board ID via board match (prefix token before ':' must exactly match a board id), not a hardcoded T\d+: grammar
 
 # ---------------------------------------------------------------- utilities
 
@@ -1460,10 +1460,14 @@ function Show-Stats {
 
 function Show-IssueMap {
     # Issue #66 (D-013): read-only validator for the GitHub issue -> board task-ID
-    # mapping. Checks OPEN issues (all issues with -All) against the board:
-    #   IM-1 title carries a 'T<digits>:' prefix;
-    #   IM-2 the extracted ID exists among board task ids (issue-number/task-ID
-    #        confusion is called out explicitly);
+    # mapping. F008 (issue #90): BOARD-MATCH-DRIVEN - the enforced core is exact
+    # membership in the board's ids, not a hardcoded 'T\d+:' grammar (the engine's
+    # add accepts any -Id string and auto-generates T###, so board membership IS
+    # the id grammar). Checks OPEN issues (all issues with -All) against the board:
+    #   IM-1 title carries a '<board-id>:' prefix - the candidate token is the
+    #        exact text before the first ':' (empty/absent token = no prefix);
+    #   IM-2 the candidate is an EXACT, case-sensitive member of the board task
+    #        ids (issue-number/task-ID confusion is called out explicitly);
     #   IM-3 the body references the ID as a whole token;
     #   IM-4 no two CHECKED issues map to the same ID (uniqueness).
     # Read-only like stats: no journal, no state writes - the board read uses
@@ -1542,18 +1546,30 @@ function Show-IssueMap {
         if (-not ($All -or $e.State -eq 'OPEN')) { continue }
         $fails = @()
         $taskId = $null
-        $m = [regex]::Match($e.Title, '^T(\d+):')
-        if ($m.Success) { $taskId = 'T' + $m.Groups[1].Value }
-        else { $fails += 'missing task-ID prefix' }
-        if ($taskId) {
-            if ($boardIds -notcontains $taskId) {
-                $reason = "unknown task ID $taskId"
-                $idNum = 0
-                [void][int]::TryParse($m.Groups[1].Value, [ref]$idNum)
-                if ($idNum -eq $e.Number) { $reason += ' (possible issue-number/task-ID confusion)' }
-                $fails += $reason
+        # F008 (issue #90): derive the candidate prefix token as the EXACT text
+        # before the first ':' (no trim, no grammar), then require case-sensitive
+        # exact membership in the board ids. Fail closed on everything else:
+        # empty/absent token, near-miss, wrong case, unknown id.
+        $colonIdx = $e.Title.IndexOf(':')
+        $candidate = if ($colonIdx -ge 0) { $e.Title.Substring(0, $colonIdx) } else { '' }
+        if (-not $candidate) {
+            $fails += 'missing task-ID prefix'
+        }
+        elseif ($boardIds -ccontains $candidate) {
+            $taskId = $candidate
+            if (-not [regex]::IsMatch($e.Body, "\b$([regex]::Escape($taskId))\b")) {
+                $fails += 'body does not reference the task ID'
             }
-            if (-not [regex]::IsMatch($e.Body, "\b$taskId\b")) { $fails += 'body does not reference the task ID' }
+        }
+        else {
+            $reason = "unknown task ID $candidate"
+            # Issue-number/task-ID confusion hint (kept from the T### era and
+            # generalized to any candidate): trailing digits == issue number.
+            $idNum = 0
+            if ($candidate -match '(\d+)$' -and [int]::TryParse($Matches[1], [ref]$idNum) -and $idNum -eq $e.Number) {
+                $reason += ' (possible issue-number/task-ID confusion)'
+            }
+            $fails += $reason
         }
         $results += [pscustomobject]@{ Number = $e.Number; Id = $taskId; Fails = $fails }
     }
@@ -1931,8 +1947,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
-  issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013): validate GitHub issue title/body
-            task-ID mapping against the board (read-only; OPEN issues only unless -All)
+  issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
+            title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
+            board id; read-only; OPEN issues only unless -All)
   update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
                                                         C003: engine update at a safe boundary (staging +
                                                         atomic swap + *.prev rollback; -Check = report only)

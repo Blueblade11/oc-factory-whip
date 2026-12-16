@@ -1424,6 +1424,109 @@ if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map') -and $r.Err.Contains('schema
 }
 else { $script:Fail++; $script:Failures += 'T-66k'; Write-Host "FAIL  T-66k — exit=$($r.Exit) st=$stH0=>$((Get-FileHash $stJ).Hash) bk=$bk1 err='$($r.Err)'" }
 
+# ---------------------------------------------------------------- T-90 issue-map board-match validation (issue #90, F008)
+# The enforced core is a BOARD MATCH, not a 'T\d+:' grammar: the candidate prefix
+# token is the exact text before the first ':' and must exactly (case-sensitively)
+# match a board task id - whatever `add -Id` accepts (F/PH/I85/P0 forms included;
+# the engine auto-generates T### but validates no id grammar). T-title behaviour is
+# unchanged (the T-66 series above stays green). Fail closed: empty/absent token,
+# near-miss, wrong case, unknown id, missing body reference, duplicates; malformed
+# input keeps exit-2 semantics.
+# Board fixture: T001 (auto) + F005 + PH3 + I85C + P01 (manual -Id).
+$p90 = New-TestProject 'proj-issuemap-90'
+Run-H $p90 @('init')
+Run-H $p90 @('add', '-Title', 'board task one', '-Files', 'a.txt')                 # T001
+Run-H $p90 @('add', '-Id', 'F005', '-Title', 'docs task', '-Files', 'd.txt')
+Run-H $p90 @('add', '-Id', 'PH3', '-Title', 'phase task', '-Files', 'p.txt')
+Run-H $p90 @('add', '-Id', 'I85C', '-Title', 'gate task', '-Files', 'g.txt')
+Run-H $p90 @('add', '-Id', 'P01', '-Title', 'policy task', '-Files', 'x.txt')
+$im90Dir = Join-Path $p90 'issues'
+New-Item -ItemType Directory -Force -Path $im90Dir | Out-Null
+
+# a: the real-world #90 repro - issue #87 titled 'F005: ...' with a body reference
+#    -> PASS (pre-fix: 'missing task-ID prefix'; #88/#89 = F006/F007, same shape)
+$im90A = Join-Path $im90Dir 'a.json'
+Set-Content $im90A -Value '[{"number":87,"title":"F005: Docs - issue-map wording","body":"corrective for the F005 board task","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90A)
+if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #87 F005') -and $r.Out.Contains('issue-map: 1 checked, 0 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-90a F-series title (F005:) passes via board match'
+}
+else { $script:Fail++; $script:Failures += 'T-90a'; Write-Host "FAIL  T-90a — exit=$($r.Exit) out='$($r.Out)'" }
+
+# b: other non-T board-id forms (PH3 / I85C / P01) in one file -> all PASS
+$im90B = Join-Path $im90Dir 'b.json'
+Set-Content $im90B -Value '[{"number":101,"title":"PH3: phase work","body":"for PH3","state":"OPEN"},{"number":102,"title":"I85C: gate work","body":"refs I85C","state":"OPEN"},{"number":103,"title":"P01: policy work","body":"covers P01","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90B)
+if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #101 PH3') -and $r.Out.Contains('[PASS] #102 I85C') -and
+    $r.Out.Contains('[PASS] #103 P01') -and $r.Out.Contains('issue-map: 3 checked, 0 failed')) {
+    $script:Pass++; Write-Host 'PASS  T-90b PH/I85/P0-form titles pass via board match'
+}
+else { $script:Fail++; $script:Failures += 'T-90b'; Write-Host "FAIL  T-90b — exit=$($r.Exit) out='$($r.Out)'" }
+
+# c: unknown ids refused - 'T005:' (issue #5, no board T005) keeps the
+#    issue-number/task-ID confusion wording (generalized to any prefix);
+#    garbage prefix 'X999:' refused as unknown
+$im90C = Join-Path $im90Dir 'c.json'
+Set-Content $im90C -Value '[{"number":5,"title":"T005: nope","body":"T005","state":"OPEN"},{"number":9,"title":"X999: junk","body":"X999","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90C)
+if ($r.Exit -eq 1 -and $r.Out.Contains('issue-map: 2 checked, 2 failed') -and
+    $r.Out.Contains('unknown task ID T005') -and $r.Out.Contains('possible issue-number/task-ID confusion') -and
+    $r.Out.Contains('unknown task ID X999')) {
+    $script:Pass++; Write-Host 'PASS  T-90c unknown T005/X999 refused (confusion wording generalized)'
+}
+else { $script:Fail++; $script:Failures += 'T-90c'; Write-Host "FAIL  T-90c — exit=$($r.Exit) out='$($r.Out)'" }
+
+# d: the #90 trap - retitling to an EXISTING but WRONG board id ('T001:' while the
+#    body is about F005) is refused by the body-reference check, never accepted
+$im90D = Join-Path $im90Dir 'd.json'
+Set-Content $im90D -Value '[{"number":87,"title":"T001: Docs - retitled to silence the gate","body":"corrective for the F005 board task","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90D)
+if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #87') -and $r.Out.Contains('body does not reference the task ID')) {
+    $script:Pass++; Write-Host 'PASS  T-90d existing-but-wrong id (T001 trap) refused via body reference'
+}
+else { $script:Fail++; $script:Failures += 'T-90d'; Write-Host "FAIL  T-90d — exit=$($r.Exit) out='$($r.Out)'" }
+
+# e: malformed tokens fail closed: empty token (': ...') and colon-less title ->
+#    'missing task-ID prefix'; near-miss 'F005x' and wrong case 'f005' -> unknown
+$im90E = Join-Path $im90Dir 'e.json'
+Set-Content $im90E -Value '[{"number":11,"title":": empty token","body":"F005","state":"OPEN"},{"number":12,"title":"F005x: near miss","body":"F005x","state":"OPEN"},{"number":13,"title":"f005: wrong case","body":"f005","state":"OPEN"},{"number":14,"title":"F005","body":"F005","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90E)
+$missCount = [regex]::Matches($r.Out, 'missing task-ID prefix').Count
+if ($r.Exit -eq 1 -and $r.Out.Contains('issue-map: 4 checked, 4 failed') -and $missCount -eq 2 -and
+    $r.Out.Contains('unknown task ID F005x') -and $r.Out.Contains('unknown task ID f005')) {
+    $script:Pass++; Write-Host 'PASS  T-90e malformed/near-miss/wrong-case/colon-less tokens refused'
+}
+else { $script:Fail++; $script:Failures += 'T-90e'; Write-Host "FAIL  T-90e — exit=$($r.Exit) miss=$missCount out='$($r.Out)'" }
+
+# f: body-reference requirement applies to non-T ids too (title matches board id,
+#    body does not reference it -> refused)
+$im90F = Join-Path $im90Dir 'f.json'
+Set-Content $im90F -Value '[{"number":21,"title":"P01: policy work","body":"no identifier in body","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90F)
+if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #21') -and $r.Out.Contains('body does not reference the task ID')) {
+    $script:Pass++; Write-Host 'PASS  T-90f non-T id with missing body reference refused'
+}
+else { $script:Fail++; $script:Failures += 'T-90f'; Write-Host "FAIL  T-90f — exit=$($r.Exit) out='$($r.Out)'" }
+
+# g: uniqueness (IM-4) applies to non-T ids: two issues on F005 -> both fail
+$im90G = Join-Path $im90Dir 'g.json'
+Set-Content $im90G -Value '[{"number":31,"title":"F005: first","body":"ref F005","state":"OPEN"},{"number":32,"title":"F005: second","body":"ref F005","state":"OPEN"}]' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90G)
+$dup90Count = [regex]::Matches($r.Out, 'duplicate task-ID mapping').Count
+if ($r.Exit -eq 1 -and $dup90Count -eq 2 -and $r.Out.Contains('[FAIL] #31') -and $r.Out.Contains('[FAIL] #32')) {
+    $script:Pass++; Write-Host 'PASS  T-90g duplicate non-T id mapping fails every issue carrying the ID'
+}
+else { $script:Fail++; $script:Failures += 'T-90g'; Write-Host "FAIL  T-90g — exit=$($r.Exit) dups=$dup90Count out='$($r.Out)'" }
+
+# h: exit-2 semantics preserved on the non-T fixture board (malformed issues input)
+$im90H = Join-Path $im90Dir 'broken.json'
+Set-Content $im90H -Value '{ broken json' -Encoding UTF8
+$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90H)
+if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map')) {
+    $script:Pass++; Write-Host 'PASS  T-90h malformed input on non-T board -> exit 2'
+}
+else { $script:Fail++; $script:Failures += 'T-90h'; Write-Host "FAIL  T-90h — exit=$($r.Exit) err='$($r.Err)'" }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
