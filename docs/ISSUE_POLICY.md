@@ -1,6 +1,6 @@
 # Issue & Backlog Policy
 
-GitHub (`Blueblade11/oc-harness-whip`, public) is the canonical backlog for
+GitHub (`Blueblade11/oc-factory-whip`, public) is the canonical backlog for
 harness development. This policy tells Oscar (the orchestrator) how to classify,
 create, update and close issues — and why GitHub is never a hard dependency for
 running the harness locally.

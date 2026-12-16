@@ -1,7 +1,7 @@
 # Security
 
 Scope: the global OpenCode execution harness and its GitHub repository
-(`Blueblade11/oc-harness-whip`, **public**). This document states what is
+(`Blueblade11/oc-factory-whip`, **public**). This document states what is
 protected, how, and the rules that must never be broken.
 
 ## 1. Secrets handling
@@ -55,7 +55,7 @@ avoidance plus a guardrail, not a security sandbox against a hostile agent.
 
 ## 6. Repository privacy
 
-`oc-harness-whip` is **public** (since 2026-12-14, D-011) and must remain so. It contains internal
+`oc-factory-whip` is **public** (since 2026-12-14, D-011) and must remain so. It contains internal
 architecture, agent prompts and machine-layout examples (`config/AGENTS.md`
 references `C:\Users\Blu\...` paths — documentation only, no secrets). Do not
 make it public, fork it publicly, or paste its contents into public issues.

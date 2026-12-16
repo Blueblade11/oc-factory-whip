@@ -18,7 +18,7 @@ user.name  = Oscar
 user.email = oscar.oc.harness@protonmail.com
 ```
 
-No repository-level identity overrides exist in `oc-harness-whip` (checked
+No repository-level identity overrides exist in `oc-factory-whip` (checked
 `git config --local`). Commits made before the 2026-12-14 identity change remain
 authored by `Blu` and are **not** retroactively reassigned.
 
@@ -85,7 +85,7 @@ full automatic flow.
 - Both accounts authenticated in the gh keyring: `OscarOcHarness` (active),
   `Blueblade11` (available for administration; classic `gho_` token, scopes
   gist/read:org/repo/workflow).
-- No pending invitations on `OscarOcHarness`; `oc-harness-whip` shows
+- No pending invitations on `OscarOcHarness`; `oc-factory-whip` shows
   collaborator-level permissions (`permissions.push == true` in the API).
 - **RESOLVED 2026-12-14** — write access restored by the operator. Branch
   pushes, PR creation (#30–#32), and issue comments all succeeded as
