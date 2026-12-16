@@ -1,7 +1,7 @@
 # Architecture — oc-factory-whip
 
 Evidence basis: `orchestration/harness/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
-(audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-011), `docs/reports/20261214-worktree-isolation-verification.md`,
+(audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-013), `docs/reports/20261214-worktree-isolation-verification.md`,
 `agents/*.md`, `config/opencode.json.template`, `config/AGENTS.md`, `orchestration/README.md` (retired-stack history).
 Items not exercised in verification are marked *assumed*.
 
@@ -10,10 +10,11 @@ Items not exercised in verification are marked *assumed*.
 | Component | Path / location | Role |
 |---|---|---|
 | OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
-| Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
+| Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` + optional bounded workers `agents/{worker-4b,worker-9b}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2). Workers (D-012): `mode: subagent`, pinned `basalt/qwen3.5-4b`/`basalt/qwen3.5-9b`, **disabled by default** (bounded delegation only; `docs/workflow/bounded-delegation.md`) |
 | Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 161/161 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
 | Basalt-Ada inference | External: `C:\Users\Blu\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; profiles `qwen4-local` (global default) and `swift-qwen4` (explicitly selectable experimental option) (audit §2.5, `config/AGENTS.md`) |
+| llama-swap router | `config/local/llama-swap/` (runtime `C:\Users\Blu\llama-swap\`, v282) | Client-facing router on `127.0.0.1:8090` when live; manages controlled handoffs between Basalt-Ada (Qwen4, proxied via `basalt-hold.ps1`) and optional Qwen3.5 worker models served by llama.cpp (`qwen3.5-4b`, `qwen3.5-9b`); exclusive residency (one resident model, stop-siblings-first, FIFO); `:8080` direct is the recovery path; delegation **disabled by default** (D-012, `docs/workflow/bounded-delegation.md`) |
 | Global instructions | `config/AGENTS.md` | Personas, Basalt-Ada hard rules, agent roster, harness protocol summary |
 
 The repo is the canonical source; the live directory is the deployed copy (D-006).
@@ -21,7 +22,9 @@ Retired history: `orchestration/retired/` (2026-12-12 multi-model stack), `orche
 
 ## 2. Agent interaction
 
-Adapted from audit §4.2. Every agent runs on `basalt/qwen4-local`; subagent depth is 1
+Adapted from audit§4.2. Every agent runs `basalt/qwen4-local`; optional bounded
+workers (`worker-4b`/`worker-9b`) run Qwen3.5 via llama-swap and are
+**disabled by default** (D-012); subagent depth is 1
 (`experimental.subagent_depth: 1`) — subagents cannot spawn children, so briefs are self-contained.
 
 ```mermaid
@@ -33,6 +36,7 @@ flowchart TD
         O -- "subagent tool" --> V[verifier - live tree, .harness/evidence]
         O -- "subagent tool" --> D[documenter - live tree, .harness/*.md]
         O -- "subagent tool" --> E[explore - read-only]
+        O -. "bounded delegation (optional, default-off; yield/dispatch/drain/resume)" .-> W[worker-4b / worker-9b - Qwen3.5 via llama-swap :8090]
         I -. "commit on branch worktree-agent-id" -.-> WT[(git worktrees / repo.worktrees/)]
         O -- "review diff, git merge --no-ff, worktree remove, branch -d" --> WT
     end
@@ -44,6 +48,8 @@ flowchart TD
     V --> BA
     D --> BA
     E --> BA
+    W -. "exclusive handoff via llama-swap :8090" .-> SW[llama-swap v282 - router + llama.cpp worker backends]
+    SW -. "direct proxy / :8080 recovery" .-> BA
     O -. "gh CLI (authenticated, not wired)" .- G[GitHub Issues/Projects - GAP, D-001 target]
 ```
 
@@ -201,6 +207,12 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   pack swap costs tens of seconds, so agents never swap mid-task. All eight agents
   resolve to `basalt/qwen4-local` (global default + explicit pins), so ordinary
   usage causes no swaps (`config/AGENTS.md`, audit §3.C).
+- Exclusive residency is now **also enforced across backends by llama-swap**
+  (v282, `config/local/llama-swap/`): when the router is live (client-facing
+  `:8090`; Basalt `:8080` stays as the direct recovery path), its default
+  instance-wide exclusive group — one resident model, stop-siblings-first, FIFO
+  queue — mirrors the Basalt rule across Basalt-Ada and the llama.cpp worker
+  engines (D-012; PH5 evidence: zero co-residency rows).
 - **Throughput implication (audit §4.4, §6):** "parallel" subagents share one
   resident model — requests interleave on a single inference server. Wall-clock
   parallelism is bounded by the router, not by OpenCode; this is the dominant
@@ -208,6 +220,19 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   concurrency; parallelism is treated as architectural interleave, not speedup.
 - Hard rules (never kill the server; swaps only via API; config changes need a
   coordinated restart) are inherited from `config/AGENTS.md`.
+
+### 8.1 Bounded delegation (D-012)
+
+Optional Qwen3.5 bounded workers (`agents/worker-4b.md`, `agents/worker-9b.md`;
+router entries `qwen3.5-4b`/`qwen3.5-9b`, served by llama.cpp) exist for
+**bounded delegation only** — multi-model dispatch is **disabled by default** and
+enablement is an explicit owner decision backed by the PH6 measurement. Batches
+follow the yield/dispatch/drain/resume discipline and end in a completion
+barrier (no worker/Qwen4 co-residency), so the exclusive-residency invariant
+holds. PH6 verdict: **no wall-clock benefit at the tested small scale**
+(correctness parity real); larger-scale benchmarking is tracked in issue #60
+(parked). Details: D-012 (`docs/DECISIONS.md`) and
+`docs/workflow/bounded-delegation.md`.
 
 ## 9. Repository boundaries (D-006)
 

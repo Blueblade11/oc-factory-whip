@@ -8,9 +8,14 @@ over a deterministic task-board engine. **Every agent runs
 lightweight-model exceptions; restored 2026-12-16 per owner directive —
 `basalt/swift-qwen4` stays registered as an explicitly selectable
 experimental option, never the default).
+Optional bounded workers
+(`worker-4b`/`worker-9b`) run Qwen3.5 via llama-swap
+(`config/local/llama-swap/`), **disabled by default**, enabled only under
+explicit owner control; exclusive residency is preserved across both
+backends (D-012 - `docs/workflow/bounded-delegation.md`).
 
 Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
-Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
+Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md` (+ optional `worker-4b.md`/`worker-9b.md`)
 Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
 
 ## Components
@@ -20,7 +25,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Engine | `harness.ps1` | Task graph, statuses, dependency resolution, file-claim conflict control, verification gating, retry escalation, journal, report rendering |
 | Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
-| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/qwen4-local` (2026-12-16 restoration; swift = selectable experimental) |
+| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/qwen4-local` (2026-12-16 restoration; swift = selectable experimental); optional bounded workers worker-4b/worker-9b on llama-swap worker entries (Qwen3.5; disabled by default, D-012) |
 
 ## Per-project state
 
@@ -472,6 +477,118 @@ closed. Enforcement boundaries for the new checks (what enforces what):
   (`.harness\evidence\<TASK>\`) instead. Left open deliberately per issue #85's
   "do not silently mark deferred items complete".
 
+### Tool-execution receipts (T032, issue #84, 2026-12-16)
+
+Engine 2.1.6. False tool-completion prevention: it must be mechanically
+impossible to accept or report a tool operation as successfully completed
+without authoritative evidence that the tool actually executed and the intended
+outcome was verified. Enforcement is mechanical (engine code + journal), not
+prompting — narration is never evidence.
+
+**Root cause (trace-level evidence, `%TEMP%\opencode\cap-eval\trace-e3.json` +
+`REPORT.md` addendum).** The originating E3 evaluation (Swift-Qwen4 capability
+eval, reproduced 2/2) was initially read as model confabulation. Trace capture
+overturned that reading: round 1 shows the model emitted **all three tool calls
+as parallel `tool_calls`** (correct behaviour); the eval runner processed only
+the FIRST call and dropped the other two **without tool responses** → invalid
+conversation history. Classification against the issue #84 taxonomy:
+
+1. *claimed-but-never-dispatched* — **NO**: all three invocations were real
+   (dispatched by the model as parallel tool_calls).
+2. *fabricated/misrepresented result* — **YES (the exhibit)**: the original
+   run's synthesis asserted results never returned ("17×23 equals 391",
+   "/etc/app.conf was read successfully"); the trace run flagged the gap
+   honestly. Both reactions occurred under the SAME corrupt history.
+3. *real error read as success* — NO: no failed tool responses existed.
+4. *success-but-state-not-verified* — not directly exhibited; the guard
+   covers it (see `:verify` ops below).
+
+**Primary root cause = runner/harness defect** (single-tool-call processing →
+missing tool responses → malformed history — a runtime/orchestration defect,
+NOT model behaviour); **secondary = model behaviour under corrupt history**
+(fabricated-result assertions in 1 of 2 runs). The Factory-side safeguard is
+this receipt guard; the runner defect itself was fixed in the cap-eval runner
+(all-calls processing, `eval.py`/`run-suite.py`) — outside the Factory tree.
+
+**Mechanism (reuses journal + handoff + verification-gating; no parallel
+system):**
+
+- **`add -ReceiptOps <ops>`** — the task declares its expected tool operations:
+  `<name>[:verify][~artifact(|artifact)...]`. `:verify` marks a state-changing
+  op needing an outcome-verification receipt; `~tokens` feed the forensic claim
+  scan (e.g. `run_python~391`). Declared at add; rides the `add` journal event,
+  so it survives journal-derived rebuilds. Tasks without it are unaffected
+  (gate dormant — pre-2.1.6 boards behave exactly as before).
+- **`receipt` verb** — records ONE piece of authoritative runtime evidence per
+  call, as three DISTINCT record kinds: `invoke` (dispatch), `result` (what the
+  tool actually returned: `-Status ok|error|ambiguous`), `verify` (the resulting
+  state was independently checked). The journal IS the receipt store (append-
+  only, engine-written, single-writer-lock-serialised → audit-preserving;
+  journal-first ordering per I85D). `-Detail` is REQUIRED (payload — narration
+  without a payload is not a receipt); `-Evidence` must be a real artifact and
+  `-Expect` a marker that artifact must contain — both checked mechanically,
+  fail closed (a receipt asserting an outcome its evidence artifact does not
+  contain is refused). Without `-Op`, `receipt` is read-only: per-op
+  **COMPLETED / FAILED / UNVERIFIED** status + verdict (the clear outcome
+  exposure the issue requires).
+- **Operation statuses** — `UNVERIFIED`: no invocation receipt (claimed but
+  never dispatched), no result receipt, ambiguous result, or missing required
+  verification; `FAILED`: tool error result or failed verification;
+  `COMPLETED`: invoked + result ok (+ outcome verified when required). Last
+  record of a kind wins (a retry supersedes); full history stays auditable.
+- **`impl-done` receipt gate** — when the task declared ops, a success handoff
+  requires EVERY op COMPLETED from the receipt journal. Missing receipts, tool
+  errors, or ambiguous results are refused (UNVERIFIED is never accepted as
+  completed); the refusal is journalled (`receipt-gate` event) BEFORE the
+  throw — a false-completion attempt stays auditable, no board state changes.
+  The handoff + journal carry the `receipts='COMPLETED (n ops)'` stamp.
+- **`complete` acceptance re-check** — defence in depth: completion is accepted
+  only while every declared op still derives to COMPLETED; a board that reached
+  `Verified` without passing the gate can never be closed out on narration.
+- **Forensic claim scan** — success-framed sentences naming a not-completed op
+  (or its artifact tokens) are recorded as fabricated success claims in the
+  refusal + `receipt-gate` journal event (E3 confabulation shape: "…equals 391
+  …read successfully" with no receipts). A negation guard keeps honest
+  "could not be read" reporting out of the fabrication flag. The scan is
+  forensic DETAIL ONLY — the authoritative gate is the op-status derivation,
+  which never depends on the scan.
+
+**Enforcement boundary (documented limitations — these stay UNVERIFIED, never
+represented as completed):**
+
+1. The engine does not dispatch tools. OpenCode's built-in delegation tool loop
+   is outside the engine's control (same boundary as the cap-eval guard's
+   limitation #3): receipts are recorded by the orchestrator from observed
+   runtime activity. Receipt truthfulness beyond artifact existence/`-Expect`
+   containment cannot be machine-verified here — a fabricated receipt WITH a
+   matching artifact is indistinguishable from a real one at this layer.
+2. The claim scan is a heuristic (word-boundary success tokens + negation
+   guard); paraphrased assertions can slip through. The all-ops-COMPLETED gate
+   does not depend on it.
+3. The `-ReceiptOps` declaration is the contract: a tool operation that was
+   executed but never declared is not gated (the engine cannot know the full
+   set of tools run inside a delegation loop).
+4. `:verify` receipts prove a verification record exists and is well-formed —
+   the physical state check itself is performed by whoever records the receipt
+   (verifier/orchestrator), exactly like the existing stage-1..6 evidence
+   convention.
+
+**Regression coverage (suite T-84 — 40 new regression checks, both editions):** claimed-
+without-dispatch; fabricated/mismatched result (+ evidence/`-Expect` refusal at
+the receipt layer); error-claimed-success; success-without-state-change;
+ambiguous-stays-unverified; genuine-execution-verified-outcome accepted end to
+end (impl-done → verify → complete); the **E3 scenario reproduced** from the
+trace (confabulated summary refused, verdict + fabrication flags journalled,
+task stays InProgress; the honest-variant narration refused too but WITHOUT a
+fabrication flag); rebuild tolerance (receipt/receipt-gate events recognised,
+`receiptOps` survives); dormant-gate + grammar/payload validation. T032r
+corrective (owner brief, 2026-12-16, T-84i): result-missing op, partial mixed
+outcome (COMPLETED + FAILED -> run FAILED), stale/superseded results
+(last-record-wins, both directions), misattributed same-named receipts
+(per-task isolation), interrupted-operation recovery (invoke-only journal ->
+rebuild -> still UNVERIFIED -> recovery receipts -> accepted), and the
+multi-op 2-COMPLETED+1-missing mix.
+
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
 - **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
@@ -548,9 +665,9 @@ Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, event, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
+checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 299 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 357 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -586,11 +703,12 @@ suite-reported count (I85F).
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.2.2, C001; 2.2.2 = I85 integration
-  (issue #85): the 2.1.1-2.1.5 hardening series merged into the 2.2.x issue-map
-  line) exposed via `help` + `stats`; state-schema version validated on read
-  (newer-schema boards refused). The canonical pin in this section is mechanically
-  checked by `tools\doctor.ps1` against the engine source (I85F).
+- Engine version: `$script:EngineVersion` (2.2.3, C001; 2.2.3 = T032 issue #84:
+  tool-execution receipts - journal-authoritative invoke/result/verify records
+  + impl-done/complete receipt gates, on the 2.2.2 I85-integration base) exposed
+  via `help` + `stats`; state-schema version validated on read (newer-schema
+  boards refused). The canonical pin in this section is mechanically checked by
+  `tools\doctor.ps1` against the engine source (I85F).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
 
