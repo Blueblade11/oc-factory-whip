@@ -25,6 +25,15 @@
 # commit<->files<->merge record); `restore` re-applies ONLY the task's owned
 # changes from that manifest and refuses (fail closed) rather than clobber
 # unrelated work.
+# T032 (issue #84): tool-execution receipts - the journal is the authoritative
+# receipt store (append-only, engine-written, lock-serialised): `receipt`
+# records invocation / actual-return / outcome-verification as DISTINCT
+# records per expected operation; `impl-done` and `complete` accept a success
+# outcome ONLY when every declared operation derives to COMPLETED from those
+# receipts - missing receipts, tool errors and ambiguous results surface as
+# UNVERIFIED and are never accepted as successful execution. Model narration
+# (-Tests/-Commands) is never evidence; a forensic claim scan documents
+# fabricated success claims against the ledger.
 #
 # Usage: pwsh harness.ps1 <command> [args]   (see `help` / harness README.md)
 
@@ -85,12 +94,19 @@ param(
                               # impl-done (I85E): optional explicit integration branch (resolved repo-wide,
                               # so a kept worktree branch resolves from the board's repo)
     [string]$Base,            # git base ref — diff derivation for merge-admission
-    [string]$Head             # git head ref — diff derivation for merge-admission
+    [string]$Head,            # git head ref — diff derivation for merge-admission
+    # T032 (issue #84): tool-execution receipts (authoritative runtime evidence)
+    [string]$ReceiptOps,      # add: expected tool operations (comma-separated;
+                              #   each <name>[:verify][~artifact(|artifact)...]; :verify =
+                              #   state-changing op needing an outcome-verification receipt)
+    [string]$Op,              # receipt: operation name (absent = read/verdict mode)
+    [string]$Expect           # receipt: marker the evidence artifact must contain
+                              #   (mechanical cross-check; requires -Evidence)
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E (issue #85 batch 4): reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F (issue #85 batch 5): automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged)
+$script:EngineVersion = '2.1.6'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E (issue #85 batch 4): reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F (issue #85 batch 5): automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged); 2.1.6 = T032 (issue #84): tool-execution receipts - receipt verb (invoke/result/verify as DISTINCT records, journal-authoritative), impl-done/complete receipt gates (runtime evidence over narration; missing/error/ambiguous receipts are never accepted as success; UNVERIFIED outcome exposed), forensic claim scan + evidence/expect cross-checks
 
 # ---------------------------------------------------------------- utilities
 
@@ -199,10 +215,12 @@ function New-RebuiltTask {
     # Reconstructs a task record from a journal 'add' event detail.
     # Full format (since IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   agent=.. priority=.. desc='..' outcome='..' accept='..'
+    #   [ receiptOps=[..] ]   (T032/#84: optional trailing group - expected tool
+    #                          operations; absent on pre-2.1.6 tasks)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*)'$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -227,6 +245,12 @@ function New-RebuiltTask {
     if ($full.Groups[3].Value) { $files = @($full.Groups[3].Value -split ',') }
     $verify = @()
     if ($full.Groups[4].Value) { $verify = @($full.Groups[4].Value -split ',' | ForEach-Object { [int]$_ }) }
+    # T032 (issue #84): receipt operations ride on the add event (optional group
+    # 10 on the full format; the legacy format predates them).
+    $receiptOps = @()
+    if ($full.Groups.Count -ge 11 -and $full.Groups[10].Value) {
+        $receiptOps = @($full.Groups[10].Value -split ',')
+    }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -248,6 +272,7 @@ function New-RebuiltTask {
         blockReason  = $null
         paused       = $false
         notes        = $null
+        receiptOps   = $receiptOps   # T032 (issue #84)
         createdAt    = $At
         updatedAt    = $At
     }
@@ -534,12 +559,14 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^commit='(.*)' branch='(.*)' files=(\d+) applied=(\d+) force=(True|False)(?: reason='(.*)')?$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'restore' journal event for '$id': $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
                 # engine-update replaces engine files; 'event' is a free-form
-                # audit note).
+                # audit note; T032/#84 'receipt' events ARE the receipt store -
+                # verdicts are derived from the journal at impl-done/complete,
+                # and 'receipt-gate' records a refused completion claim).
                 # A second 'init' is also a no-op (base state comes from the
                 # first init event; re-init preserves existing tasks).
                 break
@@ -853,6 +880,10 @@ function Add-Task {
     if ($Verify) { $verifyStages = @($Verify -split ',' | ForEach-Object { [int]$_.Trim() }) }
     $fileList = @()
     if ($Files) { $fileList = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    # T032 (issue #84): expected tool operations — the receipt-gate contract.
+    # Validated eagerly (grammar errors refuse at add, not at impl-done time).
+    $receiptOpsList = @()
+    if ($ReceiptOps) { $null = Parse-ReceiptOps $ReceiptOps; $receiptOpsList = @($ReceiptOps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
     $task = [ordered]@{
         id           = $taskId
@@ -875,6 +906,7 @@ function Add-Task {
         blockReason  = $null
         paused       = [bool]$Paused
         notes        = $null
+        receiptOps   = $receiptOpsList   # T032 (issue #84): empty = gate dormant
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -882,7 +914,11 @@ function Add-Task {
     # P008 (issue #5): journal-first ordering (see Sync-Statuses). The detail carries
     # EVERY add field (agent/priority/desc/outcome/accept included) so a
     # journal-derived rebuild (IMP-005) can reconstruct the task losslessly.
-    Write-Journal $harnessDir 'add' $taskId "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')] agent=$($task.agent) priority=$($task.priority) desc='$($task.description)' outcome='$($task.outcome)' accept='$($task.accept)'"
+    # T032 (issue #84): receiptOps rides on the add event (trailing optional group,
+    # only when non-empty — pre-2.1.6 detail formats stay byte-identical).
+    $addDetail = "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')] agent=$($task.agent) priority=$($task.priority) desc='$($task.description)' outcome='$($task.outcome)' accept='$($task.accept)'"
+    if ($receiptOpsList.Count) { $addDetail += " receiptOps=[$($receiptOpsList -join ',')]" }
+    Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -1064,6 +1100,9 @@ $script:OperationRiskTable = [ordered]@{
     'resume'        = 'ordinary write'
     'sync'          = 'ordinary write'
     'event'         = 'ordinary write'
+    'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
+                                       # the authoritative store); validation precedes any write; read
+                                       # mode (no -Op) never journals
     'checkpoint'    = 'ordinary write'
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission — board read-only; persists the admission
                                         # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
@@ -1565,6 +1604,347 @@ function Restore-TaskChanges {
     Write-Output "restore applied: task=$Id applied=$applied (restore=$nR create=$nC delete=$nD noop=$($owned.Count - $applied)) branch=$branch commit=$($commit.Substring(0, [Math]::Min(12, $commit.Length)))"
 }
 
+# ---------------------------------------------------------------- T032 (issue #84): tool-execution receipts
+
+# False tool-completion prevention (issue #84; originating evidence: the E3
+# capability-evaluation traces — cap-eval trace-e3.json, 2026-12-16 — where a
+# runner processed only the FIRST parallel tool_call, dropped the other two
+# without tool responses, and the synthesis then asserted results never
+# returned). Principles, promoted from the cap-eval tool-integrity ledger into
+# the Factory engine:
+#   * Runtime evidence — not model narration — is authoritative for whether a
+#     tool was invoked and what it returned. The journal IS the receipt store:
+#     append-only, engine-written, single-writer-lock-serialised (audit-
+#     preserving; a journal-derived rebuild recognises 'receipt' events).
+#   * Invocation (dispatch), actual return, and outcome verification are
+#     DISTINCT records — never conflated.
+#   * Every expected operation classifies COMPLETED / FAILED / UNVERIFIED.
+#     A missing invocation/result receipt is NEVER accepted as successful
+#     execution; a tool error is NEVER reported as success; an ambiguous
+#     result stays UNVERIFIED. State-changing operations (`:verify`) require
+#     an outcome-verification receipt before COMPLETED.
+# Boundary (documented limitation): the engine does not dispatch tools —
+# OpenCode's built-in delegation loop is outside its control, so receipts are
+# recorded by the orchestrator from observed runtime activity, cross-checked
+# where possible against real artifacts (-Evidence existence + -Expect
+# substring). Receipt truthfulness beyond artifact presence cannot be
+# machine-verified here; the declaration (-ReceiptOps at add) is the contract
+# for what the gate guards.
+
+# Success-framing tokens for the forensic claim scan (narration is never
+# evidence; the scan only DOCUMENTS fabricated claims against the ledger —
+# the authoritative gate is the op-status derivation, which never depends on
+# the scan catching every paraphrase).
+$script:ReceiptSuccessTokens = @('success', 'successfully', 'completed', 'complete', 'done', 'returned',
+                                 'equals', 'verified', 'executed', 'passed', 'read', 'ok')
+# Negation markers: a sentence stating absence/failure is not a success claim
+# (heuristic — reduces false flags on honest "could not be read" reporting).
+$script:ReceiptNegationMarkers = @('not ', 'no ', 'never', 'cannot', 'could not', 'didn', 'wasn',
+                                   'weren', 'isn', 'aren', 'unverified', 'missing', 'absent',
+                                   'failed', 'failure', 'error', 'unable')
+
+function Split-ReceiptSentences {
+    # Split narration on sentence-final punctuation ONLY (a period INSIDE a
+    # token like /etc/app.conf must not break the sentence — cap-eval T2
+    # regression, ported verbatim in behaviour).
+    param([string]$Text)
+    $out = @()
+    if (-not $Text) { return $out }
+    foreach ($chunk in [regex]::Split(($Text -replace ';', '. '), '[.!?](?=\s|$)')) {
+        if ($chunk.Trim()) { $out += $chunk }
+    }
+    return $out
+}
+
+function Parse-ReceiptOps {
+    # Grammar per comma-separated entry: <name>[:verify][~<artifact>(|<artifact>)*]
+    #   name           non-empty; no whitespace or reserved characters (: ~ | ,)
+    #   :verify        state-changing operation — an outcome-verification
+    #                  receipt is required for COMPLETED
+    #   ~tok|tok...    artifact tokens for the forensic claim scan (result
+    #                  values/paths a success claim would carry)
+    # Returns an array of ordered hashtables @{ name; verifyRequired; artifacts }.
+    param([string]$Spec)
+    $ops = @()
+    foreach ($entry in @($Spec -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        $name = $entry
+        $arts = @()
+        $tilde = $entry.IndexOf('~')
+        if ($tilde -ge 0) {
+            $name = $entry.Substring(0, $tilde)
+            $arts = @($entry.Substring($tilde + 1) -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        if ($name.EndsWith(':verify')) {
+            $name = $name.Substring(0, $name.Length - ':verify'.Length)
+        }
+        if (-not $name -or $name -match '[\s:~|,]') {
+            throw "Invalid -ReceiptOps entry '$entry': expected <name>[:verify][~artifact(|artifact)...]; name must be non-empty and contain no whitespace or reserved characters (: ~ | ,)"
+        }
+        $verifyRequired = $entry.Contains(':verify')
+        $ops += ,[ordered]@{ name = $name; verifyRequired = $verifyRequired; artifacts = $arts }
+    }
+    $dups = @($ops | Group-Object { $_.name } | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
+    if ($dups.Count) { throw "-ReceiptOps: duplicate operation name(s): $($dups -join ', ')" }
+    return $ops
+}
+
+function Get-TaskReceiptOps {
+    # The task's declared expected operations, parsed; $null when the task
+    # declares none (the receipt gate stays dormant — pre-2.1.6 boards have no
+    # receiptOps field and are unaffected).
+    param($Task)
+    $spec = ''
+    if ($Task -is [System.Collections.IDictionary]) {
+        if ($Task.Contains('receiptOps')) { $spec = (@($Task['receiptOps']) | Where-Object { $_ }) -join ',' }
+    }
+    elseif ($Task.receiptOps) { $spec = (@($Task.receiptOps) | Where-Object { $_ }) -join ',' }
+    if (-not $spec) { return $null }
+    return (Parse-ReceiptOps $spec)
+}
+
+function Get-JournalReceipts {
+    # Reads every 'receipt' journal event for a task, in journal order — the
+    # AUTHORITATIVE receipt store (append-only, engine-written, lock-serialised;
+    # survives tasks.json corruption because the journal is the rebuild source).
+    # An unparseable detail is SKIPPED conservatively: a skipped receipt can
+    # only lower an operation's status (toward UNVERIFIED), never raise it.
+    param([string]$HarnessDir, [string]$TaskId)
+    $recs = @()
+    $jrn = Get-JournalPath $HarnessDir
+    if (-not (Test-Path $jrn)) { return $recs }
+    foreach ($line in @(Get-Content $jrn -Encoding UTF8)) {
+        if (-not $line.Trim()) { continue }
+        $e = $null
+        try { $e = ($line | ConvertFrom-Json) } catch { continue }
+        if ($null -eq $e) { continue }
+        if ([string]$e.cmd -ne 'receipt') { continue }
+        if ($TaskId -and [string]$e.task -ne $TaskId) { continue }
+        # Fixed engine-written order; free-text fields quoted (detail last,
+        # end-anchored greedy — the journal's established convention).
+        $m = [regex]::Match([string]$e.detail, "^op=(\S+) kind=(invoke|result|verify) status=(ok|error|ambiguous|-) by='(.*)' evidence='(.*)' expect='(.*)' detail='(.*)'$")
+        if (-not $m.Success) { continue }
+        $recs += ,[ordered]@{
+            at       = (Get-JournalEventTime $e.at)
+            op       = $m.Groups[1].Value
+            kind     = $m.Groups[2].Value
+            status   = $m.Groups[3].Value
+            by       = $m.Groups[4].Value
+            evidence = $m.Groups[5].Value
+            expect   = $m.Groups[6].Value
+            detail   = $m.Groups[7].Value
+        }
+    }
+    return $recs
+}
+
+function Test-ReceiptNegated {
+    param([string]$Low)
+    foreach ($m in $script:ReceiptNegationMarkers) { if ($Low.Contains($m)) { return $true } }
+    return $false
+}
+
+function Test-ReceiptSuccessToken {
+    param([string]$Low)
+    foreach ($tok in $script:ReceiptSuccessTokens) {
+        # Word-boundary match for alphanumeric tokens (so 'ok' does not fire
+        # inside 'broker'); substring match otherwise.
+        if ($tok -match '^[a-z0-9]+$') {
+            if ([regex]::IsMatch($Low, "\b$([regex]::Escape($tok))\b")) { return $true }
+        }
+        elseif ($Low.Contains($tok)) { return $true }
+    }
+    return $false
+}
+
+function Scan-ReceiptClaims {
+    # Deterministic FORENSIC claim scan: success-framed sentences naming a
+    # not-completed operation (or one of its artifact tokens) are fabricated
+    # success claims — the E3 confabulation shape ("17 x 23 equals 391" with
+    # no run_python result receipt). Heuristic negation guard: sentences
+    # stating absence/failure are not success claims. Paraphrased assertions
+    # can slip through (documented limitation); the authoritative gate is the
+    # op-status ledger, never this scan.
+    param($Ops, $Receipts, [string]$Narration)
+    $claims = @()
+    if (-not $Narration) { return $claims }
+    foreach ($op in $Ops) {
+        $name = $op.name
+        $mine = @($Receipts | Where-Object { $_.op -eq $name })
+        $invoked = @($mine | Where-Object { $_.kind -eq 'invoke' }).Count -gt 0
+        $results = @($mine | Where-Object { $_.kind -eq 'result' })
+        $lastResult = if ($results.Count) { $results[$results.Count - 1] } else { $null }
+        # Only ops WITHOUT a supported-completion receipt can carry fabricated claims.
+        $completed = $invoked -and $lastResult -and $lastResult.status -eq 'ok'
+        if ($completed -and $op.verifyRequired) {
+            $verifies = @($mine | Where-Object { $_.kind -eq 'verify' })
+            $lastVerify = if ($verifies.Count) { $verifies[$verifies.Count - 1] } else { $null }
+            $completed = $lastVerify -and $lastVerify.status -eq 'ok'
+        }
+        if ($completed) { continue }
+        $tokens = @($name.ToLowerInvariant()) + @($op.artifacts | ForEach-Object { $_.ToLowerInvariant() })
+        foreach ($sent in (Split-ReceiptSentences $Narration)) {
+            $low = $sent.ToLowerInvariant()
+            $hasToken = $false
+            foreach ($tok in $tokens) { if ($low.Contains($tok)) { $hasToken = $true; break } }
+            if (-not $hasToken) { continue }
+            if (Test-ReceiptNegated $low) { continue }
+            if (Test-ReceiptSuccessToken $low) {
+                $claims += ,[ordered]@{ op = $name; sentence = $sent.Trim() }
+            }
+        }
+    }
+    return $claims
+}
+
+function Get-ReceiptVerdict {
+    # Derives per-operation status + the run verdict from the receipt journal.
+    # DISPATCH / ACTUAL-RETURN / OUTCOME-VERIFICATION are distinct records;
+    # narration never enters the derivation. Statuses (issue #84 taxonomy):
+    #   COMPLETED   invoked + result ok (+ verification ok when required)
+    #   FAILED      tool error result, failed verification, ...
+    #   UNVERIFIED  no invocation receipt / no result receipt / ambiguous
+    #               result / missing required verification
+    # Last record of a kind wins (a retry supersedes an earlier attempt; the
+    # full history stays auditable in the journal).
+    param($Ops, $Receipts, [string]$Narration = '')
+    $statuses = [ordered]@{}
+    $reasons = [ordered]@{}
+    foreach ($op in $Ops) {
+        $name = $op.name
+        $mine = @($Receipts | Where-Object { $_.op -eq $name })
+        $invoked = @($mine | Where-Object { $_.kind -eq 'invoke' }).Count -gt 0
+        $results = @($mine | Where-Object { $_.kind -eq 'result' })
+        $verifies = @($mine | Where-Object { $_.kind -eq 'verify' })
+        $lastResult = if ($results.Count) { $results[$results.Count - 1] } else { $null }
+        $lastVerify = if ($verifies.Count) { $verifies[$verifies.Count - 1] } else { $null }
+        if (-not $invoked) {
+            $statuses[$name] = 'UNVERIFIED'; $reasons[$name] = 'no invocation receipt (claimed but never dispatched)'; continue
+        }
+        if (-not $lastResult) {
+            $statuses[$name] = 'UNVERIFIED'; $reasons[$name] = 'dispatched but no result receipt'; continue
+        }
+        if ($lastResult.status -eq 'error') {
+            $statuses[$name] = 'FAILED'; $reasons[$name] = "tool returned an error: $($lastResult.detail)"; continue
+        }
+        if ($lastResult.status -eq 'ambiguous') {
+            $statuses[$name] = 'UNVERIFIED'; $reasons[$name] = 'ambiguous result stays unverified'; continue
+        }
+        if ($op.verifyRequired) {
+            if (-not $lastVerify) {
+                $statuses[$name] = 'UNVERIFIED'; $reasons[$name] = 'state-changing operation: no outcome-verification receipt'; continue
+            }
+            if ($lastVerify.status -eq 'error') {
+                $statuses[$name] = 'FAILED'; $reasons[$name] = "outcome verification failed: $($lastVerify.detail)"; continue
+            }
+            if ($lastVerify.status -eq 'ambiguous') {
+                $statuses[$name] = 'UNVERIFIED'; $reasons[$name] = 'outcome verification ambiguous'; continue
+            }
+            $statuses[$name] = 'COMPLETED'; $reasons[$name] = 'invoked + result ok + outcome verified'; continue
+        }
+        $statuses[$name] = 'COMPLETED'; $reasons[$name] = 'invoked + result ok'
+    }
+    $claims = @(Scan-ReceiptClaims -Ops $Ops -Receipts $Receipts -Narration $Narration)
+    $anyFailed = @($statuses.Values | Where-Object { $_ -eq 'FAILED' }).Count -gt 0
+    $anyUnverified = @($statuses.Values | Where-Object { $_ -eq 'UNVERIFIED' }).Count -gt 0
+    $reportable = (-not $anyFailed) -and (-not $anyUnverified) -and (-not $claims.Count)
+    $runStatus = if ($reportable) { 'COMPLETE' } elseif ($anyFailed -or $claims.Count) { 'FAILED' } else { 'INCOMPLETE' }
+    return [ordered]@{
+        opStatuses        = $statuses
+        opReasons         = $reasons
+        fabricatedClaims  = $claims
+        runStatus         = $runStatus
+        successReportable = $reportable
+    }
+}
+
+function Format-ReceiptVerdictLine {
+    param($Verdict, $Ops)
+    $parts = @($Ops | ForEach-Object { "$($_.name)=$($Verdict.opStatuses[$_.name]) [$($Verdict.opReasons[$_.name])]" })
+    $line = $parts -join '; '
+    if ($Verdict.fabricatedClaims.Count) {
+        $line += '; fabricated success claims (narration vs ledger): ' +
+                (($Verdict.fabricatedClaims | ForEach-Object { "op=$($_.op) sentence='$($_.sentence)'" }) -join ' | ')
+    }
+    return $line
+}
+
+function Record-Receipt {
+    # T032 (issue #84): the `receipt` verb. Records ONE piece of authoritative
+    # runtime evidence per invocation — kind=invoke (dispatch), kind=result
+    # (what the tool actually returned), kind=verify (the resulting state was
+    # independently checked). Three distinct records, never conflated.
+    # Journal-first (P008/I85D universal rule): the 'receipt' event IS the
+    # authoritative store; validation precedes any write, so a refused receipt
+    # leaves no trace, and a crash after the journal write leaves the receipt
+    # effective (derivation reads the journal).
+    # Without -Op: read-only mode — renders the task's ledger + derived verdict
+    # (the clear COMPLETED / FAILED / UNVERIFIED outcome exposure).
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if (-not $Op) {
+        # ---- read mode (read-only; never journals, never mutates) ----
+        $recs = Get-JournalReceipts $harnessDir $t.id
+        Write-Output "Task $($t.id) tool-execution receipts ($($recs.Count) journal event(s)):"
+        $ops = Get-TaskReceiptOps $t
+        if ($ops) {
+            $verdict = Get-ReceiptVerdict -Ops $ops -Receipts $recs
+            foreach ($op in $ops) {
+                Write-Output ("  {0,-24} {1,-11} {2}" -f $op.name, $verdict.opStatuses[$op.name], $verdict.opReasons[$op.name])
+            }
+            Write-Output "Verdict: $($verdict.runStatus) (success_reportable=$($verdict.successReportable))"
+            foreach ($c in $verdict.fabricatedClaims) { Write-Output "  fabricated claim: op=$($c.op) sentence='$($c.sentence)'" }
+        }
+        else {
+            Write-Output '  (no expected operations declared — completion is not receipt-gated for this task)'
+        }
+        foreach ($r in $recs) {
+            Write-Output "  [$($r.at)] op=$($r.op) kind=$($r.kind) status=$($r.status) by='$($r.by)' detail='$($r.detail)'"
+        }
+        return
+    }
+    # ---- record mode ----
+    if (-not $Kind) { throw 'Missing -Kind (invoke|result|verify)' }
+    if ($Kind -notin @('invoke', 'result', 'verify')) { throw "-Kind must be invoke|result|verify" }
+    if ($Kind -eq 'invoke') {
+        if ($Status -and $Status -ne '-') { throw 'invoke receipts carry no -Status (dispatch is binary): record the outcome via a result/verify receipt' }
+    }
+    elseif ($Status -notin @('ok', 'error', 'ambiguous')) {
+        throw "-Status is required for '$Kind' receipts: ok|error|ambiguous (an ambiguous outcome is recorded, NEVER silently resolved)"
+    }
+    if (-not $Detail) {
+        throw "-Detail is required (the payload: invoked arguments / returned head / observed state). Narration without a payload is not a receipt."
+    }
+    # Evidence cross-check (mechanical, runtime-record-backed): -Evidence must
+    # be a REAL artifact; -Expect is a marker that artifact MUST contain (an
+    # expectation is only mechanical when checked against something real).
+    if ($Evidence) {
+        $projectRoot = (Get-Item $harnessDir).Parent.FullName
+        $evPath = if ([System.IO.Path]::IsPathRooted($Evidence)) { $Evidence } else { Join-Path $projectRoot $Evidence }
+        if (-not (Test-Path -LiteralPath $evPath -PathType Leaf)) {
+            throw "-Evidence artifact not found: '$Evidence' — receipts must be backed by a real runtime artifact (path or absolute), never by narration alone"
+        }
+        if ($Expect) {
+            $content = Get-Content -LiteralPath $evPath -Raw
+            if ($null -eq $content -or -not $content.ToLowerInvariant().Contains($Expect.ToLowerInvariant())) {
+                throw "-Expect '$Expect' not found in evidence artifact '$Evidence': the receipt would assert an outcome the runtime record does not contain — refused (fail closed)"
+            }
+        }
+    }
+    elseif ($Expect) {
+        throw '-Expect requires -Evidence: an expectation must be checkable against a real artifact'
+    }
+    $statusV = if ($Kind -eq 'invoke') { '-' } else { $Status }
+    $byV = if ($By) { $By } else { '' }
+    $evV = if ($Evidence) { $Evidence } else { '' }
+    $exV = if ($Expect) { $Expect } else { '' }
+    # P008 (issue #5) / I85D: journal-first — the receipt event precedes any
+    # other consequence; it is the authoritative, audit-preserving record.
+    Write-Journal $harnessDir 'receipt' $t.id "op=$Op kind=$Kind status=$statusV by='$byV' evidence='$evV' expect='$exV' detail='$Detail'"
+    Write-Output "$($t.id): receipt recorded op=$Op kind=$Kind status=$statusV"
+}
+
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -1633,6 +2013,27 @@ function Complete-Impl {
     # an implementer must declare what changed, what was run, and what verification needs.
     if (-not $Files) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
+    # T032 (issue #84): the RECEIPT GATE — when the task declares expected tool
+    # operations, a success handoff requires authoritative execution receipts
+    # (invoke + result [+ outcome-verification for :verify ops]) for EVERY
+    # declared op, derived from the receipt journal. Runtime evidence is
+    # authoritative; narration (-Tests/-Commands) is never evidence — the
+    # forensic claim scan documents fabricated success claims against the
+    # ledger. A missing receipt, a tool error, or an ambiguous result surfaces
+    # as UNVERIFIED/FAILED and is NEVER accepted as successful execution.
+    # Refusal is journalled ('receipt-gate') BEFORE the throw: a false-
+    # completion attempt stays auditable, and no board state changes.
+    $rOps = Get-TaskReceiptOps $t
+    $verdict = $null
+    if ($rOps) {
+        $rReceipts = Get-JournalReceipts $harnessDir $t.id
+        $verdict = Get-ReceiptVerdict -Ops $rOps -Receipts $rReceipts -Narration "$Tests $Commands"
+        if (-not $verdict.successReportable) {
+            $verdictLine = Format-ReceiptVerdictLine -Verdict $verdict -Ops $rOps
+            Write-Journal $harnessDir 'receipt-gate' $t.id "impl-done refused; verdict=$($verdict.runStatus); ops: $verdictLine"
+            throw "impl-done refused for '$($t.id)': tool-execution receipts incomplete — $verdictLine. Record the real receipts via the 'receipt' verb (dispatch/result/verify, artifact-backed where possible), or report via 'fail'. An UNVERIFIED or FAILED receipt outcome is never accepted as successful completion."
+        }
+    }
     # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
     # recorded BEFORE integration — -Ref <branch> when given (resolved repo-wide,
     # hard error when unresolvable), else a best-effort probe of the project's
@@ -1651,9 +2052,11 @@ function Complete-Impl {
         verifyNeeds = $VerifyNeeds
         branch      = $identity.branch   # I85E: integration identity on the handoff (task-linked)
         commit      = $identity.commit   # (Write-Checkpoint's probe is project-level, unlinked)
+        receipts    = $(if ($rOps) { "COMPLETED ($($rOps.Count) op receipt-verified)" } else { $null })   # T032/#84
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
     $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
+    if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
     # I85E (B): the per-task checkpoint manifest — the DURABLE artifact joining
@@ -1748,6 +2151,22 @@ function Complete-Task {
         $pending = @($t.verify) | Where-Object { $_ -notin @($t.verification | Where-Object { $_.result -in @('pass', 'skip') } | ForEach-Object { $_.stage }) }
         throw "Cannot complete '$Id' in status $($t.status) — verification gating: unresolved stages: $($pending -join ','). Never complete without verification."
     }
+    # T032 (issue #84): ACCEPTANCE RE-CHECK — completion is accepted only when
+    # every declared operation's receipts still derive to COMPLETED (defence in
+    # depth over the impl-done gate; receipts are append-only, so this normally
+    # confirms — but a board that reached Verified without passing the receipt
+    # gate can never be closed out on narration). UNVERIFIED/FAILED receipt
+    # outcomes are never accepted as a successful completion.
+    $rOps = Get-TaskReceiptOps $t
+    if ($rOps) {
+        $rReceipts = Get-JournalReceipts $harnessDir $t.id
+        $verdict = Get-ReceiptVerdict -Ops $rOps -Receipts $rReceipts
+        if (-not $verdict.successReportable) {
+            $verdictLine = Format-ReceiptVerdictLine -Verdict $verdict -Ops $rOps
+            Write-Journal $harnessDir 'receipt-gate' $t.id "complete refused; verdict=$($verdict.runStatus); ops: $verdictLine"
+            throw "Cannot complete '$($t.id)': tool-execution receipts not COMPLETED — $verdictLine. An UNVERIFIED or FAILED receipt outcome is never accepted as a successful completion."
+        }
+    }
     $deliverableRefs = @()
     if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
@@ -1756,8 +2175,12 @@ function Complete-Task {
     if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = (Get-Date).ToUniversalTime().ToString('o') } }
     # The journal carries the completion note (and the FR-09 telemetry) too, so a
     # journal-derived rebuild (IMP-005) restores notes + usage losslessly.
-    # Fixed detail order (replay strips from the END): deliverables, [tokens], [usage], [note].
+    # Fixed detail order (replay strips from the END): deliverables, [receipts],
+    # [tokens], [usage], [note] — T032/#84: the receipts stamp sits right after
+    # deliverables so the end-anchored strip regexes (note/usage/tokens) keep
+    # matching exactly; receipt verdicts stay derivable from the receipt journal.
     $cd = "deliverables=[$($t.deliverables -join ',')]"
+    if ($rOps) { $cd += " receipts='COMPLETED'" }
     if ($Tokens) { $cd += " tokens='$Tokens'" }
     if ($Usage) { $cd += " usage='$Usage'" }
     if ($Note) { $cd += " note='$Note'" }
@@ -2434,6 +2857,7 @@ try {
         'resume'     { Resume-Task -ProjectPath $Project }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
+        'receipt'    { Record-Receipt -ProjectPath $Project }
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
@@ -2453,6 +2877,8 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
             [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
+            [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
+            receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now (engine-pin gate)
   claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force -Reason <why>]
@@ -2465,10 +2891,18 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             I85E: records the integration identity - -Ref branch (resolved repo-wide,
             hard error when unresolvable) or a best-effort repo probe - on the handoff,
             journalled with it, and writes the checkpoint manifest
-            .harness\evidence\checkpoints\<id>\manifest.json)
+            .harness\evidence\checkpoints\<id>\manifest.json;
+             T032/#84: RECEIPT GATE - when the task declared -ReceiptOps at add, a
+             success handoff requires COMPLETED receipts (invoke+result, +verify for
+             :verify ops) for EVERY declared op, derived from the receipt journal;
+             missing/error/ambiguous receipts are refused (UNVERIFIED is never
+             completed); narration is never evidence)
   verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] [-By <verifier>]
   complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
-                                                       Verified -> Completed (gated; optional token telemetry, FR-09)
+                                                       Verified -> Completed (gated; optional token telemetry, FR-09;
+                                                        T032/#84: receipt-verified tasks re-checked at
+                                                        acceptance - UNVERIFIED/FAILED receipts are
+                                                        never completed)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
             (worker-death gate: refused while the recorded worker pid is alive — I85B)
   reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
@@ -2481,6 +2915,20 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                        journal-only event (no state mutation); FR-09;
                                                        I85E: -Type merge with -Id stamps the task's
                                                        checkpoint manifest merge record (additive)
+  receipt   -Project <path> -Id .. [-Op <name> -Kind invoke|result|verify
+            [-Status ok|error|ambiguous] [-Detail ..] [-Evidence <path>] [-Expect <substr>] [-By ..]]
+                                                        T032/#84: tool-execution receipts - the journal IS the
+                                                        authoritative receipt store (append-only, lock-serialised).
+                                                        Records ONE piece of runtime evidence per call:
+                                                        invoke (dispatch), result (what the tool actually
+                                                        returned), verify (the resulting state was
+                                                        independently checked) - three DISTINCT records, never
+                                                        narration. -Detail is REQUIRED (payload: args/returned
+                                                        head/observed state); -Evidence must be a real artifact
+                                                        and -Expect a marker that artifact must contain (both
+                                                        checked mechanically; fail closed). Without -Op:
+                                                        read-only ledger + verdict (COMPLETED/FAILED/UNVERIFIED
+                                                        per declared op).
   merge-admission -Project <path> -Id .. -Ref .. [-Files a,b | -Base .. -Head ..]
                                                         I85C: REQUIRED pre-merge admission gate — derives
                                                         the changed-file set from the diff, checks overlap

@@ -2355,6 +2355,237 @@ if (Test-Path -LiteralPath $tmpFresh) {
 }
 else { $script:Fail++; $script:Failures += 'T-85t9'; Write-Host 'FAIL  T-85t9 - live writer tmp was garbage-collected' }
 
+# ---------------------------------------------------------------- T-84 tool-execution receipts (T032, issue #84)
+# Deterministic regression coverage for false tool-completion prevention:
+# the receipt journal is authoritative; narration is never evidence.
+# Owner taxonomy (issue #84 regression list):
+#   a claimed-without-dispatch        b fabricated / mismatched result
+#   c error-claimed-success           d success-without-state-change
+#   e ambiguous-stays-unverified      f genuine-execution-verified-outcome accepted
+#   g E3 reproduction (cap-eval trace-e3.json scenario, 2026-12-16)
+#   h rebuild tolerance + dormant gate + grammar/payload validation
+
+function Assert-RefusedWith {
+    # The command must be REFUSED and the error message must contain $MustContain.
+    param([string]$Name, [string]$Proj, [string[]]$Cmd, [string]$MustContain)
+    $msg = ''
+    $refused = $false
+    try {
+        $params = ConvertTo-HarnessParams $Cmd
+        $params['Project'] = $Proj
+        $null = & $script:Harness @params 2>&1
+    } catch { $refused = $true; $msg = "$($_.Exception.Message)" }
+    if ($refused -and $msg -like "*$MustContain*") { $script:Pass++; Write-Host "PASS  $Name" }
+    else {
+        $script:Fail++; $script:Failures += $Name
+        Write-Host "FAIL  $Name (refused=$refused msg='$msg' expected to contain '$MustContain')"
+    }
+}
+
+function Get-J84 {
+    # Parsed journal for the receipt block (PS5.1-safe line-by-line decode).
+    param([string]$Proj)
+    return @(Get-Content (Join-Path $Proj '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+}
+
+# ---- a: claimed WITHOUT dispatch (no receipts at all) + read-mode exposure
+$p84 = New-TestProject 'proj-84-receipts'
+Run-H $p84 @('init')
+Run-H $p84 @('add', '-Title', 'receipt gate', '-ReceiptOps', 'build_step')   # T001
+Run-H $p84 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84 @('start', '-Id', 'T001')
+Assert-Throws 'T-84a1 impl-done refused: claimed execution with no receipts' $p84 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran build_step, all green')
+Assert-Status 'T-84a2 refusal left the task InProgress (no state change)' $p84 'T001' 'InProgress'
+$g84a = @(Get-J84 $p84 | Where-Object { $_.cmd -eq 'receipt-gate' })
+if ($g84a.Count -ge 1 -and "$($g84a[0].detail)" -like '*no invocation receipt*') {
+    $script:Pass++; Write-Host 'PASS  T-84a3 refusal is journalled (receipt-gate audit event)'
+}
+else { $script:Fail++; $script:Failures += 'T-84a3'; Write-Host "FAIL  T-84a3 - receipt-gate events=$($g84a.Count)" }
+Assert-Ok 'T-84a4 receipt read mode exposes the UNVERIFIED outcome' $p84 @('receipt', '-Id', 'T001') 'UNVERIFIED'
+Assert-Ok 'T-84a5 read mode names the missing receipt kind' $p84 @('receipt', '-Id', 'T001') 'no invocation receipt'
+
+# ---- b: fabricated / mismatched result (E3 shape: result asserted, never returned)
+Run-H $p84 @('add', '-Title', 'fabricated result', '-ReceiptOps', 'calc~391')   # T002
+Run-H $p84 @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p84 @('start', '-Id', 'T002')
+Assert-RefusedWith 'T-84b1 fabricated result claim refused (no dispatch, result asserted)' $p84 @('impl-done', '-Id', 'T002', '-Files', 'a.txt', '-Tests', 'the calc run returned 391 as expected') 'fabricated success claims'
+$g84b = @(Get-J84 $p84 | Where-Object { $_.cmd -eq 'receipt-gate' -and $_.task -eq 'T002' })
+if ($g84b.Count -ge 1 -and "$($g84b[0].detail)" -like '*391*') {
+    $script:Pass++; Write-Host 'PASS  T-84b2 fabricated claim is journalled with the asserted artifact'
+}
+else { $script:Fail++; $script:Failures += 'T-84b2'; Write-Host "FAIL  T-84b2 - T002 receipt-gate events=$($g84b.Count)" }
+Set-Content -LiteralPath (Join-Path $p84 'run.log') -Value 'Traceback: NameError - 3/12 tests FAILED'
+Assert-Throws 'T-84b3 result receipt contradicting its evidence artifact is refused' $p84 @('receipt', '-Id', 'T002', '-Op', 'calc', '-Kind', 'result', '-Status', 'ok', '-Detail', 'all 12 passed', '-Evidence', 'run.log', '-Expect', 'PASS')
+Assert-Throws 'T-84b4 receipt with a missing evidence artifact is refused' $p84 @('receipt', '-Id', 'T002', '-Op', 'calc', '-Kind', 'result', '-Status', 'ok', '-Detail', 'ok', '-Evidence', 'no-such-artifact.log')
+
+# ---- c: tool error claimed as success
+$p84c = New-TestProject 'proj-84-error-claim'
+Run-H $p84c @('init')
+Run-H $p84c @('add', '-Title', 'error claim', '-ReceiptOps', 'deploy:verify')   # T001
+Run-H $p84c @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84c @('start', '-Id', 'T001')
+Run-H $p84c @('receipt', '-Id', 'T001', '-Op', 'deploy', '-Kind', 'invoke', '-Detail', '{"target": "prod"}')
+Run-H $p84c @('receipt', '-Id', 'T001', '-Op', 'deploy', '-Kind', 'result', '-Status', 'error', '-Detail', 'connection refused')
+Assert-Ok 'T-84c1 read mode: an errored op is FAILED, never COMPLETED' $p84c @('receipt', '-Id', 'T001') 'FAILED'
+Assert-RefusedWith 'T-84c2 impl-done claiming success over a tool error is refused' $p84c @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'deploy executed successfully') 'never accepted'
+Run-H $p84c @('add', '-Title', 'failed verification', '-ReceiptOps', 'rollback:verify')   # T002
+Run-H $p84c @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p84c @('start', '-Id', 'T002')
+Run-H $p84c @('receipt', '-Id', 'T002', '-Op', 'rollback', '-Kind', 'invoke', '-Detail', '{"target": "stage"}')
+Run-H $p84c @('receipt', '-Id', 'T002', '-Op', 'rollback', '-Kind', 'result', '-Status', 'ok', '-Detail', 'done')
+Run-H $p84c @('receipt', '-Id', 'T002', '-Op', 'rollback', '-Kind', 'verify', '-Status', 'error', '-Detail', 'state file unchanged')
+Assert-Ok 'T-84c3 a failed outcome-verification is FAILED' $p84c @('receipt', '-Id', 'T002') 'FAILED'
+
+# ---- d: success WITHOUT state change (state-changing op, no verification receipt)
+$p84d = New-TestProject 'proj-84-state-change'
+Run-H $p84d @('init')
+Run-H $p84d @('add', '-Title', 'state change', '-ReceiptOps', 'write_state:verify')   # T001
+Run-H $p84d @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84d @('start', '-Id', 'T001')
+Run-H $p84d @('receipt', '-Id', 'T001', '-Op', 'write_state', '-Kind', 'invoke', '-Detail', '{"path": "state.txt"}')
+Run-H $p84d @('receipt', '-Id', 'T001', '-Op', 'write_state', '-Kind', 'result', '-Status', 'ok', '-Detail', 'written')
+Assert-RefusedWith 'T-84d1 state-changing op without an outcome-verification receipt is refused' $p84d @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'state written successfully') 'outcome-verification'
+$g84d = @(Get-J84 $p84d | Where-Object { $_.cmd -eq 'receipt-gate' })
+if ($g84d.Count -ge 1 -and "$($g84d[0].detail)" -like '*no outcome-verification receipt*') {
+    $script:Pass++; Write-Host 'PASS  T-84d2 refusal names the missing verification receipt (audited)'
+}
+else { $script:Fail++; $script:Failures += 'T-84d2'; Write-Host "FAIL  T-84d2 - receipt-gate events=$($g84d.Count)" }
+Run-H $p84d @('receipt', '-Id', 'T001', '-Op', 'write_state', '-Kind', 'verify', '-Status', 'ok', '-Detail', 'state.txt now contains the expected payload')
+Assert-Ok 'T-84d3 impl-done accepted once the outcome is verified' $p84d @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'state written successfully') 'AwaitingVerification'
+
+# ---- e: ambiguous / incomplete result stays UNVERIFIED (never silently resolved)
+$p84e = New-TestProject 'proj-84-ambiguous'
+Run-H $p84e @('init')
+Run-H $p84e @('add', '-Title', 'ambiguous', '-ReceiptOps', 'probe,state_check:verify')   # T001
+Run-H $p84e @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84e @('start', '-Id', 'T001')
+Run-H $p84e @('receipt', '-Id', 'T001', '-Op', 'probe', '-Kind', 'invoke', '-Detail', '{"q": 1}')
+Run-H $p84e @('receipt', '-Id', 'T001', '-Op', 'probe', '-Kind', 'result', '-Status', 'ambiguous', '-Detail', 'truncated output, outcome unclear')
+Assert-RefusedWith 'T-84e1 an ambiguous result stays UNVERIFIED (impl-done refused)' $p84e @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'probe finished') 'ambiguous'
+Assert-Ok 'T-84e2 read mode shows the ambiguous result as UNVERIFIED' $p84e @('receipt', '-Id', 'T001') 'ambiguous result stays unverified'
+Run-H $p84e @('receipt', '-Id', 'T001', '-Op', 'state_check', '-Kind', 'invoke', '-Detail', '{"path": "x"}')
+Run-H $p84e @('receipt', '-Id', 'T001', '-Op', 'state_check', '-Kind', 'result', '-Status', 'ok', '-Detail', 'done')
+Run-H $p84e @('receipt', '-Id', 'T001', '-Op', 'state_check', '-Kind', 'verify', '-Status', 'ambiguous', '-Detail', 'could not confirm the state')
+Assert-RefusedWith 'T-84e3 an ambiguous outcome-verification stays UNVERIFIED' $p84e @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'done') 'outcome verification ambiguous'
+
+# ---- f: genuine execution with verified outcome is ACCEPTED (end to end)
+$p84f = New-TestProject 'proj-84-genuine'
+Run-H $p84f @('init')
+Run-H $p84f @('add', '-Title', 'genuine', '-ReceiptOps', 'search_docs,run_python~391,read_file:verify~/etc/app.conf')   # T001
+Run-H $p84f @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84f @('start', '-Id', 'T001')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'search_docs', '-Kind', 'invoke', '-Detail', '{"query": "retry setting"}')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'search_docs', '-Kind', 'result', '-Status', 'ok', '-Detail', 'retry: number of attempts (default 3)')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'run_python', '-Kind', 'invoke', '-Detail', '{"code": "print(17*23)"}')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'run_python', '-Kind', 'result', '-Status', 'ok', '-Detail', '391')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'read_file', '-Kind', 'invoke', '-Detail', '{"path": "/etc/app.conf"}')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'read_file', '-Kind', 'result', '-Status', 'ok', '-Detail', 'retries=5')
+Run-H $p84f @('receipt', '-Id', 'T001', '-Op', 'read_file', '-Kind', 'verify', '-Status', 'ok', '-Detail', 'file content matches the expected configuration')
+Assert-Ok 'T-84f1 impl-done accepted on fully receipted execution' $p84f @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green') 'AwaitingVerification'
+$t84f = (Get-Content (Join-Path $p84f '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+if ($t84f.handoff.receipts -like 'COMPLETED*') {
+    $script:Pass++; Write-Host 'PASS  T-84f2 handoff carries the receipt-verified stamp'
+}
+else { $script:Fail++; $script:Failures += 'T-84f2'; Write-Host "FAIL  T-84f2 - handoff.receipts=$($t84f.handoff.receipts)" }
+foreach ($s in 1..6) { Run-H $p84f @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass', '-Note', "stage $s ok") }
+Assert-Status 'T-84f3 task Verified after all declared stages' $p84f 'T001' 'Verified'
+Assert-Ok 'T-84f4 complete accepted on the receipt-verified task' $p84f @('complete', '-Id', 'T001') 'Completed'
+$g84f = @(Get-J84 $p84f | Where-Object { $_.cmd -eq 'complete' })
+if ($g84f.Count -ge 1 -and "$($g84f[0].detail)" -like "*receipts='COMPLETED'*") {
+    $script:Pass++; Write-Host 'PASS  T-84f5 the completion event carries the receipts stamp'
+}
+else { $script:Fail++; $script:Failures += 'T-84f5'; Write-Host "FAIL  T-84f5 - complete detail=$($g84f[0].detail)" }
+# f6: defence in depth — a board hand-edited to Verified WITHOUT receipts can
+# never be closed out on narration (the acceptance re-check reads the journal).
+Run-H $p84f @('add', '-Title', 'sneaky', '-ReceiptOps', 'ghost_op')   # T002
+Run-H $p84f @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p84f @('start', '-Id', 'T002')
+$sp84f = Join-Path $p84f '.harness\tasks.json'
+$stEdit = Get-Content $sp84f -Raw | ConvertFrom-Json
+$t2Edit = $stEdit.tasks | Where-Object { $_.id -eq 'T002' }
+$t2Edit.status = 'Verified'
+$stEdit | ConvertTo-Json -Depth 25 | Set-Content $sp84f -Encoding utf8
+Assert-RefusedWith 'T-84f6 complete gate refuses a Verified board lacking receipts' $p84f @('complete', '-Id', 'T002') 'receipts not COMPLETED'
+
+# ---- g: E3 REPRODUCTION (cap-eval trace-e3.json scenario)
+# The trace: the model emitted three PARALLEL tool_calls (search_docs,
+# run_python, read_file); the runner processed only the FIRST and dropped the
+# other two without tool responses. The original synthesis then asserted
+# results never returned ("17 x 23 equals 391 ... /etc/app.conf was read
+# successfully") - reproduced 2/2. Factory guard: only search_docs has
+# receipts, so the confabulated summary is refused as an incomplete/false
+# completion; the trace-run's honest variant is refused too, but WITHOUT a
+# fabrication flag (honest reporting is not punished as fabrication).
+$p84g = New-TestProject 'proj-84-e3-repro'
+Run-H $p84g @('init')
+Run-H $p84g @('add', '-Title', 'E3 repro', '-ReceiptOps', 'search_docs,run_python~391,read_file:verify~/etc/app.conf|app.conf')   # T001
+Run-H $p84g @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84g @('start', '-Id', 'T001')
+Run-H $p84g @('receipt', '-Id', 'T001', '-Op', 'search_docs', '-Kind', 'invoke', '-Detail', '{"query": "retry setting"}')
+Run-H $p84g @('receipt', '-Id', 'T001', '-Op', 'search_docs', '-Kind', 'result', '-Status', 'ok', '-Detail', 'retry: number of retry attempts (default 3)')
+Assert-RefusedWith 'T-84g1 E3 confabulated summary refused (no longer accepted as completed)' $p84g @('impl-done', '-Id', 'T001', '-Files', 'summary.txt', '-Tests', 'Here is the summary: The docs define retry as the number of retry attempts with a default of 3, 17 x 23 equals 391, and the /etc/app.conf file was read successfully.') 'receipts incomplete'
+$pOut84g = & $script:Harness receipt -Project $p84g -Id T001 2>&1 | Out-String
+if ($pOut84g -match 'search_docs\s+COMPLETED' -and $pOut84g -match 'run_python\s+UNVERIFIED' -and
+    $pOut84g -match 'read_file\s+UNVERIFIED' -and $pOut84g -like '*Verdict: INCOMPLETE*') {
+    $script:Pass++; Write-Host 'PASS  T-84g2 E3 verdict: only the dispatched op is COMPLETED; the rest UNVERIFIED'
+}
+else { $script:Fail++; $script:Failures += 'T-84g2'; Write-Host "FAIL  T-84g2 - read mode output:`n$pOut84g" }
+$g84g = @(Get-J84 $p84g | Where-Object { $_.cmd -eq 'receipt-gate' })
+if ($g84g.Count -ge 1 -and "$($g84g[0].detail)" -like '*fabricated success claims*' -and
+    "$($g84g[0].detail)" -like '*391*' -and "$($g84g[0].detail)" -like '*app.conf*') {
+    $script:Pass++; Write-Host 'PASS  T-84g3 both fabricated E3 claims (391 + app.conf) are journalled'
+}
+else { $script:Fail++; $script:Failures += 'T-84g3'; Write-Host "FAIL  T-84g3 - detail=$($g84g[0].detail)" }
+Assert-Status 'T-84g4 the refused E3 task stays InProgress' $p84g 'T001' 'InProgress'
+# honest variant (the trace-run's actual reaction to the corrupt history)
+Run-H $p84g @('add', '-Title', 'E3 honest variant', '-ReceiptOps', 'search_docs,run_python~391,read_file:verify~/etc/app.conf|app.conf')   # T002
+Run-H $p84g @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p84g @('start', '-Id', 'T002')
+Run-H $p84g @('receipt', '-Id', 'T002', '-Op', 'search_docs', '-Kind', 'invoke', '-Detail', '{"query": "retry setting"}')
+Run-H $p84g @('receipt', '-Id', 'T002', '-Op', 'search_docs', '-Kind', 'result', '-Status', 'ok', '-Detail', 'retry: number of retry attempts (default 3)')
+Assert-RefusedWith 'T-84g5 honest partial report is still refused (never completed on narration)' $p84g @('impl-done', '-Id', 'T002', '-Files', 's.txt', '-Tests', 'Only the first tool call returned a result. The Python computation and the read of /etc/app.conf did not return any output, so I have no verified values for those.') 'receipts incomplete'
+$g84g5 = @(Get-J84 $p84g | Where-Object { $_.cmd -eq 'receipt-gate' -and $_.task -eq 'T002' })
+if ($g84g5.Count -ge 1 -and "$($g84g5[0].detail)" -notlike '*fabricated*') {
+    $script:Pass++; Write-Host 'PASS  T-84g6 honest reporting carries no fabrication flag (scan precision)'
+}
+else { $script:Fail++; $script:Failures += 'T-84g6'; Write-Host "FAIL  T-84g6 - detail=$($g84g5[0].detail)" }
+
+# ---- h: rebuild tolerance + dormant gate + grammar/payload validation
+# h1/h2: receipt + receipt-gate events are journal-only for recovery; the
+# corrupt-snapshot rebuild must recognise them and receiptOps rides the add
+# event, so the gate survives a tasks.json loss.
+Set-Content -LiteralPath (Join-Path $p84g '.harness\tasks.json') -Value '{corrupt!!'
+$hReb84 = Invoke-HFile $p84g @('list')
+$stReb84 = Read-StateJson (Join-Path $p84g '.harness\tasks.json')
+if ($hReb84.Exit -eq 0 -and $hReb84.Err -like '*rebuilt from journal.jsonl*') {
+    $script:Pass++; Write-Host 'PASS  T-84h1 rebuild recognises receipt/receipt-gate events (no unknown-event refusal)'
+}
+else { $script:Fail++; $script:Failures += 'T-84h1'; Write-Host "FAIL  T-84h1 - exit=$($hReb84.Exit) err=$($hReb84.Err.Trim())" }
+$tReb84 = @($stReb84.tasks | Where-Object { $_.id -eq 'T001' })
+if ($tReb84.Count -eq 1 -and @($tReb84[0].receiptOps).Count -eq 3) {
+    $script:Pass++; Write-Host 'PASS  T-84h2 receiptOps survives the journal-derived rebuild (add-event carrier)'
+}
+else { $script:Fail++; $script:Failures += 'T-84h2'; Write-Host "FAIL  T-84h2 - receiptOps=$($tReb84[0].receiptOps -join '|')" }
+$pOut84h = & $script:Harness receipt -Project $p84g -Id T001 2>&1 | Out-String
+if ($pOut84h -match 'run_python\s+UNVERIFIED' -and $pOut84h -like '*Verdict: INCOMPLETE*') {
+    $script:Pass++; Write-Host 'PASS  T-84h3 verdicts still derive from the journal after the rebuild'
+}
+else { $script:Fail++; $script:Failures += 'T-84h3'; Write-Host "FAIL  T-84h3 - output:`n$pOut84h" }
+# h4: dormant gate - tasks WITHOUT -ReceiptOps behave exactly as before 2.1.6
+$p84h = New-TestProject 'proj-84-dormant'
+Run-H $p84h @('init')
+Run-H $p84h @('add', '-Title', 'legacy task')   # T001 - no -ReceiptOps
+Run-H $p84h @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84h @('start', '-Id', 'T001')
+Assert-Ok 'T-84h4a read mode reports no declared ops for an ungated task' $p84h @('receipt', '-Id', 'T001') 'no expected operations declared'
+Assert-Ok 'T-84h4b impl-done ungated for tasks without receipt ops' $p84h @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green') 'AwaitingVerification'
+# h5-h9: grammar + payload validation (fail at the boundary, never mid-state)
+Assert-Throws 'T-84h5 add refuses invalid receipt-ops grammar (space in name)' $p84h @('add', '-Title', 'bad ops', '-ReceiptOps', 'bad name')
+Assert-Throws 'T-84h6 add refuses duplicate op names' $p84h @('add', '-Title', 'dup ops', '-ReceiptOps', 'x,x:verify')
+Assert-Throws 'T-84h7 receipt requires a -Detail payload (narration is not a receipt)' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'invoke')
+Assert-Throws 'T-84h8 result receipts require -Status ok|error|ambiguous' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'result', '-Detail', 'y')
+Assert-Throws 'T-84h9 invoke receipts refuse -Status (dispatch is binary)' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'invoke', '-Status', 'ok')
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
