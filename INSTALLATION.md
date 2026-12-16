@@ -1,7 +1,7 @@
 # INSTALLATION — fresh Windows machine
 
 How to bring up the OpenCode harness stack on a new Windows PC from nothing.
-The repository (`oc-harness-whip`) is the canonical **source** (D-006); the
+The repository (`oc-factory-whip`) is the canonical **source** (D-006); the
 deployed copy lives at `~/.config/opencode` (i.e. `C:\Users\<you>\.config\opencode`).
 `tools/bootstrap.ps1` is the bridge: it deploys repo → live directory and renders
 the config template with machine-specific values.
@@ -50,14 +50,14 @@ committing agent runs.
 ### 2.1 Clone the repository
 
 ```powershell
-git clone <repo-url> D:\oc-harness-whip   # or any path you prefer
+git clone <repo-url> D:\oc-factory-whip   # or any path you prefer
 ```
 
 ### 2.2 Deploy + render config
 
 ```powershell
-D:\oc-harness-whip\tools\bootstrap.ps1          # preview with -DryRun first
-D:\oc-harness-whip\tools\bootstrap.ps1          # deploy for real
+D:\oc-factory-whip\tools\bootstrap.ps1          # preview with -DryRun first
+D:\oc-factory-whip\tools\bootstrap.ps1          # deploy for real
 ```
 
 `bootstrap.ps1` deploys the repo content into `~/.config/opencode` and renders
@@ -81,7 +81,7 @@ repo and never deployed by git — place them out-of-band (see §2.5 and
 real endpoint URL:
 
 ```powershell
-D:\oc-harness-whip\tools\bootstrap.ps1 -InferenceBaseUrl http://<host>:8080/v1
+D:\oc-factory-whip\tools\bootstrap.ps1 -InferenceBaseUrl http://<host>:8080/v1
 ```
 
 `-InferenceBaseUrl` renders `{{INFERENCE_BASE_URL}}` (default
@@ -95,7 +95,7 @@ confirm reachability later with `doctor.ps1 -CheckService` (§2.5).
 ### 2.3 Verify the install
 
 ```powershell
-D:\oc-harness-whip\tools\doctor.ps1 -SelfTest
+D:\oc-factory-whip\tools\doctor.ps1 -SelfTest
 ```
 
 `doctor.ps1 -SelfTest` validates the installation (deployed files, rendered config,
@@ -124,7 +124,7 @@ unavailable (no GPU, no Basalt-Ada needed):
 2. **Doctor self-test**:
 
    ```powershell
-   D:\oc-harness-whip\tools\doctor.ps1 -SelfTest
+   D:\oc-factory-whip\tools\doctor.ps1 -SelfTest
    ```
 
 3. **Engine self-tests** (after any engine change, and on fresh install):

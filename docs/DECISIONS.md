@@ -241,3 +241,27 @@ decision references the PH6 measurement and requires the PR #58 owner review.
 > independently verified; issue #55 is closed; D-012 itself merged via PR #59
 > (`e343bc0`). The PH6 measured state and the default-off policy are unchanged
 > by the merge; larger-scale benchmarking is tracked in issue #60.
+
+## D-013 - 2026-12-14 - Repository renamed to oc-factory-whip
+
+**Decision:** the GitHub repository was renamed in place from
+`Blueblade11/oc-harness-whip` to `Blueblade11/oc-factory-whip` (the old URL
+resolves only via GitHub redirects — issue #87). **Dating source:** the rename
+event itself is unrecorded in the activity log (gap tracked in issue #87);
+dated 2026-12-14 per the audit-report title
+(`docs/improvement/20261214-audit-and-feature-roadmap.md`) and the D-011
+context; the earliest record of the new name in this repo is commit 48b70ae
+(2026-12-15, README catch-up). A single continuous git history under the new
+remote confirms the in-place rename.
+
+**Consequences:** every live (non-historical) reference was swept to
+`Blueblade11/oc-factory-whip` in issue #87 / task F005 — docs (README,
+ARCHITECTURE, SECURITY, INSTALLATION, MIGRATION, DEPENDENCIES,
+docs/ISSUE_POLICY.md, docs/workflow/autonomous-merge-policy.md,
+docs/workflow/github-identity.md, docs/features/central-engine-design.md,
+orchestration/harness/SKILLS.md) plus functional tooling defaults
+(`tools/merge-readiness.ps1` `-Repo` default, `tools/repo-access-baseline.json`
+`repos[0]`). Historical/dated records preserve the old name verbatim: D-011
+(this log), the audit-report title, and the 2026-12-14 activity-log entries.
+D-011's record of the EARLIER rename (`opencode-harness` -> `oc-harness-whip`)
+is unchanged; this entry only records forward.
