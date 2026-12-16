@@ -67,12 +67,15 @@ param(
     # C003 engine update (issue #24)
     [string]$Source,
     [string]$TargetDir,
-    [switch]$Check
+    [switch]$Check,
+    # Issue #66 (D-013): GitHub issue -> board task-ID mapping validation (issue-map verb)
+    [string]$Issues,
+    [switch]$All
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry)
+$script:EngineVersion = '2.2.1'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90): issue-map validates any canonical board ID via board match (prefix token before ':' must exactly match a board id), not a hardcoded T\d+: grammar
 
 # ---------------------------------------------------------------- utilities
 
@@ -108,7 +111,12 @@ function Convert-JsonToHashtable {
 }
 
 function Read-State {
-    param([string]$HarnessDir)
+    # -ReadOnly (PR #71 review fix, issue #66): genuinely non-mutating board read
+    # for read-only verbs (issue-map). Parse + version gate + schema validation are
+    # IDENTICAL to the default path; the only difference is the corrupt/schema-invalid
+    # branch: instead of the journal-derived rebuild (backup write + state rebuild),
+    # it THROWS a clear error and writes nothing.
+    param([string]$HarnessDir, [switch]$ReadOnly)
     $p = Get-StatePath $HarnessDir
     if (-not (Test-Path $p)) { throw "Harness not initialized in '$HarnessDir'. Run: harness.ps1 init -Project <path>" }
     $raw = Get-Content $p -Raw -Encoding UTF8
@@ -139,6 +147,11 @@ function Read-State {
     # The journal is the ultimate authority: every event is replayed in order and
     # the full snapshot is reconstructed. The corrupt snapshot is preserved as a
     # tasks.json.corrupt-<timestamp> backup; the rebuild is atomic and idempotent.
+    # EXCEPTION: -ReadOnly verbs (issue-map) must never repair/rebuild/modify -
+    # they fail safe with a clear error instead (PR #71 review, issue #66).
+    if ($ReadOnly) {
+        throw "tasks.json is $corrupt; a -ReadOnly read refuses to repair, rebuild, or modify board state (no journal replay, no backup write). Restore tasks.json from backup, or run a state-changing command to trigger the journal-derived rebuild, then re-run."
+    }
     return (Repair-StateFromJournal -HarnessDir $HarnessDir -CorruptReason $corrupt)
 }
 
@@ -1445,6 +1458,142 @@ function Show-Stats {
     }
 }
 
+function Show-IssueMap {
+    # Issue #66 (D-013): read-only validator for the GitHub issue -> board task-ID
+    # mapping. F008 (issue #90): BOARD-MATCH-DRIVEN - the enforced core is exact
+    # membership in the board's ids, not a hardcoded 'T\d+:' grammar (the engine's
+    # add accepts any -Id string and auto-generates T###, so board membership IS
+    # the id grammar). Checks OPEN issues (all issues with -All) against the board:
+    #   IM-1 title carries a '<board-id>:' prefix - the candidate token is the
+    #        exact text before the first ':' (empty/absent token = no prefix);
+    #   IM-2 the candidate is an EXACT, case-sensitive member of the board task
+    #        ids (issue-number/task-ID confusion is called out explicitly);
+    #   IM-3 the body references the ID as a whole token;
+    #   IM-4 no two CHECKED issues map to the same ID (uniqueness).
+    # Read-only like stats: no journal, no state writes - the board read uses
+    # Read-State -ReadOnly, so a corrupt/schema-invalid tasks.json is a clear
+    # error, never repaired (PR #71 review, issue #66). Exits 0 = all pass,
+    # 1 = any failure, 2 = unreadable/malformed issues input or unreadable
+    # board state.
+    param([string]$ProjectPath)
+    if (-not $Issues) { throw 'Missing -Issues' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
+
+    # ---- Load + validate the issues input (fail fast; exit 2 on any defect).
+    # Edition note: PS 7.6's ConvertFrom-Json unwraps a single-element JSON array
+    # to its element (PSCustomObject), while PS 5.1 keeps Object[]. The raw text's
+    # leading '[' disambiguates the array form, so @() re-wrapping is safe on both.
+    # NAMING note: the local list is $issueList, NOT $issues — PowerShell variables
+    # are case-insensitive, so a local $issues would shadow the script param $Issues.
+    $issueList = @()
+    try {
+        if (-not (Test-Path -LiteralPath $Issues)) { throw "issues file not found: $Issues" }
+        $raw = Get-Content -LiteralPath $Issues -Raw -Encoding UTF8
+        $head = ([string]$raw).TrimStart([char]0xFEFF).TrimStart()
+        if ($head.StartsWith('[')) {
+            $parsed = $raw | ConvertFrom-Json
+            if ($null -eq $parsed) { $issueList = @() }   # '[]' can parse to $null
+            else { $issueList = @($parsed) }
+        }
+        elseif ($head.StartsWith('{')) {
+            $obj = $raw | ConvertFrom-Json
+            if ($obj -isnot [System.Management.Automation.PSCustomObject] -or -not $obj.PSObject.Properties['issues']) {
+                throw "expected an object with an '.issues' array: $Issues"
+            }
+            $issueList = @($obj.issues)
+        }
+        else { throw "expected a JSON array of issues (or an object with an '.issues' array): $Issues" }
+    }
+    catch {
+        [Console]::Error.WriteLine("issue-map: $($_.Exception.Message)")
+        exit 2
+    }
+
+    $entries = @()
+    $idx = 0
+    foreach ($it in $issueList) {
+        $idx++
+        if ($it -isnot [System.Management.Automation.PSCustomObject]) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx is not a JSON object: $Issues")
+            exit 2
+        }
+        $num = 0
+        if (-not [int]::TryParse([string]$it.number, [ref]$num)) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx has no integer 'number': $Issues")
+            exit 2
+        }
+        $stateUp = ([string]$it.state).ToUpperInvariant()
+        if ($stateUp -notin @('OPEN', 'CLOSED')) {
+            [Console]::Error.WriteLine("issue-map: issue entry #$idx has state '$($it.state)' (expected OPEN or CLOSED): $Issues")
+            exit 2
+        }
+        $entries += [pscustomobject]@{ Number = $num; State = $stateUp; Title = [string]$it.title; Body = [string]$it.body }
+    }
+
+    # ---- Checks (OPEN by default; -All includes CLOSED in checks AND uniqueness).
+    # Board read is STRICTLY read-only (PR #71 review): -ReadOnly turns a
+    # corrupt/schema-invalid tasks.json into a clear error (exit 2) instead of
+    # the journal-derived repair that would write a backup + rebuilt snapshot.
+    try { $State = Read-State $harnessDir -ReadOnly }
+    catch {
+        [Console]::Error.WriteLine("issue-map: $($_.Exception.Message)")
+        exit 2
+    }
+    $boardIds = @($State.tasks | ForEach-Object { [string]$_.id })
+    $results = @()
+    foreach ($e in $entries) {
+        if (-not ($All -or $e.State -eq 'OPEN')) { continue }
+        $fails = @()
+        $taskId = $null
+        # F008 (issue #90): derive the candidate prefix token as the EXACT text
+        # before the first ':' (no trim, no grammar), then require case-sensitive
+        # exact membership in the board ids. Fail closed on everything else:
+        # empty/absent token, near-miss, wrong case, unknown id.
+        $colonIdx = $e.Title.IndexOf(':')
+        $candidate = if ($colonIdx -ge 0) { $e.Title.Substring(0, $colonIdx) } else { '' }
+        if (-not $candidate) {
+            $fails += 'missing task-ID prefix'
+        }
+        elseif ($boardIds -ccontains $candidate) {
+            $taskId = $candidate
+            if (-not [regex]::IsMatch($e.Body, "\b$([regex]::Escape($taskId))\b")) {
+                $fails += 'body does not reference the task ID'
+            }
+        }
+        else {
+            $reason = "unknown task ID $candidate"
+            # Issue-number/task-ID confusion hint (kept from the T### era and
+            # generalized to any candidate): trailing digits == issue number.
+            $idNum = 0
+            if ($candidate -match '(\d+)$' -and [int]::TryParse($Matches[1], [ref]$idNum) -and $idNum -eq $e.Number) {
+                $reason += ' (possible issue-number/task-ID confusion)'
+            }
+            $fails += $reason
+        }
+        $results += [pscustomobject]@{ Number = $e.Number; Id = $taskId; Fails = $fails }
+    }
+    $idCounts = @{}
+    foreach ($r in $results) {
+        if ($r.Id) { if (-not $idCounts.ContainsKey($r.Id)) { $idCounts[$r.Id] = 0 }; $idCounts[$r.Id] = $idCounts[$r.Id] + 1 }
+    }
+    foreach ($r in $results) {
+        if ($r.Id -and $idCounts[$r.Id] -gt 1) { $r.Fails += 'duplicate task-ID mapping' }
+    }
+
+    $failed = 0
+    foreach ($r in $results) {
+        $idText = if ($r.Id) { $r.Id } else { '-' }
+        if ($r.Fails.Count) {
+            $failed++
+            Write-Output ("[FAIL] #{0} {1} - {2}" -f $r.Number, $idText, ($r.Fails -join '; '))
+        }
+        else { Write-Output ("[PASS] #{0} {1} - ok" -f $r.Number, $idText) }
+    }
+    Write-Output "issue-map: $($results.Count) checked, $failed failed"
+    if ($failed -gt 0) { exit 1 }
+}
+
 function Write-Checkpoint {
     # FR-07 (issue #15): durable continuation snapshot for compaction/interruption
     # recovery. Board-derived + git-state; the board stays the source of truth -
@@ -1761,6 +1910,7 @@ try {
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
+        'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
@@ -1797,6 +1947,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
+  issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
+            title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
+            board id; read-only; OPEN issues only unless -All)
   update    -Project <path> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..] [-Check]
                                                         C003: engine update at a safe boundary (staging +
                                                         atomic swap + *.prev rollback; -Check = report only)
