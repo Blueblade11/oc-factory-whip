@@ -142,13 +142,25 @@ never replaces an issue.
 
 - **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
   over the target; a crash mid-write can never leave a truncated state file.
-- **Journal-derived rebuild (IMP-005, issue #5, 2026-12-15)** — `journal.jsonl`
-  is the authority: every mutation is journalled BEFORE the state write (P008).
+- **Journal-derived rebuild (IMP-005, issue #5, 2026-12-15; made universal by
+  I85D, issue #85 batch 3, 2026-12-16)** — `journal.jsonl` is the authority:
+  journal-first is a UNIVERSAL rule (P008) — every state-changing path, including
+  the `init` base state, the health-config/health-probe caches and the
+  `init -Register` registry write, journals its event BEFORE the state/registry
+  write (I85D fixed the last four outliers; static guards T-85m pin the
+  ordering). Crash semantics follow from the rule: a mutation that exists in
+  state but NOT in the journal (state-ahead, the pre-fix write shape) is DROPPED
+  on rebuild — never resurrected; an event journalled but missing from state
+  (journal-ahead, the window every journal-first write now has) is recovered
+  FORWARD — never lost.
   If `tasks.json` is corrupt, unparseable, or schema-invalid (compatible schema
   version), the next command rebuilds the whole board by replaying the journal:
   the corrupt snapshot is preserved as `tasks.json.corrupt-<timestamp>`, the
   rebuilt snapshot is written atomically (temp + rename), and replay is
-  idempotent (same journal → same board; the journal is never rewritten).
+  idempotent (same journal → identical task content; the top-level `updatedAt`
+  is the one documented exception — it is stamped with the rebuild wall clock
+  by Write-State, exactly as every live write does; the journal is never
+  rewritten).
   Add-details carry every task field (agent/priority/desc/outcome/accept) and
   completion carries the note + FR-09 telemetry, so the rebuild is lossless;
   pre-IMP-005 journals replay with engine defaults for missing fields. The
@@ -173,6 +185,10 @@ never replaces an issue.
   automatically); `failOpen=true` → dispatch proceeds with a warning. Any HTTP
   answer (even 4xx/5xx) counts as "up"; only connection-level failures count as
   down. Absent `-HealthUrl`, behaviour is unchanged. No GPU metrics are used.
+  The health config and every probe result are journalled BEFORE their state
+  writes (I85D journal-first); the probe cache itself (`lastProbe`/`lastOk`)
+  is deliberately NOT replayed — a rebuild leaves it empty so the next dispatch
+  re-probes (only the write ORDER changed; T-85o4/o5).
 - **PowerShell 5.1 + 7 compatibility** — the engine and self-tests run on both
   Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
   sorting, UTF-8 BOM for 5.1 parsing).
@@ -206,7 +222,7 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 | destructive | `claim -Force`, `block`, `fail`, `reap` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity |
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
-| configuration-dependency | `init -Register` | atomic registry write; corrupted registry refused, never guessed over |
+| configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
 | ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `sync`, `event`, `checkpoint` | normal transition gates (status guards, verification gating, single-writer lock) |
 
 - **Worker-death gate** — `block`/`fail` refuse while the task's recorded
@@ -255,6 +271,55 @@ from the diff (explicit list, or `git diff --name-status -M`), then:
 - Negative regression tests: T-85i–l (overlap reject + non-zero exit + no
   journal write, interface flags recorded, missing-evidence fail-closed +
   tool fail-closed, clean ACCEPT + persisted record + journal reference).
+
+### Journal integrity & crash recovery (I85D, issue #85 batch 3, 2026-12-16)
+
+Engine 2.1.3. The journal-first rule (P008) is now UNIVERSAL and crash-tested
+at every boundary (issue #85 work order 3):
+
+- **Ordering fixes (T-85m static guards)** — the three remaining
+  state-before-journal outliers were reordered journal-first: the `init` base
+  state write, the `init -HealthUrl` config write, and the `next` health-probe
+  cache write. The health cache stays deliberately NON-replayed (a rebuild
+  leaves it empty so the next dispatch re-probes) — only the write ORDER
+  changed. Each guard is a source-order assertion (the journal call must
+  precede the state/registry write inside the function body) and is proven to
+  fail against the pre-fix engine.
+- **Journalled registration** — `init -Register` was the last unjournaled
+  state-changing path; it now journals a `register` event (`project='..'
+  registry='..'`) BEFORE the atomic registry write. The registry lives outside
+  `tasks.json`, so replay only validates the event (fail closed: an
+  unparseable detail refuses the rebuild, T-85n4) and never writes the
+  registry; a crash between the two writes loses nothing on the board and
+  re-running `init -Register` is idempotent (single event/entry, T-85n2).
+- **Replay fixes** — four latent defects in the recovery replay, exposed by
+  the new crash-boundary data and fixed: (1) the `verify-fail` regex was
+  missing the closing quote on the `kind` group, so NO engine-written
+  verify-fail event could ever match — every journal containing one was
+  refused on rebuild; (2) the `by` group in the `verify`/`verify-fail` regexes
+  was greedy and swallowed a trailing `tokens='..'` (polluted `by`, lost
+  usage); (3) the `verify-fail` replay body read its capture groups off by one
+  (fields shifted, `lastFailureKind` always null — latent while the regex
+  could never match); (4) `complete`'s strip-from-the-END loop left the
+  `usage='..'` text in place, polluting `tokens` when both were passed.
+- **Crash-boundary regression tests (deterministic, no real process killing)** —
+  T-85o: state-AHEAD-of-journal (an unjournaled state mutation is never
+  resurrected — journal authority wins; corrupt snapshot preserved
+  byte-identical) and journal-AHEAD-of-state (the exact crash window between
+  the two writes, reproduced by rolling the state file back to its pre-event
+  snapshot: the journalled event is recovered FORWARD, never lost);
+  health-probe cache non-replay + config restore. T-85q: truncated journal
+  (partial last line) → refusal naming the line number, zero side effects;
+  the restored journal rebuilds. T-85p: replay determinism + idempotency —
+  two rebuilds from the same journal produce identical task content and the
+  journal file hash never changes (the top-level `updatedAt` is the one
+  documented exception: stamped at rebuild wall clock by Write-State, exactly
+  as every live write does). T-85r: full metadata preservation across
+  recovery — add-detail fields, claim metadata (workerPid; workerPidStart is
+  non-recoverable by design), attempts + failure records, verification
+  records (stage/result/note/evidence/by/usage), block/pause markers,
+  completion telemetry, dependency promotion — on a board exercising every
+  fixed path (including verify-fail records carrying tokens).
 
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
@@ -317,7 +382,7 @@ resolves to any other model. Do not add model overrides or alternative models.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, merge-admission, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 191 assertions, PS 5.1 + 7). Run after any engine change.
+on failure; 219 assertions, PS 5.1 + 7). Run after any engine change.
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
@@ -341,13 +406,14 @@ on failure; 191 assertions, PS 5.1 + 7). Run after any engine change.
 - **`init -Register [-Registry <path>]`** - adds the project to the central
   registry `orchestration\state\projects.json` beside the engine (default;
   `-Registry` overrides — e.g. to target the live deploy). Idempotent;
-  corrupted registry is refused, never guessed over. All 6 discovered projects
-  registered 2026-12-14.
+  corrupted registry is refused, never guessed over. The registration intent
+  is journalled first (`register` event — I85D; see "Journal integrity &
+  crash recovery"). All 6 discovered projects registered 2026-12-14.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.1.2, C001; 2.1.2 = I85C issue #85
-  batch 2) exposed via `help` +
+- Engine version: `$script:EngineVersion` (2.1.3, C001; 2.1.3 = I85D issue #85
+  batch 3: journal integrity) exposed via `help` +
   `stats`; state-schema version validated on read (newer-schema boards refused).
 
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)

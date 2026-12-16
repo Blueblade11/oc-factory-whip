@@ -13,6 +13,11 @@
 # corrupted/unparseable/schema-invalid tasks.json is rebuilt automatically by
 # replaying journal.jsonl (corrupt snapshot preserved as tasks.json.corrupt-*);
 # if the journal itself is unreadable the engine hard-stops without writing.
+# I85D (issue #85 batch 3): journal-first is UNIVERSAL - every state-changing
+# path (including init base state, the health-config/health-probe caches and
+# the init -Register registry write) journals its event BEFORE the state
+# write, so an interrupted write never leaves state ahead of the journal and a
+# journal-derived rebuild always recovers forward.
 #
 # Usage: pwsh harness.ps1 <command> [args]   (see `help` / harness README.md)
 
@@ -76,7 +81,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.1.2'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate
+$script:EngineVersion = '2.1.3'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.1.1 = I85B (issue #85 batch 1): force-reason + worker-death gates + risk-class table; 2.1.2 = I85C (issue #85 batch 2): required merge-admission gate; 2.1.3 = I85D (issue #85 batch 3): journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests
 
 # ---------------------------------------------------------------- utilities
 
@@ -360,6 +365,17 @@ function Repair-StateFromJournal {
                     lastOk    = $null
                 }
             }
+            'register' {
+                # I85D (issue #85 batch 3): init -Register journals its central-registry
+                # mutation BEFORE the registry write (journal-first, P008). The registry
+                # lives OUTSIDE tasks.json, so the rebuild never reconstructs it - this
+                # case exists for journal-only recognition with strict detail validation
+                # (fail closed like every other event type; an unparseable detail refuses
+                # the rebuild). A crash between the journal entry and the registry write
+                # loses nothing on the board: re-running init -Register is idempotent.
+                $m = [regex]::Match($detail, "^project='(.*)' registry='(.*)'$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'register' journal event detail: $detail" }
+            }
             'add' {
                 if ($byId.ContainsKey($id)) { throw "Recovery refused: duplicate 'add' for task '$id' while tasks.json is corrupted ($CorruptReason). Refusing to guess state." }
                 $task = New-RebuiltTask -Id $id -Detail $detail -At $at
@@ -390,7 +406,9 @@ function Repair-StateFromJournal {
             }
             'verify' {
                 # Live journal format (FR-09/FR-10): ... by='..' [ tokens='..' ][; all declared stages resolved]
-                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*)'(?: tokens='(.*?)')?(?:; all declared stages resolved)?$")
+                # I85D replay fix: the 'by' group must be LAZY - a greedy (.*) swallows a
+                # trailing tokens='..' (by came back polluted and the usage token was lost).
+                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*?)'(?: tokens='(.*?)')?(?:; all declared stages resolved)?$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'verify' journal event for '$id': $detail" }
                 Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[2].Value -Note $m.Groups[3].Value -Evidence $m.Groups[4].Value -By $m.Groups[5].Value -Tokens $m.Groups[6].Value -At $at
                 $declared = @($t['verify'])
@@ -399,10 +417,21 @@ function Repair-StateFromJournal {
             }
             'verify-fail' {
                 # Live journal format (FR-09/FR-10): ... by='..' [ tokens='..' ] kind='..'
-                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*)'(?: tokens='(.*?)')? kind='(transient|permanent|)?$")
+                # I85D replay fixes (this branch previously could NEVER match an
+                # engine-written event - every journal containing a verify-fail was
+                # refused on rebuild):
+                #   1. the kind group was missing its CLOSING QUOTE (the engine writes
+                #      kind='..' - the pattern expected kind='.. with no trailing quote);
+                #   2. the 'by' group must be LAZY - a greedy (.*) swallows a trailing
+                #      tokens='..' (by came back polluted and the usage token was lost);
+                #   3. the group indices were off by one (result=2 note=3 evidence=4
+                #      by=5 tokens=6 kind=7; the body read 3..8, so every field came
+                #      back shifted and lastFailureKind was always null - latent while
+                #      the regex could never match, exposed by fix 1).
+                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*?)'(?: tokens='(.*?)')? kind='(transient|permanent|)?'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'verify-fail' journal event for '$id': $detail" }
-                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[3].Value -Note $m.Groups[4].Value -Evidence $m.Groups[5].Value -By $m.Groups[6].Value -Tokens $m.Groups[7].Value -At $at
-                $kind = $m.Groups[8].Value
+                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[2].Value -Note $m.Groups[3].Value -Evidence $m.Groups[4].Value -By $m.Groups[5].Value -Tokens $m.Groups[6].Value -At $at
+                $kind = $m.Groups[7].Value
                 if (-not $kind) { $kind = $null }
                 $t['attempts'] = [int]$t['attempts'] + 1
                 $t['failedAt'] = $at
@@ -422,6 +451,11 @@ function Repair-StateFromJournal {
                 $mn = [regex]::Match($rest, " note='(.*)'$")
                 if ($mn.Success) { if ($mn.Groups[1].Value) { $t['notes'] = $mn.Groups[1].Value }; $rest = $rest.Substring(0, $mn.Index) }
                 $um = [regex]::Match($rest, " usage='(.*)'$")
+                # I85D replay fix: truncate after the usage strip as well - otherwise
+                # the end-anchored greedy tokens regex swallows the still-present
+                # usage='..' text (tokens came back polluted when -Tokens AND -Usage
+                # were both present; the strip-from-the-END loop was incomplete).
+                if ($um.Success) { $rest = $rest.Substring(0, $um.Index) }
                 $tm = [regex]::Match($rest, " tokens='(.*)'$")
                 if ($um.Success -or $tm.Success) {
                     $t['usage'] = [ordered]@{
@@ -711,8 +745,12 @@ function Init-Harness {
             updatedAt   = (Get-Date).ToUniversalTime().ToString('o')
             tasks       = @()
         }
-        $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
+        # I85D (issue #85 batch 3): journal-first ordering (P008 universal rule, see
+        # Set-TaskStatus) - the 'init' event is journalled BEFORE the base-state write.
+        # A crash between the two leaves the journal authoritative; re-running init
+        # recreates the state (the journal already carries the init event).
         Write-Journal $harnessDir 'init' '' "initialized harness (maxParallel=$MaxParallel)"
+        $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
     }
 
     # Optional health-aware admission (opt-in; absent = unchanged legacy behavior).
@@ -726,8 +764,11 @@ function Init-Harness {
             lastProbe = $null
             lastOk    = $null
         }
-        Write-State $State $harnessDir
+        # I85D: journal-first (P008) - the health config is journalled BEFORE the state
+        # write, so a crash between the two can never leave the config in state without
+        # its journal entry (a rebuild would otherwise silently drop the health gate).
         Write-Journal $harnessDir 'health-config' '' "health probe enabled url=$HealthUrl ttl=${HealthTtlSec}s failOpen=$([bool]$HealthFailOpen)"
+        Write-State $State $harnessDir
     }
     # C002 (issue #23): central registry. Default lives beside the engine's
     # orchestration dir (state\projects.json) — live install:
@@ -750,6 +791,14 @@ function Init-Harness {
             Write-Output "Registered (already present): $projRoot"
         }
         else {
+            # I85D (issue #85 batch 3): the registry mutation is journalled BEFORE the
+            # registry write (P008 universal rule - this was the last unjournaled
+            # state-changing path). 'register' is journal-only for recovery: the registry
+            # lives outside tasks.json, so a journal-derived rebuild recognises and
+            # validates the event (Repair-StateFromJournal) but never writes the registry.
+            # A crash between the two writes loses nothing on the board and re-running
+            # init -Register is idempotent.
+            Write-Journal $harnessDir 'register' '' "project='$projRoot' registry='$regPath'"
             $list = New-Object System.Collections.ArrayList
             if ($reg.projects) { foreach ($prev in @($reg.projects)) { [void]$list.Add($prev) } }
             [void]$list.Add([ordered]@{ path = $projRoot; registeredAt = (Get-Date).ToUniversalTime().ToString('o') })
@@ -890,8 +939,12 @@ function Get-NextTasks {
             $ok = Test-ServiceReachable -Url $State.health.url
             $State.health.lastProbe = $nowU.ToString('o')
             $State.health.lastOk = $ok
-            Write-State $State $harnessDir
+            # I85D: journal-first (P008) - the probe result is journalled BEFORE the
+            # cache write. The cache itself stays deliberately NON-replayed (a rebuild
+            # leaves it empty so the next dispatch re-probes - see README); only the
+            # write ORDER changed.
             Write-Journal $harnessDir 'health-probe' '' "url=$($State.health.url) reachable=$ok"
+            Write-State $State $harnessDir
         }
         if (-not $State.health.lastOk) {
             if ($State.health.failOpen) {
