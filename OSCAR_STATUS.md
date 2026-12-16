@@ -1,5 +1,40 @@
 # Oscar — Continuous Status
 
+> **Current audit snapshot — 2026-12-16.** Canonical `main` head at audit: `23b0753a60acd02600b9f2bf704284063a27f7ae`. This snapshot records GitHub PR state only; it does not claim local deployment or runtime verification.
+
+## Current remediation state
+
+- **T032 / Issue #84 — false tool-completion safeguards:** PR #99 is open, targeting PR #97's branch. Its description reports receipt enforcement and identifies a parallel tool-call handling defect in the evaluation runner as the reproduced E3 root cause. Treat this as an implementation claim pending independent runtime verification.
+- **T033 / Issue #85 — process-integrity remediation:** PR #97 is open against `main`. It reports all five work-orders implemented and 280 assertions passing on PowerShell 5.1 and 7. Independent review and deployed-state verification remain required.
+- **Issue #66 — task-ID issue-title contract:** PR #71 is open against `main`. Its latest description reports the issue-map read-only fix and 172/172 tests passing on both PowerShell editions. The `agents/orchestrator.md` G7 owner review remains required. PR #95 depends on this branch and must not be integrated ahead of it.
+- **F010 / Issue #94 — doctor default-model profile:** PR #98 is open and stacked on PR #97. Independent verification remains required.
+- **F007 / Issue #89 — production model default:** PR #86 is open against `main`. The intended production default is `basalt/qwen4-local`; Swift-Qwen4 remains available for experiments. Protected configuration review and owner approval remain required before merge or deployment.
+- **F005 / Issue #87:** PR #91 is open; repository rename cleanup.
+- **F006 / Issue #88:** PR #92 is open; installation documentation accuracy.
+- **F008 / Issue #90:** PR #95 is open; issue-map validation, dependent on PR #71.
+- **F009 / Issue #93:** PR #96 is open; stale Swift-Qwen4 live-default documentation.
+- **T018 / PR #70** and **T019 / PR #72** remain open documentation changes.
+
+## PR title normalization
+
+The following open PR titles now carry their canonical task/issue identifiers: #86, #91, #92, #95, #96, #97, #98, and #99. PRs #70 and #72 already carried T018 and T019. PR #71 retains its descriptive title because it implements multiple I66 sub-work items and has a G7 owner-review boundary; no unsupported canonical task ID was invented.
+
+## Outstanding boundaries
+
+- No PRs were merged during this audit.
+- No local deployment, PowerShell execution, OpenCode configuration inspection, Basalt restart, or JRPG filesystem migration was performed by this GitHub audit.
+- Do not merge PR #86 or alter protected configuration without owner approval.
+- Do not merge PR #71 until the required G7 review is satisfied.
+- Do not integrate PR #95 before its PR #71 dependency.
+- Keep T027/T028 experiments and other deferred work deferred.
+
+---
+
+## Historical snapshot — 2026-12-15
+
+The sections below preserve the prior status report as historical context. They are not a statement of current repository head, engine version, deployment state, or current issue/PR status.
+
+
 > Current repository and workstream state. GitHub `main` is the canonical committed source;
 > working-tree reports are explicitly distinguished from committed state.
 > History: `logs/oscar_activity.log`, audits in `orchestration/harness/HARNESS_AUDIT_REPORT.md` (+ `docs/reports/`).
