@@ -107,11 +107,14 @@ exclusive-residency mechanism failed.
   (`experimental.subagent_depth = 1`); if a task needs decomposition, the
   worker reports it as a BLOCKER for the orchestrator to re-plan.
 
-## G7 statement
+## G7 statement (status update 2026-12-15)
 
 Changes under `agents/**` require human review per the autonomous-merge
-policy. This PR **stays OPEN for owner review**; nothing here is merged
-autonomously.
+policy. PR #58 was reviewed and **merged by the owner** (merge commit
+`c9236a3`; worker defs + this document rebased on D-012 in `71bf683`). The
+review requirement was honoured — nothing under `agents/**` was merged
+autonomously. The merge does not alter the bounded-worker constraints, the
+benchmark results, or the default-off policy recorded above.
 
 ## Cross-links
 
