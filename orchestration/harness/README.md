@@ -535,7 +535,13 @@ end (impl-done → verify → complete); the **E3 scenario reproduced** from the
 trace (confabulated summary refused, verdict + fabrication flags journalled,
 task stays InProgress; the honest-variant narration refused too but WITHOUT a
 fabrication flag); rebuild tolerance (receipt/receipt-gate events recognised,
-`receiptOps` survives); dormant-gate + grammar/payload validation.
+`receiptOps` survives); dormant-gate + grammar/payload validation. T032r
+corrective (owner brief, 2026-12-16, T-84i): result-missing op, partial mixed
+outcome (COMPLETED + FAILED -> run FAILED), stale/superseded results
+(last-record-wins, both directions), misattributed same-named receipts
+(per-task isolation), interrupted-operation recovery (invoke-only journal ->
+rebuild -> still UNVERIFIED -> recovery receipts -> accepted), and the
+multi-op 2-COMPLETED+1-missing mix.
 
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
@@ -615,7 +621,7 @@ Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 320 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 338 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

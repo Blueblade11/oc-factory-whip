@@ -2364,6 +2364,9 @@ else { $script:Fail++; $script:Failures += 'T-85t9'; Write-Host 'FAIL  T-85t9 - 
 #   e ambiguous-stays-unverified      f genuine-execution-verified-outcome accepted
 #   g E3 reproduction (cap-eval trace-e3.json scenario, 2026-12-16)
 #   h rebuild tolerance + dormant gate + grammar/payload validation
+#   i T032r corrective (issue #84 owner brief): result-missing op / partial
+#     mixed outcome / stale+superseded results / misattributed same-named
+#     receipts / interrupted-op recovery / multi-op 2-COMPLETED+1-missing mix
 
 function Assert-RefusedWith {
     # The command must be REFUSED and the error message must contain $MustContain.
@@ -2585,6 +2588,168 @@ Assert-Throws 'T-84h6 add refuses duplicate op names' $p84h @('add', '-Title', '
 Assert-Throws 'T-84h7 receipt requires a -Detail payload (narration is not a receipt)' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'invoke')
 Assert-Throws 'T-84h8 result receipts require -Status ok|error|ambiguous' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'result', '-Detail', 'y')
 Assert-Throws 'T-84h9 invoke receipts refuse -Status (dispatch is binary)' $p84h @('receipt', '-Id', 'T001', '-Op', 'x', '-Kind', 'invoke', '-Status', 'ok')
+
+# ---- i: T032r corrective follow-up (issue #84 owner brief) - required-case
+# gap closure. TEST-PRIMARY: the 2.1.6 derivation already supports every case
+# below by design; these tests pin it (a case failing here would be a genuine
+# engine gap). Owner taxonomy: missing tool result (case 4), multiple tool
+# calls in one operation (case 6), partial success (case 7), process failure
+# between dispatch/receipt/verification (case 8), recovery after an
+# interrupted operation (case 9) - plus stale/superseded results and
+# misattributed same-named receipts. Narration stays neutral on purpose: the
+# forensic claim scan is already pinned by T-84b/g, these isolate the
+# op-status derivation.
+
+# i1: invoke recorded, RESULT MISSING -> UNVERIFIED 'dispatched but no result
+#     receipt'; impl-done refused; read mode exposes it (owner case 4).
+$p84i1 = New-TestProject 'proj-84i-missing-result'
+Run-H $p84i1 @('init')
+Run-H $p84i1 @('add', '-Title', 'missing result', '-ReceiptOps', 'payload_sync')   # T001
+Run-H $p84i1 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i1 @('start', '-Id', 'T001')
+Run-H $p84i1 @('receipt', '-Id', 'T001', '-Op', 'payload_sync', '-Kind', 'invoke', '-Detail', '{"target": "staging"}')
+$pOut84i1 = & $script:Harness receipt -Project $p84i1 -Id T001 2>&1 | Out-String
+if ($pOut84i1 -match 'payload_sync\s+UNVERIFIED' -and $pOut84i1 -match 'dispatched but no result receipt' -and
+    $pOut84i1 -like '*Verdict: INCOMPLETE*') {
+    $script:Pass++; Write-Host 'PASS  T-84i1a read mode exposes dispatched-without-result as UNVERIFIED (missing-result reason)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i1a'; Write-Host "FAIL  T-84i1a - read mode output:`n$pOut84i1" }
+Assert-RefusedWith 'T-84i1b impl-done refused while the result receipt is missing' $p84i1 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'dispatched but no result receipt'
+Assert-Status 'T-84i1c the refusal left the task InProgress (no state change)' $p84i1 'T001' 'InProgress'
+
+# i2: PARTIAL MIXED OUTCOME - op1 fully receipted COMPLETED + op2 errored ->
+#     run status FAILED (not INCOMPLETE); impl-done refused; read mode shows
+#     the mix distinctly (owner case 7: one op succeeds, another fails).
+$p84i2 = New-TestProject 'proj-84i-partial-mixed'
+Run-H $p84i2 @('init')
+Run-H $p84i2 @('add', '-Title', 'partial mixed', '-ReceiptOps', 'export_data,notify_hook')   # T001
+Run-H $p84i2 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i2 @('start', '-Id', 'T001')
+Run-H $p84i2 @('receipt', '-Id', 'T001', '-Op', 'export_data', '-Kind', 'invoke', '-Detail', '{"query": "rows"}')
+Run-H $p84i2 @('receipt', '-Id', 'T001', '-Op', 'export_data', '-Kind', 'result', '-Status', 'ok', '-Detail', '1200 rows exported')
+Run-H $p84i2 @('receipt', '-Id', 'T001', '-Op', 'notify_hook', '-Kind', 'invoke', '-Detail', '{"url": "hooks.local/x"}')
+Run-H $p84i2 @('receipt', '-Id', 'T001', '-Op', 'notify_hook', '-Kind', 'result', '-Status', 'error', '-Detail', 'webhook endpoint 500')
+$pOut84i2 = & $script:Harness receipt -Project $p84i2 -Id T001 2>&1 | Out-String
+if ($pOut84i2 -match 'export_data\s+COMPLETED' -and $pOut84i2 -match 'notify_hook\s+FAILED' -and
+    $pOut84i2 -like '*Verdict: FAILED*') {
+    $script:Pass++; Write-Host 'PASS  T-84i2a read mode shows the mix distinctly (COMPLETED + FAILED -> run FAILED)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i2a'; Write-Host "FAIL  T-84i2a - read mode output:`n$pOut84i2" }
+Assert-RefusedWith 'T-84i2b impl-done refused on a partially failed run (one success never masks the other)' $p84i2 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'notify_hook=FAILED'
+
+# i3: STALE / SUPERSEDED results - last record of a kind wins, BOTH
+#     directions: a stale 'ok' superseded by a LATER error is FAILED (the
+#     stale ok cannot satisfy the contract), and an error superseded by an
+#     ok retry is COMPLETED (retry supersedes).
+$p84i3 = New-TestProject 'proj-84i-stale-results'
+Run-H $p84i3 @('init')
+Run-H $p84i3 @('add', '-Title', 'stale results', '-ReceiptOps', 'attempt_one,attempt_two')   # T001
+Run-H $p84i3 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i3 @('start', '-Id', 'T001')
+# attempt_one: result ok (attempt 1), then a LATER result error (failed retry)
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_one', '-Kind', 'invoke', '-Detail', '{"round": 1}')
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_one', '-Kind', 'result', '-Status', 'ok', '-Detail', 'attempt 1 looked fine')
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_one', '-Kind', 'result', '-Status', 'error', '-Detail', 'attempt 2 hit a hard failure')
+# attempt_two: the reverse - error, then an ok retry (supersession)
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_two', '-Kind', 'invoke', '-Detail', '{"round": 1}')
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_two', '-Kind', 'result', '-Status', 'error', '-Detail', 'attempt 1 failed')
+Run-H $p84i3 @('receipt', '-Id', 'T001', '-Op', 'attempt_two', '-Kind', 'result', '-Status', 'ok', '-Detail', 'retry succeeded')
+$pOut84i3 = & $script:Harness receipt -Project $p84i3 -Id T001 2>&1 | Out-String
+if ($pOut84i3 -match 'attempt_one\s+FAILED' -and $pOut84i3 -match 'attempt_two\s+COMPLETED') {
+    $script:Pass++; Write-Host 'PASS  T-84i3a last result of a kind wins: stale ok superseded by the later error; ok retry supersedes the error'
+}
+else { $script:Fail++; $script:Failures += 'T-84i3a'; Write-Host "FAIL  T-84i3a - read mode output:`n$pOut84i3" }
+Assert-RefusedWith 'T-84i3b the stale ok cannot satisfy the completion contract (superseded FAILED op blocks impl-done)' $p84i3 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'attempt_one=FAILED'
+
+# i4: MISATTRIBUTED receipts - receipts recorded for task B's op with the SAME
+#     op name do NOT count for task A (per-task isolation); task A's impl-done
+#     stays refused until its OWN receipts exist.
+$p84i4 = New-TestProject 'proj-84i-misattributed'
+Run-H $p84i4 @('init')
+Run-H $p84i4 @('add', '-Title', 'task A', '-ReceiptOps', 'calc_report')   # T001
+Run-H $p84i4 @('add', '-Title', 'task B', '-ReceiptOps', 'calc_report')   # T002
+Run-H $p84i4 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i4 @('start', '-Id', 'T001')
+Run-H $p84i4 @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p84i4 @('start', '-Id', 'T002')
+# task B fully receipts its op (same name as task A's declared op)
+Run-H $p84i4 @('receipt', '-Id', 'T002', '-Op', 'calc_report', '-Kind', 'invoke', '-Detail', '{"report": "B"}')
+Run-H $p84i4 @('receipt', '-Id', 'T002', '-Op', 'calc_report', '-Kind', 'result', '-Status', 'ok', '-Detail', 'task B report built')
+$pOut84i4 = & $script:Harness receipt -Project $p84i4 -Id T001 2>&1 | Out-String
+if ($pOut84i4 -match 'calc_report\s+UNVERIFIED' -and $pOut84i4 -match 'no invocation receipt') {
+    $script:Pass++; Write-Host 'PASS  T-84i4a task B same-named receipts do NOT count for task A (per-task isolation)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i4a'; Write-Host "FAIL  T-84i4a - read mode output:`n$pOut84i4" }
+Assert-RefusedWith 'T-84i4b task A impl-done refused until its OWN receipts exist' $p84i4 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'no invocation receipt'
+Run-H $p84i4 @('receipt', '-Id', 'T001', '-Op', 'calc_report', '-Kind', 'invoke', '-Detail', '{"report": "A"}')
+Run-H $p84i4 @('receipt', '-Id', 'T001', '-Op', 'calc_report', '-Kind', 'result', '-Status', 'ok', '-Detail', 'task A report built')
+Assert-Ok 'T-84i4c task A impl-done accepted on its own receipts' $p84i4 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'AwaitingVerification'
+
+# i5: INTERRUPTED OPERATION + RECOVERY (owner cases 8 + 9) - invoke recorded,
+#     then the process dies (the journal holds ONLY the invoke; the snapshot
+#     is lost/corrupt). The corruption-free rebuild must keep the op
+#     UNVERIFIED and the receiptOps; completion stays refused until the REAL
+#     receipts arrive, and recording them after the interruption completes
+#     the op (result ok + the declared :verify outcome check).
+$p84i5 = New-TestProject 'proj-84i-interrupted'
+Run-H $p84i5 @('init')
+Run-H $p84i5 @('add', '-Title', 'interrupted deploy', '-ReceiptOps', 'deploy_bundle:verify')   # T001
+Run-H $p84i5 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i5 @('start', '-Id', 'T001')
+Run-H $p84i5 @('receipt', '-Id', 'T001', '-Op', 'deploy_bundle', '-Kind', 'invoke', '-Detail', '{"bundle": "app-1.2.3"}')
+# --- process death: the writer stops mid-operation. Simulate the lost/corrupt
+#     snapshot; recovery must come from the journal alone.
+Set-Content -LiteralPath (Join-Path $p84i5 '.harness\tasks.json') -Value '{corrupt!!'
+$h84i5 = Invoke-HFile $p84i5 @('list')
+$st84i5 = Read-StateJson (Join-Path $p84i5 '.harness\tasks.json')
+if ($h84i5.Exit -eq 0 -and $h84i5.Err -like '*rebuilt from journal.jsonl*') {
+    $script:Pass++; Write-Host 'PASS  T-84i5a corruption-free rebuild from the journal after the interrupted write'
+}
+else { $script:Fail++; $script:Failures += 'T-84i5a'; Write-Host "FAIL  T-84i5a - exit=$($h84i5.Exit) err=$($h84i5.Err.Trim())" }
+$t84i5 = @($st84i5.tasks | Where-Object { $_.id -eq 'T001' })
+if ($t84i5.Count -eq 1 -and @($t84i5[0].receiptOps).Count -eq 1 -and $t84i5[0].status -eq 'InProgress') {
+    $script:Pass++; Write-Host 'PASS  T-84i5b receiptOps survive the rebuild and the task replays to InProgress'
+}
+else { $script:Fail++; $script:Failures += 'T-84i5b'; Write-Host "FAIL  T-84i5b - receiptOps=$($t84i5[0].receiptOps -join '|') status=$($t84i5[0].status)" }
+$pOut84i5 = & $script:Harness receipt -Project $p84i5 -Id T001 2>&1 | Out-String
+if ($pOut84i5 -match 'deploy_bundle\s+UNVERIFIED' -and $pOut84i5 -match 'dispatched but no result receipt' -and
+    $pOut84i5 -like '*Verdict: INCOMPLETE*') {
+    $script:Pass++; Write-Host 'PASS  T-84i5c the interrupted op still derives UNVERIFIED after recovery (receipts are journal-authoritative)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i5c'; Write-Host "FAIL  T-84i5c - read mode output:`n$pOut84i5" }
+Assert-RefusedWith 'T-84i5d completion is refused across the interruption (no receipts arrived after the invoke)' $p84i5 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'dispatched but no result receipt'
+# --- recovery: the real receipts arrive AFTER the interruption
+Run-H $p84i5 @('receipt', '-Id', 'T001', '-Op', 'deploy_bundle', '-Kind', 'result', '-Status', 'ok', '-Detail', 'bundle deployed')
+Run-H $p84i5 @('receipt', '-Id', 'T001', '-Op', 'deploy_bundle', '-Kind', 'verify', '-Status', 'ok', '-Detail', 'service reports app-1.2.3 healthy')
+$pOut84i5b = & $script:Harness receipt -Project $p84i5 -Id T001 2>&1 | Out-String
+if ($pOut84i5b -match 'deploy_bundle\s+COMPLETED') {
+    $script:Pass++; Write-Host 'PASS  T-84i5e recovery completes the op (result ok + outcome verification)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i5e'; Write-Host "FAIL  T-84i5e - read mode output:`n$pOut84i5b" }
+Assert-Ok 'T-84i5f impl-done accepted after recovery' $p84i5 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'AwaitingVerification'
+
+# i6: MULTIPLE TOOL CALLS IN ONE OPERATION (owner case 6) - T-84f already pins
+#     multi-op success (3/3 receipted -> accepted end to end) and T-84g the
+#     1-of-3 partial (no-receipt remainder -> INCOMPLETE, refused). The
+#     unpinned nuance: 3 ops, TWO COMPLETED + ONE dispatched-without-result ->
+#     refused, per-op reasons correct.
+$p84i6 = New-TestProject 'proj-84i-multi-op'
+Run-H $p84i6 @('init')
+Run-H $p84i6 @('add', '-Title', 'multi op', '-ReceiptOps', 'op_one,op_two,op_three')   # T001
+Run-H $p84i6 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p84i6 @('start', '-Id', 'T001')
+Run-H $p84i6 @('receipt', '-Id', 'T001', '-Op', 'op_one', '-Kind', 'invoke', '-Detail', '{"step": 1}')
+Run-H $p84i6 @('receipt', '-Id', 'T001', '-Op', 'op_one', '-Kind', 'result', '-Status', 'ok', '-Detail', 'step 1 finished')
+Run-H $p84i6 @('receipt', '-Id', 'T001', '-Op', 'op_two', '-Kind', 'invoke', '-Detail', '{"step": 2}')
+Run-H $p84i6 @('receipt', '-Id', 'T001', '-Op', 'op_two', '-Kind', 'result', '-Status', 'ok', '-Detail', 'step 2 finished')
+Run-H $p84i6 @('receipt', '-Id', 'T001', '-Op', 'op_three', '-Kind', 'invoke', '-Detail', '{"step": 3}')   # result MISSING
+$pOut84i6 = & $script:Harness receipt -Project $p84i6 -Id T001 2>&1 | Out-String
+if ($pOut84i6 -match 'op_one\s+COMPLETED' -and $pOut84i6 -match 'op_two\s+COMPLETED' -and
+    $pOut84i6 -match 'op_three\s+UNVERIFIED' -and $pOut84i6 -like '*Verdict: INCOMPLETE*') {
+    $script:Pass++; Write-Host 'PASS  T-84i6a multi-op mix: per-op reasons correct (2 COMPLETED + 1 dispatched-without-result)'
+}
+else { $script:Fail++; $script:Failures += 'T-84i6a'; Write-Host "FAIL  T-84i6a - read mode output:`n$pOut84i6" }
+Assert-RefusedWith 'T-84i6b impl-done refused on the multi-op run with one missing result' $p84i6 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ran the pipeline') 'op_three=UNVERIFIED'
 
 # ---------------------------------------------------------------- summary
 Write-Host ''
