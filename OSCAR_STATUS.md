@@ -1,6 +1,6 @@
 # Oscar — Continuous Status
 
-> **Current audit snapshot — 2026-12-16 (post-cleanup refresh).** Canonical `main` head at refresh: `3c322fe` (merge of PR #95; engine 2.2.1). Every state below was verified directly from GitHub on 2026-12-16 (PR/issue queries, check-runs, merge commits) — not from cached claims. Implementation, verification, merge, and deployment are distinguished per item; nothing here claims live deployment or runtime verification beyond what is stated.
+> **Current audit snapshot — 2026-12-16 (post-#97 refresh).** Canonical `main` head at refresh: `cd048c8` (merge of PR #97; engine **2.2.2**). Every state below was verified directly from GitHub on 2026-12-16 (PR/issue queries, check-runs, merge commits) and by fresh local test reruns — not from cached claims. Implementation, verification, merge, and deployment are distinguished per item; nothing here claims live deployment or runtime verification beyond what is stated.
 
 ## Merged this cycle (2026-12-16)
 
@@ -11,37 +11,39 @@
 | #92 | F006 / #88 — INSTALLATION.md targets + self-test count accuracy | `92e958d` | #88 |
 | #96 | F009 / #93 — stale Swift-Qwen4 live-default claims | `2029022` | #93 |
 | #95 | F008 / #90 — issue-map validates any canonical board ID (2.2.1) | `3c322fe` | #90 |
+| #97 | T033 / #85 — process-integrity remediation: I85 hardening series (lifecycle enforcement, merge-admission gate, journal integrity, checkpoints, drift safeguards) integrated with main; engine **2.2.2** (owner-merged 16:49Z, protected `tools/doctor.ps1` reviewed by owner) | `cd048c8` | #85 |
 
-Issues #66, #87, #88, #90, #93 are closed with acceptance-criteria evidence on file. Issues #84, #85, #89, #94 remain **open** — their PRs (#99, #97, #86, #98) are not merged yet.
+Issues #66, #85, #87, #88, #90, #93 are closed with acceptance-criteria evidence on file (#85 closed 2026-12-16 with a full 9-criterion AC audit comment). Issues #84, #89, #94 remain **open** — their PRs (#99, #86, #98) are not merged yet.
 
 ## Open PRs — exact verified state and blockers
 
-- **#97 (T033 / #85 — process-integrity remediation):** `feat/issue85` → `main` @ `7291035`. **MERGEABLE/CLEAN**, CI selftest green. The CONFLICTING state is resolved: origin/main (2.2.1) merged into `feat/issue85` with all five conflict files resolved at pin level; unified **engine 2.2.2**. Fresh verification 2026-12-16: full suite **299/299** on PowerShell 5.1 + 7 (exit 0), `doctor -SelfTest` all checks passed (engine pin 2.2.2 == source; count pin 299 == suite-reported). **Blocker:** touches protected path `tools/doctor.ps1` → owner approval required. This is the foundation of the chain — merge it first.
-- **#98 (F010 / #94 — doctor default-model profile):** `fix/issue94-doctor-default-profile` → `feat/issue85` @ `46b7cee`. **MERGEABLE/CLEAN**, CI green. Re-stacked onto integrated #97 (clean merge; F010 dynamic-profile fix intact in merged `doctor.ps1`). Fresh verification: suite 299/299 both editions, doctor all checks passed. **Blockers:** depends on #97 (merge after it, then retarget base to `main`); protected `tools/doctor.ps1` → owner approval required.
-- **#99 (T032 / #84 — tool-execution receipts):** `fix/issue84-tool-receipts` → `feat/issue85` @ `7bcac51`. MERGEABLE; CI selftest was still running at refresh time (locally verified). Re-stacked onto integrated #97: 3 conflicts resolved; unified **engine 2.2.3** (2.2.2 integration + T032 receipts). Fresh verification: full suite **357/357** on PS 5.1 + pwsh 7 (exit 0), doctor all checks passed (pins 2.2.3 / 357). **Blocker:** behind protected #97 (base = `feat/issue85`; retarget to `main` after #97 merges). Not protected (engine/docs whitelist only).
-- **#86 (F007 / #89 — model-restoration backport):** MERGEABLE/BEHIND. Protected (`agents/**`, `config/opencode.json.template`) → owner approval required. Recommended **first** among the model-default PRs: its 2026-12-16 `basalt/qwen4-local` restoration is the authoritative state that #70/#72 predate.
-- **#72 (T019 — architecture docs reconciliation):** CONFLICTING/DIRTY — main moved (via #96) after its last conflict resolution (`ceddb07`); needs one more main-merge when its turn comes. Overlaps #86's model-default claims; #86-first sequencing recommended (review-ready comment posted).
-- **#70 (T018 — README Qwen4-led architecture):** MERGEABLE/BEHIND. Holds open citing the #72 dependency and #86 sequencing (review-ready comment posted); merges cleanly with main today.
-- **#100 (F011 — this file):** owner PR; refreshed and main-merged in this pass (BEHIND resolved).
+- **#98 (F010 / #94 — doctor default-model profile):** `fix/issue94-doctor-default-profile` → `main` @ `3df9742`. **MERGEABLE/CLEAN**, CI green (selftest + GitGuardian on head). Auto-retargeted to `main` at the #97 merge and brought up to date (ancestry-only merge; tree hash identical). Diff vs main = exactly `tools/doctor.ps1` (the F010 dynamic-default-profile fix). Fresh verification on head: suite **299/299** pwsh 7 + PS 5.1 (exit 0), `doctor -SelfTest` all checks passed (pins 2.2.2/299). **Approval requested:** protected `tools/doctor.ps1` (G7) → owner approval + merge; no bypass.
+- **#99 (T032 / #84 — tool-execution receipts):** `fix/issue84-tool-receipts` → `main` @ `9b9fd0a`. **MERGEABLE/CLEAN**, CI green. Auto-retargeted + up to date (ancestry-only merge). Diff vs main = the three T032 files; engine **2.2.3** (2.2.2 + receipts). Fresh verification on head: suite **357/357** pwsh 7 + PS 5.1 (exit 0), doctor all checks passed (pins 2.2.3/357). No protected paths (engine/docs whitelist); the former #97-dependency gate is satisfied. **Approval requested:** owner merge decision; #84 closes on merge.
+- **#86 (F007 / #89 — model-restoration backport):** `docs/model-restoration-20261216` @ `21f9967`, merged with current main. **MERGEABLE/CLEAN**, CI green. Fresh verification: doctor all checks passed (299/299, pins 2.2.2/299); template renders **valid JSON** with `"model": "basalt/qwen4-local"` and zero remaining placeholders; all four agent files pinned `basalt/qwen4-local`. **Approval requested (G7):** `agents/**` + `config/opencode.json.template` → owner approval. Recommended **first** among the overlapping doc PRs (its restoration is authoritative for #70/#72 model-default claims).
+- **#72 (T019 — architecture docs reconciliation):** `docs/architecture-doc-reconciliation-20261215` @ `6d98b28` — **CONFLICTING resolved**: main merged; ARCHITECTURE.md + harness-README conflicts resolved keeping main's restored `qwen4-local` wording as authoritative and re-expressing this PR's D-012 bounded-delegation content on top (nothing discarded). **MERGEABLE/CLEAN**, CI green; fresh doctor all-pass (299/299, pins 2.2.2/299). **Approval requested (G7):** diff includes `agents/orchestrator.md`. Sequencing: after #86.
+- **#70 (T018 — README Qwen4-led architecture):** `docs/readme-qwen4-orchestrator-optional-workers` @ `e23101a`, merged with current main (up to date). Diff vs main = `README.md` only (no protected paths). At refresh time CI selftest was still computing on the fresh head (prior head was green); content caveat: the orchestrator-table row still carries pre-restoration `Qwen4 (swift-qwen4)` naming — flagged for reconciliation against #86's authoritative state rather than rewritten (owner sequencing).
+- **#100 (F011 — this file):** owner PR; refreshed twice (post-cleanup, post-#97) and main-merged each time; merge remains an owner decision.
 
 ## Implementation vs verification vs merge vs deployment
 
-- **Implemented + locally verified (fresh reruns, 2026-12-16):** the #97 chain (#97 299/299 + doctor green; #98 299/299 + doctor green; #99 357/357 + doctor green) and the #86/#70/#72 documentation content (verified against the current architecture; stale-vs-authoritative claims flagged, not rewritten).
-- **Merged:** the five PRs above; `main` = `3c322fe`, engine **2.2.1**, suite 180/180-era pins superseded by the chain's 299/357 once #97/#99 land.
-- **Not merged:** every PR in the open list — each blocked by an owner gate (protected-path approval, dependency order, or sequencing), never by unresolved conflicts or red CI (except #99's CI still computing at refresh time).
+- **Implemented + locally verified (fresh reruns on the exact pushed heads, 2026-12-16):** #98 (`3df9742`: 299/299 both editions + doctor all-pass), #99 (`9b9fd0a`: 357/357 both editions + doctor all-pass), #86 (`21f9967`: 299/299 + doctor all-pass + template render valid, model `basalt/qwen4-local`), #72 (`6d98b28`: 299/299 + doctor all-pass after conflict resolution), #70 (`e23101a`: docs-only, content verified; CI computing at refresh).
+- **Merged:** the six PRs above; `main` = `cd048c8`, engine **2.2.2**, suite 299/299-era pins current; main moves to 2.2.3 when #99 lands.
+- **Not merged:** every PR in the open list — each blocked only by owner gates (G7/protected-path approval or sequencing), never by unresolved conflicts or red CI.
 - **Deployment:** the live engine remains **2.1.0** — untouched this cycle. Deployment is a separate owner-approved step (C003 `update` verb / `bootstrap.ps1`); no Basalt-Ada or llama-swap process restarts occurred; live config unchanged (`basalt/qwen4-local` everywhere per the 2026-12-16 restoration).
 
 ## PR title normalization
 
-Canonical task/issue identifiers on open PR titles: #86 (F007), #97 (T033), #98 (F010), #99 (T032); #70 and #72 carry T018 and T019. The merged PRs #91/#92/#95/#96 carried F005/F006/F008/F009. PR #71 retained its descriptive title (multi-item I66 work, G7 owner-review boundary); no unsupported canonical task ID was invented.
+Canonical task/issue identifiers on open PR titles: #86 (F007), #98 (F010), #99 (T032); #70 and #72 carry T018 and T019. The merged PRs #91/#92/#95/#96/#97 carried F005/F006/F008/F009/T033. PR #71 retained its descriptive title (multi-item I66 work, G7 owner-review boundary); no unsupported canonical task ID was invented.
 
 ## Outstanding boundaries
 
-- Do not merge #97/#98 (protected `tools/doctor.ps1`) or #86 (protected `agents/**` + template) without owner approval.
-- Merge order for the #97 chain: **#97 first**, then retarget #98/#99 base to `main` and merge those.
-- #70/#72: reconcile after #86 lands (#86's restoration is authoritative for model-default claims).
+- Do not merge #98 (protected `tools/doctor.ps1`), #86 (protected `agents/**` + template), or #72 (protected `agents/orchestrator.md`) without owner approval — approval requests are posted on each.
+- #99 has no protected paths; its only former gate (#97 dependency) is satisfied — owner merge decision, suggested after #98 (lower engine version first; either order merges cleanly).
+- #70/#72 model-default reconciliation: after #86 lands (its restoration is authoritative); #70's orchestrator-table row carries pre-restoration `swift-qwen4` naming, flagged not rewritten.
+- **G6 gap (kept visible, not resolved):** no branch protection/rulesets exist on this repo — the protection-absence gate fails closed per the 2026-12-14 audit precedent; every merge audit comment flags it for the owner.
+- **Doctor WARN residuals (kept visible, not resolved):** report-only stale-name checker strings + historical DECISIONS/audit records in the scanned tree — pre-existing, not regressions; candidate follow-up issue.
 - No local deployment, PowerShell deployment sync, OpenCode configuration change, Basalt-Ada/llama-swap restart, or JRPG filesystem migration was performed by this refresh.
-- Keep T027/T028/T029/T030 experiments and other deferred work deferred.
+- Keep T027/T028/T029/T030 experiments, T031 audit items, and F001 stage-6 re-verification deferred/untouched.
 
 ---
 
