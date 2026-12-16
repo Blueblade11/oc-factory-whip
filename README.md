@@ -1,12 +1,12 @@
 # oc-factory-whip
 
-A reusable **Qwen4-led OpenCode v2 execution harness**: one orchestrator agent (Oscar)
+A locally implemented **Qwen4-led OpenCode v2 execution harness**: one orchestrator agent (Oscar)
 coordinates specialised subagents over a deterministic PowerShell task-board engine,
 with git worktree isolation for coding subagents. Every standard agent runs
 `basalt/qwen4-local` on a single local inference server (Basalt-Ada) - no model
-swaps, no lightweight-model exceptions. Optional Qwen3.5 worker profiles exist for
-explicitly controlled bounded delegation through llama-swap; multi-model dispatch is
-**disabled by default** and never enabled automatically (D-012).
+swaps, with a lightweight-model swap architecture pending testing experiments for consideration.
+
+Future expansion to gentrify the harness will be considered in the future, after full feature implentation is completed and verified.
 
 - Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -15,22 +15,20 @@ explicitly controlled bounded delegation through llama-swap; multi-model dispatc
 
 ## Mission (owner directive 2026-12-14)
 
-Deliver a complete, reliable, reusable OpenCode execution harness that allows
+Deliver a reliable, reusable OpenCode execution harness that allows
 Oscar to plan, delegate, implement, verify and integrate software projects
 with minimal human supervision.
 
-Continuous self-improvement is **not** an active objective: improvement
+Previous Objective (Retired): Continuous self-improvement is **not** an active objective: improvement
 research, audits, experiments and proposals are frozen (historical records
 preserved under `docs/improvement/`, marked DEFERRED). It is future optional
-work, not an acceptance criterion. The project is finished when every item of
-`docs/COMPLETION-CHECKLIST.md` passes; development then stops and the harness
-is declared complete.
+work, not an acceptance criterion.
 
 ## Repository layout
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) and the optional bounded workers `worker-4b.md` / `worker-9b.md` (pinned to the llama-swap worker entries `basalt/qwen3.5-4b` / `basalt/qwen3.5-9b`; disabled by default outside explicit owner-authorised batches) |
+| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
 | `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
@@ -39,7 +37,7 @@ is declared complete.
 | `.gitignore` | Excludes operational state, secrets, backups, runtime/model artefacts (see D-006 in `docs/DECISIONS.md`) |
 
 The repo is the canonical **source**; the live installation
-(`C:\Users\Blu\.config\opencode\`) is the deployed copy (D-006). The `tools/`
+(`%USERPROFILE%\.config\opencode\`) is the deployed copy (D-006). The `tools/`
 directory (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`) ships per
 D-006 — see `INSTALLATION.md` and `BACKUP_AND_RECOVERY.md`.
 
@@ -61,14 +59,11 @@ live tree.
 | `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
 | `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
 
-| `worker-4b` (optional) | subagent | Qwen3.5-4B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
-| `worker-9b` (optional) | subagent | Qwen3.5-9B via llama-swap | One bounded brief per dispatch; **disabled by default** | Yes (code) | Yes (when in `isolatedAgents`) |
-
 Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
 they inherit the global default `basalt/qwen4-local`. Custom agents pin it
 explicitly. No standard agent resolves to any other model.
 
-Optional Qwen3.5 worker profiles are
+Optional worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
 they are not the default route and are not selected automatically. Delegation
 remains disabled unless explicitly enabled by the owner. The router maintains
