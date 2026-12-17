@@ -10,7 +10,7 @@ Companion files: `README.md` (harness protocol), `COMMUNITY_SKILLS.md`
 
 | Scope | Path | Notes |
 |---|---|---|
-| Global | `C:\Users\Blu\.config\opencode\skills` | Auto-discovered by OpenCode v2.5.1. All 7 project skills live here. |
+| Global | `%USERPROFILE%\.config\opencode\skills` | Auto-discovered by OpenCode v2.5.1. All 7 project skills live here. |
 | Project-specific | `<project>\.opencode\skills` | Searched cwd → root at every level; a same-ID project skill overrides the global one. None exist yet in this environment. |
 | Compat | `.claude/skills`, `.agents/skills` | Also discovered for compatibility; unused here. |
 
@@ -73,7 +73,7 @@ gating. Full table: `D:\skills-to-pay-the-bills\.harness\DESIGN.md` §6.
 ## 6. Validator
 
 ```powershell
-pwsh C:\Users\Blu\.config\opencode\skills\tools\validate-skills.ps1 [-SkillsRoot <dir>]
+pwsh $env:USERPROFILE\.config\opencode\skills\tools\validate-skills.ps1 [-SkillsRoot <dir>]
 ```
 
 Checks: frontmatter presence, name/description, kebab-case ids, duplicate ids,
