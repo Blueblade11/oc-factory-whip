@@ -12,8 +12,8 @@ never the default. Sole exception: the read-only `plan`
 (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` with documented fallback
 `basalt/qwen4-local` (owner directive 2026-12-17).
 
-Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
-Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
+Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
+Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
 Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
 
 ## Components
