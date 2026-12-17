@@ -96,6 +96,15 @@ Reuse `.harness/DECISIONS.md` by pointer rather than duplicating decisions;
 DECISIONS.md remains the append-only authority. Full operator doc:
 `docs/workflow/structured-context.md`.
 
+## Required reading (optional, GSD-derived)
+
+Every task brief (`templates/task-brief.md`) carries a mandatory read-first
+block (`{{REQUIRED_READING}}`) listing the files the subagent MUST read first:
+project context (CONTEXT.md), relevant source files, and their tests. Keep the
+list lean (a handful of files; never whole-repo dumps); a missing listed file
+is reported, not guessed. Docs/templates only — no engine schema or validation
+change. Full operator doc: `docs/workflow/required-reading.md`.
+
 ## The loop (orchestrator)
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
