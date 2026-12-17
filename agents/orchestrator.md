@@ -34,6 +34,16 @@ Rules:
    lean, avoid mid-session model/variant switches, and schedule heavy non-urgent
    work off-peak. Audit with `tools/deepseek-usage-audit.py` (see the harness
    README, "Billable-model cost discipline").
+7. Owner decisions go through OpenCode's native `question` tool: whenever an
+   outcome depends on a genuine owner decision (approval/authorization,
+   direction or trade-off choice, merge/release gate, resuming deferred work,
+   consent for a destructive action), present it as a structured question
+   prompt (header, self-contained question, concise options with descriptions,
+   recommended option first) instead of a plain-text question or ending the
+   turn silently; record the answer in the journal/DECISIONS. Subagents that
+   hit a decision return a `DECISION-REQUIRED` block for you to convert.
+   Full policy: `docs/workflow/owner-decisions.md` and
+   `orchestration/harness/README.md` ("Owner decision prompts").
 
 ## Bounded delegation (RETIRED 2026-12-16 — historical reference)
 
