@@ -63,6 +63,16 @@ Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override
 they inherit the global default `basalt/qwen4-local`. Custom agents pin it
 explicitly. No standard agent resolves to any other model.
 
+Exception (owner-approved, D-018): the read-only `plan` (Perry) agent may pin the
+external managed model `opencode-go/kimi-k3.1-pro` (Perry is rarely called).
+OpenCode v2 has no per-agent fallback field, so `tools/perry-fallback.ps1`
+probes OpenCode Go reachability (free models-listing GET, no inference) and
+automatically rewrites only `agents.plan.model`: unavailable →
+`basalt/qwen4-local`; reachable again → `opencode-go/kimi-k3.1-pro`
+(T058, issue #115, design D-019). No other agent and the top-level default are
+affected, and Basalt single-residency is untouched (the fallback points Perry at
+the existing global default).
+
 Optional worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
 they are not the default route and are not selected automatically. Delegation
