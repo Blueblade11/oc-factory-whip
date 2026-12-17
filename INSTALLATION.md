@@ -143,8 +143,8 @@ unavailable (no GPU, no Basalt-Ada needed):
    ```
 
    Expect all passed / 0 failed; exits non-zero on failure. The count is
-   engine-version-dependent: as of engine 2.1.0 (current `main`, 2026-12-16)
-   the suite reports 161 passed / 0 failed. `doctor.ps1 -SelfTest` (§2.3)
+   engine-version-dependent: as of engine 2.2.3 (current `main`, 2026-12-17)
+   the suite reports 357 passed / 0 failed. `doctor.ps1 -SelfTest` (§2.3)
    runs the same suite and should agree.
 
 **Inference checks** — require a reachable inference endpoint (local or remote):

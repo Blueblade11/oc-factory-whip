@@ -5,7 +5,7 @@
 
 ## 1. Architecture assessment (verified 2026-12-14)
 
-**Canonical engine:** `D:\opencode-harness` repo (GitHub `oc-factory-whip`), per D-006.
+**Canonical engine:** `D:\oc-factory-whip` repo (GitHub `oc-factory-whip`), per D-006.
 **Deployed copy:** `C:\Users\Blu\.config\opencode\orchestration\harness\` — synced via
 `tools/bootstrap.ps1` (manual `-Force`). Doctor `-CompareLive` detects drift.
 
@@ -16,7 +16,7 @@
 | `D:\new-game-project` | `.harness\` 33 tasks, v1 | global AGENTS.md → live install | legacy root-level rendered docs (TASKS.md etc.) — cosmetic; 2 worktree dirs |
 | `D:\skills-to-pay-the-bills` | `.harness\` 11 tasks, v1 | same | **custom docs inside `.harness\`** (DESIGN/INVESTIGATION/HANDOFF_CHECK/COMMUNITY_SKILLS) — project-specific, must never be overwritten |
 | `D:\harness-audit-sandbox` / `-e2e-sandbox` / `-live-verify-sandbox` | 5/4/1 tasks | same | historical verification sandboxes |
-| `D:\opencode-harness` (the repo itself) | 45 tasks | repo (self) | |
+| `D:\oc-factory-whip` (the repo itself) | 45 tasks | repo (self) | |
 
 **Key findings:**
 1. **Engine sharing already exists** — no project carries an engine copy; all invoke the
