@@ -24,7 +24,7 @@ Reusable authorization skill (not an agent). Enforces explicit, single-use, targ
 1. **Detect** operation requiring authorization.
 2. **Identify** exact permission boundary (operation/target/scope/consequences).
 3. **Present** request via `new` (prints presentation card + scope hash).
-4. **Require explicit approval**: native `ask` gate + `decide -Response ...`. Silence/ambiguity = rejected (fail-closed).
+4. **Require explicit approval**: native `ask` gate + `decide -Decision approved|rejected -By <human> -Response "..."`. Silence/ambiguity = rejected (fail-closed).
 5. **Execute** only the specifically authorized operation.
 6. **Verify** outcome via `verify-result` (read-back expectations).
 7. **Record** scope/result/evidence (redacted) via `complete`.

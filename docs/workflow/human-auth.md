@@ -22,11 +22,11 @@ Happy path merge:
 ```
 $ r = .\human-auth.ps1 new -Operation github.pr.merge -Target org/repo#42 -Scope merge,verify -Consequences "Merge PR 42"
 # present card; human approves
-.\human-auth.ps1 decide -Id <id> -Response "Approved: merge PR 42"
+.\human-auth.ps1 decide -Id <id> -Decision approved -By Blueblade11 -Response "Approved: merge PR 42"
 .\human-auth.ps1 consume -Id <id> -Operation github.pr.merge -Target org/repo#42 -Scope merge,verify
 gh pr merge 42 --squash
 gh pr view 42 --json state > pr.json
-.\human-auth.ps1 verify-result -Id <id> -Outcome success -Evidence "merged" -ArtifactFile pr.json -Expect state=MERGED
+.\human-auth.ps1 verify-result -Id <id> -Artifact pr.json -Expect state=MERGED
 .\human-auth.ps1 complete -Id <id> -Outcome success -Evidence "merged PR 42"
 ```
 

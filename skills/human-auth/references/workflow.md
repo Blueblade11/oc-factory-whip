@@ -7,7 +7,7 @@ Determine the exact operation, target, scope, and consequences. Do not proceed w
 ## Present (new)
 
 ```
-human-auth.ps1 new -Operation <op> -Target <target> -Scope <s1>,<s2> -Consequences "<text>" [-TtlMinutes N] [-Now <iso>]
+human-auth.ps1 new -Operation <op> -Target <target> -Scope <s1>,<s2> -Consequences "<text>" [-TtlSeconds N] [-Now <iso>]
 ```
 
 Prints an Auth-Id and a presentation card including the scope hash. Present this to the human verbatim.
@@ -17,7 +17,7 @@ Prints an Auth-Id and a presentation card including the scope hash. Present this
 Native ask gate first, then:
 
 ```
-human-auth.ps1 decide -Id <id> -Response "<explicit approval text>"
+human-auth.ps1 decide -Id <id> -Decision approved -By <human> -Response "<explicit approval text>"   # or -Decision rejected
 ```
 
 Only an unambiguous affirmative records Approved. Empty/question/conditional/negative => Rejected (fail-closed). A second decide is refused.
@@ -34,10 +34,10 @@ Scope must be re-presented exactly (order-insensitive). Mismatch refuses. Single
 ## Verify (verify-result)
 
 ```
-human-auth.ps1 verify-result -Id <id> -Outcome success|failure -Evidence "<text>" [-ChecksJson <json>] [-Expect Key=Value ...] [-ArtifactFile <file>]
+human-auth.ps1 verify-result -Id <id> -Artifact <file.json> -Expect "Key=Value;Key2=Value2"
 ```
 
-For GitHub, use `-ArtifactFile` with `gh pr view --json` output and `-Expect` pairs. Wrong expectations fail verification (exit 1).
+For GitHub, use `-Artifact` with `gh pr view --json` output and `-Expect` pairs (semicolon-separated; nested keys with dots). Wrong expectations fail verification (exit 1).
 
 ## Complete / discard
 

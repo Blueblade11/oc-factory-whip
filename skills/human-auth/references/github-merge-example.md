@@ -10,7 +10,7 @@ One-time permission to merge a specific PR using existing `gh` auth (no duplicat
 4. Execute merge with `gh pr merge 123 --squash` (uses existing gh auth).
 5. Read-back verify:
    `gh pr view 123 --json state,mergedAt,mergeCommit` -> save JSON.
-   `human-auth.ps1 verify-result -Id <id> -Outcome success -Evidence "merged" -ArtifactFile pr.json -Expect state=MERGED`
+   `human-auth.ps1 verify-result -Id <id> -Artifact pr.json -Expect state=MERGED`
 6. Complete:
    `human-auth.ps1 complete -Id <id> -Outcome success -Evidence "merged PR 123"`
 
