@@ -50,6 +50,32 @@
 					}
 				}
 			}
+		},
+		"qwen35-worker": {
+			"name": "Qwen3.5 Worker (local llama-server)",
+			"package": "@opencode/ai/providers/openai-compatible",
+			"settings": {
+				"baseURL": "http://127.0.0.1:8081/v1",
+				"apiKey": "not-required"
+			},
+			"models": {
+				"qwen3.5-4b": {
+					"name": "Qwen3.5 4B (worker)",
+					"modelID": "qwen3.5-4b",
+					"limit": {
+						"context": 32768,
+						"output": 8192
+					},
+					"capabilities": {
+						"input": [
+							"text"
+						],
+						"output": [
+							"text"
+						]
+					}
+				}
+			}
 		}
 	},
 	"agents": {
@@ -80,6 +106,12 @@
 		},
 		"orchestrator": {
 			"model": "basalt/qwen4-local"
+		},
+		"vice": {
+			"model": "qwen35-worker/qwen3.5-4b"
+		},
+		"qwen35-worker": {
+			"model": "qwen35-worker/qwen3.5-4b"
 		}
 	},
 	"compaction": {
