@@ -110,6 +110,20 @@ Baseline vs implementation comparison is therefore qualitative/structural:
 Limitations: heuristic idle detection; no machine-verifiable inference-idle
 metric; no automated concurrency; policy relies on orchestrator discipline.
 
+## 8. Measured comparison (simulated, 2026-12-17)
+
+Script: `tools/idle-work-measure.ps1` (3 trials, 2.0s controlled wait, 3 independent
+non-inference tasks per trial).
+
+| Metric | Baseline | Implementation |
+|---|---|---|
+| Tasks completed during waits (total) | 0 | 9 |
+| Avg wait (s) | 2.001 | 2.012 |
+| Avg overhead (ms) | n/a | 11.67 |
+
+Limitations: structural/simulated (no inference-idle telemetry; single-resident model
+precludes concurrent inference; background work is non-inference only).
+
 ## 9. Files
 
 See `docs/workflow/idle-work-scheduling.md` and `.harness/evidence/T061/IMPLEMENTATION.md`.

@@ -19,6 +19,8 @@
 param(
     [Parameter(Mandatory=$true)] [string]$Project,
     [int]$MaxParallel = 0,
+    [double]$PrimaryWaitSec = 0,
+    [double]$MinIdleWaitSec = 2,
     [string]$BasaltStatusUrl = '',
     [string]$HealthUrl = '',
     [string]$ResourceOverride = '',
@@ -68,8 +70,8 @@ function DepsMet($t) {
     return $true
 }
 
-# candidate collection
-$candidates = @()
+# candidate collection (all dependency/file/paused eligible before idle/resource gates)
+$allCandidates = @()
 foreach ($t in $tasks) {
     if ($t.paused) { continue }
     $eligibleStatus = $false
@@ -88,7 +90,7 @@ foreach ($t in $tasks) {
     if ($t.PSObject.Properties.Name -contains 'requiresModel') { $requiresModel = [bool]$t.requiresModel }
     $inferenceBacked = $false
     if ($t.PSObject.Properties.Name -contains 'inferenceBacked') { $inferenceBacked = [bool]$t.inferenceBacked }
-    $candidates += [pscustomobject]@{
+    $allCandidates += [pscustomobject]@{
         id = $t.id
         priority = if ($t.priority) { [int]$t.priority } else { 99 }
         agent = $t.agent
@@ -99,13 +101,6 @@ foreach ($t in $tasks) {
     }
 }
 
-# sort by priority asc then id
-$candidates = @($candidates | Sort-Object @{Expression='priority'}, @{Expression='id'})
-
-# apply maxParallel budget
-if ($slots -lt $candidates.Count) {
-    $candidates = @($candidates | Select-Object -First $slots)
-}
 
 # resource verdict
 $resourceState = 'unprobeable'
@@ -175,13 +170,52 @@ try {
     else { $gpuProbe = 'unavailable' }
 } catch { $gpuProbe = 'unavailable' }
 
+# idle detection
+$idleDetected = ($PrimaryWaitSec -ge $MinIdleWaitSec)
+if ($PrimaryWaitSec -le 0) { $idleReason = 'no_wait_reported' }
+elseif ($idleDetected) { $idleReason = 'genuine_wait' }
+else { $idleReason = 'short_pause' }
+
+$excluded = @()
+
+# if not idle, exclude all candidates as short_pause
+if (-not $idleDetected) {
+    foreach ($c in $allCandidates) {
+        $excluded += [pscustomobject]@{ id=$c.id; reason='short_pause' }
+    }
+    $allCandidates = @()
+}
+
+# resource exclusion: when constrained/unprobeable, exclude inference-backed candidates
+if ($idleDetected -and $resourceState -ne 'ok') {
+    $kept = @()
+    foreach ($c in $allCandidates) {
+        if ($c.requiresModel -or $c.inferenceBacked) {
+            $excluded += [pscustomobject]@{ id=$c.id; reason='resource_constrained' }
+        } else {
+            $kept += $c
+        }
+    }
+    $allCandidates = $kept
+}
+
+# sort by priority asc then id
+$candidates = @($allCandidates | Sort-Object @{Expression='priority'}, @{Expression='id'})
+
+# apply maxParallel budget
+if ($slots -lt $candidates.Count) {
+    $candidates = @($candidates | Select-Object -First $slots)
+}
 $result = [pscustomobject]@{
     project = $Project
     maxParallel = $MaxParallel
     inFlight = $inFlightCount
     slots = $slots
+    idleDetected = $idleDetected
+    idleReason = $idleReason
     candidateCount = $candidates.Count
     candidates = $candidates
+    excluded = $excluded
     resource = [pscustomobject]@{
         state = $resourceState
         inferencePermitted = $inferencePermitted
@@ -196,6 +230,7 @@ if ($Json) {
 } else {
     Write-Host "Idle-work scheduler (read-only)"
     Write-Host "Project: $Project"
+    Write-Host "Idle: $idleDetected ($idleReason)"
     Write-Host "In-flight: $inFlightCount / $MaxParallel (slots: $slots)"
     Write-Host "Candidates: $($candidates.Count)"
     foreach ($c in $candidates) { Write-Host "  - $($c.id) (prio $($c.priority), agent $($c.agent), requiresModel=$($c.requiresModel))" }

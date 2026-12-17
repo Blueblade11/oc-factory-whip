@@ -97,6 +97,12 @@ pwsh tools/idle-work-scheduler.ps1 -Project <path> [-MaxParallel N] [-BasaltStat
 6. Record all outcomes via impl-done/verify/complete; journal stays authoritative.
 7. Never touch Basalt-Ada server or configs.
 
+## 6.5 Yield / cancel / recovery
+
+On primary resumption: stop launching new background work; leave in-flight
+micro-tasks to finish only if they are short; otherwise `pause` the task and let
+`reap` recover stale claims. Paused tasks are excluded immediately by the helper.
+
 ## 8. Limitations
 
 - Idle detection is heuristic (no engine telemetry for inference-idle).
