@@ -651,8 +651,10 @@ different model. `basalt/swift-qwen4` stays registered as an explicitly selectab
 experimental option, never the default. Do not add further model overrides or
 alternative models. **Perry fallback:** OpenCode v2 has no per-agent automatic
 fallback field, so if OpenCode Go is unreachable/unavailable, revert
-`agents.plan.model` to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads);
-automatic fallback is tracked as a board task. Historical: the 2026-12-13 Q4
+`agents.plan.model` to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads).
+Automatic fallback is implemented by the watcher script `tools/perry-fallback.ps1`
+(T058, D-019: reachability probe + single-field rewrite; registering a periodic
+scheduled task is a deployment step). Historical: the 2026-12-13 Q4
 swap-in had standardised agents on `basalt/swift-qwen4` (pre-swap configs archived
 in the Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 
