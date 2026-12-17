@@ -183,6 +183,14 @@ A reusable project execution harness now lives at
   task carries the task ID as its title prefix (`Tnnn: Category — Description`),
   allocated on the board first and validated with `harness.ps1 issue-map`
   before dispatch. Full spec: harness README "GitHub issue tracking".
+- **Owner decisions (2026-12-17, T062/#128)**: decisions that require the owner
+  use OpenCode's native `question` tool - a structured prompt (header,
+  self-contained question, options with concise descriptions, recommended
+  option first, free-form answer always available) raised by the orchestrator;
+  never a plain-text question or a silent end-of-turn stall. Subagents return a
+  `DECISION-REQUIRED` block that the orchestrator converts into a question
+  prompt; answers are recorded in the harness journal / DECISIONS. Full policy:
+  `docs/workflow/owner-decisions.md`.
 
 ## GitHub identity and repo workflow (2026-12-14)
 
