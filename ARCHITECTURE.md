@@ -9,7 +9,7 @@ Items not exercised in verification are marked *assumed*.
 
 | Component | Path / location | Role |
 |---|---|---|
-| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
+| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `plan` exception `model: opencode-go/kimi-k3.1-pro` (fallback `basalt/qwen4-local`), `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
 | Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
 | Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 161/161 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
@@ -22,13 +22,15 @@ Retired history: `orchestration/retired/` (2026-12-12 multi-model stack), `orche
 
 ## 2. Agent interaction
 
-Adapted from audit§4.2. Every agent runs `basalt/qwen4-local`; subagent depth is 1
+Adapted from audit§4.2. Every agent runs `basalt/qwen4-local` except `plan`
+(Perry), which is pinned to the external `opencode-go/kimi-k3.1-pro` (owner-approved
+exception; fallback `basalt/qwen4-local`); subagent depth is 1
 (`experimental.subagent_depth: 1`) — subagents cannot spawn children, so briefs are self-contained.
 
 ```mermaid
 flowchart TD
     H[Human: goals, feedback, priorities] --> O
-    subgraph Session[OpenCode session - model basalt/qwen4-local]
+    subgraph Session[OpenCode session - model basalt/qwen4-local; plan: opencode-go/kimi-k3.1-pro]
         O[orchestrator Oscar - primary]
         O -- "subagent tool (depth 1)" --> I[implementer / general / build - ISOLATED worktree+branch]
         O -- "subagent tool" --> V[verifier - live tree, .harness/evidence]
@@ -200,9 +202,16 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
 ## 8. Single-resident-model constraint & throughput
 
 - The Basalt-Ada router enforces **one model resident at a time**; the ~43 GB Qwen4
-  pack swap costs tens of seconds, so agents never swap mid-task. All eight agents
-  resolve to `basalt/qwen4-local` (global default + explicit pins), so ordinary
-  usage causes no swaps (`config/AGENTS.md`, audit §3.C).
+  pack swap costs tens of seconds, so agents never swap mid-task. Seven of the eight
+  configured agents resolve to `basalt/qwen4-local` (global default + explicit pins);
+  `plan` (Perry) uses the external `opencode-go/kimi-k3.1-pro` and therefore does not
+  consume Basalt residency. No agent swaps Basalt profiles during ordinary use
+  (`config/AGENTS.md`, audit §3.C).
+- **Perry fallback:** OpenCode v2 agent `model` is single-valued (the config schema
+  has no per-agent fallback field), so the `plan` fallback to `basalt/qwen4-local` is
+  an operational procedure: when OpenCode Go is unreachable/unavailable, set
+  `agents.plan.model` back to `basalt/qwen4-local` (one-line edit; config
+  hot-reloads). Automatic fallback is tracked as a board task.
 - Exclusive residency is now **also enforced across backends by llama-swap**
   (v282, `config/local/llama-swap/`): when the router is live (client-facing
   `:8090`; Basalt `:8080` stays as the direct recovery path), its default
