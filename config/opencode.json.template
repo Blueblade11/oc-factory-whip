@@ -55,7 +55,8 @@
 			"steps": 500
 		},
 		"plan": {
-			"steps": 500
+			"steps": 500,
+			"model": "opencode-go/kimi-k3.1-pro"
 		},
 		"general": {
 			"steps": 500
