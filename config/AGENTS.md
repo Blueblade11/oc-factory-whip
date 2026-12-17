@@ -31,10 +31,10 @@ have no nickname.
 
 ## Basalt-Ada profiles (selected per request via the `model` field)
 
-| Alias | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
-|---|---|---|
-| `qwen4-local` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | **Oscar's production inference model** — top-level default `model` + agent pins, restored 2026-12-16 (owner directive); MTP + DFlash2 drafting, spec 8 |
-| `swift-qwen4` | `Swift-Qwen4-35B-A3B-Q4_K_XL.basalt` | Explicitly selectable **experimental** option (was the default 2026-12-13 → 2026-12-16); DFlash2 drafter grafted, spec 8 |
+| Alias (stable API/routing ID) | OpenCode display name | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
+|---|---|---|---|
+| `qwen4-local` | `Qwen4 35B-A3B IQ3_XXS` | `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins, restored 2026-12-16 (owner directive); verified IQ3_XXS quantization; MTP drafting, spec 8 |
+| `qwen4-q5-legacy` | `Qwen4 35B-A3B UD-Q5_K_XL` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Selectable legacy/rollback profile; verified UD-Q5_K_XL quantization; MTP + DFlash2 drafting, spec 8 |
 | `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 | `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 
@@ -71,18 +71,19 @@ no per-agent automatic fallback field; see "Agents".
 ## Agents
 
 **Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
-every agent runs on `basalt/qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) except the
+every agent runs on `basalt/qwen4-local` (Qwen4-35B-A3B IQ3_XXS) except the
 read-only `plan` (Perry) agent, which is pinned to the external
 `opencode-go/kimi-k3.1-pro`.** The 2026-12-16 restoration reverted the 2026-12-13
 Q4 swap-in that had standardised every agent on `basalt/swift-qwen4`
 (pre-swap configs in `backups\q4-swap-20261213\`; the pre-restoration live
-config is archived in `backups\model-restoration-20261216\`). Swift-Qwen4 stays
-registered as an explicitly selectable experimental option, never the default.
+config is archived in `backups\model-restoration-20261216\`). `basalt/qwen4-q5-legacy`
+(UD-Q5_K_XL pack, display `Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable
+legacy/rollback profile, never the default.
 
-- **Build** (implementation, testing, commands), **general** and **explore** carry
-  no per-agent model overrides in `opencode.json` — they inherit the top-level default
-  `model: basalt/qwen4-local`. Do not add further per-agent `model` overrides;
-  Perry is the only approved exception.
+- **Build** (implementation, testing, commands), **general** and **explore** pin
+  `model: basalt/qwen4-local` explicitly in `opencode.json` (same as the top-level
+  default). Do not add further per-agent `model` overrides; Perry is the only
+  approved exception.
 - **Plan / Perry** (`agents.plan.model` in `opencode.json`): pinned
   `opencode-go/kimi-k3.1-pro` (external managed provider, paid; owner-approved
   2026-12-17 because Perry is rarely called). **Fallback:** if OpenCode Go is
@@ -98,12 +99,10 @@ registered as an explicitly selectable experimental option, never the default.
 - Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
   own: they inherit the parent session's model — parallel sub-agents never cause
   model swaps.
-- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) remains the default for every agent
-  except Perry (2026-12-16, amended 2026-12-17). `swift-qwen4` stays selectable
-  as an experimental profile. The Q4 pack's DFlash2 graft
-  rollback, if ever needed: `tools/convert/convert.py --roll-back --into
-  models/Swift-Qwen4-35B-A3B-Q4_K_XL.basalt --undo-dir
-  models/undo_dflash2_swift_q4`.
+- `qwen4-local` (Qwen4-35B-A3B IQ3_XXS) remains the default for every agent
+  except Perry (2026-12-16, amended 2026-12-17). `qwen4-q5-legacy`
+  (Qwen4-35B-A3B UD-Q5_K_XL) is the selectable legacy/rollback profile.
+  Pack-specific rollback procedures live with the Basalt-Ada documentation.
 
 Only Perry selects a different model; because it is external, ordinary agent usage
 still causes no Basalt router model swaps (and Perry does not consume Basalt VRAM).
