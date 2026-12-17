@@ -23,7 +23,8 @@
 					"capabilities": {
 						"input": [
 							"text",
-							"image"
+							"image",
+							"video"
 						],
 						"output": [
 							"text"
@@ -40,7 +41,8 @@
 					"capabilities": {
 						"input": [
 							"text",
-							"image"
+							"image",
+							"video"
 						],
 						"output": [
 							"text"
