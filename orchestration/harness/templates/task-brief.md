@@ -14,6 +14,7 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 - **Files in scope:** {{FILES}}  ← do not modify files outside this list
 - **Dependencies (already completed):** {{DEPS_SUMMARY}}
 - **Priority:** {{PRIORITY}}
+- **Structured context (if any):** {{CONTEXT_REF}} (path to CONTEXT.md / REQ-NNN ids; omit if none)
 
 ## Rules
 
