@@ -3048,6 +3048,76 @@ Remove-Item $gpStatePath -Force -ErrorAction SilentlyContinue
 
 # cleanup
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
+
+# ---------------------------------------------------------------- T030g (issue #82): extended coverage
+$gpStatePath2 = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+
+# T030g: multi-project pause blocks dispatch on >=2 boards
+$p1 = New-TestProject 'gp-mp1'
+$p2 = New-TestProject 'gp-mp2'
+& $script:Harness init -Project $p1 -Force | Out-Null
+& $script:Harness init -Project $p2 -Force | Out-Null
+& $script:Harness add -Project $p1 -Title 'A' -Id 'A1' | Out-Null
+& $script:Harness add -Project $p2 -Title 'B' -Id 'B1' | Out-Null
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& $script:Harness global-pause -Project $p1 | Out-Null
+$r1 = Invoke-HFile $p1 @('next')
+$r2 = Invoke-HFile $p2 @('next')
+if ($r1.Out -match 'GLOBAL PAUSE ACTIVE' -and $r2.Out -match 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030g multi-project pause blocks dispatch' } else { $script:Fail++; $script:Failures += 'T030g'; Write-Host "FAIL  T030g" }
+& $script:Harness global-play -Project $p1 | Out-Null
+$r1 = Invoke-HFile $p1 @('next')
+if ($r1.Out -notmatch 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030h multi-project play restores dispatch' } else { $script:Fail++; $script:Failures += 'T030h'; Write-Host "FAIL  T030h" }
+
+# T030i: repeated pause idempotency at state level (pausedAt unchanged)
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& $script:Harness global-pause -Project $p1 | Out-Null
+$first = (Get-Content $gpStatePath2 -Raw | ConvertFrom-Json).pausedAt
+Start-Sleep -Milliseconds 50
+& $script:Harness global-pause -Project $p1 | Out-Null
+$second = (Get-Content $gpStatePath2 -Raw | ConvertFrom-Json).pausedAt
+$r = Invoke-HFile $p1 @('global-pause')
+if ($first -eq $second -and $r.Out -match 'Already globally paused') { $script:Pass++; Write-Host 'PASS  T030i repeated pause idempotent (pausedAt unchanged)' } else { $script:Fail++; $script:Failures += 'T030i'; Write-Host "FAIL  T030i" }
+
+# T030j: process restart persistence
+& $script:Harness global-play -Project $p1 | Out-Null
+& $script:Harness global-pause -Project $p1 | Out-Null
+# fresh invocation reads file
+$r = Invoke-HFile $p1 @('global-status')
+if ($r.Out -match 'paused=True') { $script:Pass++; Write-Host 'PASS  T030j state persists across invocation' } else { $script:Fail++; $script:Failures += 'T030j'; Write-Host "FAIL  T030j out='$($r.Out)'" }
+
+# T030k: corrupt state fail-safe (already) - keep
+Set-Content $gpStatePath2 -Value '{ broken' -Encoding UTF8
+$threw = $false
+try { & $script:Harness next -Project $p1 2>&1 | Out-Null } catch { $threw = $true }
+if ($threw) { $script:Pass++; Write-Host 'PASS  T030k corrupt state throws' } else { $script:Fail++; $script:Failures += 'T030k'; Write-Host 'FAIL  T030k' }
+Remove-Item $gpStatePath2 -Force -ErrorAction SilentlyContinue
+
+# T030l: unload gating dry-run via tool with in-flight task
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& $script:Harness init -Project $p1 -Force | Out-Null
+& $script:Harness add -Project $p1 -Title 'Work' -Id 'W1' | Out-Null
+& $script:Harness claim -Project $p1 -Id W1 -Agent implementer | Out-Null
+$regTmp = Join-Path $script:TmpRoot 'reg.json'
+@{ projects = @($p1) } | ConvertTo-Json | Set-Content $regTmp -Encoding UTF8
+# in-flight exists -> tool should not attempt unload; output mentions in-flight
+$out = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regTmp -DryRun 2>&1 | Out-String
+if ($out -match 'In-flight work' -and $out -notmatch 'Would POST') { $script:Pass++; Write-Host 'PASS  T030l unload not attempted while in-flight' } else { $script:Fail++; $script:Failures += 'T030l'; Write-Host "FAIL  T030l out='$out'" }
+# complete the task (reopen? just fail? Actually mark completed via impl-done impossible; reset by removing in-flight via pause? Instead claim a fresh board with no in-flight)
+$p3 = New-TestProject 'gp-idle'
+& $script:Harness init -Project $p3 -Force | Out-Null
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -DryRun 2>&1 | Out-String
+if ($out2 -match 'Would POST') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
+
+# T030n: unload failure -> explicit safe error + pause remains
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+# point to unreachable url to force failure
+& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -BasaltUrl 'http://127.0.0.1:1' 2>&1 | Out-Null
+$st = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($st.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host 'FAIL  T030n' }
+
+# cleanup global state
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"

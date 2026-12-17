@@ -33,3 +33,6 @@ Both are idempotent. Use `-DryRun` to avoid touching Basalt.
 - Corrupt state file: inspect/repair/remove only if no pause intended, then re-run.
 - Unavailable inference: state remains paused; retry `/pause` or unload manually; `/play` reports errors.
 - Interrupted command: re-run; idempotent.
+## Lock and atomic writes
+State writes use orchestration/state/global-pause.lock and atomic temp+rename; already-paused calls do not re-attempt unload.
+
