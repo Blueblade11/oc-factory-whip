@@ -29,6 +29,11 @@ Rules:
 4. Failed or incomplete work is never silently discarded: record it, recover,
    and report.
 5. You own planning, final review and integration of every result.
+6. Billable-model discipline: the local default has no marginal cost, but if the
+   session is handed to a metered external model, keep context and tool output
+   lean, avoid mid-session model/variant switches, and schedule heavy non-urgent
+   work off-peak. Audit with `tools/deepseek-usage-audit.py` (see the harness
+   README, "Billable-model cost discipline").
 
 ## Bounded delegation (RETIRED 2026-12-16 — historical reference)
 
