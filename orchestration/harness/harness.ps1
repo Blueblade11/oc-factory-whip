@@ -3068,10 +3068,15 @@ try {
         }
         'global-play' { 
             $gpPath = Get-GlobalPauseStatePath
-            if (Test-Path -LiteralPath $gpPath) {
-                $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
-                $obj | ConvertTo-Json | Set-Content -Path $gpPath -Encoding utf8
+            $st = Read-GlobalPauseState -Path $gpPath
+            if (-not $st.paused) {
+                Write-Output "Factory is not globally paused. No changes made."
+                return
             }
+            $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
+            $dir = Split-Path -Parent $gpPath
+            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            $obj | ConvertTo-Json | Set-Content -Path $gpPath -Encoding utf8
             Write-Output "Global pause CLEARED."
         }
         'global-status' { 

@@ -3004,6 +3004,50 @@ if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map')) {
 }
 else { $script:Fail++; $script:Failures += 'T-90h'; Write-Host "FAIL  T-90h — exit=$($r.Exit) err='$($r.Err)'" }
 
+
+# ---------------------------------------------------------------- T030 (issue #82): global pause / play
+$gpStatePath = Join-Path $PSScriptRoot '..\state\global-pause.json'
+$gpStatePath = [System.IO.Path]::GetFullPath($gpStatePath)
+
+# clean
+if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
+
+# T030a: global-pause blocks next/claim/start
+$pA = New-TestProject 'gp-a'
+& $script:Harness init -Project $pA | Out-Null
+& $script:Harness add -Project $pA -Title 'T1' -Id 'T1' | Out-Null
+& $script:Harness global-pause -Project $pA | Out-Null
+$r = Invoke-HFile $pA @('next')
+if ($r.Out -match 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030a pause blocks next' } else { $script:Fail++; $script:Failures += 'T030a'; Write-Host "FAIL  T030a out='$($r.Out)'" }
+# claim should throw
+$threw = $false
+try { & $script:Harness claim -Project $pA -Id T1 -Agent implementer 2>&1 | Out-Null } catch { $threw = $true }
+if ($threw) { $script:Pass++; Write-Host 'PASS  T030b pause blocks claim' } else { $script:Fail++; $script:Failures += 'T030b'; Write-Host 'FAIL  T030b' }
+# play
+& $script:Harness global-play -Project $pA | Out-Null
+if (-not (Test-Path $gpStatePath) -or ((Get-Content $gpStatePath -Raw | ConvertFrom-Json).paused -eq $false)) { $script:Pass++; Write-Host 'PASS  T030c play clears pause' } else { $script:Fail++; $script:Failures += 'T030c'; Write-Host 'FAIL  T030c' }
+
+# T030d: play when not paused reports not-paused
+$r = Invoke-HFile $pA @('global-play')
+if ($r.Out -match 'not globally paused') { $script:Pass++; Write-Host 'PASS  T030d play not-paused' } else { $script:Fail++; $script:Failures += 'T030d'; Write-Host "FAIL  T030d out='$($r.Out)'" }
+
+# T030e: idempotent pause
+& $script:Harness global-pause -Project $pA | Out-Null
+& $script:Harness global-pause -Project $pA | Out-Null
+$r = Invoke-HFile $pA @('global-pause')
+if ($r.Out -match 'ENABLED|Already') { $script:Pass++; Write-Host 'PASS  T030e pause idempotent' } else { $script:Fail++; $script:Failures += 'T030e'; Write-Host "FAIL  T030e" }
+& $script:Harness global-play -Project $pA | Out-Null
+& $script:Harness global-play -Project $pA | Out-Null
+
+# T030f: corrupt state fail-safe
+Set-Content $gpStatePath -Value '{ broken' -Encoding UTF8
+$threw = $false
+try { & $script:Harness next -Project $pA 2>&1 | Out-Null } catch { $threw = $true }
+if ($threw) { $script:Pass++; Write-Host 'PASS  T030f corrupt state throws' } else { $script:Fail++; $script:Failures += 'T030f'; Write-Host 'FAIL  T030f' }
+Remove-Item $gpStatePath -Force -ErrorAction SilentlyContinue
+
+# cleanup
+if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
 # ---------------------------------------------------------------- summary
 Write-Host ''
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
