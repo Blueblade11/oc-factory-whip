@@ -22,7 +22,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$HoldLogFile = 'C:\Users\Blu\llama-swap\basalt-hold.log'
+$HoldLogFile = "$env:USERPROFILE\llama-swap\basalt-hold.log"
 function Write-Log([string]$msg) {
   $line = "[$(Get-Date -Format 'HH:mm:ss.fff')] [pid $PID] [basalt-hold $Verb] $msg"
   Write-Output $line
@@ -59,7 +59,7 @@ function Get-ModelStatus([string]$name) {
   return $entry.status.value
 }
 
-$ExitFile = "C:\Users\Blu\llama-swap\hold-exit-$Model.flag"
+$ExitFile = "$env:USERPROFILE\llama-swap\hold-exit-$Model.flag"
 
 if ($Verb -eq 'serve') {
   if (Test-Path $ExitFile) { Remove-Item $ExitFile -Force }   # clear stale sentinel from a prior cycle

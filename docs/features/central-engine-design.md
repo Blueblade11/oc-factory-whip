@@ -6,7 +6,7 @@
 ## 1. Architecture assessment (verified 2026-12-14)
 
 **Canonical engine:** `D:\oc-factory-whip` repo (GitHub `oc-factory-whip`), per D-006.
-**Deployed copy:** `C:\Users\Blu\.config\opencode\orchestration\harness\` — synced via
+**Deployed copy:** `%USERPROFILE%\.config\opencode\orchestration\harness\` — synced via
 `tools/bootstrap.ps1` (manual `-Force`). Doctor `-CompareLive` detects drift.
 
 **Project inventory (all discovered on disk):**

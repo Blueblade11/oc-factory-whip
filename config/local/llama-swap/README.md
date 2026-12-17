@@ -8,7 +8,7 @@ and llama.cpp worker models. Design: **hold + direct proxy** — recorded in
 (evidence: `<project>/.harness/evidence/P1-P7/`).
 
 The artefacts below are copies of the machine-local source of truth
-(`C:\Users\Blu\llama-swap\`). `basalt-hold.ps1`, `sampler.ps1` and `conn-sampler.ps1`
+(`%USERPROFILE%\llama-swap\`). `basalt-hold.ps1`, `sampler.ps1` and `conn-sampler.ps1`
 are **byte-identical** to the P1–P7 proof originals (hash-verified 2026-12-15);
 `swap.yaml` evolved at PH4 (issue #55: `qwen3.5-9b` worker registration, live-verified
 2026-12-14/15 — evidence `<project>/.harness/evidence/PH4/`), the three proof
@@ -47,7 +47,7 @@ then verifies Basalt `:8080` direct health).
 Runtime layout (produced by `start-llama-swap.ps1`, never by bootstrap):
 
 ```
-C:\Users\Blu\llama-swap\
+%USERPROFILE%\llama-swap\
 ├── llama-swap.exe        <- external binary, already present; never downloaded here
 ├── swap.yaml             <- synced byte-identical from this directory
 ├── basalt-hold.ps1       <- synced byte-identical (referenced by swap.yaml cmd/cmdStop)

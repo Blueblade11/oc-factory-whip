@@ -24,7 +24,7 @@
 
 .PARAMETER RuntimeDir
     Runtime directory holding llama-swap.exe and the live swap.yaml.
-    Default: C:\Users\Blu\llama-swap
+    Default: $env:USERPROFILE\llama-swap
 
 .PARAMETER Listen
     Listen address for llama-swap. Default: 127.0.0.1:8090
@@ -38,7 +38,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RuntimeDir = 'C:\Users\Blu\llama-swap',
+    [string]$RuntimeDir = "$env:USERPROFILE\llama-swap",
     [string]$Listen = '127.0.0.1:8090',
     [int]$HealthTimeoutSec = 30
 )
