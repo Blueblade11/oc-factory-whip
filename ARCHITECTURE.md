@@ -225,6 +225,13 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   concurrency; parallelism is treated as architectural interleave, not speedup.
 - Hard rules (never kill the server; swaps only via API; config changes need a
   coordinated restart) are inherited from `config/AGENTS.md`.
+- Perry (`plan`) external-model exception (D-018) with automatic Basalt fallback
+  (T058, D-019): `tools/perry-fallback.ps1` probes OpenCode Go
+  (`https://opencode.ai/inference/go/v1/models`, free GET) and rewrites only
+  `agents.plan.model` — unreachable → `basalt/qwen4-local`, reachable →
+  `opencode-go/kimi-k3.1-pro`. Config hot-reload applies (no restart, no
+  Basalt interaction); the fallback resolves to the existing global default, so
+  single-resident rules and every other agent are unaffected.
 
 ### 8.1 Bounded delegation (D-012)
 
