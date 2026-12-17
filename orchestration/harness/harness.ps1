@@ -1119,6 +1119,42 @@ function Read-GlobalPauseState {
     return [ordered]@{ exists = $true; paused = $paused; raw = $obj; path = $Path }
 }
 
+
+function Enter-GlobalPauseLock {
+    param([string]$Path, [int]$TimeoutSec = 10)
+    $lockPath = Join-Path (Split-Path -Parent $Path) 'global-pause.lock'
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        try {
+            $script:GlobalPauseLockStream = [System.IO.File]::Open($lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            return
+        }
+        catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) { throw "Global pause state is locked by another command (waited ${TimeoutSec}s): $lockPath. Retry shortly." }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+function Release-GlobalPauseLock {
+    if ($script:GlobalPauseLockStream) {
+        try { $script:GlobalPauseLockStream.Dispose() } catch { }
+        $script:GlobalPauseLockStream = $null
+    }
+}
+function Write-GlobalPauseStateAtomic {
+    param([string]$Path, [object]$Obj)
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$Path.tmp-$([Guid]::NewGuid().ToString('N'))"
+    $Obj | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
 function Test-GlobalPauseActive {
     param([string]$Path)
     $st = Read-GlobalPauseState -Path $Path
@@ -3060,29 +3096,39 @@ try {
         'resume'     { Resume-Task -ProjectPath $Project }
         'global-pause' { 
             $gpPath = Get-GlobalPauseStatePath
-            $dir = Split-Path -Parent $gpPath
-            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-            $obj = [ordered]@{ paused = $true; pausedAt = (Get-Date).ToUniversalTime().ToString('o') }
-            $obj | ConvertTo-Json | Set-Content -Path $gpPath -Encoding utf8
-            Write-Output "Global pause ENABLED: $gpPath"
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if ($st.paused) {
+                    Write-Output "Already globally paused (since $($st.raw.pausedAt)). Idempotent: no state change."
+                    return
+                }
+                $obj = [ordered]@{ paused = $true; pausedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause ENABLED: $gpPath"
+            } finally { Release-GlobalPauseLock }
         }
         'global-play' { 
             $gpPath = Get-GlobalPauseStatePath
-            $st = Read-GlobalPauseState -Path $gpPath
-            if (-not $st.paused) {
-                Write-Output "Factory is not globally paused. No changes made."
-                return
-            }
-            $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
-            $dir = Split-Path -Parent $gpPath
-            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-            $obj | ConvertTo-Json | Set-Content -Path $gpPath -Encoding utf8
-            Write-Output "Global pause CLEARED."
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if (-not $st.paused) {
+                    Write-Output "Factory is not globally paused. No changes made."
+                    return
+                }
+                $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause CLEARED."
+            } finally { Release-GlobalPauseLock }
         }
         'global-status' { 
             $gpPath = Get-GlobalPauseStatePath
-            $st = Read-GlobalPauseState -Path $gpPath
-            Write-Output ("paused=$($st.paused) path=$gpPath")
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                Write-Output ("paused=$($st.paused) path=$gpPath")
+            } finally { Release-GlobalPauseLock }
         }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }

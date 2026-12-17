@@ -44,7 +44,10 @@ try {
         paused = $false
         clearedAt = (Get-Date).ToUniversalTime().ToString('o')
     }
-    $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $StatePath -Encoding utf8
+    $tmp = "$StatePath.tmp-$([Guid]::NewGuid().ToString('N'))"
+    $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
+    if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
+    Move-Item -LiteralPath $tmp -Destination $StatePath -Force
     Write-Output "Global pause CLEARED."
 
     if ($DryRun) {

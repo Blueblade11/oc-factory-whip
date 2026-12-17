@@ -19,8 +19,7 @@ $engineDir = Split-Path -Parent $PSScriptRoot
 if (-not $engineDir) { $engineDir = (Resolve-Path '.').Path }
 # registry default
 if (-not $Registry) { $Registry = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\projects.json' }
-# hmm: PSScriptRoot is tools/, parent is repo root; orchestration/state is under repo
-if (-not (Test-Path $Registry)) { $Registry = Join-Path $PSScriptRoot '..\orchestration\state\projects.json' }
+$Registry = [System.IO.Path]::GetFullPath($Registry)
 
 if (-not $StatePath) { $StatePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\global-pause.json' }
 
@@ -52,13 +51,18 @@ try {
     $already = ($st -and [bool]$st.paused)
     if ($already) {
         Write-Output "Already globally paused (since $($st.pausedAt)). Idempotent: no state change."
+        # do NOT re-run reconcile/unload
+        return
     } else {
         $obj = [ordered]@{
             paused = $true
             pausedAt = (Get-Date).ToUniversalTime().ToString('o')
             reason = $Reason
         }
-        $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $StatePath -Encoding utf8
+        $tmp = "$StatePath.tmp-$([Guid]::NewGuid().ToString('N'))"
+        $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
+        if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
+        Move-Item -LiteralPath $tmp -Destination $StatePath -Force
         Write-Output "Global pause ENABLED: $StatePath"
     }
 
@@ -89,7 +93,7 @@ try {
         $resp = Invoke-RestMethod -Method Post -Uri "$BasaltUrl/v1/unload" -TimeoutSec 30 -ErrorAction Stop
         Write-Output "Production model unloaded via Basalt lifecycle (llama-swap/Basalt remain running)."
     } catch {
-        Write-Warning "Model unload failed: $_. Global pause state remains active; retry /pause or unload manually."
+        Write-Warning "Model unload failed: $_. Global pause state remains active. Recovery: retry /pause after workers idle, or unload manually via POST /v1/unload; services remain running."
     }
 } finally {
     if ($stream) { $stream.Dispose() }
