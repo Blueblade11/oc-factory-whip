@@ -55,6 +55,18 @@
 - **Applicability to Oscar:** LOW-MEDIUM — validates the "durable state + independently executed subagents + resumable interrupts" shape Oscar already has (board = durable state; OpenCode subagents = independently executed workers; Blocked/deferred = resumable gates). No external workflow infra wanted (single-server rule).
 - **Decision:** **REJECTED as new work** (architecture already equivalent; no infra expansion per mission guardrails).
 
+## R-007 — GSD Core (open-gsd/gsd-core, @opengsd/gsd-core) — spec-driven development / context engineering
+
+- **Sources:** https://github.com/open-gsd/gsd-core (branch `next`); docs: https://docs.opengsd.net/core/introduction ; key files: `gsd-core/workflows/discuss-phase.md`, `gsd-core/workflows/discuss-phase/templates/context.md`, `docs/reference/context-md.md`, `docs/reference/plan-md.md`, `docs/reference/planning-artifacts.md`, `agents/gsd-plan-checker.md`, `gds-core/references/nyquist-compliance.md`, `docs/features/codebase-mapping.md`, `docs/features/existing-codebase-onboarding.md`, `docs/adr/1990-existing-code-onboarding.md`, `docs/CLI-TOOLS.md` (init commands), `gds-core/workflows/onboard.md`.
+- **Pattern:** five-step phase loop Discuss -> Plan -> Execute -> Verify -> Ship; durable `.planning/` artifacts (PROJECT/REQUIREMENTS/ROADMAP/STATE/CONTEXT/RESEARCH/PLAN/SUMMARY/VERIFICATION/UAT); fresh-context subagents; `gsd-tools.cjs init <workflow> <phase>` JSON context payloads; `<required_reading>` gating; `gsd-plan-checker` across 8-12 dimensions with up to 3 revision iterations; brownfield onboarding via 4 parallel codebase mappers producing 7 docs + project researchers (stack/features/architecture/pitfalls) + synthesizer.
+- **Strengths:** excellent pre-execution decision capture (numbered D-NN decisions, mandatory canonical refs); context-payload discipline; plan quality gate; brownfield discovery.
+- **Weaknesses:** heavy process overhead (8-12 dimensions per plan); assumes 200k-token subagents; npm/install-based; would duplicate the factory's already-strong engine if adopted wholesale.
+- **Applicability to Oscar:** MEDIUM-HIGH for concepts 1, 2, 4 (adapt templates/conventions); LOW for concept 3 as a full gate (factory already verifies post-hoc); architecture mismatch if installed as a system.
+- **Comparison:** Factory already covers task graph, file claims, verification stages 1-6, worktree isolation, journal recovery, receipt gates, merge admission; missing numbered decision blocks, required-reading contract, brownfield discovery, pre-dispatch plan quality gate.
+- **Complexity/risk:** low-medium for docs/templates (Areas 1, 2, 4); medium for Area 3 (process overhead). Risk contained by keeping it opt-in and docs-only.
+- **License:** MIT (concepts adapted, never copied; no code installed).
+- **Decision:** **ADAPT (small) Areas 1, 2, 4; DEFER Area 3.** See `docs/research/GSD-CORE-ADOPTION.md`.
+
 ---
 
 ## Summary of decisions
@@ -65,3 +77,4 @@
 | Failure-kind classification | R-005 resilient-orchestrator | deferred | IMP-006 |
 | Reap fail-safe for corrupt identity | internal verifier obs. 2a | accepted | IMP-001 |
 | Memory hierarchy / judge / infra | R-003/R-004/R-006 | rejected (mismatch/equivalent) | — |
+| GSD Core spec-driven/context engineering | R-007 | adapt (Areas 1,2,4) / defer (Area 3) | GSD001 |
