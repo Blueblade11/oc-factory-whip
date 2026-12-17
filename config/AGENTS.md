@@ -1,6 +1,6 @@
 # OpenCode — local model environment (Basalt-Ada only)
 
-This machine runs OpenCode against **one inference server: Basalt-Ada**
+This machine runs OpenCode against **one local inference server: Basalt-Ada**
 (`http://127.0.0.1:8080`, API key in `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`).
 Ollama and the sequential delegation stack were removed on 2026-12-12 (historical);
 retired artefacts live in `orchestration\retired\` (scripts, templates, registry;
@@ -12,6 +12,10 @@ worker models are served by llama.cpp through the llama-swap controlled handoff
 layer (`config/local/llama-swap/`, router `:8090`, Basalt `:8080` direct
 recovery) with exclusive residency; multi-model dispatch is **disabled by
 default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
+
+The only external-model exception is the read-only `plan` (Perry) agent, pinned to
+`opencode-go/kimi-k3.1-pro`; every other agent and the top-level default remain
+`basalt/qwen4-local` (see "Agents").
 
 ## Agent nicknames (personas)
 
@@ -38,6 +42,12 @@ Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
 notably `docs\configuration\models.md` for the multi-profile router).
 
+**Perry exception (2026-12-17):** the read-only `plan` agent is pinned to the
+external managed model `opencode-go/kimi-k3.1-pro` (paid) and does not use a Basalt
+profile. If OpenCode Go is unreachable/unavailable, revert `agents.plan.model` to
+`basalt/qwen4-local` - a one-line config edit; OpenCode hot-reloads. OpenCode v2 has
+no per-agent automatic fallback field; see "Agents".
+
 ## Hard rules
 
 1. **Never terminate the Basalt-Ada server processes.** Model switching happens
@@ -60,32 +70,43 @@ notably `docs\configuration\models.md` for the multi-profile router).
 
 ## Agents
 
-**Model restoration (2026-12-16, owner directive): every agent runs on
-`basalt/qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL).** This reverts the 2026-12-13
+**Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
+every agent runs on `basalt/qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) except the
+read-only `plan` (Perry) agent, which is pinned to the external
+`opencode-go/kimi-k3.1-pro`.** The 2026-12-16 restoration reverted the 2026-12-13
 Q4 swap-in that had standardised every agent on `basalt/swift-qwen4`
 (pre-swap configs in `backups\q4-swap-20261213\`; the pre-restoration live
 config is archived in `backups\model-restoration-20261216\`). Swift-Qwen4 stays
 registered as an explicitly selectable experimental option, never the default.
 
-- **Build** (implementation, testing, commands), **Plan** (investigation,
-  planning, review; read-only), **general** and **explore** carry no per-agent
-  model overrides in `opencode.json` — they all inherit the top-level default
-  `model: basalt/qwen4-local`. Do not re-add per-agent `model` overrides.
+- **Build** (implementation, testing, commands), **general** and **explore** carry
+  no per-agent model overrides in `opencode.json` — they inherit the top-level default
+  `model: basalt/qwen4-local`. Do not add further per-agent `model` overrides;
+  Perry is the only approved exception.
+- **Plan / Perry** (`agents.plan.model` in `opencode.json`): pinned
+  `opencode-go/kimi-k3.1-pro` (external managed provider, paid; owner-approved
+  2026-12-17 because Perry is rarely called). **Fallback:** if OpenCode Go is
+  unreachable or unavailable, set `agents.plan.model` back to
+  `basalt/qwen4-local` — a one-line edit; OpenCode hot-reloads config. OpenCode v2
+  has no per-agent automatic model fallback field (the config schema defines agent
+  `model` as single-valued), so the fallback is an operational procedure, not
+  automatic. Automatic fallback is tracked as a board task.
 - **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/qwen4-local`,
   mode all; does not delegate to Build/Plan.
 - Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
   own: they inherit the parent session's model — parallel sub-agents never cause
   model swaps.
-- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) is the restored default for every
-  agent (2026-12-16). `swift-qwen4` stays selectable as an experimental profile.
-  The Q4 pack's DFlash2 graft
+- `qwen4-local` (Qwen4-35B-A3B UD Q5_K_XL) remains the default for every agent
+  except Perry (2026-12-16, amended 2026-12-17). `swift-qwen4` stays selectable
+  as an experimental profile. The Q4 pack's DFlash2 graft
   rollback, if ever needed: `tools/convert/convert.py --roll-back --into
   models/Swift-Qwen4-35B-A3B-Q4_K_XL.basalt --undo-dir
   models/undo_dflash2_swift_q4`.
 
-No agent selects a different model, so ordinary agent usage no longer causes
-router model swaps. An existing session may still keep its stored model (reselect
-the model if a session was started on another profile).
+Only Perry selects a different model; because it is external, ordinary agent usage
+still causes no Basalt router model swaps (and Perry does not consume Basalt VRAM).
+An existing session may still keep its stored model (reselect the model if a
+session was started on another profile).
 
 - The retired `specialist-light` / `specialist-coder` agents (Ollama-exclusive)
   are in `orchestration\retired\agents\` — do not use or re-point them;
@@ -96,7 +117,7 @@ the model if a session was started on another profile).
 
 > **Superseding note (bounded delegation, D-012, 2026-12-14/15):** the record
 > above ("every agent runs on `basalt/qwen4-local`") stands for all **standard
-> agents** — unchanged. The optional bounded workers (Qwen3.5-4B/9B served by
+> agents** except the documented Perry exception — unchanged. The optional bounded workers (Qwen3.5-4B/9B served by
 > llama.cpp via llama-swap, `config/local/llama-swap/`) were later registered
 > but their agent definitions were **removed 2026-12-16** (owner directive,
 > issue #105) — capability dormant; the llama-swap router entries are
@@ -123,7 +144,8 @@ A reusable project execution harness now lives at
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
-  pinned `basalt/qwen4-local`. Planning role = orchestrator + `explore`.
+  pinned `basalt/qwen4-local` (Perry/`plan` is the documented external exception).
+  Planning role = orchestrator + `explore` (+ Perry).
   (The optional bounded workers were removed 2026-12-16 — owner directive,
   issue #105; historical protocol: `docs/workflow/bounded-delegation.md`.)
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin

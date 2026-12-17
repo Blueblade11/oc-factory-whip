@@ -91,8 +91,9 @@ needed only to run the engine self-tests exactly as documented in
 - **Ollama** — removed 2026-12-12; the retired stack and its specialist agents
   live in `orchestration/retired/` as immutable history. The built-in ollama
   provider is disabled in config (`"-opencode.provider.ollama"`).
-- **Model-swap orchestration** — none exists; every agent runs
-  `basalt/qwen4-local` on the single server.
+- **Model-swap orchestration** — none exists; every agent except `plan` (Perry)
+  runs `basalt/qwen4-local` on the single local server (Perry uses the external
+  `opencode-go/kimi-k3.1-pro`, fallback `basalt/qwen4-local`).
 - **bun** — not installed; only affects running the plugin's own test suite
   upstream (irrelevant here; the plugin is consumed pinned).
 - **GitHub** — for local orchestration runtime; see gh CLI row above.

@@ -7,7 +7,9 @@ over a deterministic task-board engine. **Every agent runs
 `basalt/qwen4-local`** (single Basalt-Ada server; no model swaps, no
 lightweight-model exceptions; restored 2026-12-16 per owner directive —
 `basalt/swift-qwen4` stays registered as an explicitly selectable
-experimental option, never the default).
+experimental option, never the default). Sole exception: the read-only `plan`
+(Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` with documented fallback
+`basalt/qwen4-local` (owner directive 2026-12-17).
 
 Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
 Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
@@ -109,8 +111,8 @@ default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 - One subagent per task; never spawn agents to inflate activity counts.
 - Prefer dedicated agents (`implementer`/`verifier`/`documenter`); if unavailable
   in the current session, use `general`/`explore` with the same role brief.
-- Planning role = orchestrator + `explore` (read-only investigation); no separate
-  planning agent is needed.
+- Planning role = orchestrator + `explore` (+ Perry/`plan` for read-only planning);
+  no separate custom planning agent is needed.
 
 ## GitHub issue tracking (intake layer, since 2026-12-14)
 
@@ -637,16 +639,21 @@ Coding subagents run in their own git worktree + branch via the global
 
 ## Agent → model guarantee
 
-**Model restoration (2026-12-16, owner directive): every agent runs
-`basalt/qwen4-local`** (Qwen4-35B-A3B UD Q5_K_XL). Top-level `opencode.json`
-default is `basalt/qwen4-local`; `orchestrator`, `implementer`, `verifier`,
-`documenter` pin `model: basalt/qwen4-local` explicitly; `build`/`plan`/
-`general`/`explore` carry no per-agent override (they inherit the default). No
-agent resolves to any other model. `basalt/swift-qwen4` stays registered as an
-explicitly selectable experimental option, never the default. Do not add model
-overrides or alternative models. Historical: the 2026-12-13 Q4 swap-in had
-standardised agents on `basalt/swift-qwen4` (pre-swap configs archived in the
-Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
+**Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
+every agent runs `basalt/qwen4-local`** (Qwen4-35B-A3B UD Q5_K_XL), except the
+read-only `plan` (Perry) agent, pinned to `opencode-go/kimi-k3.1-pro` (external managed
+provider; fallback `basalt/qwen4-local`). Top-level `opencode.json` default is
+`basalt/qwen4-local`; `orchestrator`, `implementer`, `verifier`, `documenter` pin
+`model: basalt/qwen4-local` explicitly; `build`/`general`/`explore` carry no
+per-agent override (they inherit the default); `plan` is the only agent with a
+different model. `basalt/swift-qwen4` stays registered as an explicitly selectable
+experimental option, never the default. Do not add further model overrides or
+alternative models. **Perry fallback:** OpenCode v2 has no per-agent automatic
+fallback field, so if OpenCode Go is unreachable/unavailable, revert
+`agents.plan.model` to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads);
+automatic fallback is tracked as a board task. Historical: the 2026-12-13 Q4
+swap-in had standardised agents on `basalt/swift-qwen4` (pre-swap configs archived
+in the Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
 
 ## Hard safety rules (inherited)
 
