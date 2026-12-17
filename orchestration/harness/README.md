@@ -93,14 +93,48 @@ default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 5. Collect results → `impl-done` → dispatch **verifier** (independent of the
    implementer) → record stage verdicts + evidence.
 6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt
-   limit the engine escalates to Blocked — re-strategise or ask the user.
+   limit the engine escalates to Blocked — re-strategise or raise an
+   owner-decision question prompt (see "Owner decision prompts").
 7. Integrate verified work in dependency order; re-run affected stages after
    merging; never destructive git ops without explicit user authorisation.
 8. `report` → refreshed TASKS/PROJECT_STATE/DELIVERABLES; documenter updates
    DECISIONS/TEST_RESULTS/CHANGELOG.
 9. Continue with the next highest-priority work until objectives are met,
-   nothing actionable remains, or a genuine blocker requires the user.
+   nothing actionable remains, or a genuine blocker requires the user (raise a
+   native question prompt - see "Owner decision prompts").
    Do not manufacture tasks to stay active.
+
+## Owner decision prompts (T062, issue #128)
+
+When a genuine owner decision is required (approval/authorization, direction
+or trade-off choice, merge/release gate, resuming deferred work, consent for
+a destructive operation, genuinely ambiguous intent), the orchestrator MUST
+trigger OpenCode's native question prompt (`question` tool) - never a
+plain-text question, a silent stall, or a buried mention in a status report.
+
+- One question per decision (or one call with a small batch of related
+  questions). Header <= 30 chars; the question is self-contained (context,
+  the decision, consequences of each option).
+- Options: concise label (1-5 words) + short description; put the recommended
+  option first and mark it `(Recommended)` in the description with the reason.
+  OpenCode appends a free-form "Type your own answer" option automatically.
+- Do not ask about decisions that have a documented default or need no owner
+  input; do not manufacture questions to appear active.
+- **Subagent escalation:** subagents cannot prompt the owner. A subagent that
+  reaches a genuine decision/blocker returns a `DECISION-REQUIRED` block (see
+  `templates/decision-question.md`); the orchestrator converts it into the
+  native question prompt (never silently choose for the owner, never stall).
+- **Record the answer:** append a harness journal event (`event -Type note`)
+  with the question, options and chosen answer; record architecture-level
+  choices in `.harness/DECISIONS.md`; for authorization-bound operations use
+  the `human-auth` skill ledger. Update task notes/status accordingly.
+- Alternatives considered (2026-12-17): native `question` tool (chosen -
+  structured, synchronous, zero code); permission `ask` gates (action-scoped
+  only, static config - wrong layer); automation/timers (not a synchronous
+  prompt); custom slash command/skill (cannot render the prompt by itself);
+  harness-engine changes (cannot create an OpenCode UI prompt).
+- Full policy: `docs/workflow/owner-decisions.md`; template:
+  `templates/decision-question.md`.
 
 ## Dispatch rules
 
