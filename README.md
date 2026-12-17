@@ -5,6 +5,9 @@ coordinates specialised subagents over a deterministic PowerShell task-board eng
 with git worktree isolation for coding subagents. Every standard agent runs
 `basalt/qwen4-local` on a single local inference server (Basalt-Ada) - no model
 swaps, with a lightweight-model swap architecture pending testing experiments for consideration.
+Sole exception: the read-only `plan` (Perry) agent uses external
+`opencode-go/kimi-k3.1-pro` with documented fallback `basalt/qwen4-local`
+(owner directive 2026-12-17).
 
 Future expansion to gentrify the harness will be considered in the future, after full feature implentation is completed and verified.
 
@@ -56,12 +59,15 @@ live tree.
 | `build` | primary-capable | qwen4-local | Built-in coding agent | Yes (code) | **Yes** (when dispatched as subagent) |
 | `verifier` | subagent | qwen4-local | Independent verification stages 1–6 with evidence; never fixes code | `.harness/evidence/` only | No (must verify live state) |
 | `documenter` | subagent | qwen4-local | PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG records | `.harness/*.md` in place | No (records reflect live state) |
-| `plan` (Perry) | primary | qwen4-local | Read-only planning | No | No |
+| `plan` (Perry) | primary | `opencode-go/kimi-k3.1-pro` (fallback: qwen4-local) | Read-only planning | No | No |
 | `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
 
-Built-ins (`build`/`plan`/`general`/`explore`) carry no per-agent model override;
-they inherit the global default `basalt/qwen4-local`. Custom agents pin it
-explicitly. No standard agent resolves to any other model.
+Built-ins `build`/`general`/`explore` carry no per-agent model override and
+inherit the global default `basalt/qwen4-local`; `plan` (Perry) is the sole
+exception, pinned to `opencode-go/kimi-k3.1-pro` (external, paid) with documented
+fallback `basalt/qwen4-local` (manual one-line revert until automatic fallback
+lands). Custom agents pin `basalt/qwen4-local` explicitly. No other standard
+agent resolves to a different model.
 
 Optional worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
