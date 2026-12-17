@@ -44,8 +44,11 @@ Issue #145 (tracking), umbrella #9. Companion to Z004 (delegation agents + defau
   signal; re-verification after correction must pass all declared stages.
 - `attempts`/`maxAttempts`, `fail`, `reopen`: bounded retry; at limit the engine
   transitions to `Blocked` and emits escalation.
-- `block`/`unblock`: terminal holding state during escalation; worker-death gate
-  (`Assert-WorkerDead`) applies.
+- `block`/`unblock`: terminal holding state during escalation. The worker-death
+  gate (`Assert-WorkerDead`, same pid+start-time identity logic as `reap`) applies
+  to `block` and `fail` (refuses while the recorded worker is still alive; the
+  engine never terminates processes); `unblock` has no worker-death gate. `unblock`
+  is refused when `attempts >= maxAttempts` (bounded recovery / escalation).
 - File claims (`files`, `claim`, `merge-admission`): conflicts are hard rejects;
   escalation must reconcile scope before retry.
 - Journal events (`event -Type ...`): every escalation step is journalled
@@ -60,7 +63,8 @@ Issue #145 (tracking), umbrella #9. Companion to Z004 (delegation agents + defau
 
 ## Anti-loop guarantees
 
-- Max 1 escalation per task; recorded in task notes/journal (`escalated=true`).
+- Max 1 escalation per task; recorded in task notes/journal (convention, e.g.
+  `event`/note marking `escalated=true` — not an engine field).
 - Bounded attempts (`maxAttempts`); no unbounded retry.
 - Explicit terminal states: `Blocked`, or an owner-decision question prompt.
 - No automatic retry loops: Oscar must explicitly `reopen` or `unblock`.
@@ -77,10 +81,13 @@ Walkthrough A — verifier fail:
 5. Taker corrects; verifier re-runs all declared stages; on pass, `complete`.
 
 Walkthrough B — attempt-limit:
-1. Task fails repeatedly until `attempts >= maxAttempts`; `reopen` refused.
-2. Engine transitions task to `Blocked`; escalation recorded.
-3. Oscar raises an owner-decision question prompt (re-strategise vs accept).
-4. On owner answer, Oscar either re-scopes (new task) or unblocks with a plan.
+1. Task fails repeatedly until `attempts >= maxAttempts`; `reopen` is refused and
+   the engine transitions the task to `Blocked` (escalation recorded).
+2. Oscar raises an owner-decision question prompt (re-strategise vs accept).
+3. On owner answer, Oscar re-scopes into a new task (or otherwise records the
+   owner decision and proceeds on a fresh task). Plain `unblock` is refused at the
+   attempt limit (`attempts >= maxAttempts`); recovery is by splitting/re-scoping,
+   not by unblocking the exhausted task.
 
 ## Limitations
 
