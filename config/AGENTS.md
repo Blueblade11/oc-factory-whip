@@ -1,7 +1,7 @@
 # OpenCode — local model environment (Basalt-Ada only)
 
 This machine runs OpenCode against **one local inference server: Basalt-Ada**
-(`http://127.0.0.1:8080`, API key in `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`).
+(`http://127.0.0.1:8080`, API key in `%USERPROFILE%\AppData\Local\Basalt-Ada\api-key.txt`).
 Ollama and the sequential delegation stack were removed on 2026-12-12 (historical);
 retired artefacts live in `orchestration\retired\` (scripts, templates, registry;
 the retired specialist agents under `orchestration\retired\agents\`); the
@@ -31,14 +31,14 @@ have no nickname.
 
 ## Basalt-Ada profiles (selected per request via the `model` field)
 
-| Alias (stable API/routing ID) | OpenCode display name | Pack (`C:\Users\Blu\Basalt-Ada\models\`) | Role |
+| Alias (stable API/routing ID) | OpenCode display name | Pack (`%USERPROFILE%\Basalt-Ada\models\`) | Role |
 |---|---|---|---|
 | `qwen4-local` | `Qwen4 35B-A3B IQ3_XXS` | `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins, restored 2026-12-16 (owner directive); verified IQ3_XXS quantization; MTP drafting, spec 8 |
 | `qwen4-q5-legacy` | `Qwen4 35B-A3B UD-Q5_K_XL` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Selectable legacy/rollback profile; verified UD-Q5_K_XL quantization; MTP + DFlash2 drafting, spec 8 |
 | `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 | `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 
-Basalt-Ada install: `C:\Users\Blu\Basalt-Ada` (source checkout; start with
+Basalt-Ada install: `%USERPROFILE%\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
 notably `docs\configuration\models.md` for the multi-profile router).
 
