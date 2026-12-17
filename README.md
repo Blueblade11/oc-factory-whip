@@ -62,11 +62,11 @@ live tree.
 | `plan` (Perry) | primary | `opencode-go/kimi-k3.1-pro` (fallback: qwen4-local) | Read-only planning | No | No |
 | `explore` | subagent | qwen4-local | Read-only codebase search | No | No |
 
-Built-ins `build`/`general`/`explore` carry no per-agent model override and
-inherit the global default `basalt/qwen4-local`; `plan` (Perry) is the sole
+Built-ins `build`/`general`/`explore` pin `model: basalt/qwen4-local` explicitly,
+matching the global default `basalt/qwen4-local`; `plan` (Perry) is the sole
 exception, pinned to `opencode-go/kimi-k3.1-pro` (external, paid) with documented
 fallback `basalt/qwen4-local` (manual one-line revert until automatic fallback
-lands). Custom agents pin `basalt/qwen4-local` explicitly. No other standard
+lands). Custom agents also pin `basalt/qwen4-local` explicitly. No other standard
 agent resolves to a different model.
 
 Exception (owner-approved, D-018): the read-only `plan` (Perry) agent may pin the
