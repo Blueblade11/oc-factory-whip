@@ -23,7 +23,7 @@
     is a Basalt-side operation, not performed by this script.
 
 .PARAMETER RuntimeDir
-    Runtime directory (holds llama-swap.pid). Default: C:\Users\Blu\llama-swap
+    Runtime directory (holds llama-swap.pid). Default: $env:USERPROFILE\llama-swap
 
 .PARAMETER Port
     Router port to cross-check when no PID file exists. Default: 8090
@@ -36,7 +36,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RuntimeDir = 'C:\Users\Blu\llama-swap',
+    [string]$RuntimeDir = "$env:USERPROFILE\llama-swap",
     [int]$Port = 8090,
     [string]$BasaltHealthUrl = 'http://127.0.0.1:8080/health',
     [int]$StopTimeoutSec = 20,

@@ -5,7 +5,7 @@ whether it is required, and where it is restored from. Restore channels follow
 D-006: source from git, operational state from `tools/backup.ps1` archives,
 secrets and runtime **out-of-band**.
 
-> Note: `config/AGENTS.md` contains example machine paths (`C:\Users\Blu\...`).
+> Note: `config/AGENTS.md` contains example machine paths (`%USERPROFILE%\...`).
 > Those are **documentation only** — they illustrate the original machine's
 > layout and are not authoritative configuration. Machine-specific values are
 > the four template placeholders rendered by `tools/bootstrap.ps1`

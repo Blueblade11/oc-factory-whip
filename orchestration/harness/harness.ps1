@@ -990,6 +990,14 @@ function Get-NextTasks {
     # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
+    # T030 (issue #82): global pause gate.
+    $gpPath = Get-GlobalPauseStatePath
+    $gp = Read-GlobalPauseState -Path $gpPath
+    if ($gp.paused) {
+        if ($Json) { [ordered]@{ inFlight = 0; maxParallel = 0; paused = $true; note = 'GLOBAL PAUSE ACTIVE'; tasks = @() } | ConvertTo-Json -Depth 10; return }
+        Write-Output 'GLOBAL PAUSE ACTIVE: factory execution is globally paused. No dispatch. Resume with global-play / /play.'
+        return
+    }
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -1083,6 +1091,83 @@ function Get-EnginePinViolation {
         return $null
     }
     return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') — refusing dispatch (fail-safe)"
+}
+
+# ---------------------------------------------------------------- T030 (issue #82): global pause state (authoritative, shared)
+
+function Get-GlobalPauseStatePath {
+    param([string]$Override)
+    if ($Override) { return $Override }
+    # Default: beside the engine's orchestration dir -> orchestration/state/global-pause.json
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\global-pause.json')
+}
+
+function Read-GlobalPauseState {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [ordered]@{ exists = $false; paused = $false; path = $Path }
+    }
+    try {
+        $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+        if (-not $raw.Trim()) { throw "empty file" }
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Global pause state is unreadable at '$Path': $($_.Exception.Message). Fail-safe: dispatch refused. Recovery: inspect/repair or remove the file only after confirming no pause is intended; then re-run."
+    }
+    $paused = $false
+    try { $paused = [bool]$obj.paused } catch { $paused = $false }
+    return [ordered]@{ exists = $true; paused = $paused; raw = $obj; path = $Path }
+}
+
+
+function Enter-GlobalPauseLock {
+    param([string]$Path, [int]$TimeoutSec = 10)
+    $lockPath = Join-Path (Split-Path -Parent $Path) 'global-pause.lock'
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        try {
+            $script:GlobalPauseLockStream = [System.IO.File]::Open($lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            return
+        }
+        catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) { throw "Global pause state is locked by another command (waited ${TimeoutSec}s): $lockPath. Retry shortly." }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+function Release-GlobalPauseLock {
+    if ($script:GlobalPauseLockStream) {
+        try { $script:GlobalPauseLockStream.Dispose() } catch { }
+        $script:GlobalPauseLockStream = $null
+    }
+}
+function Write-GlobalPauseStateAtomic {
+    param([string]$Path, [object]$Obj)
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$Path.tmp-$([Guid]::NewGuid().ToString('N'))"
+    $Obj | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+function Test-GlobalPauseActive {
+    param([string]$Path)
+    $st = Read-GlobalPauseState -Path $Path
+    return [bool]$st.paused
+}
+
+function Assert-NotGloballyPaused {
+    param([string]$Path)
+    $st = Read-GlobalPauseState -Path $Path
+    if ($st.paused) {
+        throw "GLOBAL PAUSE ACTIVE: factory execution is globally paused (state: $($st.path)). Resume with global-play / /play before dispatching or claiming tasks."
+    }
+    return $st
 }
 
 # ---------------------------------------------------------------- I85B (issue #85 batch 1): operation policy
@@ -1964,6 +2049,9 @@ function Claim-Task {
     # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
+    # T030 (issue #82): global pause gate.
+    $gpPath = Get-GlobalPauseStatePath
+    Assert-NotGloballyPaused -Path $gpPath | Out-Null
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -2008,6 +2096,8 @@ function Claim-Task {
 function Start-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    $gpPath = Get-GlobalPauseStatePath
+    Assert-NotGloballyPaused -Path $gpPath | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
@@ -3004,6 +3094,42 @@ try {
         'unblock'    { Unblock-Task -ProjectPath $Project }
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
+        'global-pause' { 
+            $gpPath = Get-GlobalPauseStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if ($st.paused) {
+                    Write-Output "Already globally paused (since $($st.raw.pausedAt)). Idempotent: no state change."
+                    return
+                }
+                $obj = [ordered]@{ paused = $true; pausedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause ENABLED: $gpPath"
+            } finally { Release-GlobalPauseLock }
+        }
+        'global-play' { 
+            $gpPath = Get-GlobalPauseStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if (-not $st.paused) {
+                    Write-Output "Factory is not globally paused. No changes made."
+                    return
+                }
+                $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause CLEARED."
+            } finally { Release-GlobalPauseLock }
+        }
+        'global-status' { 
+            $gpPath = Get-GlobalPauseStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                Write-Output ("paused=$($st.paused) path=$gpPath")
+            } finally { Release-GlobalPauseLock }
+        }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'receipt'    { Record-Receipt -ProjectPath $Project }
