@@ -67,6 +67,16 @@
 - **License:** MIT (concepts adapted, never copied; no code installed).
 - **Decision:** **ADAPT (small) Areas 1, 2, 4; DEFER Area 3.** See `docs/research/GSD-CORE-ADOPTION.md`.
 
+## R-008 - Z006 Qwen3.5-4B worker vs Qwen4 baseline benchmark (serialized inference, overhead charged)
+
+- **Date:** 2026-12-17
+- **Issue:** #146 (umbrella #9, depends on Z003; gate default-disabled)
+- **Method:** Deterministic 10-task programmatic suite (arithmetic, JSON schema, instruction-following, tool-call, coding, needle, classification, JSON-array, format). Same prompts/acceptance for both; temperature 0, max_tokens 512; single run. Baseline: `qwen4-local` via Basalt-Ada `http://127.0.0.1:8080`. Worker: Qwen3.5-4B GGUF (`Qwen3.5-4B.gguf`, cached) via `llama-server` `http://127.0.0.1:8081` with swap lifecycle (unload qwen4-local -> start worker -> run suite -> stop worker -> restore qwen4-local in `finally`). Swap/coordination overhead measured and charged to worker total.
+- **Results:** Qwen4 10/10 (100%), suite 5851 ms, 590 prompt / 464 completion tokens. Worker 8/10 (80%), suite 25697 ms, overhead 21816 ms, charged total 47513 ms, 585 prompt / 3110 completion tokens. Worker failures: T04 (exact-5-words instruction; reasoning exhausted max_tokens) and T09 (JSON array; reasoning exhausted max_tokens). Tool-call passed on both.
+- **Comparison:** Worker underperformed on success (-20 pp), used ~6.7x completion tokens and ~8.1x charged total time (4.4x suite-only). No success-for-tokens trade in its favor.
+- **Limitations:** Single run, small suite (10 tasks), no agent-loop/coordination load (worker called directly via API; delegation gated off by default). KV/cache not production-representative. Not production enablement.
+- **Decision:** **REJECTED for production enablement (measurement only).** Gate stays disabled. Evidence: `.harness/evidence/Z006/` (results JSON, raw per-task responses, run logs).
+
 ---
 
 ## Summary of decisions
@@ -76,5 +86,6 @@
 | Compaction-log health monitor | R-002 Claude Code | accepted (ties to FU.1 follow-up) | IMP-002 |
 | Failure-kind classification | R-005 resilient-orchestrator | deferred | IMP-006 |
 | Reap fail-safe for corrupt identity | internal verifier obs. 2a | accepted | IMP-001 |
-| Memory hierarchy / judge / infra | R-003/R-004/R-006 | rejected (mismatch/equivalent) | — |
+| Memory hierarchy / judge / infra | R-003/R-004/R-006 | rejected (mismatch/equivalent) | - |
 | GSD Core spec-driven/context engineering | R-007 | adapt (Areas 1,2,4) / defer (Area 3) | GSD001 |
+| Qwen3.5-4B worker vs Qwen4 baseline (serialized, overhead charged) | R-008 / Z006 (#146) | rejected for production enablement; gate stays disabled | - |

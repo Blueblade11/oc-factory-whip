@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/profile.schema.json",
+  "title": "Factory Profile v1",
+  "description": "Provider/model-agnostic inference profile for a Factory (oc-factory) installation. The single source of inference identity; rendered (or merged) into OpenCode's opencode.json.",
+  "type": "object",
+  "required": ["schema", "model", "providers"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Profile schema version. Renderer refuses unknown values (fail closed)."
+    },
+    "name": {
+      "type": "string",
+      "description": "Human-readable label for the profile (device or project)."
+    },
+    "extends": {
+      "type": "string",
+      "description": "Parent profile path or '@inherit' (project inherits global profile)."
+    },
+    "providers": {
+      "type": "object",
+      "description": "Map of arbitrary provider key -> provider configuration. The key is not assumed to be any specific backend name.",
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    },
+    "model": {
+      "type": "string",
+      "description": "Default model as <providerKey>/<modelId>, or the literal '@none' for a control-plane-only install.",
+      "pattern": "^(@none|[^/]+/[^/]+)$"
+    },
+    "agents": {
+      "type": "object",
+      "description": "Optional per-agent overrides. Agents not listed inherit the top-level model.",
+      "additionalProperties": { "$ref": "#/$defs/agentOverride" }
+    },
+    "optional": {
+      "$ref": "#/$defs/optional"
+    },
+    "vars": {
+      "type": "object",
+      "description": "Values substituted into {{VAR}} tokens at render time.",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "required": ["package", "settings"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "package": { "type": "string", "description": "OpenCode provider package; @opencode/ai/providers/openai-compatible for any OpenAI-compatible endpoint." },
+        "settings": { "$ref": "#/$defs/providerSettings" },
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/model" }
+        }
+      }
+    },
+    "providerSettings": {
+      "type": "object",
+      "required": ["baseURL"],
+      "additionalProperties": true,
+      "properties": {
+        "baseURL": { "type": "string" },
+        "apiKey": {
+          "type": "string",
+          "description": "Must be a {file:...} or environment reference; inline secret values are rejected by the renderer."
+        },
+        "headerTimeout": { "type": "integer" },
+        "chunkTimeout": { "type": "integer" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["modelID"],
+      "additionalProperties": true,
+      "properties": {
+        "name": { "type": "string" },
+        "modelID": { "type": "string" },
+        "limit": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "context": { "type": "integer", "minimum": 1 },
+            "output": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "capabilities": { "type": "object" }
+      }
+    },
+    "agentOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "steps": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "optional": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Portable OpenCode sections; omitted from the rendered config when absent.",
+      "properties": {
+        "mcp": { "type": "object" },
+        "plugins": { "type": "array" },
+        "permissions": { "type": "array" },
+        "compaction": { "type": "object" },
+        "experimental": { "type": "object" }
+      }
+    }
+  }
+}
