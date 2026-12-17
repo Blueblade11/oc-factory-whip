@@ -99,6 +99,17 @@ For multi-step project work, run the harness
 - **Failures**: `fail`/verify-fail increments attempts; a corrective task (or
   reassignment) follows; at the attempt limit the task escalates to Blocked —
   re-strategize (split, change approach) or ask the user. No infinite retries.
+- **Repair-resume & severity routing** (full protocol: harness README
+  "Repair-resume and severity routing"): record each implementer child's
+  `sessionID` at dispatch (task notes or `event -Type note`); on a
+  blocker/major verify-fail, resume that child session with the defect list
+  instead of a fresh dispatch, falling back to fresh dispatch when resumption
+  is unavailable (different parent session, child unusable). Resumed repairs
+  consume the SAME attempt budget — every repair is a journalled fail/reopen
+  cycle, never a gate bypass — and the worktree branch is kept until repair
+  completes. Route verifier findings by severity: blocker/major →
+  corrective/resume-repair task; minor → log to evidence/backlog. Report all
+  findings, no hard filter; a failed stage still blocks completion.
 - **Integrate**: merge independent work in dependency order; re-run affected
   verification after integration; never perform destructive git operations
   without explicit user authorisation.

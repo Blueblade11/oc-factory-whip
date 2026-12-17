@@ -183,8 +183,50 @@ plain-text question, a silent stall, or a buried mention in a status report.
 - One subagent per task; never spawn agents to inflate activity counts.
 - Prefer dedicated agents (`implementer`/`verifier`/`documenter`); if unavailable
   in the current session, use `general`/`explore` with the same role brief.
+- Implementers self-check their own diff before handoff: review `git status --porcelain`
+  + `git diff` in the worktree, confirm only in-scope files changed, and record the
+  check in the handoff report (`agents/implementer.md` rule 7;
+  `templates/task-brief.md` reporting format).
 - Planning role = orchestrator + `explore` (+ Perry/`plan` for read-only planning);
   no separate custom planning agent is needed.
+
+### Repair-resume and severity routing (T064, issue #148)
+
+Corrective work does not have to be a fresh dispatch. OpenCode's `subagent` tool
+returns a `sessionID`; passing it back continues that child conversation, and the
+`opencode-worktrees` plugin (v0.2.2) supports continuing a finished isolated child:
+it re-prepends the isolation note and re-creates the worktree on the SAME branch
+(`git worktree add <path> <branch>` — kept commits survive) when the resuming caller
+is the SAME parent session that dispatched the child (source-verified in the vendored
+plugin, `~/.config/opencode/orchestration/vendor/opencode-worktrees/src/manager.ts`).
+Protocol:
+
+- **Record sessionIDs at dispatch:** note the implementer child `sessionID` in the
+  task notes or via `harness.ps1 event -Type note` (no engine schema change). Board
+  identity stays branch+commit (I85E); the sessionID is the resume handle.
+- **Severity routing:** verifier findings carry `blocker`/`major`/`minor` severity
+  (vocabulary: the `verify-work` skill review checklist,
+  `~/.config/opencode/skills/verify-work/references/review-checklist.md`), each with
+  `file:line` and a smallest-fix direction. blocker/major → corrective task,
+  dispatched as a resume-repair of the original implementer session when possible;
+  minor → logged to evidence/backlog. No hard filter: every finding is reported,
+  including out-of-scope defects. Verification gates are untouched — a failed stage
+  still blocks completion; severity routes the fix, it never downgrades a gate.
+- **Attempt budget is unchanged:** a resumed repair consumes the SAME attempt budget
+  as a fresh dispatch — every repair is a journalled fail/reopen cycle
+  (`fail`/`verify-fail` → attempts++ → corrective task). The attempt-limit
+  escalation to Blocked (FR-03) stays authoritative; resumption never bypasses a
+  gate or an escalation.
+- **Keep the worktree branch** until the repair completes (existing convention —
+  see "Worktree isolation for coding subagents"): the plugin can only recreate the
+  worktree on the same branch while that branch exists.
+- **Fallback:** if resumption is unavailable — a different parent session resumes
+  (the plugin treats it as a new child), or the child is compacted/evicted or
+  otherwise unusable — fall back to a fresh dispatch carrying the same brief plus
+  the defect list.
+- **Cache note:** resuming reuses the child's prompt prefix (KV-cache benefit), but
+  a compacted/evicted child pays a full re-read of its context — size the repair
+  brief accordingly.
 
 ## Escalation policy (Z-workstream)
 
@@ -691,9 +733,12 @@ Coding subagents run in their own git worktree + branch via the global
 
 - **Isolated agents** (`isolatedAgents` option): `implementer`, `general`, `build`.
   Not isolated: `orchestrator` (primary), `plan`/`explore` (read-only), `verifier`
-  (analysis; writes confined to `.harness/evidence/`, must see live state),
-  `documenter` (maintains `.harness/` records in place; a fresh worktree would
-  strand them).
+  (analysis; writes confined to `.harness/evidence/` — mechanically enforced for
+  edit/write/patch tools by the agent's frontmatter `permissions` block (deny
+  `edit` on `*`, allow on `.harness/evidence/**`, last match wins); shell side
+  effects remain prompt-level, defense-in-depth not a sandbox — must see live
+  state), `documenter` (maintains `.harness/` records in place; a fresh worktree
+  would strand them).
 - **Mechanism:** each `subagent` launch of an isolated agent creates
   `<repo-parent>/<repo>.worktrees/<agent>-<id>` on a new branch
   `worktree-<agent>-<id>`, starting from origin's default branch (local HEAD when
