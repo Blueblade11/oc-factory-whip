@@ -199,6 +199,13 @@ A reusable project execution harness now lives at
 - Development Git operations (branch, commit, push, PR, issues) run as `OscarOcHarness`. Oscar pushes branches and opens PRs; **merge authority is policy-controlled** (2026-12-14, authorized by Blueblade11): Oscar merges autonomously only when every gate of `docs/workflow/autonomous-merge-policy.md` (G1–G8) passes, via the PR merge API only — never direct push, never bypass flags. G7 human-approval-required paths (`.github/**`, bootstrap/backup/restore/doctor, `config/opencode.json.template`, `agents/**`) need explicit human review/merge. PRs #30–#32 and the policy PR (#34) were explicitly released and merged on 2026-12-14 (follow-up corrections #35/#37); merge authority remains policy-controlled. Any unverifiable gate fails closed (no merge, escalate).
 - Both accounts are authenticated locally (gh keyring); Oscar is the active account. Never log tokens/credentials.
 
+## Credential-safe diagnostics
+
+- Never emit credential values (API keys, passwords, tokens, cookies, private keys, connection strings) in responses, terminal output, logs, issues, commits, or evidence.
+- No unrestricted dumps of credential-bearing files/configs, raw env dumps, or raw process command lines with inline secrets.
+- Use `tools/secret-redaction.ps1` (`Redact-SecretText`, `Redact-SecretObject`, `Redact-ProcessCommandLine`, `Redact-EnvironmentDump`) and policy `docs/workflow/credential-safe-diagnostics.md`.
+- Verify credentials via authenticated request success/failure; never print them. Redaction failure = verification failure.
+
 ## Quick checks
 
 ```powershell
