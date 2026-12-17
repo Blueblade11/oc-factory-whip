@@ -89,8 +89,10 @@ registered as an explicitly selectable experimental option, never the default.
   unreachable or unavailable, set `agents.plan.model` back to
   `basalt/qwen4-local` — a one-line edit; OpenCode hot-reloads config. OpenCode v2
   has no per-agent automatic model fallback field (the config schema defines agent
-  `model` as single-valued), so the fallback is an operational procedure, not
-  automatic. Automatic fallback is tracked as a board task.
+  `model` as single-valued), so the fallback is applied by the watcher script
+  `tools\perry-fallback.ps1` (T058, D-019) — probe OpenCode Go, rewrite only
+  `agents.plan.model`; the manual one-line revert remains the last-resort
+  override.
 - **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/qwen4-local`,
   mode all; does not delegate to Build/Plan.
 - Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
