@@ -16,6 +16,16 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 - **Priority:** {{PRIORITY}}
 - **Structured context (if any):** {{CONTEXT_REF}} (path to CONTEXT.md / REQ-NNN ids; omit if none)
 
+## Required reading (read these FIRST, before any other work)
+
+<!-- Mandatory read-first contract (GSD-derived). List the files the subagent MUST
+     read before acting: project context (CONTEXT.md), relevant source files, and
+     the tests that cover them. Keep the list lean — only what this task needs;
+     never whole-repo dumps. If a listed file is missing, report it rather than
+     guessing. See docs/workflow/required-reading.md. -->
+
+{{REQUIRED_READING}}
+
 ## Rules
 
 1. Work only within the files in scope; report (do not fix) unrelated defects you find.
