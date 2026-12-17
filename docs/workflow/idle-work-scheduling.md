@@ -72,6 +72,20 @@ Track (where verifiable):
 
 Do not optimise GPU utilisation as an isolated metric.
 
+## 0. Helper tool
+
+`tools/idle-work-scheduler.ps1` (read-only) computes eligible candidates and a
+resource verdict without mutating the board.
+
+Invocation:
+```
+pwsh tools/idle-work-scheduler.ps1 -Project <path> [-MaxParallel N] [-BasaltStatusUrl <url>] [-HealthUrl <url>] [-ResourceOverride ok|constrained|unprobeable|'{json}'] [-Json]
+```
+- `-Project`: project root or path to tasks.json.
+- Exit codes: 0 = candidates found; 1 = no eligible candidates; 2 = usage/error.
+- JSON output includes candidates, resource {state,inferencePermitted,gpuProbe,detail},
+  priorityOrder, counts.
+
 ## 7. Orchestrator operating instructions
 
 1. Inspect state (`list`/`next`/`report`) and identify idle-awaiting-external.

@@ -43,7 +43,15 @@ Conclusion: a separate scheduling framework is NOT needed. The existing board
 already is the queue; "idle work" is a dispatch-policy decision layered on top of
 `next`/`pause`/`reap` and the orchestrator loop, not new engine machinery.
 
-## 4. Smallest viable implementation
+## 4. Smallest viable implementation (implemented)
+
+- `tools/idle-work-scheduler.ps1`: read-only candidate computation + resource verdict.
+- Policy: `docs/workflow/idle-work-scheduling.md`.
+- Tests: `orchestration/harness/idle-work-scheduling-tests.ps1` (19 assertions).
+
+Maps to requirements 1-6: investigation (this report), detection (policy + helper
+candidate computation), queue (eligible candidates from board), resource-aware
+verdict (fail-closed), execution/recovery (pause/reap reuse), measurement (qualitative).
 
 1. Documentation: `docs/workflow/idle-work-scheduling.md` (policy + detection +
    resource rules + cancellation/recovery + measurement + orchestrator
