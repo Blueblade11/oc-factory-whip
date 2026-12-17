@@ -5,9 +5,10 @@ agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
 over a deterministic task-board engine. **Every agent runs
 `basalt/qwen4-local`** (single Basalt-Ada server; no model swaps, no
-lightweight-model exceptions; restored 2026-12-16 per owner directive —
-`basalt/swift-qwen4` stays registered as an explicitly selectable
-experimental option, never the default). Sole exception: the read-only `plan`
+lightweight-model exceptions; OpenCode display name `Qwen4 35B-A3B IQ3_XXS`;
+restored 2026-12-16 per owner directive). `basalt/qwen4-q5-legacy` (display
+name `Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable legacy/rollback profile,
+never the default. Sole exception: the read-only `plan`
 (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` with documented fallback
 `basalt/qwen4-local` (owner directive 2026-12-17).
 
@@ -640,20 +641,23 @@ Coding subagents run in their own git worktree + branch via the global
 ## Agent → model guarantee
 
 **Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
-every agent runs `basalt/qwen4-local`** (Qwen4-35B-A3B UD Q5_K_XL), except the
-read-only `plan` (Perry) agent, pinned to `opencode-go/kimi-k3.1-pro` (external managed
-provider; fallback `basalt/qwen4-local`). Top-level `opencode.json` default is
-`basalt/qwen4-local`; `orchestrator`, `implementer`, `verifier`, `documenter` pin
-`model: basalt/qwen4-local` explicitly; `build`/`general`/`explore` carry no
-per-agent override (they inherit the default); `plan` is the only agent with a
-different model. `basalt/swift-qwen4` stays registered as an explicitly selectable
-experimental option, never the default. Do not add further model overrides or
-alternative models. **Perry fallback:** OpenCode v2 has no per-agent automatic
-fallback field, so if OpenCode Go is unreachable/unavailable, revert
-`agents.plan.model` to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads);
-automatic fallback is tracked as a board task. Historical: the 2026-12-13 Q4
-swap-in had standardised agents on `basalt/swift-qwen4` (pre-swap configs archived
-in the Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it.
+every agent runs `basalt/qwen4-local`** (Qwen4-35B-A3B IQ3_XXS-MTP; OpenCode
+display `Qwen4 35B-A3B IQ3_XXS`), except the read-only `plan` (Perry) agent,
+pinned to `opencode-go/kimi-k3.1-pro` (external managed provider; fallback
+`basalt/qwen4-local`). Top-level `opencode.json` default is `basalt/qwen4-local`;
+all configured agents (`build`/`plan`/`general`/`explore`/`implementer`/`verifier`/
+`documenter`/`orchestrator`) pin their model explicitly in `opencode.json`; `plan`
+is the only one with a different model. `basalt/qwen4-q5-legacy` (display
+`Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable legacy/rollback profile, never the
+default. Do not add further model overrides or alternative models. **Perry
+fallback:** OpenCode v2 has no per-agent automatic fallback field, so if OpenCode
+Go is unreachable/unavailable, revert `agents.plan.model` to `basalt/qwen4-local`
+(one-line edit; OpenCode hot-reloads). Automatic fallback is implemented by the
+watcher script `tools/perry-fallback.ps1` (T058, D-019: reachability probe +
+single-field rewrite; registering a periodic scheduled task is a deployment
+step). Historical: the 2026-12-13 Q4 swap-in had standardised agents on
+`basalt/swift-qwen4` (pre-swap configs archived in the Basalt-Ada checkout's
+`backups\`); the 2026-12-16 restoration reverted it.
 
 ## Hard safety rules (inherited)
 
@@ -661,6 +665,43 @@ in the Basalt-Ada checkout's `backups\`); the 2026-12-16 restoration reverted it
 - One model resident at a time; stay on the session model.
 - Destructive git/shell operations stay behind the `ask` permission gate.
 - Retired artefacts (`..\retired\`, `..\state\`) are immutable history.
+
+## Billable-model cost discipline (T054, issue #110)
+
+The default policy is local-first: every agent runs `basalt/qwen4-local`, whose
+marginal cost is zero. When a session is deliberately handed to a metered
+external model (DeepSeek), these measured facts apply (audit of 16-17 Dec 2026:
+`docs/reports/20261217-deepseek-usage-audit.md`; reproduce with
+`python tools/deepseek-usage-audit.py`):
+
+| Driver | Measured |
+|---|---|
+| Metered spend | 335 requests, $0.9909 reported - OpenCode reports **off-peak** rates only; DeepSeek list cost was $1.3671 |
+| Context size | prompt p50 197,766 / p90 610,096 / max 727,915 tokens |
+| Cold-cache full misses | 12 requests = **73.6%** of all cache-miss input tokens |
+| Carried tool output | 61.4M re-billed token-requests = $0.1841 of cache-hit cost |
+| Peak pricing | 156 requests in peak hours = $0.3762 above off-peak rates |
+
+Rules for a billable session:
+
+1. **Keep the context lean.** Cost is proportional to the context sent on
+   *every* request (hit or miss), so delegate bulk reads/searches to subagents
+   instead of loading them into the orchestrator transcript.
+2. **Cap verbose tool output.** Tool results stay in context and are re-billed
+   on every later request; 8 results of >=20k chars accounted for 24.9M
+   re-billed token-requests. Prefer targeted commands (`Select-Object -First`,
+   `-Tail`, `rg -m`); never dump whole logs or directory listings.
+3. **Do not switch model or variant mid-session, and do not treat parallel
+   fan-out as free.** A variant switch cost a 231k-token full miss, and 11 of
+   12 full-context misses occurred in the orchestration-handoff session that
+   was fanning out subagents. Cache breaks are provider-side, but their cost
+   scales with context size.
+4. **Schedule non-urgent heavy work off-peak.** DeepSeek peak is 01:00-04:00
+   and 06:00-10:00 UTC, Mon-Fri (2x price); because the reported `cost` uses
+   off-peak rates, peak spend is invisible in the UI.
+5. **Measure before optimising.** Run the audit tool (read-only; it copies the
+   DB to a temp directory) instead of assuming that request volume alone is
+   waste - on this data 4% of requests carried 74% of cache-miss tokens.
 
 ## Engine reference
 

@@ -14,7 +14,7 @@
 			},
 			"models": {
 				"qwen4-local": {
-					"name": "Qwen4-35B-A3B UD-Q5_K_XL",
+					"name": "Qwen4 35B-A3B IQ3_XXS",
 					"modelID": "qwen4-local",
 					"limit": {
 						"context": 262144,
@@ -30,9 +30,9 @@
 						]
 					}
 				},
-				"swift-qwen4": {
-					"name": "Swift-Qwen4-35B-A3B Q4_K_XL",
-					"modelID": "swift-qwen4",
+				"qwen4-q5-legacy": {
+					"name": "Qwen4 35B-A3B UD-Q5_K_XL",
+					"modelID": "qwen4-q5-legacy",
 					"limit": {
 						"context": 262144,
 						"output": 65536
@@ -52,17 +52,32 @@
 	},
 	"agents": {
 		"build": {
-			"steps": 500
+			"steps": 500,
+			"model": "basalt/qwen4-local"
 		},
 		"plan": {
 			"steps": 500,
 			"model": "opencode-go/kimi-k3.1-pro"
 		},
 		"general": {
-			"steps": 500
+			"steps": 500,
+			"model": "basalt/qwen4-local"
 		},
 		"explore": {
-			"steps": 500
+			"steps": 500,
+			"model": "basalt/qwen4-local"
+		},
+		"implementer": {
+			"model": "basalt/qwen4-local"
+		},
+		"verifier": {
+			"model": "basalt/qwen4-local"
+		},
+		"documenter": {
+			"model": "basalt/qwen4-local"
+		},
+		"orchestrator": {
+			"model": "basalt/qwen4-local"
 		}
 	},
 	"compaction": {
