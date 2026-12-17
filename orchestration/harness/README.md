@@ -81,6 +81,21 @@ Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
 default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
 
+## Structured context (optional)
+
+Opt-in convention (GSD-derived): when a project/task needs structured
+discussion/requirement capture before dispatch, use
+`templates/context.md` to produce `.harness/CONTEXT.md` (or
+`evidence\<TASK>\CONTEXT.md`). It defines six blocks (`<domain>`,
+`<decisions>` with numbered `D-NN` identifiers + reversibility + rationale,
+`<canonical_refs>` (mandatory, full relative paths), `<code_context>`,
+`<specifics>`, `<deferred>`), plus optional `REQ-NNN` requirement IDs and an
+optional `spec_lock` note. Task acceptance criteria and GitHub issue bodies may
+carry `REQ-NNN` ids (referenced in tasks.json notes); no engine schema change.
+Reuse `.harness/DECISIONS.md` by pointer rather than duplicating decisions;
+DECISIONS.md remains the append-only authority. Full operator doc:
+`docs/workflow/structured-context.md`.
+
 ## The loop (orchestrator)
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
