@@ -96,6 +96,28 @@ Reuse `.harness/DECISIONS.md` by pointer rather than duplicating decisions;
 DECISIONS.md remains the append-only authority. Full operator doc:
 `docs/workflow/structured-context.md`.
 
+## Required reading (optional, GSD-derived)
+
+Every task brief (`templates/task-brief.md`) carries a mandatory read-first
+block (`{{REQUIRED_READING}}`) listing the files the subagent MUST read first:
+project context (CONTEXT.md), relevant source files, and their tests. Keep the
+list lean (a handful of files; never whole-repo dumps); a missing listed file
+is reported, not guessed. Docs/templates only - no engine schema or validation
+change. Full operator doc: `docs/workflow/required-reading.md`.
+
+## Brownfield onboarding (optional, GSD-derived)
+
+Opt-in, read-only procedure for onboarding an existing repo before planning:
+reuse the `explore` agent (orchestrator fans out parallel read-only passes;
+single sequential pass also works) to produce a compact codebase map at
+`.harness/CODEBASE.md` (or `docs/research/CODEBASE-<project>.md`) covering
+stack, architecture, structure, conventions, testing, integrations, concerns,
+with a provenance header (`last_mapped_commit`, `mapped_at`). Template:
+`templates/codebase-map.md`. The map can feed `CONTEXT.md` `<code_context>` /
+`<canonical_refs>` and briefs' `<required_reading>`. No engine change, no new
+agents, no onboarding command, no drift detection. Full operator doc:
+`docs/workflow/brownfield-discovery.md`.
+
 ## The loop (orchestrator)
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
