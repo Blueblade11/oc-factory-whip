@@ -37,6 +37,7 @@ Companion files: `README.md` (harness protocol), `COMMUNITY_SKILLS.md`
 | `verify-work` | Stages 1–6 evidence-based completion judgment + independent review; merges code-review and test-and-verify | `references/review-checklist.md` |
 | `git-workflow` | Safe version control; defers mechanics to the worktrees plugin | — |
 | `documentation-maintenance` | Evidence-only documentation; reader-testing | — |
+| `human-auth` | Reusable human authorization gate (single-use, target-bound, fail-closed) | `references/workflow.md`, `references/security.md`, `references/github-merge-example.md` |
 
 Attribution: `ATTRIBUTION.md` beside the skills root records sources/licenses
 (mattpocock MIT, obra/superpowers MIT, anthropics Apache-2.0 per README).
@@ -120,7 +121,7 @@ From T002 (`COMMUNITY_SKILLS.md`). Before adopting any external skill:
 
 ## 9. Environment notes
 
-- Per D-006 (2026-12-14, corrected by audit D10): `D:\opencode-harness`
+- Per D-006 (2026-12-14, corrected by audit D10): `D:\oc-factory-whip`
   (GitHub `oc-factory-whip`) is the **canonical source** repo; the live
   `~\.config\opencode\orchestration\harness` is the **deployed copy** of it.
   Updates flow repo -> live via `tools/bootstrap.ps1`; the repo copy is never
