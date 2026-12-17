@@ -12,8 +12,8 @@ never the default. Sole exception: the read-only `plan`
 (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` with documented fallback
 `basalt/qwen4-local` (owner directive 2026-12-17).
 
-Installed at: `C:\Users\Blu\.config\opencode\orchestration\harness\`
-Agent definitions: `C:\Users\Blu\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
+Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
+Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
 Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
 
 ## Components
@@ -743,7 +743,7 @@ Rules for a billable session:
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 357 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 371 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

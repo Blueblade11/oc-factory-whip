@@ -22,12 +22,12 @@ Disable are idempotent (a no-op run makes no change and creates no backup).
 
 NOTES
 - The file is rewritten via ConvertTo-Json, so JSONC comments would be lost.
-  The live C:\Users\Blu\.config\opencode\opencode.json is plain JSON.
+  The live $env:USERPROFILE\.config\opencode\opencode.json is plain JSON.
 - UTF-8 without BOM is written (OpenCode/JSON parsers tolerate BOM poorly).
 - Works on Windows PowerShell 5.1 and pwsh 7.
 
 .EXAMPLE
-.\set-gate.ps1 -Action Enable -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+.\set-gate.ps1 -Action Enable -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 .EXAMPLE
 .\set-gate.ps1 -Action Status -ConfigPath .\opencode.json
 #>

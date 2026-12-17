@@ -14,7 +14,7 @@ Ollama specialists, one model resident at a time) was validated end-to-end on
 2026-12-12 and then **retired**: Ollama was removed from the machine and
 Basalt-Ada now hosts every model as a profile on a single server — model
 switching is native router behaviour
-(`C:\Users\Blu\Basalt-Ada\docs\configuration\models.md`), so no swap-
+(`%USERPROFILE%\Basalt-Ada\docs\configuration\models.md`), so no swap-
 orchestration layer is needed or wanted.
 
 > **Subsequent development (D-012, 2026-12-14/15 — supersedes nothing above;

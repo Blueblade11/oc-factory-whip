@@ -120,7 +120,7 @@ work; scripts are UTF-8 BOM for 5.1 safety).
 # 1. Point OpenCode's deepseek provider at the proxy (timestamped backup
 #    written next to the config before any mutation; idempotent; -WhatIf supported)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Enable `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 
 # 2. Start the proxy hidden (pythonw) + verify /_gate/health within 10 s
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start-proxy.ps1
@@ -130,7 +130,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start-proxy.ps1
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Status `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 # -> current baseURL + whether 127.0.0.1:8791/_gate/health answers
 
 curl.exe -s http://127.0.0.1:8791/_gate/health    # {"status":"ok"}
@@ -145,7 +145,7 @@ Get-Content .\logs\gate.jsonl -Tail 5             # recent decisions
 # Unroute OpenCode (removes only providers.deepseek.settings.baseURL;
 # everything else — including other providers — is preserved)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Disable `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 
 # Optionally stop the proxy (verifies the PID's command line is really this
 # directory's proxy.py before stopping anything; never touches unrelated
@@ -185,7 +185,7 @@ stderr. No secret material exists in any committed file of this directory.
 
 ```powershell
 # From the repo root OR from tools/deepseek-gate:
-C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s tools\deepseek-gate -v
+$env:USERPROFILE\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s tools\deepseek-gate -v
 ```
 
 Stdlib-only `unittest`; **no real network calls** (localhost fake upstreams
