@@ -163,8 +163,8 @@ immutable; see `orchestration/README.md` and `MIGRATION.md`.
 
 **Verified:**
 
-- **Harness engine** - 161/161 self-tests passing (recorded 2026-12-15, both editions,
-  T-01..T-27); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
+- **Harness engine** - 357/357 self-tests passing (engine 2.2.3, verified 2026-12-17,
+  both editions, T-01..T-90h); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):

@@ -69,7 +69,7 @@ repos and transfers are prohibited). The gap is closed by a polling routine:
 - **Usage:** `pwsh tools/grant-new-repo-access.ps1` (default run), `-DryRun`,
   `-SeedBaseline` (initialisation), `-All` (explicitly touch existing repos).
 - **Scheduling (optional):** Windows Task Scheduler, e.g.
-  `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File D:\opencode-harness\tools\grant-new-repo-access.ps1"`.
+  `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File D:\oc-factory-whip\tools\grant-new-repo-access.ps1"`.
   The script is safe to run repeatedly (no-op when nothing is new).
 
 ### Known limitation (fine-grained PATs)

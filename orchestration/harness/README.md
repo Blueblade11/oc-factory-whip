@@ -444,8 +444,7 @@ closed. Enforcement boundaries for the new checks (what enforces what):
     rename). Hits inside the compared trees are listed first; historical/audit
     artefacts (`logs\`, `selftest-results\`, `orchestration\retired\`,
     `orchestration\state\`, `.git\`) are excluded (a record, not a claim);
-    local path refs (`D:\opencode-harness`) are never flagged (the checkout dir
-    keeps its name). When the PR #91 sweep lands, promoting the compared-doc
+    local path refs (`D:\oc-factory-whip`) are never flagged. When the PR #91 sweep lands, promoting the compared-doc
     hits to hard FAIL is a deliberate one-line change in doctor.ps1.
 - **Engine-side enforcement is unchanged** by this batch: the engine still
   enforces every lifecycle/policy gate (risk classes, worker-death gates,
