@@ -12,26 +12,26 @@ dependencies; no real credentials stored anywhere in this directory.
 ```powershell
 # Route OpenCode's deepseek provider through the gate (backs up the config first)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Enable `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 
 # Start the proxy hidden (pythonw) + health-check; writes logs\proxy.pid
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start-proxy.ps1
 
 # Status: gate decision for the current UTC clock + proxy health
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Status `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 
 # Stop the proxy (verifies PID identity first) and unroute OpenCode
 powershell -NoProfile -ExecutionPolicy Bypass -File .\stop-proxy.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Disable `
-  -ConfigPath C:\Users\Blu\.config\opencode\opencode.json
+  -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json
 ```
 
 ## Tests
 
 ```powershell
 # From the repo root (or from this directory):
-C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s tools\deepseek-gate -v
+$env:USERPROFILE\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s tools\deepseek-gate -v
 ```
 
 No real network calls: the suite uses localhost fake upstreams and an

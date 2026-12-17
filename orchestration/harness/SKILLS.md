@@ -73,7 +73,7 @@ gating. Full table: `D:\skills-to-pay-the-bills\.harness\DESIGN.md` §6.
 ## 6. Validator
 
 ```powershell
-pwsh $env:USERPROFILE\.config\opencode\skills\tools\validate-skills.ps1 [-SkillsRoot <dir>]
+pwsh "$env:USERPROFILE\.config\opencode\skills\tools\validate-skills.ps1" [-SkillsRoot <dir>]
 ```
 
 Checks: frontmatter presence, name/description, kebab-case ids, duplicate ids,
