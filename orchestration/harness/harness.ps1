@@ -109,7 +109,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.3'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90): issue-map validates any canonical board ID via board match (prefix token before ':' must exactly match a board id), not a hardcoded T\d+: grammar; 2.2.2 = I85 integration (issue #85): merges the 2.1.1-2.1.5 hardening series into the 2.2.x issue-map line - 2.1.1 = I85B force-reason + worker-death gates + risk-class table; 2.1.2 = I85C required merge-admission gate; 2.1.3 = I85D journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged); 2.2.3 = T032 (issue #84): tool-execution receipts - receipt verb (invoke/result/verify as DISTINCT records, journal-authoritative), impl-done/complete receipt gates (runtime evidence over narration; missing/error/ambiguous receipts are never accepted as success; UNVERIFIED outcome exposed), forensic claim scan + evidence/expect cross-checks
+$script:EngineVersion = '2.2.4'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90): issue-map validates any canonical board ID via board match (prefix token before ':' must exactly match a board id), not a hardcoded T\d+: grammar; 2.2.2 = I85 integration (issue #85): merges the 2.1.1-2.1.5 hardening series into the 2.2.x issue-map line - 2.1.1 = I85B force-reason + worker-death gates + risk-class table; 2.1.2 = I85C required merge-admission gate; 2.1.3 = I85D journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged); 2.2.3 = T032 (issue #84): tool-execution receipts - receipt verb (invoke/result/verify as DISTINCT records, journal-authoritative), impl-done/complete receipt gates (runtime evidence over narration; missing/error/ambiguous receipts are never accepted as success; UNVERIFIED outcome exposed), forensic claim scan + evidence/expect cross-checks
 
 # ---------------------------------------------------------------- utilities
 
@@ -2190,6 +2190,30 @@ function Complete-Impl {
     Write-Output "$Id -> AwaitingVerification"
 }
 
+function Assert-VerifierIndependence {
+    # T074 (issue #158): central, fail-closed verifier-independence check.
+    # Used by BOTH Record-Verify (before any mutation) and Complete-Task
+    # (defence in depth). Throws on any failure; side-effect free.
+    param($Task, [string]$VerifierBy)
+    $id = $Task.id
+    $verifier = [string]$VerifierBy
+    if ([string]::IsNullOrWhiteSpace($verifier)) {
+        throw "verify refused for '$id': -By <verifier identity> is required (independent verifier; missing identity is refused fail-closed)."
+    }
+    $verifier = $verifier.Trim()
+    $implementer = ''
+    if ($null -ne $Task.assignedAgent) { $implementer = [string]$Task.assignedAgent }
+    if ([string]::IsNullOrWhiteSpace($implementer)) {
+        throw "verify refused for '$id': implementer identity (assignedAgent) is missing; independence cannot be demonstrated (fail-closed)."
+    }
+    $implementer = $implementer.Trim()
+    if ($verifier -ieq $implementer) {
+        throw "same-agent verification refused: verifier '$verifier' equals implementer identity '$implementer'."
+    }
+    # Return normalised verifier identity for callers that want to store it.
+    return $verifier
+}
+
 function Record-Verify {
     param([string]$ProjectPath)
     if ($Stage -lt 1 -or $Stage -gt 6) { throw '-Stage must be 1..6' }
@@ -2203,6 +2227,10 @@ function Record-Verify {
     if ($Stage -notin @($t.verify)) { throw "Stage $Stage is not declared for task '$Id' (declares: $($t.verify -join ','))" }
     if ($Result -eq 'skip' -and -not $Note) { throw 'skip requires -Note justification (never downgrade acceptance silently).' }
 
+    # T074 (issue #158): fail-closed verifier independence — enforce BEFORE any mutation.
+    $verifierBy = Assert-VerifierIndependence -Task $t -VerifierBy $By
+    $By = $verifierBy
+
     # Remove any previous record for this stage (re-runs replace).
     $t.verification = @($t.verification | Where-Object { $_.stage -ne $Stage })
     $rec = [ordered]@{
@@ -2210,7 +2238,7 @@ function Record-Verify {
         result   = $Result
         note     = $Note
         evidence = $Evidence
-        by       = $(if ($By) { $By } else { $null })   # FR-10 (L1 half): verifier identity attribution (optional; absent -> null)
+        by       = $By   # T074: independent verifier identity (required, fail-closed)
         usage    = $(if ($Tokens) { $Tokens } else { $null })   # FR-09: optional token telemetry on verification records
         at       = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -2270,6 +2298,26 @@ function Complete-Task {
             throw "Cannot complete '$($t.id)': tool-execution receipts not COMPLETED — $verdictLine. An UNVERIFIED or FAILED receipt outcome is never accepted as a successful completion."
         }
     }
+    # T074 (issue #158): complete-time defence in depth — re-check every resolved
+    # verification record (pass/skip) for the declared stages has a non-empty
+    # independent verifier identity distinct from the implementer (assignedAgent).
+    $declaredStages = @($t.verify)
+    $resolvedRecs = @($t.verification | Where-Object { $_.stage -in $declaredStages -and $_.result -in @('pass', 'skip') })
+    foreach ($rr in $resolvedRecs) {
+        $rb = ''
+        if ($null -ne $rr.by) { $rb = [string]$rr.by }
+        if ([string]::IsNullOrWhiteSpace($rb)) {
+            throw "refusing to complete '$($t.id)': stage $($rr.stage) verification has no independent verifier identity (by is missing/empty)."
+        }
+        $rb = $rb.Trim()
+        $impl = ''
+        if ($null -ne $t.assignedAgent) { $impl = [string]$t.assignedAgent }
+        $impl = $impl.Trim()
+        if ($impl -and ($rb -ieq $impl)) {
+            throw "refusing to complete '$($t.id)': stage $($rr.stage) verification verifier '$rb' equals implementer identity '$impl' (same-agent)."
+        }
+    }
+
     $deliverableRefs = @()
     if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
@@ -3173,7 +3221,7 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
              :verify ops) for EVERY declared op, derived from the receipt journal;
              missing/error/ambiguous receipts are refused (UNVERIFIED is never
              completed); narration is never evidence)
-  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] [-By <verifier>]
+  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] -By <verifier> (required)
   complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09;
                                                         T032/#84: receipt-verified tasks re-checked at
