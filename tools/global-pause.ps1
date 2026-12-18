@@ -72,7 +72,13 @@ try {
         try { $reg = Get-Content -LiteralPath $Registry -Raw | ConvertFrom-Json; $projects = @($reg.projects) } catch { Write-Warning "Registry unreadable: $_" }
     }
     $inFlight = @()
-    foreach ($p in $projects) {
+    foreach ($entry in $projects) {
+        # Registry entries are either legacy string paths or C002 objects
+        # ({ path, registeredAt }). Normalise; skip anything else (#193).
+        if ($entry -is [string]) { $p = $entry }
+        elseif ($entry -and $entry.PSObject.Properties['path']) { $p = [string]$entry.path }
+        else { $p = $null }
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
         $hp = Join-Path $p '.harness\tasks.json'
         if (-not (Test-Path $hp)) { continue }
         try { $board = Get-Content $hp -Raw | ConvertFrom-Json; foreach ($t in @($board.tasks)) { if ($t.status -in @('Assigned','InProgress','AwaitingVerification')) { $inFlight += [pscustomobject]@{ project = $p; id = $t.id; status = $t.status } } } } catch { }
