@@ -16,7 +16,8 @@ OpenCode does not expose sufficient lifecycle hooks/plugins to intercept direct 
 ## Per-worker child budget
 Each top-level worker may sponsor at most 2 children; a third request is rejected by `tools/agent-budget.ps1` with "capacity exhausted".
 
-## Global active-agent budget
+## Global active-agent budget (path: `orchestration/state/agent-budget.json`, override via `AGENT_BUDGET_STATE_PATH`)
+
 Centralized atomic resource manager: `tools/agent-budget.ps1` with state file `orchestration/state/agent-budget.json` (parameterizable `-StatePath`).
 Operations: `-Acquire`, `-Release`, `-Renew`, `-Status`, `-Reap`, `-ReleaseAll -Force`.
 Slot records: slot_id, kind (top-level|child), parent_slot, depth, owner, task_id, acquired_at, lease_expires_at.
@@ -33,6 +34,12 @@ Independent verification consumes the same budget via the budget tool before dis
 Oscar retains authority over decomposition, GitHub state, integration, verification scheduling.
 Workers retain autonomy within assigned scope. Children receive narrow self-contained briefs.
 Independent verification mandatory and consumes the same global budget.
+
+## Lease TTL and renewal
+Default lease 3600s. Renew via `tools/agent-budget.ps1 -Renew -Slot <id> [-LeaseSeconds N]` before expiry; engine operations should renew on long-running work. Expired leases reaped by `-Reap` or engine `reap`. Anti-deadlock: parents must not block on child capacity; non-blocking refusal.
+
+## Verification budget
+Independent verification consumes the same global budget: orchestrator acquires a slot for the verifier session via the budget tool before dispatch and releases after. Must not block the mandatory verification gate.
 
 ## Failure handling
 Capacity exhausted: explicit refusal/defer. Anti-deadlock: parents must not block on child capacity; release/defer/escalate.

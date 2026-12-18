@@ -122,3 +122,6 @@ only: the agent ID stays `orchestrator` and all configuration is unchanged.
 - Capacity exhausted => explicit refusal/defer; parents must not block (anti-deadlock).
 - Oscar retains authority over decomposition, GitHub state, integration, verification scheduling.
 - Limitation: direct OpenCode subagent calls cannot be intercepted (no lifecycle hook); enforcement is budget tool + protocol.
+
+- Lease TTL default 3600s; renew via -Renew before expiry; expired leases reaped.
+- Independent verification acquires a budget slot for the verifier session before dispatch.

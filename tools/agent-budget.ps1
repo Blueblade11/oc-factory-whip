@@ -37,7 +37,7 @@ param(
     [string]$StatePath,
     [int]$MaxTotal = 6,
     [int]$MaxChildrenPerParent = 2,
-    [int]$LeaseSeconds = 600
+    [int]$LeaseSeconds = 3600
 )
 
 $ErrorActionPreference = 'Stop'

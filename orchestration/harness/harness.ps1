@@ -431,10 +431,11 @@ function Repair-StateFromJournal {
                 $byId[$id] = $task
             }
             'claim' {
-                $m = [regex]::Match($detail, '^agent=(\S+) pid=(\d+)')
+                $m = [regex]::Match($detail, '^agent=(\S+) pid=(\d+)(?: slot=(\S+))?')
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'claim' journal event for '$id': $detail" }
                 $t['status'] = 'Assigned'
                 $t['assignedAgent'] = $m.Groups[1].Value
+                $t['agentSlot'] = if ($m.Groups[3].Success) { $m.Groups[3].Value } else { $null }
                 $t['claimedAt'] = $at
                 $pid0 = [int]$m.Groups[2].Value
                 if ($pid0 -gt 0) { $t['workerPid'] = $pid0 } else { $t['workerPid'] = $null }
@@ -1044,7 +1045,11 @@ function Get-NextTasks {
     $slots = [Math]::Max(0, $State.maxParallel - $inFlight.Count)
     # T076 (#168): also respect global active-agent budget.
     $budgetActive = Get-AgentBudgetActiveCount -HarnessDir $harnessDir
+    $budgetStatePath = Get-AgentBudgetStatePath -HarnessDir $harnessDir
     $budgetMax = 6
+    if (Test-Path $budgetStatePath) {
+        try { $bo = Get-Content $budgetStatePath -Raw | ConvertFrom-Json; if ($bo.maxTotal) { $budgetMax = [int]$bo.maxTotal } } catch {}
+    }
     $budgetSlots = [Math]::Max(0, $budgetMax - $budgetActive)
     $slots = [Math]::Min($slots, $budgetSlots)
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
@@ -2051,7 +2056,9 @@ function Record-Receipt {
 
 function Get-AgentBudgetStatePath {
     param([string]$HarnessDir)
-    return (Join-Path $HarnessDir 'agent-budget.json')
+    if ($env:AGENT_BUDGET_STATE_PATH) { return $env:AGENT_BUDGET_STATE_PATH }
+    # one global budget (beside the engine's orchestration dir), not per-project
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\agent-budget.json')
 }
 
 function Get-AgentBudgetActiveCount {
@@ -2110,14 +2117,14 @@ function Claim-Task {
     if ($conflicts.Count -gt 0 -and -not $Force) {
         throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap or pass -Force."
     }
-    # T076 (#168): acquire a global active-agent budget slot before claim.
-    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
     if ($Force -and (Get-OperationRiskClass 'claim-force') -eq 'destructive' -and -not $Reason) {
-        # I85B (issue #85 batch 1): destructive/bypass class — a -Force claim needs an
+        # I85B (issue #85 batch 1): destructive/bypass class - a -Force claim needs an
         # explicit justification (safe-boundary pattern from `update`). Refuse before
         # ANY state change and ANY journal write.
         throw "claim -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
+    # T076 (#168): acquire a global active-agent budget slot before claim (after validations).
+    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.agentSlot = $slotId
@@ -2139,7 +2146,7 @@ function Claim-Task {
     # I85B (issue #85 batch 1): a forced claim's reason is journalled alongside
     # the conflicts detail (destructive/bypass class — justification is evidence).
     $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]$forcePart"
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart"
     Write-State $State $harnessDir
     Write-Output "$Id -> Assigned ($Agent)"
 }

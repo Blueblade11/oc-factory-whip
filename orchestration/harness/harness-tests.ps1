@@ -3,6 +3,9 @@
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T076: isolate the global agent budget to a temp file for the whole suite
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
 $script:Pass = 0
 $script:Fail = 0
@@ -2308,6 +2311,9 @@ $pT = New-TestProject 'proj-i85f'
 $lockHolder = @'
 param([string]$LockPath, [int]$HoldSec)
 $ErrorActionPreference = 'Stop'
+# T076: isolate the global agent budget to a temp file for the whole suite
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 Start-Sleep -Seconds $HoldSec
 $s.Dispose()
