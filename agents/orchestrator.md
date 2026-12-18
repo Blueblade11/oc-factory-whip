@@ -25,6 +25,14 @@ Rules:
    work off-peak. Audit with `tools/deepseek-usage-audit.py` (see the harness
    README, "Billable-model cost discipline").
 7. Owner decisions go through OpenCode's native `question` tool (full policy: `docs/workflow/owner-decisions.md` and harness README "Owner decision prompts"); subagents that hit a decision return a `DECISION-REQUIRED` block for you to convert.
+8. Time-routed off-peak dispatch (D-034 / issue #191): before dispatching heavy
+   non-urgent workhorse tasks, check the DeepSeek UTC gate:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File tools\model-schedule\set-time-routed-model.ps1 -Status`.
+   On `off_peak` / `holiday_exempt`, dispatch those tasks to the `time-routed`
+   subagent (its model pin is managed by the scheduled switcher — never pin or
+   re-pin it yourself); on `peak_window`, keep them on `basalt/qwen4-local`.
+   Never send peak-hour work to a metered external model; urgent work always
+   stays local.
 
 ## Bounded delegation (retired 2026-12-16 — historical reference)
 
