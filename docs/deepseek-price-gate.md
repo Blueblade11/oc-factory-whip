@@ -9,6 +9,12 @@ Windows PowerShell 5.1 and pwsh 7.
 Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
 and in the runbook below.
 
+Related (TR002, issue #181): the additive `agents.time-routed` template block
+(`opencode-go/deepseek-v4.1-flash`) and its off-peak rationale are documented
+in [`docs/model-time-routing.md`](model-time-routing.md). That routing uses the
+managed OpenCode Go endpoint (`opencode-go/*`), which this gate does **not**
+touch — the gate governs only direct `api.deepseek.com` traffic.
+
 ## Purpose
 
 DeepSeek prices API usage lower off-peak. The owner (Blueblade11) confirmed
