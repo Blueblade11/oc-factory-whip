@@ -6,10 +6,11 @@ $tool = Join-Path $PSScriptRoot 'agent-budget.ps1'
 function New-TempState { $p = Join-Path $env:TEMP "ab-$([guid]::NewGuid()).json"; return $p }
 function Invoke-Budget {
     param([string[]]$A)
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
-    $argStr = (@('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool) + $A) -join ' '
-    $proc = Start-Process -FilePath 'pwsh' -ArgumentList $argStr -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool) + $A
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
     $err = (Get-Content $e -Raw)
     if ($err) { $out = $out + ($err -split "`r?`n") }
@@ -79,6 +80,65 @@ $sp = New-TempState
 Set-Content -LiteralPath $sp -Value '{ broken' -Encoding UTF8
 $r = Invoke-Budget @('-Status','-StatePath',$sp)
 Assert-True 'corrupt state fails' ($r.Code -ne 0)
+
+# C1: concurrency
+$sp = New-TempState
+$procs = @()
+for ($i=0;$i -lt 4;$i++) {
+    $o=[System.IO.Path]::GetTempFileName()
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2')
+    $procs += Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $o
+}
+$procs | Wait-Process
+$ids = @()
+$ok = 0
+foreach ($pr in $procs) {
+    if ($pr.ExitCode -eq 0) { $ok++ }
+}
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+$active = ($bs.Out | ConvertFrom-Json).activeCount
+Assert-True 'C1 concurrency success<=2' ($ok -le 2 -and $active -le 2)
+
+# C2: renew
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T','-StatePath',$sp,'-LeaseSeconds','1')
+$slot = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Start-Sleep -Seconds 1
+$r = Invoke-Budget @('-Renew','-Slot',$slot,'-StatePath',$sp,'-LeaseSeconds','60')
+Assert-True 'C2 renew ok' ($r.Code -eq 0)
+Start-Sleep -Seconds 2
+$r = Invoke-Budget @('-Reap','-StatePath',$sp)
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+Assert-True 'C2 slot survives after renew' (($bs.Out | ConvertFrom-Json).activeCount -ge 1)
+
+# C3: idempotent release unknown
+$sp = New-TempState
+$r = Invoke-Budget @('-Release','-Slot','slot-doesnotexist','-StatePath',$sp)
+Assert-True 'C3 idempotent release unknown' ($r.Code -eq 0)
+
+# C4: child of expired parent refused
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','p','-TaskId','T','-StatePath',$sp,'-LeaseSeconds','1')
+$parent = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Start-Sleep -Seconds 2
+$r = Invoke-Budget @('-Reap','-StatePath',$sp)
+$r = Invoke-Budget @('-Acquire','-Kind','child','-ParentSlot',$parent,'-Owner','c','-TaskId','T','-StatePath',$sp)
+Assert-True 'C4 child of expired parent refused' ($r.Code -ne 0)
+
+# C5: verify-session pattern
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','verifier-x','-TaskId','TV','-StatePath',$sp)
+$slot = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Invoke-Budget @('-Release','-Slot',$slot,'-StatePath',$sp) | Out-Null
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+Assert-True 'C5 verify session released' (($bs.Out | ConvertFrom-Json).activeCount -eq 0)
+
+# C6: ReleaseAll without Force refused
+$sp = New-TempState
+Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T','-StatePath',$sp) | Out-Null
+$r = Invoke-Budget @('-ReleaseAll','-StatePath',$sp)
+Assert-True 'C6 ReleaseAll without Force refused' ($r.Code -ne 0)
 
 Write-Host ""
 Write-Host "Results: $script:Pass passed, $script:Fail failed"
