@@ -1,0 +1,61 @@
+{
+  "capturedAt": "2026-12-18T15:34:29Z",
+  "hashAlgorithm": "SHA-256 over UTF-8 (no BOM) text with LF line endings",
+  "profile": {
+    "file": "config/profiles/legacy-basalt.json",
+    "sha256": "6B71B16E81139F304CBB96304671A25D254844DFF9D40938092FFFA4383546EF"
+  },
+  "redactionRules": [
+    {
+      "category": "provider baseURL",
+      "marker": "__REDACTED_BASE_URL_basalt__",
+      "path": "providers.basalt.settings.baseURL",
+      "profileToken": "{{INFERENCE_BASE_URL}}"
+    },
+    {
+      "category": "provider baseURL",
+      "marker": "__REDACTED_BASE_URL_llama_local__",
+      "path": "providers.llama-local.settings.baseURL",
+      "profileToken": "{{LLAMA_LOCAL_BASE_URL}}"
+    },
+    {
+      "category": "provider baseURL",
+      "marker": "__REDACTED_BASE_URL_deepseek__",
+      "path": "providers.deepseek.settings.baseURL",
+      "profileToken": "{{DEEPSEEK_BASE_URL}}"
+    },
+    {
+      "category": "apiKey {file:...} path",
+      "marker": "{file:__REDACTED_KEY_FILE_basalt__}",
+      "path": "providers.basalt.settings.apiKey",
+      "profileToken": "{file:{{API_KEY_FILE}}}"
+    },
+    {
+      "category": "apiKey {file:...} path",
+      "marker": "{file:__REDACTED_KEY_FILE_llama_local__}",
+      "path": "providers.llama-local.settings.apiKey",
+      "profileToken": "{file:{{LLAMA_LOCAL_API_KEY_FILE}}}"
+    },
+    {
+      "category": "absolute tool path",
+      "marker": "__REDACTED_PYTHONW_PATH__",
+      "path": "mcp.servers.godot-ai.command[0]",
+      "profileToken": "{{PYTHONW_PATH}}"
+    },
+    {
+      "category": "absolute tool path",
+      "marker": "__REDACTED_UVX_PATH__",
+      "path": "mcp.servers.godot-ai.command[3]",
+      "profileToken": "{{UVX_PATH}}"
+    }
+  ],
+  "serializer": "tools/profile-render.ps1 ConvertTo-CanonicalJson (2-space indent, ordinal key sort, LF)",
+  "source": {
+    "file": "live opencode.json (%USERPROFILE%/.config/opencode/opencode.json), redacted into the baseline fixture",
+    "sha256": "C02D4BCB263869B4DDDBEB8E2F48EDC73750911925CCAC66011795BBD6431246"
+  },
+  "template": {
+    "file": "config/opencode.json.template",
+    "sha256": "0D90FB9E29DCE9C6DD67D6B13872C48C65147E2A87679679E8A7515F71CB26B0"
+  }
+}

@@ -1,0 +1,422 @@
+{
+  "agents": {
+    "build": {
+      "model": "opencode-go/iceman-contributor-free",
+      "steps": 500
+    },
+    "documenter": {
+      "model": "opencode-go/iceman-contributor-free"
+    },
+    "explore": {
+      "model": "opencode-go/iceman-contributor-free",
+      "steps": 500
+    },
+    "general": {
+      "model": "opencode-go/iceman-contributor-free",
+      "steps": 500
+    },
+    "implementer": {
+      "model": "opencode-go/iceman-contributor-free"
+    },
+    "orchestrator": {
+      "model": "opencode-go/iceman-contributor-free"
+    },
+    "plan": {
+      "model": "opencode-go/kimi-k3.1-pro",
+      "steps": 500
+    },
+    "time-routed": {
+      "model": "opencode-go/hy4-flash"
+    },
+    "verifier": {
+      "model": "opencode-go/iceman-contributor-free"
+    }
+  },
+  "model": "opencode-go/iceman-contributor-free",
+  "name": "legacy-basalt",
+  "optional": {
+    "compaction": {
+      "auto": true,
+      "background": true,
+      "buffer": "30%",
+      "keep": {
+        "tokens": 15000
+      }
+    },
+    "experimental": {
+      "subagent_depth": 2
+    },
+    "mcp": {
+      "servers": {
+        "game-dictionary": {
+          "type": "remote",
+          "url": "https://api.hypercho.com/mcp/game-dictionary"
+        },
+        "godot-ai": {
+          "command": [
+            "{{PYTHONW_PATH}}",
+            "-c",
+            "import subprocess,sys; raise SystemExit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=0x08000000))",
+            "{{UVX_PATH}}",
+            "--isolated",
+            "--no-config",
+            "--no-env-file",
+            "--no-sources",
+            "--no-build",
+            "--index-strategy",
+            "first-index",
+            "--keyring-provider",
+            "disabled",
+            "--exclude-newer",
+            "2026-12-14T02:07:27Z",
+            "--exclude-newer-package",
+            "godot-ai=false",
+            "--python",
+            ">=3.11,<3.15",
+            "--index",
+            "https://pypi.org/simple",
+            "--default-index",
+            "https://pypi.org/simple",
+            "--find-links",
+            "https://pypi.org/simple/godot-ai/",
+            "--link-mode",
+            "copy",
+            "--from",
+            "godot-ai==4.6.1",
+            "godot-ai",
+            "attach",
+            "--port",
+            "8001",
+            "--ws-port",
+            "9501",
+            "--disable-telemetry"
+          ],
+          "protocol": "legacy",
+          "type": "local"
+        }
+      },
+      "timeout": {
+        "startup": 180000
+      }
+    },
+    "permissions": [
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*api-key*"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*.pem"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*.key"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*.pfx"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*.p12"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*id_rsa*"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*id_ed25519*"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*/.ssh/*"
+      },
+      {
+        "action": "read",
+        "effect": "ask",
+        "resource": "*credentials*"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Remove-Item *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "rm *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "rmdir *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "rd *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "del *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "erase *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git push *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git reset --hard *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git clean *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git branch -D *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git checkout -- *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "git restore *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Stop-Process *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "taskkill *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Stop-Service *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Restart-Service *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Shutdown *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Restart-Computer *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "reg *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "setx *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "powercfg *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "format *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "diskpart *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "winget *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "choco *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "Invoke-Expression *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "iex *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "npm publish *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "scp *"
+      },
+      {
+        "action": "shell",
+        "effect": "ask",
+        "resource": "ssh *"
+      }
+    ],
+    "plugins": [
+      "-opencode.provider.ollama",
+      {
+        "options": {
+          "isolatedAgents": [
+            "implementer",
+            "general",
+            "build"
+          ]
+        },
+        "package": "github:KelpHect/opencode-worktrees#v0.2.2"
+      }
+    ],
+    "policies": [
+      {
+        "action": "provider.use",
+        "effect": "deny",
+        "resource": "basalt"
+      }
+    ]
+  },
+  "providers": {
+    "basalt": {
+      "models": {
+        "qwen4-iq3-legacy": {
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "input": 262144,
+            "output": 65536
+          },
+          "modelID": "qwen4-iq3-legacy",
+          "name": "Qwen4 35B-A3B IQ3_XXS (bartowski legacy)"
+        },
+        "qwen4-local": {
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "input": 262144,
+            "output": 65536
+          },
+          "modelID": "qwen4-local",
+          "name": "Qwen4 35B-A3B GSQ-RCO IQ3_XXS"
+        },
+        "qwen4-q5-legacy": {
+          "capabilities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "input": 262144,
+            "output": 65536
+          },
+          "modelID": "qwen4-q5-legacy",
+          "name": "Qwen4 35B-A3B UD-Q5_K_XL"
+        }
+      },
+      "name": "Basalt Local",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "apiKey": "{file:{{API_KEY_FILE}}}",
+        "baseURL": "{{INFERENCE_BASE_URL}}",
+        "chunkTimeout": 1800000,
+        "headerTimeout": 900000
+      }
+    },
+    "deepseek": {
+      "settings": {
+        "baseURL": "{{DEEPSEEK_BASE_URL}}"
+      }
+    },
+    "llama-local": {
+      "models": {
+        "qwen3.5-4b": {
+          "capabilities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 8192,
+            "output": 2048
+          },
+          "name": "Qwen3.5 4B (local)"
+        }
+      },
+      "name": "Local Qwen3.5 4B (laptop GPU)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "apiKey": "{file:{{LLAMA_LOCAL_API_KEY_FILE}}}",
+        "baseURL": "{{LLAMA_LOCAL_BASE_URL}}"
+      }
+    }
+  },
+  "schema": 1
+}
