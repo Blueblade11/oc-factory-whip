@@ -76,3 +76,35 @@ the `factory-core` updater.
 
 **Consequences:** No breaking change for existing tooling/callers. Both names
 route to the same implementation; no divergence between the two update paths.
+
+---
+
+## Q-6 - 2026-12-18 - F-13 template/live drift reconciliation (keep template as portable minimum)
+
+**Question:** How should the drift between `config/opencode.json.template` and the
+live `%USERPROFILE%\.config\opencode\opencode.json` (F-13: live has extra
+providers `llama-local`/`deepseek` and remote MCP `game-dictionary`; different
+size/hash/shape) be reconciled, and what is the phase-1 golden baseline?
+
+**Decision (owner, 2026-12-18):**
+
+- **Keep `config/opencode.json.template` as the portable minimum.** Do not
+  edit the template to absorb machine-specific/live-superset entries.
+- **Capture the live `%USERPROFILE%\.config\opencode\opencode.json` superset as
+  the redacted golden baseline** in Phase 1 (T072), per `A2-golden-config-baseline.md`.
+- **The profile renderer must MERGE-preserve unknown keys** (extra providers such
+  as `llama-local`/`deepseek`, remote MCP servers such as `game-dictionary`, and
+  other user additions) and must never clobber them. Profile rendering owns only
+  the keys it derives (`model`, `providers`, `agents`, and declared `optional.*`).
+
+**Context:** Investigation `A2-golden-config-baseline.md` §1/§2/§4, `07-findings-index.md`
+(F-13), `HANDOVER.md` §4-§5. Live config is a host superset (21,713 bytes, SHA-256
+`5BCDFC5BC0D4602FA09D214F3D69C10B405FB1C406A0C607EE9195C219AFCF28`) of the portable
+template (5,848 bytes, SHA-256 `DB2CA08236CB91B1CD6C4EE91E4BC11BEA47231DB27D4FA2BB84D55D1FC351F0`);
+the drift is explained by intentional live-only extras, not an unexplained divergence.
+
+**Consequences:** F-13 is resolved. No template edit is required. Phase 1 (T072)
+freezes the redacted live superset as the golden fixture and implements the
+merge-preservation rule in the renderer; the golden/merge-preservation tests in A2
+are the acceptance gate. Q-1-Q-5 remain locked and unchanged. No live/machine
+config was changed by this decision record.

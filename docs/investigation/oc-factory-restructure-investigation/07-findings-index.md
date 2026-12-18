@@ -21,9 +21,9 @@ raised for the owner. Each finding links to the file where it is elaborated.
 | F-10 | `backup.ps1`/`restore.ps1` are already provider-agnostic | 01 §3 |
 | F-11 | No mandatory third-party dependencies today beyond OpenCode + git + PowerShell | 01 §3 |
 | F-12 | Minor doc inconsistency (engine assertion count 357 vs 371 in different docs) | 01 §5 |
-| F-13 | Live `~/.config/opencode/opencode.json` has drifted beyond the repo template: extra providers `llama-local` (model `qwen3.5-4b`) and `deepseek`, extra remote MCP `game-dictionary`; renderer must MERGE and preserve unknown keys | A2, A4 §6 |
+| F-13 | **[RESOLVED - Q-6, 2026-12-18]** Live `~/.config/opencode/opencode.json` has drifted beyond the repo template: extra providers `llama-local` (model `qwen3.5-4b`) and `deepseek`, extra remote MCP `game-dictionary`. Resolution: keep template as portable minimum; capture redacted live superset as Phase 1 golden baseline; renderer must MERGE-preserve unknown keys (see `DECISIONS.md` Q-6). | A2, A4 §6, DECISIONS Q-6 |
 
-## Decision points (for the owner) — **RESOLVED 2026-12-17**
+## Decision points (for the owner) - **RESOLVED (Q-1..Q-5 2026-12-17; Q-6 2026-12-18)**
 
 | ID | Decision | Resolved answer | File |
 |---|---|---|---|
@@ -32,6 +32,7 @@ raised for the owner. Each finding links to the file where it is elaborated.
 | Q-3 | Module granularity | **7-module split** | [`DECISIONS.md`](DECISIONS.md) |
 | Q-4 | Adapter scope (global vs project-overridable) | **global, project-overridable** | [`DECISIONS.md`](DECISIONS.md) |
 | Q-5 | Absorb engine `update` into `factory update` vs keep alias | **keep `harness.ps1 update` as alias** | [`DECISIONS.md`](DECISIONS.md) |
+| Q-6 | Reconcile template<->live drift (F-13) | **keep template as portable minimum; live superset = redacted golden baseline; renderer merge-preserves unknown keys** | [`DECISIONS.md`](DECISIONS.md) |
 
 ---
 
