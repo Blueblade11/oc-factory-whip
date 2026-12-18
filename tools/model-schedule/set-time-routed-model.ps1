@@ -29,6 +29,20 @@
         peak window                ->  agents.time-routed.model =
                                       opencode-go/hy4-flash
 
+    TR005 boundary mode (-AtBoundary, issue #192, decision D-035): the
+    daily evaluation runs at 4 boundary triggers per weekday (UTC 00:59 /
+    04:01 / 05:59 / 10:01 Mon-Fri: 1 min before each peak start, 1 min
+    after each peak end), replacing the earlier every-5-minute polling
+    proposal. -AtBoundary finds the NEAREST peak-window boundary (start or
+    end instant) within a 60-second tolerance of the real UTC clock and
+    evaluates the schedule AT that boundary instant: the two pre-peak runs
+    match a START boundary (start-inclusive -> PEAK -> hy4-flash) and the
+    two post-peak runs match an END boundary (end-exclusive -> off-peak ->
+    deepseek-v4.1-flash). Covered CN holidays still override at evaluation
+    time. No boundary within tolerance => fail closed (exit 1, no write).
+    -AsOfUtc is rejected together with -AtBoundary (ambiguous evaluation
+    time).
+
     Nothing else in the config is touched (precedent: tools\perry-fallback.ps1
     / D-019):
       - brace-aware, string-aware TARGETED text edit of the single `model`
@@ -67,6 +81,25 @@
     Evaluate the schedule at this UTC instant instead of "now" (accepts
     ISO-8601 like '2026-12-16T02:30:00Z'; naive input is interpreted AS UTC).
     For deterministic offline tests and scheduled diagnostics only.
+    Cannot be combined with -AtBoundary (ambiguous evaluation time).
+
+.PARAMETER AtBoundary
+    TR005 boundary-aware mode: find the nearest peak-window boundary
+    (start or end instant) within 60 seconds of the real UTC clock and
+    evaluate the schedule AT that boundary instant. The 4 daily triggers
+    (UTC 00:59/04:01/05:59/10:01 on Mon-Fri) invoke the script this way:
+    pre-peak runs select the peak model (start-inclusive), post-peak runs
+    select the off-peak model (end-exclusive); holiday exemption applies at
+    evaluation time. Fails closed (exit 1, no write) when no boundary is
+    within tolerance. Compatible with -Status/-ProbeOnly (read-only) and
+    -Force/-Quiet as usual.
+
+.PARAMETER BoundaryClockUtc
+    Test hook for -AtBoundary: the reference UTC clock used for boundary
+    MATCHING (default: real UTC now). The decision is still evaluated at the
+    matched boundary instant. Only meaningful with -AtBoundary; rejected
+    without it. For deterministic offline tests (see
+    set-time-routed-model-tests.ps1).
 
 .PARAMETER BackupDir
     Backup location. Default: <config dir>\backups\model-schedule\<UTC stamp>\.
@@ -93,6 +126,10 @@
     # One-shot enforce (what a scheduled task would run):
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\model-schedule\set-time-routed-model.ps1 -Quiet
 
+.EXAMPLE
+    # Boundary-mode run (what the 4 TR005 scheduled triggers invoke):
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\model-schedule\set-time-routed-model.ps1 -AtBoundary -Quiet
+
 .OUTPUTS
     Exit codes: 0 = ok / no-op (also read-only -Status/-ProbeOnly);
                 1 = error (no write);
@@ -101,6 +138,7 @@
 
 .NOTES
     TR001 (issue #180) - decision record D-029 in .harness\DECISIONS.md.
+    TR005 (issue #192) - boundary mode + 4-trigger schedule; decision D-035.
     Related: D-019 (perry-fallback targeted-edit precedent), D-015 (live
     config rewrite precedent). This script never logs secrets and never
     touches Basalt-Ada; it only reads the gate config/holiday calendar and
@@ -114,6 +152,8 @@ param(
     [string]$OffPeakModel = 'opencode-go/deepseek-v4.1-flash',
     [string]$PeakModel = 'opencode-go/hy4-flash',
     [string]$AsOfUtc,
+    [switch]$AtBoundary,
+    [string]$BoundaryClockUtc,
     [string]$BackupDir,
     [switch]$Status,
     [switch]$ProbeOnly,
@@ -124,6 +164,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $ReadOnly = [bool]$Status -or [bool]$ProbeOnly
 $WeekdayNames = @('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+# TR005: a scheduled trigger fires at 1 minute offset from a peak boundary,
+# so a boundary counts as "the" boundary only within this many seconds of the
+# reference clock (covers task-scheduler latency; late runs fail closed).
+$BoundaryToleranceSec = 60
 $TimeRe = '^([01]\d|2[0-3]):[0-5]\d$'
 $DateRe = '^\d{4}-\d{2}-\d{2}$'
 $YearRe = '^\d{4}$'
@@ -226,6 +270,41 @@ function Resolve-GateRelativePath {
         return [System.IO.Path]::GetFullPath($Value)
     }
     return [System.IO.Path]::GetFullPath((Join-Path $BaseDir $Value))
+}
+
+# --------------------------------------------------------- boundary mode ----
+
+function Find-NearestPeakBoundary {
+    # TR005: the closest peak-window boundary (start or end instant) to
+    # $NowUtc, scanning -2..+2 days around it. Windows never cross midnight
+    # (validated above), so every boundary is a single UTC instant on a day
+    # whose weekday is listed in the window's `days`. Holidays do NOT skip
+    # boundaries here: the scheduled trigger fires at the wall-clock instant
+    # regardless, and the holiday exemption is applied at EVALUATION time
+    # (matching gate.py evaluate()). Returns @{ At; Kind ('start'|'end');
+    # Delta (seconds, absolute); Window } for the nearest candidate, or $null
+    # when the scan finds no window day at all; the caller applies the
+    # tolerance and fails closed.
+    param([datetime]$NowUtc, [array]$Windows)
+    $best = $null
+    for ($offset = -2; $offset -le 2; $offset++) {
+        $day = $NowUtc.Date.AddDays($offset)
+        $weekday = Get-WeekdayName $day
+        foreach ($window in $Windows) {
+            if ($window.Days -notcontains $weekday) { continue }
+            $candidates = @(
+                @{ At = $day.AddSeconds($window.StartSec); Kind = 'start'; Window = $window }
+                @{ At = $day.AddSeconds($window.EndSec); Kind = 'end'; Window = $window }
+            )
+            foreach ($candidate in $candidates) {
+                $delta = [math]::Abs(($candidate.At - $NowUtc).TotalSeconds)
+                $candidate.Delta = $delta
+                if ($null -eq $best) { $best = $candidate }
+                elseif ($delta -lt $best.Delta) { $best = $candidate }
+            }
+        }
+    }
+    return $best
 }
 
 # ---------------------------------------------------------------- schedule --
@@ -345,6 +424,17 @@ foreach ($yearProp in $holObj.coverage.PSObject.Properties) {
 
 # ------------------------------------------------------------------- clock --
 
+# TR005 parameter sanity: -AsOfUtc (evaluate at the injected instant) and
+# -AtBoundary (evaluate at the matched boundary) are mutually exclusive -
+# together they are ambiguous. -BoundaryClockUtc only shifts the boundary-
+# matching clock and is meaningless without -AtBoundary.
+if ($AtBoundary -and $AsOfUtc) {
+    Fail '-AsOfUtc cannot be combined with -AtBoundary: ambiguous evaluation time (injected instant vs matched boundary). Use one mode only.'
+}
+if ($BoundaryClockUtc -and -not $AtBoundary) {
+    Fail '-BoundaryClockUtc is only meaningful with -AtBoundary.'
+}
+
 if ($AsOfUtc) {
     $momentDto = [datetimeoffset]::MinValue
     $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
@@ -355,6 +445,38 @@ if ($AsOfUtc) {
 }
 else {
     $momentUtc = [datetime]::UtcNow
+}
+
+# TR005 boundary mode: match the nearest configured peak-window boundary to
+# the reference clock (real UTC now, or -BoundaryClockUtc for tests) and
+# evaluate the schedule AT that boundary instant. Pre-peak triggers land on
+# a start boundary (start-inclusive -> peak), post-peak triggers on an end
+# boundary (end-exclusive -> off-peak). Fail closed outside tolerance.
+$boundaryInfo = $null
+$matchClock = $null
+if ($AtBoundary) {
+    if ($BoundaryClockUtc) {
+        $clockDto = [datetimeoffset]::MinValue
+        $clockStyles = [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if (-not [datetimeoffset]::TryParse($BoundaryClockUtc, $InvariantCulture, $clockStyles, [ref]$clockDto)) {
+            Fail "-BoundaryClockUtc is not a valid UTC datetime: '$BoundaryClockUtc' (expected e.g. 2026-12-18T00:59:00Z)"
+        }
+        $matchClock = $clockDto.UtcDateTime
+    }
+    else {
+        $matchClock = [datetime]::UtcNow
+    }
+    $boundaryInfo = Find-NearestPeakBoundary -NowUtc $matchClock -Windows $windows
+    if ($null -eq $boundaryInfo) {
+        Fail "-AtBoundary: no peak-window boundary found in the +/-2-day scan from $($matchClock.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC; refusing to evaluate (fail closed, no write)."
+    }
+    if ($boundaryInfo.Delta -gt $BoundaryToleranceSec) {
+        Fail ("-AtBoundary: nearest boundary ({0} boundary {1}-{2} UTC at {3} UTC) is {4}s from {5} UTC - outside the {6}s tolerance; refusing to evaluate (fail closed, no write)." -f `
+            $boundaryInfo.Kind, $boundaryInfo.Window.StartText, $boundaryInfo.Window.EndText, `
+            $boundaryInfo.At.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), [int]$boundaryInfo.Delta, `
+            $matchClock.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $BoundaryToleranceSec)
+    }
+    $momentUtc = $boundaryInfo.At
 }
 
 $weekdayName = Get-WeekdayName $momentUtc
@@ -386,6 +508,9 @@ $targetModel = $(if ($decisionCode -eq 'peak_window') { $PeakModel } else { $Off
 
 if ($ReadOnly) {
     Write-Output "[model-schedule] as-of   : $($momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC ($weekdayName)"
+    if ($AtBoundary) {
+        Write-Output "[model-schedule] boundary : matched $($boundaryInfo.Kind) boundary (window $($boundaryInfo.Window.StartText)-$($boundaryInfo.Window.EndText), $($boundaryInfo.Window.Days -join ',')) at $($boundaryInfo.At.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC; real now $($matchClock.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC ($([int]$boundaryInfo.Delta)s away)"
+    }
     Write-Output "[model-schedule] schedule : $GateConfigPath (holidayExempt=$holidayExempt; holidays: $holidaysPath)"
     Write-Output "[model-schedule] decision : $decisionLabel ($($decisionCode): $decisionDetail)"
     Write-Output "[model-schedule] target   : agents.$AgentId.model = $targetModel"
@@ -445,6 +570,12 @@ if ($agentsProp) {
     }
 }
 
+if ($AtBoundary) {
+    Write-Info ("boundary : matched {0} boundary (window {1}-{2}, {3}) at {4} UTC; real now {5} UTC ({6}s away); evaluating at the boundary instant" -f `
+        $boundaryInfo.Kind, $boundaryInfo.Window.StartText, $boundaryInfo.Window.EndText, `
+        ($boundaryInfo.Window.Days -join ','), $boundaryInfo.At.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), `
+        $matchClock.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), [int]$boundaryInfo.Delta)
+}
 Write-Info ("as-of {0} UTC ({1}) => {2} ({3}); target agents.{4}.model = {5}" -f `
     $momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $weekdayName, $decisionLabel, $decisionDetail, $AgentId, $targetModel)
 
