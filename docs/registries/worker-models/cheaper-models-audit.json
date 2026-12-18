@@ -1,0 +1,77 @@
+{
+    "schema_version":  "1.0",
+    "audit_at":  "2026-12-18T00:02:10Z",
+    "max_age_days":  7,
+    "criteria":  {
+                     "rubric":  "Paid chat models only; exclude free (tier-1) models, decision/embedding types, and models with missing/ambiguous pricing or monthly_usage. Ranked by composite: cost (input + 3*output per 1M) ascending, then context capacity descending, then monthly usage allowance descending, then tool/reasoning/structured capability. Top 3 selected."
+                 },
+    "top_three":  [
+                      {
+                          "rank":  1,
+                          "model_id":  "hy4-flash",
+                          "provider":  "opencode-go",
+                          "pricing_evidence":  {
+                                                   "input_per_1m":  0.07,
+                                                   "output_per_1m":  0.281,
+                                                   "source_url":  "https://opencode.ai/inference/go/v1/models"
+                                               },
+                          "capability_assessment":  {
+                                                        "tools":  true,
+                                                        "reasoning":  true,
+                                                        "structured_output":  true
+                                                    },
+                          "context_capacity":  1048576,
+                          "reliability_notes":  "monthly_usage allowance: go=100, go-plus=200, go-teams=105; training=False; zdr=True; limited_regions=False; status=",
+                          "source_urls":  [
+                                              "https://opencode.ai/inference/go/v1/models",
+                                              "https://opencode.ai/docs/go/"
+                                          ],
+                          "audited_at":  "2026-12-18T00:02:10Z"
+                      },
+                      {
+                          "rank":  2,
+                          "model_id":  "mimo-v2.6-flash",
+                          "provider":  "opencode-go",
+                          "pricing_evidence":  {
+                                                   "input_per_1m":  0.14,
+                                                   "output_per_1m":  0.28,
+                                                   "source_url":  "https://opencode.ai/inference/go/v1/models"
+                                               },
+                          "capability_assessment":  {
+                                                        "tools":  true,
+                                                        "reasoning":  true,
+                                                        "structured_output":  false
+                                                    },
+                          "context_capacity":  1048576,
+                          "reliability_notes":  "monthly_usage allowance: go=60, go-plus=120, go-teams=65; training=False; zdr=True; limited_regions=False; status=",
+                          "source_urls":  [
+                                              "https://opencode.ai/inference/go/v1/models",
+                                              "https://opencode.ai/docs/go/"
+                                          ],
+                          "audited_at":  "2026-12-18T00:02:10Z"
+                      },
+                      {
+                          "rank":  3,
+                          "model_id":  "muse-ember-1.1",
+                          "provider":  "opencode-go",
+                          "pricing_evidence":  {
+                                                   "input_per_1m":  0.07,
+                                                   "output_per_1m":  0.35,
+                                                   "source_url":  "https://opencode.ai/inference/go/v1/models"
+                                               },
+                          "capability_assessment":  {
+                                                        "tools":  true,
+                                                        "reasoning":  true,
+                                                        "structured_output":  true
+                                                    },
+                          "context_capacity":  1048576,
+                          "reliability_notes":  "monthly_usage allowance: go=60, go-plus=240, go-teams=65; training=False; zdr=False; limited_regions=True; status=",
+                          "source_urls":  [
+                                              "https://opencode.ai/inference/go/v1/models",
+                                              "https://opencode.ai/docs/go/"
+                                          ],
+                          "audited_at":  "2026-12-18T00:02:10Z"
+                      }
+                  ],
+    "considered_count":  27
+}
