@@ -1,17 +1,48 @@
-# Worker Model Allocation — Cost Priority
+# Worker Model Allocation — Depth-Based Dispatch Chain
 
-Owner directive 2026-12-17. Governs **temporary grunt-work workers only**
+Owner directive 2026-12-18 (current harness). Supersedes the 2026-12-17 strict
+tier order for dispatch. Governs **temporary grunt-work workers only**
 (dispatched subagents / delegated worker tasks). Does NOT govern Oscar's primary
-model or mandatory independent verification.
+model, the read-only `plan` (Perry) agent, or mandatory independent verification
+unless dispatched as a subagent.
 
-## Strict priority order
+## Dispatch-time chains
 
-1. Verified infinite-quota models (infinite-quota eligibility registry).
-2. Available local models (live read-only probe at dispatch time).
-3. Audited cheaper models (top 3 from cheaper-model audit).
+Models are chosen **at dispatch time** from the chain for the dispatched
+subagent's depth — never a fixed per-agent pin:
 
-Reserve limited-quota premium models for Oscar orchestration, complex reasoning,
-difficult debugging and critical decisions.
+| Depth | Chain (first try → fallback) |
+|---|---|
+| **1** — subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp) |
+| **2** — child spawned by a level-1 worker | `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp) |
+
+- **Free models** are the eligible + fresh entries of the infinite-quota
+  eligibility registry, tried **in rotation** (durable round-robin cursor) so
+  consecutive depth-1 dispatches cycle through all eligible free models.
+- **`opencode-go/hy4-flash`** is the first paid fallback at both depths.
+- **`llama-local/qwen3.5-4b`** (llama.cpp) is always the final fallback.
+- Depth follows the active `experimental.subagent_depth` (read at runtime): with
+  depth 2 the orchestrator dispatches level-1 workers; a worker spawning a
+  level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
+
+## Rate limits / failures — swap models, same brief
+
+When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted) or
+unavailable (model/provider error), the orchestrator **swaps to the next model
+in the chain** and retries the **same task brief** (re-dispatch with the next
+`model`, or switch the session model via the OpenCode API):
+
+1. Attempt the current candidate with the selected model.
+2. On rate limit / unavailable / provider error: take the next entry from
+   `fallback_chain` and retry the same brief (do not start a different task,
+   do not lose the brief).
+3. Record each swap (task note / journal event) — failed or incomplete work is
+   never silently discarded.
+4. If the chain is exhausted: escalate (`tier: none` / owner) — never silently
+   drop the task, never pin a single model by hand.
+
+`-ExcludeModel` re-runs the selector without the rate-limited model(s); the
+model is excluded for that dispatch, not globally blacklisted.
 
 ## Components
 
@@ -23,39 +54,61 @@ Fields: model_id, provider, eligibility_status, source_urls, evidence,
 retrieved_at, last_verified_at, caveats. Historical snapshots preserved.
 
 Staleness: entries older than `max_age_days` (default 7, configurable) are
-effectively ineligible.
+effectively ineligible (skipped by the selector, remaining entries rotate).
 
 ### 2. Local Model Availability
-Local = inference instances currently available on the machine. Detected at
-dispatch time via read-only GETs (Basalt `/v1/models`/`/v1/status`,
-llama.cpp `/health`). Never start/stop/unload/restart anything.
+Local llama.cpp = the `llama-local` provider (`qwen3.5-4b`). The selector
+performs a read-only GET `${WorkerUrl}/health` (default `http://10.0.0.18:8080`)
+and reports reachability in `local_availability`; the final chain entry always
+includes `llama-local/qwen3.5-4b` and the dispatch attempt is the authority.
+Never start/stop/unload/restart anything.
 
 ### 3. Cheaper-Model Audit
 Same cadence. Rank top 3 paid chat models by cost, capability, context, reliability.
 Exclude free (tier-1), decision/embedding types, missing/ambiguous pricing.
-Reassess each audit; no stale claims.
+Reassess each audit; no stale claims. (`hy4-flash` is the audited top cheaper
+model and the designated first paid fallback.)
+
+## Selector
+
+`tools/worker-model-select.ps1 -Depth <1|2>` prints JSON:
+
+- `depth` — 1 or 2
+- `selected_model` — first candidate; pass it as the `subagent` tool's `model`
+- `fallback_chain` — ordered candidates to try on rate limit / failure
+- `tier` — `free-rotation` | `hy4-flash` | `local` | `none`
+- `rotation_index`, `rotation_count` — free-model cursor position (depth 1)
+- `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
+
+Options: `-ExcludeModel <model-id...>` (skip rate-limited/failed models),
+`-RotationStatePath <file>` (default `orchestration/state/worker-model-rotation.json`,
+gitignored), `-RecordPath <file>` (append audit records), `-Now <iso>` (tests),
+`-WorkerHealthFixturePath <file>` (tests).
+
+Exit 0 with `selected_model`; exit non-zero with `tier: none` and
+`no eligible worker model — escalate to Oscar/owner` when the chain is empty.
 
 ## Operating rules
 
-- Strict tier order 1 -> 2 -> 3.
-- Escalate only when necessary.
-- Escalation when no eligible model: selector exits non-zero with
-  "no eligible worker model — escalate to Oscar/owner".
+- Depth chain order is strict; swap forward only.
+- Free models rotate for depth 1; depth 2 never uses free models.
+- Rate-limited/unavailable model → swap to the next chain entry, same brief,
+  record the swap; escalate when the chain is exhausted.
+- Never pin a single static model per agent. Config model pins are defaults only
+  for dispatches that did not pass an explicit `model`; the orchestrator always
+  passes the dispatch-time selected model.
+- Never start/stop/unload/restart any inference server to change models.
 
 ## Audit cadence
 
 Periodic (e.g. weekly). Command: `pwsh tools/worker-model-audit.ps1`.
 Scheduling is a deployment step (not created here).
 
-## Selection results
-
-Selector prints JSON `{ selected_model, tier, reasons, registry evidence
-timestamps, local availability snapshot, checked_at }`. Optional `-RecordPath`
-appends an audit record.
-
 ## Example usage
 
-```
-pwsh tools/worker-model-select.ps1
-pwsh tools/worker-model-audit.ps1 -Check
+```powershell
+pwsh tools/worker-model-select.ps1 -Depth 1   # level-1 subagent dispatch
+pwsh tools/worker-model-select.ps1 -Depth 2   # level-2 child (spawned by a level-1 worker)
+pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
+pwsh tools/worker-model-allocation-tests.ps1  # 51 assertions, PS 7 + PS 5.1
 ```

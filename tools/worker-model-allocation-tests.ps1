@@ -19,6 +19,7 @@ $modelsFixture = @'
     {"id":"free-b","name":"Free B","type":"chat","limit":{"context":262144},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"capabilities":{"tools":{"supported":true},"reasoning":false,"structured_output":false},"go":{"monthly_usage":null,"training":false,"zdr":true,"limited_regions":null},"status":"beta"},
     {"id":"paid-contradiction","name":"Paid Contradiction","type":"chat","limit":{"context":100000},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":true},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
     {"id":"paid-cheap","name":"Paid Cheap","type":"chat","limit":{"context":1000000},"cost":{"text":{"input":{"price":0.1},"output":{"price":0.2}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":true},"go":{"monthly_usage":{"go":60},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"hy4-flash","name":"HY4 Flash","type":"chat","limit":{"context":500000},"cost":{"text":{"input":{"price":0.2},"output":{"price":0.4}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":false},"go":{"monthly_usage":{"go":20},"training":false,"zdr":true,"limited_regions":null}},
     {"id":"paid-mid","name":"Paid Mid","type":"chat","limit":{"context":500000},"cost":{"text":{"input":{"price":0.5},"output":{"price":1.0}}},"capabilities":{"tools":{"supported":false},"reasoning":true,"structured_output":false},"go":{"monthly_usage":{"go":15},"training":false,"zdr":true,"limited_regions":null}},
     {"id":"embed-x","name":"Embed X","type":"embedding","limit":{"context":8192},"cost":{"text":{"input":{"price":0.02},"output":{"price":0}}},"capabilities":{"tools":{"supported":false},"reasoning":false,"structured_output":false},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
     {"id":"decision-y","name":"Decision Y","type":"decision","limit":{"context":262144},"cost":{"text":{"input":{"price":0.1},"output":{"price":0}}},"capabilities":{"tools":{"supported":false},"reasoning":false,"structured_output":false},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
@@ -45,8 +46,9 @@ Assert 'missing-fields ineligible' (($inf.entries | Where-Object model_id -eq 'm
 Assert 'cheaper excludes free' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'free-a'))
 Assert 'cheaper excludes embedding' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'embed-x'))
 Assert 'cheaper excludes decision' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'decision-y'))
-Assert 'cheaper top3 count 2 (fixture candidates)' (@($cheap.top_three).Count -eq 2)
+Assert 'cheaper top3 count 3 (fixture candidates)' (@($cheap.top_three).Count -eq 3)
 Assert 'cheaper top1 paid-cheap' ($cheap.top_three[0].model_id -eq 'paid-cheap')
+Assert 'cheaper top2 hy4-flash' ($cheap.top_three[1].model_id -eq 'hy4-flash')
 $auditedAt = $cheap.top_three[0].audited_at
 if ($auditedAt -is [datetime]) { $auditedAt = $auditedAt.ToString('yyyy-MM-ddTHH:mm:ssZ') }
 Assert 'audited_at recorded' ($auditedAt -eq $now)
@@ -85,67 +87,102 @@ $unchangedAt = $infUnchanged.retrieved_at
 if ($unchangedAt -is [datetime]) { $unchangedAt = $unchangedAt.ToString('yyyy-MM-ddTHH:mm:ssZ') }
 Assert 'registry unchanged on failure' ($unchangedAt -eq '2026-12-17T13:00:00Z')
 
-# Selector tests
-# tier1 present
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -BasaltModelsFixturePath (Join-Path $work 'nope.json') 2>&1
-# Basalt fixture unreachable marker? We'll pass a fixture for basalt loaded
-$basaltFixture = Join-Path $work 'basalt.json'
+# Selector tests (owner 2026-12-18 depth-based chain + rotation + exclusions)
+$basaltFixture = Join-Path $work 'basalt.json'   # deprecated param; Basalt is not in the current chain
 [System.IO.File]::WriteAllText($basaltFixture, '{"data":[{"id":"qwen4-local","status":"loaded"}]}')
 $workerUnreach = Join-Path $work 'worker_unreach.txt'
 [System.IO.File]::WriteAllText($workerUnreach, 'UNREACHABLE')
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -BasaltModelsFixturePath $basaltFixture -WorkerHealthFixturePath $workerUnreach 2>&1
-$sel = $selOut | ConvertFrom-Json
-Assert 'tier1 selected when present' ($sel.tier -eq 'infinite-quota')
-Assert 'tier1 model opencode-go/free-a' ($sel.selected_model -eq 'opencode-go/free-a')
-
-# tier1 absent + local available
-$regEmpty = Join-Path $work 'regEmpty'
-New-Item -ItemType Directory -Force -Path $regEmpty | Out-Null
-# create registry with no eligible (all stale) by using old now? Instead modify infinite registry eligibility
-$infCopy = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | ConvertFrom-Json
-foreach ($e in $infCopy.entries) { $e.eligibility_status = 'ineligible' }
-$infCopy | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $regEmpty 'infinite-quota-registry.json')
-Copy-Item (Join-Path $regDir 'cheaper-models-audit.json') (Join-Path $regEmpty 'cheaper-models-audit.json')
-$selOut = & $selectScript -RegistryDir $regEmpty -Now $now2 -BasaltModelsFixturePath $basaltFixture -WorkerHealthFixturePath $workerUnreach 2>&1
-$sel = $selOut | ConvertFrom-Json
-Assert 'local chosen when no tier1' ($sel.tier -eq 'local')
-Assert 'local selected basalt/qwen4-local' ($sel.selected_model -eq 'basalt/qwen4-local')
-
-# worker healthy path
 $workerHealthy = Join-Path $work 'worker_healthy.txt'
 [System.IO.File]::WriteAllText($workerHealthy, 'ok')
-$selOut = & $selectScript -RegistryDir $regEmpty -Now $now2 -BasaltModelsFixturePath (Join-Path $work 'basalt_unreach.json') -WorkerHealthFixturePath $workerHealthy 2>&1
-# basalt fixture missing -> unreachable; but we pass a non-existent file path -> read fails -> unreachable
-$sel = $selOut | ConvertFrom-Json
-Assert 'worker chosen when basalt unreachable' ($sel.tier -eq 'local' -and $sel.selected_model -eq 'llama-server/qwen3.5-4b')
+$rotPath = Join-Path $work 'rotation-state.json'
 
-# no tier1/no local => cheaper
-$selOut = & $selectScript -RegistryDir $regEmpty -Now $now2 -BasaltModelsFixturePath (Join-Path $work 'nope.json') -WorkerHealthFixturePath $workerUnreach 2>&1
+# depth 1: free models in rotation, then hy4-flash, then local llama
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+Assert 'selector exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
-Assert 'cheaper chosen when no tier1/local' ($sel.tier -eq 'cheaper-audited')
+Assert 'depth defaults to 1' ($sel.depth -eq 1)
+Assert 'depth1 tier free-rotation' ($sel.tier -eq 'free-rotation')
+Assert 'depth1 first free in registry order' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'depth1 chain free-a,free-b,hy4,local' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'depth1 rotation_index 0' ($sel.rotation_index -eq 0)
+Assert 'depth1 rotation_count 2' ($sel.rotation_count -eq 2)
+Assert 'depth1 local probe reachable recorded' ($sel.local_availability.llama.reachable -eq $true)
 
-# nothing eligible => non-zero + escalate
+# second call rotates cursor to the next free model
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'rotation advances selected model to free-b' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'rotation advances rotation_index to 1' ($sel.rotation_index -eq 1)
+Assert 'rotated chain wraps around' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,opencode-go/free-a,opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+
+# third call wraps back to free-a
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'rotation wraps back to free-a' ($sel.selected_model -eq 'opencode-go/free-a')
+
+# exclude a rate-limited free model -> next free model selected, excluded model absent
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/free-a' 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'excluded model skipped (free-b leads)' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'excluded model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+
+# depth 2: hy4-flash then local llama, never free models
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 2>&1
+Assert 'depth2 exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth2 tier hy4-flash' ($sel.tier -eq 'hy4-flash')
+Assert 'depth2 selected hy4-flash' ($sel.selected_model -eq 'opencode-go/hy4-flash')
+Assert 'depth2 chain hy4 then local only' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'depth2 excludes free models' ((@($sel.fallback_chain) -join ',') -notmatch 'free-')
+Assert 'depth2 rotation_index null' ($null -eq $sel.rotation_index)
+
+# exclude hy4-flash at depth 2 -> local llama selected
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 -ExcludeModel 'opencode-go/hy4-flash' 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth2 hy4 excluded -> local selected' ($sel.selected_model -eq 'llama-local/qwen3.5-4b' -and $sel.tier -eq 'local')
+
+# no eligible free entry (empty registry) -> hy4-flash then local
 $regNone = Join-Path $work 'regNone'
 New-Item -ItemType Directory -Force -Path $regNone | Out-Null
-# empty registries
 '{ "schema_version":"1.0","max_age_days":7,"entries":[] }' | Set-Content (Join-Path $regNone 'infinite-quota-registry.json')
 '{ "schema_version":"1.0","max_age_days":7,"audit_at":"2020-01-01T00:00:00Z","top_three":[] }' | Set-Content (Join-Path $regNone 'cheaper-models-audit.json')
-$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -BasaltModelsFixturePath (Join-Path $work 'nope.json') -WorkerHealthFixturePath $workerUnreach 2>&1
-Assert 'nothing eligible non-zero' ($LASTEXITCODE -ne 0)
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerUnreach -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'tier none' ($sel.tier -eq 'none')
-Assert 'escalate message present' (($sel.reasons -join ' ') -match 'escalate')
+Assert 'no free registry -> hy4-flash selected' ($sel.selected_model -eq 'opencode-go/hy4-flash' -and $sel.tier -eq 'hy4-flash')
+Assert 'no free registry -> chain hy4 then local' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'unreachable local probe recorded' ($sel.local_availability.llama.reachable -eq $false)
 
-# stale tier1 skipped: make eligible entry old
+# stale tier1 entry is skipped (not in chain)
 $regStale = Join-Path $work 'regStale'
 New-Item -ItemType Directory -Force -Path $regStale | Out-Null
 $infStale = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | ConvertFrom-Json
 foreach ($e in $infStale.entries) { if ($e.model_id -eq 'free-a') { $e.last_verified_at = '2020-01-01T00:00:00Z'; $e.eligibility_status='eligible' } else { $e.eligibility_status='ineligible' } }
 $infStale | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $regStale 'infinite-quota-registry.json')
 Copy-Item (Join-Path $regDir 'cheaper-models-audit.json') (Join-Path $regStale 'cheaper-models-audit.json')
-$selOut = & $selectScript -RegistryDir $regStale -Now $now2 -BasaltModelsFixturePath (Join-Path $work 'nope.json') -WorkerHealthFixturePath $workerUnreach 2>&1
+$selOut = & $selectScript -RegistryDir $regStale -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'stale tier1 skipped -> cheaper' ($sel.tier -ne 'infinite-quota')
+Assert 'stale tier1 skipped -> hy4-flash' ($sel.tier -eq 'hy4-flash')
+Assert 'stale free model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+
+# exclude every candidate -> tier none, non-zero, escalate message
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/hy4-flash','llama-local/qwen3.5-4b' 2>&1
+Assert 'chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'tier none when chain exhausted' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+Assert 'escalate message present' ((@($sel.reasons) -join ' ') -match 'escalate')
+
+# corrupt rotation state resets to cursor 0 and still succeeds
+$rotCorrupt = Join-Path $work 'rotation-corrupt.json'
+[System.IO.File]::WriteAllText($rotCorrupt, 'not-json')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotCorrupt 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'corrupt rotation state resets to first free model' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.rotation_index -eq 0)
+Assert 'corrupt rotation state noted' ((@($sel.reasons) -join ' ') -match 'rotation state unreadable')
+
+# record path appends JSON records
+$recPath = Join-Path $work 'records\selection.jsonl'
+$null = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -RecordPath $recPath 2>&1
+Assert 'record path written' ((Test-Path $recPath) -and ((Get-Content $recPath).Count -ge 1))
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
