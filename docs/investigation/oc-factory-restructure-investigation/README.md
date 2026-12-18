@@ -30,7 +30,7 @@ versions, commands and coupling claims below are drawn from that source.
 | [`05-lifecycle-install-update-remove-recovery.md`](05-lifecycle-install-update-remove-recovery.md) | Modular install / upgrade / remove / recovery design |
 | [`06-migration-plan.md`](06-migration-plan.md) | Phased migration, risks, acceptance criteria, open questions |
 | [`07-findings-index.md`](07-findings-index.md) | Consolidated finding IDs (F-*) and decision points (Q-*) raised by the investigation |
-| [`DECISIONS.md`](DECISIONS.md) | Owner decisions Q-1…Q-5 (resolved 2026-12-17) with context and consequences |
+| [`DECISIONS.md`](DECISIONS.md) | Owner decisions Q-1..Q-6 (Q-1..Q-5 2026-12-17; Q-6 2026-12-18, F-13) with context and consequences |
 | [`A1-profile-schema.md`](A1-profile-schema.md) + [`profile.schema.json`](profile.schema.json) | Design deliverable: profile schema v1, render contract, example profiles, validation |
 | [`A2-golden-config-baseline.md`](A2-golden-config-baseline.md) | Design deliverable: golden-config capture plan + live-vs-template drift (F-13) |
 | [`A3-repo-layout-map.md`](A3-repo-layout-map.md) | Design deliverable: target 7-module source layout, old→new path map, manifest stubs |

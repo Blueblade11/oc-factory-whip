@@ -53,6 +53,7 @@ If the repo HEAD has moved since `3abdf7e`, re-verify the line numbers in
 | Q-3 | **7-module split**: core, agents, tools, config, skills, commands, adapters |
 | Q-4 | Adapters are **global, project-overridable** |
 | Q-5 | Keep `harness.ps1 update` as an **alias** of `factory update` |
+| Q-6 | F-13 drift: keep template as portable minimum; live superset = redacted golden baseline; renderer merge-preserves unknown keys (T072) |
 
 ---
 
@@ -69,16 +70,15 @@ If the repo HEAD has moved since `3abdf7e`, re-verify the line numbers in
 - No repo files moved/reorganized into `modules/`.
 - No profile renderer, module installer, or project-install command implemented.
 - No golden baseline fixture captured into the repo (plan only).
-- Template↔live drift (F-13) **not reconciled** — it is an owner choice (see §5).
-
+- Template/live drift (F-13) **resolved (Q-6, 2026-12-18, owner):** keep `config/opencode.json.template` as the portable minimum; capture the redacted live superset as the Phase 1 golden baseline; renderer must MERGE-preserve unknown keys. See `DECISIONS.md` Q-6 and `A2-golden-config-baseline.md` §4.
 ---
 
 ## 5. Immediate next steps (in order)
 
-1. **Owner reconciliation of F-13** (template vs live drift). Recommended: keep
+1. **[DONE 2026-12-18, Q-6] Owner reconciliation of F-13** (template vs live drift). Decision: keep
    the template as the portable minimum, capture the live superset as the
-   redacted golden baseline, rely on the renderer's merge-preservation rule.
-   Confirm with owner before freezing the phase-1 golden fixture.
+   redacted golden baseline, and require the renderer's merge-preservation rule.
+   Recorded in `DECISIONS.md` Q-6; A2/07 updated. Phase-1 golden fixture can now be frozen per A2.
 2. **Seed tracking**: per repo harness protocol, every new task needs a GitHub
    Issue **before** implementation (search for duplicates first; issue title
    carries the board task-ID prefix; cross-link issue ↔ board; commits reference
@@ -141,4 +141,4 @@ Get-Content D:\oc-factory-restructure-investigation\DECISIONS.md -Raw
 - [x] Provenance (repo HEAD, hashes, date) recorded
 - [x] Explicit next steps + constraints
 - [ ] GitHub issues / harness board tasks created (deliberately not done yet)
-- [ ] Template↔live drift reconciled (owner choice pending)
+- [x] Template/live drift reconciled (owner decision Q-6, 2026-12-18: template = portable minimum; live superset = redacted golden baseline; renderer merge-preserves unknown keys)

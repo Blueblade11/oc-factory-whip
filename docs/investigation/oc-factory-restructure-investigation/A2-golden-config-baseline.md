@@ -1,9 +1,9 @@
-# A2 — Golden config baseline (design deliverable)
+# A2 - Golden config baseline (design deliverable)
 
 Phase 1's safety net: prove the profile renderer reproduces the **current** live
 OpenCode configuration byte-for-byte before any other refactor step.
 
-**Status:** capture plan + structural baseline recorded. No files in
+**Status:** capture plan + structural baseline recorded; **F-13 reconciled by owner decision Q-6 (2026-12-18, see `DECISIONS.md`)**. No files in
 `oc-factory-whip` were changed. Machine-specific values are *described*, not
 copied here.
 
@@ -43,8 +43,15 @@ compared (read-only). **They are not the same shape.** The live
    current bootstrap "never clobber without `-Force`" behaviour.
 3. **Drift detection is needed**: template ↔ live drift must be surfaced by
    `doctor -CompareLive` (already a drift tool) so the repo template and/or the
-   live config can be reconciled deliberately before phase 1's golden test is
-   frozen. This is a phase-0 prerequisite, not an automatic overwrite.
+   live config can be reconciled deliberately (before phase 1's golden test is
+   frozen). This is a phase-0 prerequisite, not an automatic overwrite.
+
+**Resolution (Q-6, 2026-12-18, owner):** F-13 is resolved. Keep `config/opencode.json.template` as the portable minimum (no template edit). The Phase 1 (T072) golden baseline is the
+**redacted live superset** (`%USERPROFILE%\.config\opencode\opencode.json`) captured per §2.
+The drift is explained by intentional live-only extras (providers `llama-local` + `deepseek`,
+remote MCP `game-dictionary`) that are unmanaged by the portable template; they are preserved
+by the merge-preservation rule (consequence 2), which is a required Phase 1 renderer behavior.
+See `DECISIONS.md` Q-6.
 
 ---
 
@@ -106,9 +113,4 @@ reads or stores key material. The normalized baseline is the fixture.)
   facts and hashes.
 - The live config can change after capture; the golden fixture is a point-in-time
   baseline tied to its recorded hash, not a live assertion.
-- The template↔live drift (F-13) is an open reconciliation item for the owner:
-  either bring the template forward to include the extra providers/MCP (so a
-  fresh install matches this machine) or accept the baseline as a superset and
-  keep the template as the portable minimum. Recommended: keep the template as
-  the portable minimum, capture the host superset as the golden baseline, and
-  let the merge-preservation rule cover live extras.
+- **F-13 resolved (Q-6, 2026-12-18, owner):** keep `config/opencode.json.template` as the portable minimum (no template edit). The Phase 1 (T072) golden baseline is the **redacted live superset** captured per §2. The profile renderer must **MERGE-preserve unknown keys** (extra providers `llama-local`/`deepseek`, remote MCP `game-dictionary`, user additions) and never clobber them. The drift is explained by these intentional live-only extras unmanaged by the portable template; no unexplained live/template drift remains. See `DECISIONS.md` Q-6.
