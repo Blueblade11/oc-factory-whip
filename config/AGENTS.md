@@ -109,22 +109,7 @@ still causes no Basalt router model swaps (and Perry does not consume Basalt VRA
 An existing session may still keep its stored model (reselect the model if a
 session was started on another profile).
 
-**Perry (`plan`) external-model exception + automatic Basalt fallback (D-018,
-T058 / issue #115, design record D-019):** the read-only `plan` agent is the one
-owner-approved exception — pinned to `opencode-go/kimi-k3.1-pro` (external
-managed provider; Perry is rarely called). OpenCode v2 has no per-agent fallback
-field (agent `model` is single-valued; an unavailable model fails with `Model
-unavailable`), so `tools\perry-fallback.ps1` probes OpenCode Go reachability
-(free models-listing GET at `https://opencode.ai/inference/go/v1/models` — no
-inference, no keys) and rewrites exactly one field, `agents.plan.model`:
-unreachable → `basalt/qwen4-local`; reachable again → `opencode-go/kimi-k3.1-pro`
-(auto-recovery; `-HoldFallback` suppresses it). OpenCode hot-reloads the config —
-no restart, no Basalt-Ada interaction, no effect on any other agent or the
-top-level default; the fallback points Perry at the existing global default, so
-single-resident rules are unaffected. Deploy/operate: `-ProbeOnly` diagnoses
-(read-only); scheduled-task registration and any live-config deployment are
-orchestrator/owner steps documented in the script header — never applied by the
-script itself beyond the single field at runtime.
+**Perry (`plan`) external-model exception + automatic Basalt fallback:** trigger `tools\perry-fallback.ps1` when OpenCode Go is unreachable (rewrites only `agents.plan.model`); see script header for deploy/operate. Manual revert: set `agents.plan.model` to `basalt/qwen4-local`.
 
 - The retired `specialist-light` / `specialist-coder` agents (Ollama-exclusive)
   are in `orchestration\retired\agents\` — do not use or re-point them;
@@ -133,16 +118,7 @@ script itself beyond the single field at runtime.
   (`providers.basalt.models`); add entries only for profiles that exist in
   `basalt_config.json` and are served (check `GET /v1/models`).
 
-> **Superseding note (bounded delegation, D-012, 2026-12-14/15):** the record
-> above ("every agent runs on `basalt/qwen4-local`") stands for all **standard
-> agents** except the documented Perry exception — unchanged. The optional bounded workers (Qwen3.5-4B/9B served by
-> llama.cpp via llama-swap, `config/local/llama-swap/`) were later registered
-> but their agent definitions were **removed 2026-12-16** (owner directive,
-> issue #105) — capability dormant; the llama-swap router entries are
-> preserved. Delegation was **disabled by default** and owner-controlled;
-> exclusive model residency is preserved (llama-swap exclusive group).
-> Canonical doc: `docs/workflow/bounded-delegation.md`; decision:
-> `docs/DECISIONS.md` D-012.
+> Bounded delegation: capability dormant/disabled by default; canonical doc docs/workflow/bounded-delegation.md (D-012).
 
 ## Execution harness (2026-12-13)
 
@@ -155,17 +131,12 @@ A reusable project execution harness now lives at
   (`complete` refused unless every declared verification stage 1–6 is
   resolved with evidence), attempt-limited retry escalation, rendered
   TASKS/PROJECT_STATE/DELIVERABLES. Self-tests: `harness-tests.ps1`
-  (as of engine 2.2.2 (2026-12-16): 299 passed; run after any engine change -
-  the live count is machine-checked by `tools\doctor.ps1 -SelfTest` against the
-  README pin; this file's claim is as-of-scoped so it does not re-stale on
-  every engine bump).
+  (run after any engine change; live count machine-checked by `tools\doctor.ps1 -SelfTest` against the README pin).
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
   stages 1–6, never fixes code), `documenter` (evidence-only docs). All
   pinned `basalt/qwen4-local` (Perry/`plan` is the documented external exception).
   Planning role = orchestrator + `explore` (+ Perry).
-  (The optional bounded workers were removed 2026-12-16 — owner directive,
-  issue #105; historical protocol: `docs/workflow/bounded-delegation.md`.)
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
   (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
   general, build`) gives coding subagents their own branch + worktree per
@@ -183,14 +154,7 @@ A reusable project execution harness now lives at
   task carries the task ID as its title prefix (`Tnnn: Category — Description`),
   allocated on the board first and validated with `harness.ps1 issue-map`
   before dispatch. Full spec: harness README "GitHub issue tracking".
-- **Owner decisions (2026-12-17, T062/#128)**: decisions that require the owner
-  use OpenCode's native `question` tool - a structured prompt (header,
-  self-contained question, options with concise descriptions, recommended
-  option first, free-form answer always available) raised by the orchestrator;
-  never a plain-text question or a silent end-of-turn stall. Subagents return a
-  `DECISION-REQUIRED` block that the orchestrator converts into a question
-  prompt; answers are recorded in the harness journal / DECISIONS. Full policy:
-  `docs/workflow/owner-decisions.md`.
+- **Owner decisions**: native question tool; full policy docs/workflow/owner-decisions.md.
 
 ## GitHub identity and repo workflow (2026-12-14)
 

@@ -231,10 +231,10 @@ Protocol:
 ## Escalation policy (Z-workstream)
 
 Evidence-based escalation policy for Z-workstream delegation: externally
-observable triggers only, Vice evaluates evidence, Oscar decides and dispatches
-Qwen4 takers, max one escalation per task. Full policy:
-`docs/workflow/z-escalation.md` (issue #145). Companion to Z004 delegation
-gate; delegation refused unless the gate is enabled.
+observable triggers only, Vice (default-disabled) evaluates evidence, Oscar
+decides and dispatches Qwen4 takers, max one escalation per task. Full
+policy: `docs/workflow/z-escalation.md` (issue #145). Companion to Z004
+delegation gate; delegation refused unless the gate is enabled.
 
 ## GitHub issue tracking (intake layer, since 2026-12-14)
 
