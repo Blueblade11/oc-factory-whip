@@ -3264,8 +3264,13 @@ if ($out -match 'In-flight work' -and $out -notmatch 'Would POST') { $script:Pas
 # complete the task (reopen? just fail? Actually mark completed via impl-done impossible; reset by removing in-flight via pause? Instead claim a fresh board with no in-flight)
 $p3 = New-TestProject 'gp-idle'
 & $script:Harness init -Project $p3 -Force | Out-Null
+# Hermetic idle registry (#196): never read the machine default registry here, which may
+# list projects with in-flight work on an installed machine (non-hermetic). Object schema
+# also exercises C002 ({path,registeredAt}).
+$regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
+@{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -DryRun 2>&1 | Out-String
+$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
 if ($out2 -match 'Would POST') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
 
 # T030o (#193): C002 object-schema registry entries ({path,registeredAt}) must not crash the tool
