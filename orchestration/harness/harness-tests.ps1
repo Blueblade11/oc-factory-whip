@@ -709,6 +709,161 @@ Assert-Throws 'T-19d verify without -By refused' $p @('verify', '-Id', 'T002', '
 # independent verifier accepted on same stage
 Run-H $p @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
 
+# ---------------------------------------------------------------- T-19e missing -By fail-closed + side-effect free (issue #158)
+$p = New-TestProject 'proj-t19e'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't19e target')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1', '-Tests', 'suite', '-VerifyNeeds', 'stages 1-6')
+$statePath = Join-Path $p '.harness\tasks.json'
+$beforeHash = (Get-FileHash $statePath).Hash
+$refused = $false; $msg = ''
+try {
+    $params = ConvertTo-HarnessParams @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass')
+    $params['Project'] = $p
+    $null = & $script:Harness @params 2>&1
+} catch { $refused = $true; $msg = $_.Exception.Message }
+$afterHash = (Get-FileHash $statePath).Hash
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$recs = @(($st.tasks | Where-Object { $_.id -eq 'T001' }).verification)
+if ($refused -and $msg -like '*required*' -and $recs.Count -eq 0 -and $st.tasks[0].status -eq 'AwaitingVerification' -and $beforeHash -eq $afterHash) {
+    $script:Pass++; Write-Host 'PASS  T-19e missing -By refused, no record, status/hash unchanged'
+} else {
+    $script:Fail++; $script:Failures += 'T-19e'
+    Write-Host "FAIL  T-19e refused=$refused recs=$($recs.Count) status=$($st.tasks[0].status) hashEqual=$($beforeHash -eq $afterHash) msg='$msg'"
+}
+
+# ---------------------------------------------------------------- T-19f same-agent refused (normalised) + independent accepted (issue #158)
+$p = New-TestProject 'proj-t19f'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't19f target')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1', '-Tests', 'suite', '-VerifyNeeds', 'stages 1-6')
+$statePath = Join-Path $p '.harness\tasks.json'
+$refusedCount = 0
+foreach ($by in @('implementer','IMPLEMENTER',' implementer ')) {
+    $r = $false; $m = ''
+    try {
+        $params = ConvertTo-HarnessParams @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', $by)
+        $params['Project'] = $p
+        $null = & $script:Harness @params 2>&1
+    } catch { $r = $true; $m = $_.Exception.Message }
+    if ($r -and $m -like '*same-agent*') { $refusedCount++ }
+}
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$recs = @(($st.tasks | Where-Object { $_.id -eq 'T001' }).verification)
+Run-H $p @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'verifier')
+$st2 = Get-Content $statePath -Raw | ConvertFrom-Json
+$rec = (($st2.tasks | Where-Object { $_.id -eq 'T001' }).verification | Where-Object { $_.stage -eq 1 })
+if ($refusedCount -eq 3 -and $recs.Count -eq 0 -and $st.tasks[0].status -eq 'AwaitingVerification' -and $rec.by -eq 'verifier' -and ($st2.tasks | Where-Object { $_.id -eq 'T001' }).assignedAgent -eq 'implementer') {
+    $script:Pass++; Write-Host 'PASS  T-19f same-agent (3 variants) refused; independent accepted, attribution preserved'
+} else {
+    $script:Fail++; $script:Failures += 'T-19f'
+    Write-Host "FAIL  T-19f refusedCount=$refusedCount recs=$($recs.Count) by=$($rec.by)"
+}
+
+# ---------------------------------------------------------------- T-19g missing implementer identity refused (issue #158)
+$p = New-TestProject 'proj-t19g'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't19g target')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1', '-Tests', 'suite', '-VerifyNeeds', 'stages 1-6')
+$statePath = Join-Path $p '.harness\tasks.json'
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$st.tasks[0].assignedAgent = $null
+$st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+$refused = $false; $msg = ''
+try {
+    $params = ConvertTo-HarnessParams @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'verifier')
+    $params['Project'] = $p
+    $null = & $script:Harness @params 2>&1
+} catch { $refused = $true; $msg = $_.Exception.Message }
+$st2 = Get-Content $statePath -Raw | ConvertFrom-Json
+$recs = @(($st2.tasks | Where-Object { $_.id -eq 'T001' }).verification)
+if ($refused -and $msg -like '*implementer identity*' -and $recs.Count -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-19g missing implementer identity refused, no record'
+} else {
+    $script:Fail++; $script:Failures += 'T-19g'
+    Write-Host "FAIL  T-19g refused=$refused recs=$($recs.Count) msg='$msg'"
+}
+
+# ---------------------------------------------------------------- T-19h complete-time defence in depth (issue #158)
+$p = New-TestProject 'proj-t19h'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't19h target')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1', '-Tests', 'suite', '-VerifyNeeds', 'stages 1-6')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+$statePath = Join-Path $p '.harness\tasks.json'
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$task = $st.tasks | Where-Object { $_.id -eq 'T001' }
+if ($task.status -eq 'Verified') { $script:Pass++; Write-Host 'PASS  T-19h0 reached Verified legitimately' } else { $script:Fail++; $script:Failures += 'T-19h0'; Write-Host "FAIL  T-19h0 status=$($task.status)" }
+# (i) by null -> complete refused
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$st.tasks[0].verification[0].by = $null
+$st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+$r1 = $false; $m1 = ''
+try { Run-H $p @('complete', '-Id', 'T001') } catch { $r1 = $true; $m1 = $_.Exception.Message }
+# (ii) by = assignedAgent -> complete refused
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$st.tasks[0].verification[0].by = 'implementer'
+$st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+$r2 = $false; $m2 = ''
+try { Run-H $p @('complete', '-Id', 'T001') } catch { $r2 = $true; $m2 = $_.Exception.Message }
+# restore valid independent by -> complete succeeds
+$st = Get-Content $statePath -Raw | ConvertFrom-Json
+$st.tasks[0].verification[0].by = 'external-verifier'
+$st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
+$ok = $true
+try { Run-H $p @('complete', '-Id', 'T001') } catch { $ok = $false; Write-Host "complete err: $($_.Exception.Message)" }
+$st3 = Get-Content $statePath -Raw | ConvertFrom-Json
+$task3 = $st3.tasks | Where-Object { $_.id -eq 'T001' }
+if ($r1 -and $m1 -like '*no independent verifier*' -and $r2 -and $m2 -like '*same-agent*' -and $ok -and $task3.status -eq 'Completed') {
+    $script:Pass++; Write-Host 'PASS  T-19h complete-time defence: null refused, same-agent refused, valid completes'
+} else {
+    $script:Fail++; $script:Failures += 'T-19h'
+    Write-Host "FAIL  T-19h r1=$r1 m1='$m1' r2=$r2 m2='$m2' ok=$ok status=$($task3.status)"
+}
+
+# ---------------------------------------------------------------- T-19i rebuild attribution + enforcement after rebuild (issue #158)
+$p = New-TestProject 'proj-t19i'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't19i target')   # T001
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.ps1', '-Tests', 'suite', '-VerifyNeeds', 'stages 1-6')
+Run-H $p @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+$statePath = Join-Path $p '.harness\tasks.json'
+$corruptPayload = 'not-valid-json{{{'
+Set-Content $statePath -Value $corruptPayload -Encoding utf8
+$r = Invoke-HFile $p @('list')
+$st = Read-StateJson $statePath
+$task = $st.tasks | Where-Object { $_.id -eq 'T001' }
+$rec = $task.verification | Where-Object { $_.stage -eq 1 }
+$preserveOk = ($task.assignedAgent -eq 'implementer' -and $rec.by -eq 'external-verifier')
+if ($r.Exit -eq 0 -and $preserveOk) { $script:Pass++; Write-Host 'PASS  T-19i rebuild preserved assignedAgent and verification.by' } else { $script:Fail++; $script:Failures += 'T-19i-a'; Write-Host "FAIL  T-19i-a exit=$($r.Exit) assigned=$($task.assignedAgent) by=$($rec.by)" }
+# same-agent refused after rebuild
+$refused = $false; $msg = ''
+try {
+    $params = ConvertTo-HarnessParams @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'pass', '-By', 'implementer')
+    $params['Project'] = $p
+    $null = & $script:Harness @params 2>&1
+} catch { $refused = $true; $msg = $_.Exception.Message }
+# independent accepted after rebuild
+Run-H $p @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
+$st2 = Get-Content $statePath -Raw | ConvertFrom-Json
+$rec2 = ($st2.tasks | Where-Object { $_.id -eq 'T001' }).verification | Where-Object { $_.stage -eq 2 }
+if ($refused -and $msg -like '*same-agent*' -and $rec2.by -eq 'external-verifier') {
+    $script:Pass++; Write-Host 'PASS  T-19i enforcement after rebuild: same-agent refused, independent accepted'
+} else {
+    $script:Fail++; $script:Failures += 'T-19i-b'
+    Write-Host "FAIL  T-19i-b refused=$refused msg='$msg' by2=$($rec2.by)"
+}
+
 # ---------------------------------------------------------------- T-20 telemetry (FR-09, issue #17)
 $p = New-TestProject 'proj-stats'
 Run-H $p @('init')
