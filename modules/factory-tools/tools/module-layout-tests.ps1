@@ -237,7 +237,10 @@ try {
         @{ Old = 'tools\deepseek-gate\_gen_holidays.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\_gen_holidays.py' },
         @{ Old = 'tools\deepseek-gate\test_gate.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\test_gate.py' },
         @{ Old = 'tools\deepseek-gate\holidays-cn.json'; New = 'modules\factory-adapters\adapters\deepseek-gate\holidays-cn.json' },
-        @{ Old = 'tools\deepseek-usage-audit.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\usage-audit.py' }
+        @{ Old = 'tools\deepseek-usage-audit.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\usage-audit.py' },
+        @{ Old = 'tools\agent-session-gc.py'; New = 'modules\factory-tools\tools\agent-session-gc.py' },
+        @{ Old = 'tools\agent-session-gc-tests.py'; New = 'modules\factory-tools\tools\agent-session-gc-tests.py' },
+        @{ Old = 'tools\repo-access-baseline.json'; New = 'modules\factory-tools\tools\repo-access-baseline.json' }
     )
     foreach ($c in $compatCopies) {
         $oldF = Join-Path $repoRoot $c.Old

@@ -24,12 +24,12 @@
     {
       "src": "tools/agent-session-gc-tests.py",
       "dest": "tools/agent-session-gc-tests.py",
-      "sha256": "B314159CB35DF119CA94C8A826ADAE19B6D61C757CA23042F5F9019316848901"
+      "sha256": "063D5DA2DE899DFDF93276A07E291966077D015B07411006893E689770A53878"
     },
     {
       "src": "tools/agent-session-gc.py",
       "dest": "tools/agent-session-gc.py",
-      "sha256": "F5BEA981C3C180A5FCC8A5F5F985222D57D47FEE929206551A5239F3803FE1F2"
+      "sha256": "3C22418A28D07D19B19508377F65E4AF4C849466EADE5CFA5D1521D63E69CE8C"
     },
     {
       "src": "tools/backup.ps1",
@@ -114,7 +114,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "D992F4DCDA02A83D6F24A594B85240C0CC171ECB8F2CF72F905882E600100010"
+      "sha256": "C6230A0244CC541B40B0CD836638848555953FC5ADB12EB88DE0247CA556B3AA"
     },
     {
       "src": "tools/perry-fallback-tests.ps1",
