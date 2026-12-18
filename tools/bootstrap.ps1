@@ -4,7 +4,7 @@
 #   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell), opencode.
 #      The Basalt-Ada inference server is EXTERNAL and is NOT installed by this script;
 #      if it is unreachable the script warns (non-fatal) and tells you what to do.
-#   2. Deploys repo agents/*.md and orchestration/ (harness + README + retired) into
+#   2. Deploys repo agents/*.md, skills/ and orchestration/ (harness + README + retired) into
 #      ~/.config/opencode/ (default live dir). Existing identical files are skipped;
 #      existing DIFFERING files are only overwritten with -Force (a *.pre-bootstrap.bak
 #      copy of the first-seen original is kept).
@@ -161,6 +161,16 @@ if (Test-Path -LiteralPath $repoAgents) {
     }
 }
 else { Write-Fail "repo agents/ not found at $repoAgents" }
+
+# skills/ -> LiveDir/skills/ (repo is canonical; the live global skills dir is deployed)
+$repoSkills = Join-Path $RepoRoot 'skills'
+if (Test-Path -LiteralPath $repoSkills) {
+    Get-ChildItem -LiteralPath $repoSkills -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring([System.IO.Path]::GetFullPath($repoSkills).Length).TrimStart('\', '/')
+        Sync-File -Source $_.FullName -Dest (Join-Path (Join-Path $LiveDir 'skills') $rel)
+    }
+}
+else { Write-Fail "repo skills/ not found at $repoSkills" }
 
 # config/AGENTS.md -> LiveDir/AGENTS.md (global instructions: personas, hard rules,
 # harness summary; audit D6 — previously never deployed, fresh machines lacked them)
