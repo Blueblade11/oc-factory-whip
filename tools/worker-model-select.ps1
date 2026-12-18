@@ -43,6 +43,9 @@ param(
     [string]$WorkerHealthFixturePath = $null,
     [string]$RecordPath = $null,
     [string]$RotationStatePath = $null,
+    [string]$CooldownStatePath = $null,   # default orchestration/state/worker-model-cooldown.json (rate-limit cool-off)
+    [switch]$NoRotationAdvance,           # read-only preview: do not advance the rotation cursor
+    [switch]$SkipLocalProbe,              # skip the advisory llama.cpp /health probe
     [string[]]$ExcludeModel = @()
 )
 
@@ -100,6 +103,36 @@ if ($infReg -and $infReg.max_age_days) { $maxAge = [int]$infReg.max_age_days }
 elseif ($cheapReg -and $cheapReg.max_age_days) { $maxAge = [int]$cheapReg.max_age_days }
 
 $reasons = New-Object System.Collections.Generic.List[string]
+function ConvertTo-UtcOrNull {
+    param($Value)
+    if (-not $Value) { return $null }
+    try {
+        if ($Value -is [datetime]) { return ([datetime]$Value).ToUniversalTime() }
+        return [DateTime]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal)
+    } catch { return $null }
+}
+
+# --- rate-limit cooldown state (advisory; corrupt/unreadable is ignored without blocking dispatch) ---
+if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
+$cooling = @{}
+try {
+    if (Test-Path -LiteralPath $CooldownStatePath) {
+        $cdRaw = [System.IO.File]::ReadAllText($CooldownStatePath)
+        if (-not [string]::IsNullOrWhiteSpace($cdRaw)) {
+            $cdObj = $cdRaw | ConvertFrom-Json
+            if ($cdObj.models) {
+                foreach ($p in $cdObj.models.PSObject.Properties) {
+                    $until = ConvertTo-UtcOrNull $p.Value.cool_off_until
+                    if ($until -and $until -gt $utc) { $cooling[[string]$p.Name] = $until }
+                }
+            }
+        }
+    }
+} catch {
+    $cooling = @{}
+    $reasons.Add("cooldown state unreadable; ignored ($CooldownStatePath)")
+}
+
 $recordOutPath = $null
 if ($RecordPath) {
     $dir = Split-Path -Parent $RecordPath
@@ -115,17 +148,22 @@ function Emit-Result {
 }
 
 # --- local llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
-$llamaReachable = $false
-try {
-    if ($WorkerHealthFixturePath) {
-        $wRaw = [System.IO.File]::ReadAllText($WorkerHealthFixturePath)
-        if ($wRaw -match 'UNREACHABLE') { throw 'unreachable' }
-        $llamaReachable = $true
-    } else {
-        $wResp = Invoke-WebRequest -Uri "$($WorkerUrl.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec $TimeoutSec
-        if ($wResp.StatusCode -ge 200 -and $wResp.StatusCode -lt 300) { $llamaReachable = $true }
-    }
-} catch { $llamaReachable = $false }
+$llamaReachable = $null
+if ($SkipLocalProbe) {
+    $reasons.Add('local llama.cpp health probe skipped (-SkipLocalProbe)')
+} else {
+    $llamaReachable = $false
+    try {
+        if ($WorkerHealthFixturePath) {
+            $wRaw = [System.IO.File]::ReadAllText($WorkerHealthFixturePath)
+            if ($wRaw -match 'UNREACHABLE') { throw 'unreachable' }
+            $llamaReachable = $true
+        } else {
+            $wResp = Invoke-WebRequest -Uri "$($WorkerUrl.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec $TimeoutSec
+            if ($wResp.StatusCode -ge 200 -and $wResp.StatusCode -lt 300) { $llamaReachable = $true }
+        }
+    } catch { $llamaReachable = $false }
+}
 $localSnapshot = [ordered]@{
     llama = [ordered]@{ url = $WorkerUrl; reachable = $llamaReachable }
 }
@@ -144,6 +182,7 @@ if ($Depth -eq 1 -and $infReg -and $infReg.entries) {
         $ts = $e.last_verified_at
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
+        if ($cooling.ContainsKey($id)) { $reasons.Add("$id cooling off until $(Iso $cooling[$id]) (rate limited); omitted from rotation"); continue }
         if (-not ($freeCandidates -contains $id)) { $freeCandidates.Add($id) }
         if (-not $freeEvidence) { $freeEvidence = $ts }
     }
@@ -177,24 +216,27 @@ if ($freeCandidates.Count -gt 0) {
     $nextCursor = ($start + 1) % $freeCandidates.Count
 }
 
-# --- build ordered candidate chain ---
+# --- build ordered candidate chain (model priority order; cooling models skipped) ---
 $chain = New-Object System.Collections.Generic.List[string]
+function Add-ChainCandidate {
+    param([string]$ModelId)
+    if ($ExcludeModel -contains $ModelId) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
+    if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
+    $chain.Add($ModelId)
+}
 if ($Depth -eq 1) {
     foreach ($m in $freeOrdered) { $chain.Add($m) }
     if ($freeOrdered.Count -gt 0) {
         $reasons.Add("depth 1: free opencode-go models in rotation (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
     } else {
-        $reasons.Add('depth 1: no eligible+fresh free opencode-go model in the infinite-quota registry')
+        $reasons.Add('depth 1: no eligible+fresh (non-cooling) free opencode-go model in the infinite-quota registry')
     }
-    if (-not ($ExcludeModel -contains 'opencode-go/hy4-flash')) { $chain.Add('opencode-go/hy4-flash') }
-    else { $reasons.Add('opencode-go/hy4-flash excluded by -ExcludeModel') }
+    Add-ChainCandidate 'opencode-go/hy4-flash'
 } else {
     $reasons.Add('depth 2: free-model rotation is not used at depth 2')
-    if (-not ($ExcludeModel -contains 'opencode-go/hy4-flash')) { $chain.Add('opencode-go/hy4-flash') }
-    else { $reasons.Add('opencode-go/hy4-flash excluded by -ExcludeModel') }
+    Add-ChainCandidate 'opencode-go/hy4-flash'
 }
-if (-not ($ExcludeModel -contains 'llama-local/qwen3.5-4b')) { $chain.Add('llama-local/qwen3.5-4b') }
-else { $reasons.Add('llama-local/qwen3.5-4b excluded by -ExcludeModel') }
+Add-ChainCandidate 'llama-local/qwen3.5-4b'
 
 # dedupe preserving order (defensive)
 $seen = @{}
@@ -213,6 +255,7 @@ function Get-Tier {
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
 if ($infReg) { $evidence.infinite_quota = if ($freeEvidence) { $freeEvidence } else { $infReg.retrieved_at } }
 if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
+$cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object) }
 
 if ($ordered.Count -eq 0) {
     $reasons.Add('no eligible worker model — escalate to Oscar/owner')
@@ -226,6 +269,7 @@ if ($ordered.Count -eq 0) {
         reasons = @($reasons)
         registry_evidence_timestamps = $evidence
         local_availability = $localSnapshot
+        cooldown_state = $cooldownState
         checked_at = $checkedAt
     }
     Emit-Result $result
@@ -233,7 +277,9 @@ if ($ordered.Count -eq 0) {
 }
 
 # advance rotation cursor when a free model leads the depth-1 chain
-if ($Depth -eq 1 -and $freeOrdered.Count -gt 0 -and $nextCursor -ne $null) {
+if ($NoRotationAdvance) {
+    $reasons.Add('rotation cursor not advanced (-NoRotationAdvance)')
+} elseif ($Depth -eq 1 -and $freeOrdered.Count -gt 0 -and $nextCursor -ne $null) {
     try {
         $stateDir = Split-Path -Parent $RotationStatePath
         if ($stateDir -and -not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
@@ -248,7 +294,8 @@ if ($Depth -eq 1 -and $freeOrdered.Count -gt 0 -and $nextCursor -ne $null) {
 }
 
 $selected = $ordered[0]
-if ($llamaReachable) { $reasons.Add('local llama.cpp health probe reachable') }
+if ($SkipLocalProbe) { }
+elseif ($llamaReachable) { $reasons.Add('local llama.cpp health probe reachable') }
 else { $reasons.Add('local llama.cpp health probe unreachable (final fallback remains in chain; dispatch attempt decides)') }
 
 $result = [ordered]@{
@@ -261,6 +308,7 @@ $result = [ordered]@{
     reasons = @($reasons)
     registry_evidence_timestamps = $evidence
     local_availability = $localSnapshot
+    cooldown_state = $cooldownState
     checked_at = $checkedAt
 }
 Emit-Result $result
