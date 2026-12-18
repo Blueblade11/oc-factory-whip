@@ -1,7 +1,7 @@
 # Task brief (dispatch template)
 
 <!-- The orchestrator fills this in and passes it as the subagent prompt. -->
-<!-- Subagent depth is 1: the brief must be fully self-contained. -->
+<!-- Subagent depth is read from experimental.subagent_depth in the active OpenCode config (default 1 when unset); the brief must be fully self-contained. -->
 
 You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{{PROJECT}}**.
 
