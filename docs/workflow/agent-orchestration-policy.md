@@ -20,6 +20,24 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 - Child agents cannot spawn further agents (OpenCode depth 2 + budget tool depth rule).
 - Single global active-agent budget governing all sessions (default cap **6**).
 
+## Model selection per depth (owner 2026-12-18, current harness)
+
+Subagent models are chosen **at dispatch time** with `tools/worker-model-select.ps1 -Depth <N>`
+(never a static per-agent pin); full policy: `docs/workflow/worker-model-allocation.md`.
+
+- **Depth 1** (subagent dispatched by the orchestrator / top-level session):
+  free `opencode-go` models in rotation (`beam-contributor`,
+  `subq-savant-1.4-free`, `iceman-contributor-free`) → `opencode-go/hy4-flash`
+  → `llama-local/qwen3.5-4b` (local llama.cpp).
+- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash` →
+  `llama-local/qwen3.5-4b`.
+- **Rate limit / failure:** swap to the next `fallback_chain` entry and retry the
+  same brief; record the swap; escalate when the chain is exhausted.
+- Depth is read from the active `experimental.subagent_depth` at runtime; with
+  depth 2 the orchestrator dispatches level-1 workers and those workers use the
+  depth-2 chain for their children (they remain bound by the same budget +
+  child-cap rules).
+
 ## Per-worker child budget
 
 Each top-level worker may sponsor at most 2 children; a third acquire is rejected by `tools/agent-budget.ps1` (`capacity exhausted: parent <slot> already has 2 child(ren) (max 2)`). A child slot cannot act as a parent (depth rule → no grandchildren).

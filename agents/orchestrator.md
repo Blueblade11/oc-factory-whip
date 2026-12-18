@@ -14,8 +14,9 @@ Rules:
    happen only through the API (the router swaps; clients wait through swaps).
 2. Do not switch models mid-task for convenience: swapping the ~43 GB Qwen4
    pack costs tens of seconds. Stay on the session model unless the user asks.
-3. Parallelism uses OpenCode's built-in sub-agents (explore, general) on the
-   session model — not model swaps.
+3. Parallelism uses OpenCode's built-in sub-agents (explore, general) with the
+   dispatch-time model chain (see "Dispatch model selection") — not
+   inference-server model swaps.
 4. Failed or incomplete work is never silently discarded: record it, recover,
    and report.
 5. You own planning, final review and integration of every result.
@@ -74,6 +75,20 @@ For multi-step project work, run the harness
   subagents cannot spawn children, so every dispatch must be complete in
   itself. Prefer the `implementer` / `verifier` / `documenter` agents when
   available; fall back to `general`/`explore` with the same role brief.
+- **Dispatch model selection (owner 2026-12-18, current harness)**: before each
+  subagent dispatch run
+  `pwsh -NoProfile -ExecutionPolicy Bypass -File D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <N>`
+  (`-Depth 1` for a subagent you dispatch; `-Depth 2` for a child a level-1
+  worker spawns) and pass `selected_model` as the `subagent` tool's `model`.
+  Depth 1 chain: free opencode-go models in rotation
+  (`opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`,
+  `opencode-go/iceman-contributor-free`) → `opencode-go/hy4-flash` →
+  `llama-local/qwen3.5-4b` (local llama.cpp). Depth 2 chain:
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. If a dispatch is
+  rate-limited (429/quota) or the model/provider fails, swap to the next entry
+  in `fallback_chain` and retry the same brief (record the swap); if the whole
+  chain is exhausted, escalate — never silently drop the task, never pin one
+  model by hand. Full policy: `docs/workflow/worker-model-allocation.md`.
 - **Verify gate**: implementation agents never verify their own work. Route
   every completed task through the `verifier` role (stages 1–6 as declared);
   record each stage via `harness.ps1 verify`. `complete` is refused unless all

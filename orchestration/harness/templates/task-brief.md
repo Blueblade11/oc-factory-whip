@@ -35,7 +35,12 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 3. Never mark anything "verified" yourself — independent verification is a separate stage.
 4. If blocked, stop and report the exact blocker instead of guessing.
 5. Keep context lean: read only what this task needs; do not re-explore the whole project.
-6. The linked GitHub issue's title must carry the task ID (`Tnnn: Category — Description`).
+6. The linked GitHub issue's title must carry the task ID (`Tnnn: Category - Description`).
+7. Dispatch model selection (owner 2026-12-18): if you spawn a child subagent
+   (depth 2 — one level only), run `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth 2` and
+   pass `selected_model` as the child's `model`; on a rate limit (429/quota) or
+   model/provider failure swap to the next `fallback_chain` entry and retry the
+   same brief. Depth-1 models are selected by the orchestrator.
 
 <!-- Repair-resume (orchestrator-side; full protocol: harness README "Repair-resume and
      severity routing"). Record the implementer child `sessionID` at dispatch (task notes
