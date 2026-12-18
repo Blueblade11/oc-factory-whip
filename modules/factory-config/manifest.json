@@ -1,0 +1,32 @@
+{
+  "name": "factory-config",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "config",
+  "install": {
+    "target": "either"
+  },
+  "requires": [],
+  "files": [
+    {
+      "src": "config/AGENTS.md",
+      "dest": "AGENTS.md",
+      "sha256": "2718D8C289CA78C05092157CEC64BB2C12F47389AD6A6769893FC79F1BCACF48"
+    },
+    {
+      "src": "profiles/legacy-basalt.json",
+      "dest": "orchestration/factory/profiles/legacy-basalt.json",
+      "sha256": "6B71B16E81139F304CBB96304671A25D254844DFF9D40938092FFFA4383546EF"
+    },
+    {
+      "src": "schema/profile.schema.json",
+      "dest": "orchestration/factory/profile.schema.json",
+      "sha256": "5836F5D1B4ECF790D9FE740CF18E876741CF83EAF3F2D57DD662D1F0314306BA"
+    },
+    {
+      "src": "template/opencode.json.template",
+      "dest": "orchestration/factory/template/opencode.json.template",
+      "sha256": "0D90FB9E29DCE9C6DD67D6B13872C48C65147E2A87679679E8A7515F71CB26B0"
+    }
+  ]
+}

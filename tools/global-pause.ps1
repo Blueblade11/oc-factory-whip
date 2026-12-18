@@ -1,106 +1,12 @@
-<#
-.SYNOPSIS
-  Global factory pause (T030 / issue #82). Durable, shared across projects.
-  Sets orchestration/state/global-pause.json, refuses new dispatch/claims,
-  reports in-flight work, and unloads the production model only when idle.
-#>
-param(
-    [string]$StatePath,
-    [string]$Registry,
-    [string]$Reason = '',
-    [string]$BasaltUrl = 'http://127.0.0.1:8080',
-    [switch]$DryRun,
-    [switch]$Force
-)
-
-$ErrorActionPreference = 'Stop'
-
-$engineDir = Split-Path -Parent $PSScriptRoot
-if (-not $engineDir) { $engineDir = (Resolve-Path '.').Path }
-# registry default
-if (-not $Registry) { $Registry = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\projects.json' }
-$Registry = [System.IO.Path]::GetFullPath($Registry)
-
-if (-not $StatePath) { $StatePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\global-pause.json' }
-
-$lockPath = Join-Path (Split-Path -Parent $StatePath) 'global-pause.lock'
-$lockDir = Split-Path -Parent $StatePath
-if (-not (Test-Path $lockDir)) { New-Item -ItemType Directory -Force -Path $lockDir | Out-Null }
-
-# acquire lock
-$deadline = (Get-Date).AddSeconds(10)
-$stream = $null
-while ($true) {
-    try {
-        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        break
-    } catch [System.IO.IOException] {
-        if ((Get-Date) -ge $deadline) { throw "Global pause state is locked; retry shortly." }
-        Start-Sleep -Milliseconds 100
-    }
-}
-
-try {
-    # read state fail-safe
-    if (Test-Path -LiteralPath $StatePath) {
-        try { $raw = Get-Content -LiteralPath $StatePath -Raw -ErrorAction Stop; if (-not $raw.Trim()) { throw 'empty' }; $st = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
-            throw "Global pause state unreadable at '$StatePath': $($_.Exception.Message). Recovery: inspect/repair/remove only if no pause intended."
-        }
-    } else { $st = $null }
-
-    $already = ($st -and [bool]$st.paused)
-    if ($already) {
-        Write-Output "Already globally paused (since $($st.pausedAt)). Idempotent: no state change."
-        # do NOT re-run reconcile/unload
-        return
-    } else {
-        $obj = [ordered]@{
-            paused = $true
-            pausedAt = (Get-Date).ToUniversalTime().ToString('o')
-            reason = $Reason
-        }
-        $tmp = "$StatePath.tmp-$([Guid]::NewGuid().ToString('N'))"
-        $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
-        if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
-        Move-Item -LiteralPath $tmp -Destination $StatePath -Force
-        Write-Output "Global pause ENABLED: $StatePath"
-    }
-
-    # reconcile active work
-    $projects = @()
-    if (Test-Path -LiteralPath $Registry) {
-        try { $reg = Get-Content -LiteralPath $Registry -Raw | ConvertFrom-Json; $projects = @($reg.projects) } catch { Write-Warning "Registry unreadable: $_" }
-    }
-    $inFlight = @()
-    foreach ($entry in $projects) {
-        # Registry entries are either legacy string paths or C002 objects
-        # ({ path, registeredAt }). Normalise; skip anything else (#193).
-        if ($entry -is [string]) { $p = $entry }
-        elseif ($entry -and $entry.PSObject.Properties['path']) { $p = [string]$entry.path }
-        else { $p = $null }
-        if ([string]::IsNullOrWhiteSpace($p)) { continue }
-        $hp = Join-Path $p '.harness\tasks.json'
-        if (-not (Test-Path $hp)) { continue }
-        try { $board = Get-Content $hp -Raw | ConvertFrom-Json; foreach ($t in @($board.tasks)) { if ($t.status -in @('Assigned','InProgress','AwaitingVerification')) { $inFlight += [pscustomobject]@{ project = $p; id = $t.id; status = $t.status } } } } catch { }
-    }
-    if ($inFlight.Count -gt 0) {
-        Write-Output "In-flight work still active (will reach safe stopping points; not terminated):"
-        $inFlight | Format-Table -AutoSize | Out-String | Write-Output
-        Write-Output "Model NOT unloaded yet (workers not idle). Re-run /pause after workers idle."
-        return
-    }
-
-    # unload model
-    if ($DryRun) {
-        Write-Output "[DryRun] Would POST $BasaltUrl/v1/unload to release VRAM."
-        return
-    }
-    try {
-        $resp = Invoke-RestMethod -Method Post -Uri "$BasaltUrl/v1/unload" -TimeoutSec 30 -ErrorAction Stop
-        Write-Output "Production model unloaded via Basalt lifecycle (llama-swap/Basalt remain running)."
-    } catch {
-        Write-Warning "Model unload failed: $_. Global pause state remains active. Recovery: retry /pause after workers idle, or unload manually via POST /v1/unload; services remain running."
-    }
-} finally {
-    if ($stream) { $stream.Dispose() }
+# Compatibility shim (Factory module split, T068): the source now lives in the
+# module tree; this forwards with the identical invocation contract (same
+# arguments, same exit code). Dot-sourcing is preserved for callers that load
+# the script for its functions.
+$target = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\global-pause.ps1'
+if (-not (Test-Path -LiteralPath $target)) { Write-Error "module source not found: $target"; exit 2 }
+if ($MyInvocation.InvocationName -eq '.') { . $target @args }
+else {
+    $before = $LASTEXITCODE
+    & $target @args
+    if ($LASTEXITCODE -ne $before) { exit $LASTEXITCODE }
 }
