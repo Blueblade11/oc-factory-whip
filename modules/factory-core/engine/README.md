@@ -4,15 +4,10 @@ Reusable autonomous-execution harness: one orchestrator (the session's primary
 agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
 over a deterministic task-board engine. **Subagent models are selected at
-dispatch time** (owner directive 2026-12-18, current harness; supersedes the
-2026-12-16 Basalt baseline while Basalt-Ada maintenance is active): depth 1 =
-free `opencode-go` models in rotation → `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b` (local llama.cpp); depth 2 = `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`; rate-limited/failed models swap to the next chain
-entry (see "Dispatch rules" and "Agent → model guarantee"). Sole exception: the
-read-only `plan` (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` (owner
-directive 2026-12-17). `basalt/qwen4-q5-legacy` (display name
-`Qwen4 35B-A3B UD-Q5_K_XL`) remains a selectable legacy/rollback profile.
+dispatch time** from the device's configured dispatch chain (see the global
+`AGENTS.md` and `docs/workflow/worker-model-allocation.md`); rate-limited or
+failed models swap to the next chain entry. The read-only `plan` agent is the
+documented exception, pinned by the device policy.
 
 Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
 Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
@@ -25,7 +20,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Engine | `harness.ps1` | Task graph, statuses, dependency resolution, file-claim conflict control, verification gating, retry escalation, journal, report rendering |
 | Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
-| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents), all `basalt/qwen4-local` (2026-12-16 restoration; swift = selectable experimental) |
+| Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents); models resolved from the active profile at dispatch time |
 
 ## Per-project state
 
@@ -191,23 +186,19 @@ plain-text question, a silent stall, or a buried mention in a status report.
   `templates/task-brief.md` reporting format).
 - Planning role = orchestrator + `explore` (+ Perry/`plan` for read-only planning);
   no separate custom planning agent is needed.
-- **Dispatch model selection (owner 2026-12-18, current harness):** select the
-  subagent model at dispatch time with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <N>`
-  (`N`=1 for a subagent dispatched by the orchestrator/top level; `N`=2 for a
-  child spawned by a level-1 worker) and pass `selected_model` as the `subagent`
-  tool's `model`. Depth 1 chain: free `opencode-go` models in rotation
-  (`beam-contributor`, `subq-savant-1.4-free`, `iceman-contributor-free`) →
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. Depth 2 chain:
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. On a rate limit
-  (429/quota) or model/provider failure, swap to the next entry in
-  `fallback_chain` and retry the same brief; record every swap; if the chain is
-  exhausted escalate — never silently drop work. **Rate-limit cool-off
-  (T097, owner 2026-12-18):** the 10-minute scheduled check
-  `tools/worker-rate-limit-check.ps1` (Windows task `OpenCode Worker Rate-Limit
-  Check`) scans recent subagent sessions for 429/rate-limit errors and cools
-  the affected model for up to 1 hour (`orchestration/state/worker-model-cooldown.json`);
-  the selector omits cooling models and the same brief is retried with the next
-  model priority. An immediate dispatch failure marks the model with
+- **Dispatch model selection:** select the subagent model at dispatch time with
+  the factory-tools selector (`tools/worker-model-select.ps1 -Depth <N>`; `N`=1
+  for a subagent dispatched by the orchestrator/top level, `N`=2 for a child
+  spawned by a level-1 worker) and pass `selected_model` as the `subagent`
+  tool's `model`. On a rate limit (429/quota) or model/provider failure, swap to
+  the next entry in `fallback_chain` and retry the same brief; record every
+  swap; if the chain is exhausted escalate - never silently drop work.
+  **Rate-limit cool-off (T097):** the scheduled check
+  `tools/worker-rate-limit-check.ps1` scans recent subagent sessions for
+  429/rate-limit errors and cools the affected model for up to 1 hour
+  (`orchestration/state/worker-model-cooldown.json`); the selector omits
+  cooling models and the same brief is retried with the next model priority.
+  An immediate dispatch failure marks the model with
   `-MarkRateLimited <provider/model>`. Full policy:
   `docs/workflow/worker-model-allocation.md`.
 
@@ -253,7 +244,7 @@ Protocol:
 
 Evidence-based escalation policy for Z-workstream delegation: externally
 observable triggers only, Vice (default-disabled) evaluates evidence, Oscar
-decides and dispatches Qwen4 takers, max one escalation per task. Full
+decides and dispatches worker agents, max one escalation per task. Full
 policy: `docs/workflow/z-escalation.md` (issue #145). Companion to Z004
 delegation gate; delegation refused unless the gate is enabled.
 
@@ -625,8 +616,8 @@ outcome was verified. Enforcement is mechanical (engine code + journal), not
 prompting — narration is never evidence.
 
 **Root cause (trace-level evidence, `%TEMP%\opencode\cap-eval\trace-e3.json` +
-`REPORT.md` addendum).** The originating E3 evaluation (Swift-Qwen4 capability
-eval, reproduced 2/2) was initially read as model confabulation. Trace capture
+`REPORT.md` addendum).** The originating E3 evaluation (capability eval,
+reproduced 2/2) was initially read as model confabulation. Trace capture
 overturned that reading: round 1 shows the model emitted **all three tool calls
 as parallel `tool_calls`** (correct behaviour); the eval runner processed only
 the FIRST call and dropped the other two **without tool responses** → invalid
@@ -783,55 +774,45 @@ Coding subagents run in their own git worktree + branch via the global
 - **Briefs:** repo-root-relative paths only; isolated agents cannot see the
   orchestrator's uncommitted changes (worktrees start from the default branch).
 
-## Agent → model guarantee
+## Agent model guarantee
 
-**Current dispatch model policy (owner directive 2026-12-18; supersedes the
-2026-12-16 Basalt baseline and the 2026-12-17 static tier order while Basalt-Ada
-is under maintenance/blocked):** every subagent model is chosen **at dispatch
-time** with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>` — never a fixed model
-pin:
+**Dispatch model policy:** every subagent model is chosen **at dispatch time**
+with the factory-tools selector (`tools/worker-model-select.ps1 -Depth <1|2>`) -
+never a fixed per-agent model pin:
 
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
-  free `opencode-go` models **in rotation** (`opencode-go/beam-contributor`,
-  `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`)
-  → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
-- **Depth 2** (child spawned by a level-1 worker):
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`.
+  the depth-1 chain from the device's allocation registry, in rotation.
+- **Depth 2** (child spawned by a level-1 worker): the depth-2 chain.
 
 On a rate limit (429/quota) or model/provider failure, swap to the next entry
 in the returned `fallback_chain` and retry the same brief (record the swap); if
 the chain is exhausted, escalate. `opencode.json` agent model pins are defaults
 only for dispatches that pass no explicit `model`; the orchestrator passes the
-selected model explicitly to each `subagent` call. The read-only `plan` (Perry)
-agent remains the documented exception, pinned to `opencode-go/kimi-k3.1-pro`
-(`tools/perry-fallback.ps1`, T058/D-019; owner directive 2026-12-17). While
-Basalt-Ada maintenance is active the global `policies` entry
-`{"action":"provider.use","resource":"basalt","effect":"deny"}` blocks every
-session from calling Basalt-Ada; removing the block after maintenance is a
-separate owner-directed step. Historical: the 2026-12-16 baseline pinned every
-agent to `basalt/qwen4-local`; the 2026-12-13 Q4 swap-in had standardised agents
-on `basalt/swift-qwen4`; `basalt/qwen4-q5-legacy` remains a selectable
-legacy/rollback profile when Basalt-Ada is available. Full policy:
+selected model explicitly to each `subagent` call. The read-only `plan` agent is
+the documented exception, pinned by the device policy
+(`tools/perry-fallback.ps1`, T058/D-019). Provider-specific policy (including
+any maintenance block on a backend) lives in the global `AGENTS.md` and the
+live `opencode.json`, not in this portable engine document. Full policy:
 `docs/workflow/worker-model-allocation.md`.
 
 ## Hard safety rules (inherited)
 
-- Never terminate/restart Basalt-Ada; no `/v1/load`/`/v1/unload` for convenience.
+- Never terminate/restart the inference server; no `/v1/load`/`/v1/unload` for convenience.
 - One model resident at a time; stay on the session model.
 - Destructive git/shell operations stay behind the `ask` permission gate.
 - Retired artefacts (`..\retired\`, `..\state\`) are immutable history.
 
 ## Billable-model cost discipline (T054, issue #110)
 
-The default policy is local-first: every agent runs `basalt/qwen4-local`, whose
-marginal cost is zero. When a session is deliberately handed to a metered
-external model (DeepSeek), these measured facts apply (audit of 16-17 Dec 2026:
-`docs/reports/20261217-deepseek-usage-audit.md`; reproduce with
-`python tools/deepseek-usage-audit.py`):
+The default policy is local-first: the device profile's local model has zero
+marginal cost. When a session is deliberately handed to a metered external
+model, these measured facts apply (audit of 16-17 Dec 2026; the usage-audit
+tool is shipped by the metered adapter and its report lives under
+`docs/reports/`):
 
 | Driver | Measured |
 |---|---|
-| Metered spend | 335 requests, $0.9909 reported - OpenCode reports **off-peak** rates only; DeepSeek list cost was $1.3671 |
+| Metered spend | 335 requests, $0.9909 reported - OpenCode reports **off-peak** rates only; provider list cost was $1.3671 |
 | Context size | prompt p50 197,766 / p90 610,096 / max 727,915 tokens |
 | Cold-cache full misses | 12 requests = **73.6%** of all cache-miss input tokens |
 | Carried tool output | 61.4M re-billed token-requests = $0.1841 of cache-hit cost |
@@ -851,9 +832,9 @@ Rules for a billable session:
    12 full-context misses occurred in the orchestration-handoff session that
    was fanning out subagents. Cache breaks are provider-side, but their cost
    scales with context size.
-4. **Schedule non-urgent heavy work off-peak.** DeepSeek peak is 01:00-04:00
-   and 06:00-10:00 UTC, Mon-Fri (2x price); because the reported `cost` uses
-   off-peak rates, peak spend is invisible in the UI.
+4. **Schedule non-urgent heavy work off-peak.** The metered provider's peak is
+   01:00-04:00 and 06:00-10:00 UTC, Mon-Fri (2x price); because the reported
+   `cost` uses off-peak rates, peak spend is invisible in the UI.
 5. **Measure before optimising.** Run the audit tool (read-only; it copies the
    DB to a temp directory) instead of assuming that request volume alone is
    waste - on this data 4% of requests carried 74% of cache-miss tokens.
@@ -864,7 +845,7 @@ Rules for a billable session:
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 390 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 391 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

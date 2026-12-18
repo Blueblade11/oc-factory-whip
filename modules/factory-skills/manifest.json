@@ -1,0 +1,47 @@
+{
+  "name": "factory-skills",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "skills",
+  "install": {
+    "target": "either"
+  },
+  "requires": [],
+  "files": [
+    {
+      "src": "skills/human-auth/human-auth-tests.ps1",
+      "dest": "skills/human-auth/human-auth-tests.ps1",
+      "sha256": "508F4CC7F2580A712DA609B6D5A832AC7D1144C521CC7B0CC066871E91AF342A"
+    },
+    {
+      "src": "skills/human-auth/human-auth.ps1",
+      "dest": "skills/human-auth/human-auth.ps1",
+      "sha256": "B3AFFD12EA577C545E5AF245B0F8FC68B57DA093103F474441759ED379ADB546"
+    },
+    {
+      "src": "skills/human-auth/references/github-merge-example.md",
+      "dest": "skills/human-auth/references/github-merge-example.md",
+      "sha256": "2C13F71FD46717BDFDA30D3C5923360DEE4D17408D431F6EAED61BD0D48D1380"
+    },
+    {
+      "src": "skills/human-auth/references/security.md",
+      "dest": "skills/human-auth/references/security.md",
+      "sha256": "2D794836E64D877552EDA491DCD6642A797900883754359BAA363E7E8D62F028"
+    },
+    {
+      "src": "skills/human-auth/references/workflow.md",
+      "dest": "skills/human-auth/references/workflow.md",
+      "sha256": "2CAF7A8933AE519DC864C43AAC14EF3EE971DA48D4D38A9CB00D6E158C36F65F"
+    },
+    {
+      "src": "skills/human-auth/SKILL.md",
+      "dest": "skills/human-auth/SKILL.md",
+      "sha256": "A55BEEEE88DD8E12D9EC5D199DC8D746B9356D4C1E5840E23196E5D8E08B5CFA"
+    },
+    {
+      "src": "skills/secret-safe-diagnostics/SKILL.md",
+      "dest": "skills/secret-safe-diagnostics/SKILL.md",
+      "sha256": "3270E99EDE466D1ACF498BBD283959F89CF4664AC1D74B7347656F1789E56095"
+    }
+  ]
+}

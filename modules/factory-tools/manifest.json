@@ -1,0 +1,200 @@
+{
+  "name": "factory-tools",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "tools",
+  "install": {
+    "target": "either"
+  },
+  "requires": [
+    "factory-core@>=2.2",
+    "factory-config@>=1.0"
+  ],
+  "files": [
+    {
+      "src": "tools/agent-budget-tests.ps1",
+      "dest": "tools/agent-budget-tests.ps1",
+      "sha256": "EC95D319D0851C380CBB1D1BF47CE8BA6CB0A9DDCE418DE2DF9A1B5A19D56F71"
+    },
+    {
+      "src": "tools/agent-budget.ps1",
+      "dest": "tools/agent-budget.ps1",
+      "sha256": "582A2668636FCF883C5CB10DDE04F596E52CE2A67E320C3658087BE44764C7E6"
+    },
+    {
+      "src": "tools/agent-session-gc-tests.py",
+      "dest": "tools/agent-session-gc-tests.py",
+      "sha256": "063D5DA2DE899DFDF93276A07E291966077D015B07411006893E689770A53878"
+    },
+    {
+      "src": "tools/agent-session-gc.py",
+      "dest": "tools/agent-session-gc.py",
+      "sha256": "3C22418A28D07D19B19508377F65E4AF4C849466EADE5CFA5D1521D63E69CE8C"
+    },
+    {
+      "src": "tools/backup.ps1",
+      "dest": "tools/backup.ps1",
+      "sha256": "299D33FAC98AD27FFE52E4F8B06094AA0D024AFA9C9506EACBB9DFD07925AA70"
+    },
+    {
+      "src": "tools/bootstrap.ps1",
+      "dest": "tools/bootstrap.ps1",
+      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
+    },
+    {
+      "src": "tools/boundary-check-tests.ps1",
+      "dest": "tools/boundary-check-tests.ps1",
+      "sha256": "C414ED1121B74FB9C1D2B6EF52E06B9E3BE7CBFF8B5B21BDC3B9A63D88BCA339"
+    },
+    {
+      "src": "tools/boundary-check.ps1",
+      "dest": "tools/boundary-check.ps1",
+      "sha256": "C2831DFC25C8FE34BE78F92407A28D7081C3F99805B3E0962D57EFC8B87DC890"
+    },
+    {
+      "src": "tools/demo-central-engine.ps1",
+      "dest": "tools/demo-central-engine.ps1",
+      "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
+    },
+    {
+      "src": "tools/doctor.ps1",
+      "dest": "tools/doctor.ps1",
+      "sha256": "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
+    },
+    {
+      "src": "tools/factory-modules.ps1",
+      "dest": "tools/factory-modules.ps1",
+      "sha256": "AEB4B0D753A8FC5EFBBDAA7998CC9F801F6D220081EA97869020C5111179472C"
+    },
+    {
+      "src": "tools/global-pause.ps1",
+      "dest": "tools/global-pause.ps1",
+      "sha256": "8C74739564D9BD5F8CDA25CB8DE027448C13E4B0219FFAD4A525B49E6B9B9CD8"
+    },
+    {
+      "src": "tools/global-play.ps1",
+      "dest": "tools/global-play.ps1",
+      "sha256": "C3F9C532F43D86FCD129ECE7710D614FC5AC0607A6E2F134084E8C8848A11B6C"
+    },
+    {
+      "src": "tools/grant-new-repo-access.ps1",
+      "dest": "tools/grant-new-repo-access.ps1",
+      "sha256": "3EA317C1B76A98007004B1685DFC74F115C4F555E9DCACDB730971792AED280A"
+    },
+    {
+      "src": "tools/idle-work-measure.ps1",
+      "dest": "tools/idle-work-measure.ps1",
+      "sha256": "CD65961D87A9BCD97CEF33D08A071FC28E034C23EF77E105E34BFE9D485D880A"
+    },
+    {
+      "src": "tools/idle-work-scheduler.ps1",
+      "dest": "tools/idle-work-scheduler.ps1",
+      "sha256": "ABEF0C553F5296FCA2F43BE7606F08FD9AB2CF5173608626F60C039CC288E1B4"
+    },
+    {
+      "src": "tools/idle-work-scheduling-tests.ps1",
+      "dest": "tools/idle-work-scheduling-tests.ps1",
+      "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
+    },
+    {
+      "src": "tools/merge-readiness.ps1",
+      "dest": "tools/merge-readiness.ps1",
+      "sha256": "A41A4F8F1B69644CFEA776BDA1E342E090D3B58E95A0252978EFBDB66245FC1B"
+    },
+    {
+      "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
+      "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
+      "sha256": "D0748817A4454AB7FE6CA1E8164CFC1F1B9E3D5ECD85994D2AB765FD7CCD5154"
+    },
+    {
+      "src": "tools/model-schedule/set-time-routed-model.ps1",
+      "dest": "tools/model-schedule/set-time-routed-model.ps1",
+      "sha256": "BF953E1F6A4CD5CDBEC7EE6C7B1CAE334B7CF7E9EA4DB2B147D177D5621D13FA"
+    },
+    {
+      "src": "tools/module-layout-tests.ps1",
+      "dest": "tools/module-layout-tests.ps1",
+      "sha256": "C6230A0244CC541B40B0CD836638848555953FC5ADB12EB88DE0247CA556B3AA"
+    },
+    {
+      "src": "tools/perry-fallback-tests.ps1",
+      "dest": "tools/perry-fallback-tests.ps1",
+      "sha256": "232456FA00EA64F15E10134452ECFBEAF9AA3E0D30FCB338849F4218AA8DFF15"
+    },
+    {
+      "src": "tools/perry-fallback.ps1",
+      "dest": "tools/perry-fallback.ps1",
+      "sha256": "759B953832039250FE6F734FF7D2515586952BE82173F7F6D126E80414722BE4"
+    },
+    {
+      "src": "tools/profile-render.ps1",
+      "dest": "tools/profile-render.ps1",
+      "sha256": "2E0805BDD209D74C16C5B0892A67E4BE6225C2238FE406FAEB281FDE6453F0EE"
+    },
+    {
+      "src": "tools/qwen35-worker/benchmark.ps1",
+      "dest": "tools/qwen35-worker/benchmark.ps1",
+      "sha256": "210D9144520D27546319027D8831CB5DEB596DE70C51DAAF3112061284D470F4"
+    },
+    {
+      "src": "tools/qwen35-worker/worker-swap.ps1",
+      "dest": "tools/qwen35-worker/worker-swap.ps1",
+      "sha256": "8E249962BDF66F97139B7EA166000D0A8327D0E06E82A29AEA23129DCB8BADDD"
+    },
+    {
+      "src": "tools/repo-access-baseline.json",
+      "dest": "tools/repo-access-baseline.json",
+      "sha256": "F625AD33AA3870A3C4767229F791862AA6596208AE4F582D3007E389651E534C"
+    },
+    {
+      "src": "tools/restore.ps1",
+      "dest": "tools/restore.ps1",
+      "sha256": "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
+    },
+    {
+      "src": "tools/secret-redaction-tests.ps1",
+      "dest": "tools/secret-redaction-tests.ps1",
+      "sha256": "80153EC3F248EF2AD580916BDA1ECAB493FEA0A9B07C428A476EA95214865C7C"
+    },
+    {
+      "src": "tools/secret-redaction.ps1",
+      "dest": "tools/secret-redaction.ps1",
+      "sha256": "8788BB33CBB7FBD8F0A749AA68340B1C4002ACA4F1DF7DCFD9A58062A8AABE7A"
+    },
+    {
+      "src": "tools/worker-model-allocation-tests.ps1",
+      "dest": "tools/worker-model-allocation-tests.ps1",
+      "sha256": "660E5F822F03A22879DF74D68553C5626979FA78602F527694214C9EAE42A025"
+    },
+    {
+      "src": "tools/worker-model-audit.ps1",
+      "dest": "tools/worker-model-audit.ps1",
+      "sha256": "6C7AFC86DFFABCFC89FDC42913EB8D5B0FE1BD2A7AFC6A05D73AD724E704D86E"
+    },
+    {
+      "src": "tools/worker-model-select.ps1",
+      "dest": "tools/worker-model-select.ps1",
+      "sha256": "31F80A37FD07804121634E9FCEE43AD969EC5B0F836E074EF73E0AF1BAF84D3B"
+    },
+    {
+      "src": "tools/worker-rate-limit-check-tests.ps1",
+      "dest": "tools/worker-rate-limit-check-tests.ps1",
+      "sha256": "B70E5EE585F6EAD8096E35EA651B8B434D8E986523DCCF75FC7BBB9FC990DA5B"
+    },
+    {
+      "src": "tools/worker-rate-limit-check.ps1",
+      "dest": "tools/worker-rate-limit-check.ps1",
+      "sha256": "7CD4370427622E61FF107FF77FCCB7339933CFBC3A47CC632AB0D4D8088D2162"
+    },
+    {
+      "src": "tools/z-delegation-gate-tests.ps1",
+      "dest": "tools/z-delegation-gate-tests.ps1",
+      "sha256": "B729EDCCB99137448DF21D05DD5DC8798F995E869E83CEE66040CE3B8B27AAE8"
+    },
+    {
+      "src": "tools/z-delegation-gate.ps1",
+      "dest": "tools/z-delegation-gate.ps1",
+      "sha256": "C90B6A02F886CFF96EEE75ECD583155F1A7EE4A42DB58FC88CD79192F6B56EF6"
+    }
+  ]
+}

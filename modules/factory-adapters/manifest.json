@@ -1,0 +1,200 @@
+{
+  "name": "factory-adapters",
+  "version": "0.1.0",
+  "schema": 1,
+  "kind": "adapter",
+  "install": {
+    "target": "global",
+    "optional": true
+  },
+  "requires": [
+    "factory-config@>=1.0"
+  ],
+  "capabilities": [
+    "llama-swap",
+    "deepseek-gate",
+    "reasoning-language"
+  ],
+  "files": [
+    {
+      "src": "adapters/deepseek-gate/_gen_holidays.py",
+      "dest": "factory/adapters/deepseek-gate/_gen_holidays.py",
+      "sha256": "8DC3520936C131CD28DCE074B6A6F480AF6DF828C70C45234A8BF3B6F91AC3BE"
+    },
+    {
+      "src": "adapters/deepseek-gate/gate-config.json",
+      "dest": "factory/adapters/deepseek-gate/gate-config.json",
+      "sha256": "D589BE10CA4FD94913DF4CF31B8EFB37B6E631DE5F7F1A4C2C6A9D3EF48333B8"
+    },
+    {
+      "src": "adapters/deepseek-gate/gate.py",
+      "dest": "factory/adapters/deepseek-gate/gate.py",
+      "sha256": "C6B241E6ECD778415FAA83DC6E2DFFA5794AB88E690E914C95403440EF956669"
+    },
+    {
+      "src": "adapters/deepseek-gate/holidays-cn.json",
+      "dest": "factory/adapters/deepseek-gate/holidays-cn.json",
+      "sha256": "20F646F403DCB9C0E07BD404DFC7F843EB83DD46D2E7838ADD73458EB0E16EE4"
+    },
+    {
+      "src": "adapters/deepseek-gate/proxy.py",
+      "dest": "factory/adapters/deepseek-gate/proxy.py",
+      "sha256": "1A6C480AB721C33EF7DD8557CF484FBA0090405D45DAC5F9333BD2081BEA1909"
+    },
+    {
+      "src": "adapters/deepseek-gate/README.md",
+      "dest": "factory/adapters/deepseek-gate/README.md",
+      "sha256": "9EA93F8EA903D1BD6E1D8E4B81511D0877739AF1F45014EB7C7669B37FAD1E8F"
+    },
+    {
+      "src": "adapters/deepseek-gate/set-gate.ps1",
+      "dest": "factory/adapters/deepseek-gate/set-gate.ps1",
+      "sha256": "7D99423504EE03924D15764B6634610972217FA164A87940624D647BD0F7DCD3"
+    },
+    {
+      "src": "adapters/deepseek-gate/start-proxy.ps1",
+      "dest": "factory/adapters/deepseek-gate/start-proxy.ps1",
+      "sha256": "BB94057DECBD440965F9CD52A5E0805C1831E4A90F52D6D2FF9BDF270AB99BB7"
+    },
+    {
+      "src": "adapters/deepseek-gate/stop-proxy.ps1",
+      "dest": "factory/adapters/deepseek-gate/stop-proxy.ps1",
+      "sha256": "9316563C350997CC93CFFDA49F0CC3F9654645A592AC2978C9CD06BCDAF11F40"
+    },
+    {
+      "src": "adapters/deepseek-gate/test_gate.py",
+      "dest": "factory/adapters/deepseek-gate/test_gate.py",
+      "sha256": "8AB272D256DA9D605343DB7C9850A088E53152B602067F3D726E4F59E0B60372"
+    },
+    {
+      "src": "adapters/deepseek-gate/usage-audit.py",
+      "dest": "factory/adapters/deepseek-gate/usage-audit.py",
+      "sha256": "90ECDED29CD2DD04BF118C0EEC6BAB8FBA40B709BAA261582FB0435A1F6E4467"
+    },
+    {
+      "src": "adapters/llama-swap/basalt-hold.ps1",
+      "dest": "factory/adapters/llama-swap/basalt-hold.ps1",
+      "sha256": "D6C0D34F9043096C926764061A2AC2AB31BCC5EAF6F9172612F3D8425DA61956"
+    },
+    {
+      "src": "adapters/llama-swap/conn-sampler.ps1",
+      "dest": "factory/adapters/llama-swap/conn-sampler.ps1",
+      "sha256": "E2461E062D917E052F67F71DDA34989121F50EDCCF2C617F16DB229B0444F293"
+    },
+    {
+      "src": "adapters/llama-swap/local-README.md",
+      "dest": "factory/adapters/llama-swap/local-README.md",
+      "sha256": "F7FE0B0D42E037A4014E973D4B7B00ACC26DED8358F6F1ABAC135D288F73DA36"
+    },
+    {
+      "src": "adapters/llama-swap/README.md",
+      "dest": "factory/adapters/llama-swap/README.md",
+      "sha256": "09D11F81BF6278CFB8836634CBEF7B43F76E0B04C471682B2F8989E7E4264010"
+    },
+    {
+      "src": "adapters/llama-swap/sampler.ps1",
+      "dest": "factory/adapters/llama-swap/sampler.ps1",
+      "sha256": "EAAEB7E92FEFA29DE3CCE9C9756B8FB27F3A79FDB7BC6F5A982C109D0329A960"
+    },
+    {
+      "src": "adapters/llama-swap/start-llama-swap.ps1",
+      "dest": "factory/adapters/llama-swap/start-llama-swap.ps1",
+      "sha256": "04E3E35F9900604C0C624B62599EF768767F9C910F17CFEBF5C37EC91B237B49"
+    },
+    {
+      "src": "adapters/llama-swap/stop-llama-swap.ps1",
+      "dest": "factory/adapters/llama-swap/stop-llama-swap.ps1",
+      "sha256": "226DEEBDD101D9A7328384DF0D315C24924DBD245B45CD8307914965122D3C1C"
+    },
+    {
+      "src": "adapters/llama-swap/swap.yaml",
+      "dest": "factory/adapters/llama-swap/swap.yaml",
+      "sha256": "BF7A317D297927AB9CEB77CE516B3E4FCCE4496EDB6DA23D0912CF9F49B1F988"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/README.md",
+      "dest": "factory/adapters/reasoning-language/benchmark/README.md",
+      "sha256": "778FC8A7005F8637D0021DB2B5F4D8E274F45288695AA249D34E02B00DBB2465"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/full1/calls.jsonl",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/full1/calls.jsonl",
+      "sha256": "BC5ADBD664FD4D6310AB07FD9DEE2FEDE4131E10A875C781EB07FC47A6FE1585"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/full1/meta.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/full1/meta.json",
+      "sha256": "9E24F1D7727896141E762EE328036FC5FED8A354040E27C212960469C66B7D96"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/full1/props.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/full1/props.json",
+      "sha256": "D7A8B1C8D301094E86A700787192C1449CFC96E656C3AD9B8387B9C28049F5A9"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/full1/summary.md",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/full1/summary.md",
+      "sha256": "49C00D83A5844FE330E736F3DC9CE50DD2E6A985E02884639B4DE7CCEA3A3ABA"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/smoke1/calls.jsonl",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/smoke1/calls.jsonl",
+      "sha256": "9851470153AAC505716A1F65D1436F0C68F040C4C52C577319F59F73EA0B4259"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/smoke1/meta.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/smoke1/meta.json",
+      "sha256": "53A63ABBE8CFB3E0945872CCAA1B2D2800082340DD6DF2BDC4FACEE0C04E8CF1"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/smoke1/props.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/smoke1/props.json",
+      "sha256": "D7A8B1C8D301094E86A700787192C1449CFC96E656C3AD9B8387B9C28049F5A9"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/smoke1/summary.md",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/smoke1/summary.md",
+      "sha256": "6E6EE770A297B8FEDC140511BEFE083B0B9BED579F56BA5FB2624CEC274E2EEF"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/runner.py",
+      "dest": "factory/adapters/reasoning-language/benchmark/runner.py",
+      "sha256": "9BC3D6C04282CEFF0CE97F1E81D183FA6414BABCEB2E59705666719E8B720ECF"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/summarize.py",
+      "dest": "factory/adapters/reasoning-language/benchmark/summarize.py",
+      "sha256": "71DF7E592867A6CD3E2C6877CF92EB8AAD75CA2049BEB912F15135BAFC3ADE8A"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/tasks.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/tasks.json",
+      "sha256": "74562B1B8B87A5208EAF8DB01884B7E5D7C9CA606735C94B48F21BF285EEB0F4"
+    },
+    {
+      "src": "adapters/reasoning-language/config.example.json",
+      "dest": "factory/adapters/reasoning-language/config.example.json",
+      "sha256": "391293E4DC9E73763901592762A6C1883D67DD0BE594DBF20B514E3C33EB4228"
+    },
+    {
+      "src": "adapters/reasoning-language/config.schema.json",
+      "dest": "factory/adapters/reasoning-language/config.schema.json",
+      "sha256": "FE29CF4D34CB837A46B6667B71DA3A2F9E8DF4E221634DF0F2F4CDB789C5967C"
+    },
+    {
+      "src": "adapters/reasoning-language/strategies.py",
+      "dest": "factory/adapters/reasoning-language/strategies.py",
+      "sha256": "2CBF25F5F4F2D81440BBF91351ECB532B7DCB17587057EB23BF7172266494CB4"
+    },
+    {
+      "src": "adapters/reasoning-language/tests/run-tests.py",
+      "dest": "factory/adapters/reasoning-language/tests/run-tests.py",
+      "sha256": "7FEC14F0231D48D5A74A60EE7575B1F09E634ECC92F3F5C43513ED6B919B2348"
+    },
+    {
+      "src": "adapters/reasoning-language/tests/test_strategies.py",
+      "dest": "factory/adapters/reasoning-language/tests/test_strategies.py",
+      "sha256": "C56BCF814698702753E0B53F78E6C373965CC57285008F0CA64EAE8ED9CE7C04"
+    }
+  ]
+}
