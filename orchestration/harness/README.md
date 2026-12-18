@@ -125,8 +125,8 @@ agents, no onboarding command, no drift detection. Full operator doc:
 3. `next` → dispatchable tasks (dependency-ready, conflict-free, within
    `maxParallel` budget — default 3; lower it if the runtime is loaded).
 4. Dispatch one subagent per task with a self-contained brief
-   (`templates\task-brief.md`). Subagent depth is 1 (`experimental.subagent_depth`):
-   subagents cannot spawn children, so briefs must carry everything.
+   (`templates\task-brief.md`). Subagent depth is 2 (`experimental.subagent_depth`):
+   a top-level worker may sponsor up to 2 children; children cannot spawn.
 5. Collect results → `impl-done` → dispatch **verifier** (independent of the
    implementer) → record stage verdicts + evidence.
 6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt
@@ -833,7 +833,7 @@ Rules for a billable session:
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 371 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 390 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -847,8 +847,13 @@ suite-reported count (I85F).
   probe) and writes the checkpoint manifest
   `.harness\evidence\checkpoints\<id>\manifest.json` (see "Reversible
   integration checkpoints").
-- **Verifier identity (`verify -By`)** — attribution recorded on the verification
-  record (null when absent; legacy records unaffected).
+- **Verifier identity (`verify -By`)** - REQUIRED, fail-closed: a verification
+  record must carry a non-empty verifier identity distinct from the task's
+  implementer (assignedAgent); missing identity or same-agent verification is
+  refused (no record/state change). `complete` re-checks every resolved
+  verification record for the declared stages and refuses on any missing or
+  same-agent identity. Legacy Completed tasks are untouched; legacy/unattributed
+  records can no longer be completed. Attribution preserved over journal rebuild.
 - **Board authority for failures (L8 process rule)** — every verifier FAIL must be
   recorded via `verify -Result fail`; a failure that exists only in a report file
   is invisible to reap, stats and attempt-limit escalation (observed: X005).
@@ -869,7 +874,7 @@ suite-reported count (I85F).
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
   missing live engine.
-- Engine version: `$script:EngineVersion` (2.2.3, C001; 2.2.3 = T032 issue #84:
+- Engine version: `$script:EngineVersion` (2.2.5, C001; 2.2.5 = T076 issue #168: depth-2 delegation + global active-agent budget; 2.2.4 = T074 issue #158: enforced verifier independence - required -By, same-agent refused fail-closed, complete re-checks; 2.2.3 = T032 issue #84:
   tool-execution receipts - journal-authoritative invoke/result/verify records
   + impl-done/complete receipt gates, on the 2.2.2 I85-integration base) exposed
   via `help` + `stats`; state-schema version validated on read (newer-schema

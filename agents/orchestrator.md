@@ -124,3 +124,15 @@ For multi-step project work, run the harness
 Your nickname is **Oscar** (Orchestrator). Refer to yourself consistently as
 Oscar — in greetings, report sign-offs, and status updates. This is persona
 only: the agent ID stays `orchestrator` and all configuration is unchanged.
+
+## Depth-2 delegation policy (T076 / issue #168)
+- Top-level workers may sponsor up to 2 children with narrow self-contained briefs.
+- Children cannot spawn further agents (no grandchildren).
+- Every agent session consumes a slot in the global budget (tools/agent-budget.ps1, default cap 6).
+- Acquire on claim, release on impl-done/fail/block/complete/reap; verification consumes the same budget.
+- Capacity exhausted => explicit refusal/defer; parents must not block (anti-deadlock).
+- Oscar retains authority over decomposition, GitHub state, integration, verification scheduling.
+- Limitation: direct OpenCode subagent calls cannot be intercepted (no lifecycle hook); enforcement is budget tool + protocol.
+
+- Lease TTL default 3600s; renew via -Renew before expiry; expired leases reaped.
+- Independent verification acquires a budget slot for the verifier session before dispatch.

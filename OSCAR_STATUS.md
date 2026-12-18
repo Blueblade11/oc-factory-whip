@@ -2,6 +2,46 @@
 
 > **Current audit snapshot — 2026-12-16 (final post-#70 refresh; integration queue complete).** Canonical `main` head at refresh: `8057f93` (merge of PR #70); engine **2.2.3**, suite pins 357/357 current. Every state below was verified directly from GitHub on 2026-12-16 (PR/issue queries, check-runs, merge commits) and by fresh local test reruns on the exact merged heads — not from cached claims. Implementation, verification, merge, and deployment are distinguished per item; nothing here claims live deployment or runtime verification beyond what is stated. This PR (#100) is the only queue PR left open; its merge will advance `main` by one merge commit beyond the SHAs cited here.
 
+## Z-workstream (2026-12-17/18)
+
+> Freshness layer (2026-12-18). Everything below this section is the 2026-12-16 audit
+> snapshot plus historical snapshots, preserved unchanged.
+
+**Owner decision 2026-12-17 (D-020, project `.harness/DECISIONS.md`):** the Qwen3.5-4B
+delegation workstream's serving path is **Option B — GPU serving with swap lifecycle**:
+Basalt `POST /v1/unload` → llama.cpp `llama-server.exe` serving Qwen3.5-4B from the
+cached GGUF at `127.0.0.1:8081` → worker runs → `POST /v1/load` restores `qwen4-local`.
+Basalt-Ada processes are never terminated/restarted; Oscar is offline during the worker
+window. This reverses the 2026-12-14 hold (Option D, D-010) **for this workstream only**;
+V001 (Vice Orchestrator integration) remains deferred. Issue #9 — closed 2026-12-14 as
+deferred — was reactivated by that decision and its work completed (the issue remains
+closed with the record).
+
+- **Z001–Z002 (history):** Z001 (inspection) completed with independent verification;
+  Z002 was recorded Blocked on the D-010 hold — the 2026-12-17 decision reversed the hold
+  and unblocked the workstream.
+- **Z003 — GPU worker swap-lifecycle serving + smoke** (issue #137, PR #140, merge
+  `60c9e25`, 2026-12-17): verification stages 1, 2, 3, 5, 6 verified; live smoke at chat
+  ~120–122 tok/s, tool-call pass, `qwen4-local` restored. Evidence:
+  `tools/qwen35-worker/worker-swap.ps1`, `docs/workflow/qwen35-worker-serving.md`.
+- **Z004 — delegation agents + default-disabled gate** (issue #142, PR #144, merge
+  `3abdf7e`, 2026-12-17; G7 owner-approved human-auth merge): `agents/vice.md` +
+  `agents/qwen35-worker.md`, `qwen35-worker` provider/agent entries in
+  `config/opencode.json.template`, `tools/z-delegation-gate.ps1` (+25 tests),
+  `docs/workflow/z-delegation.md`. Live deployment deferred; gate default disabled
+  (`orchestration/state/z-delegation.json` absent).
+- **Z005 — evidence-based escalation policy** (issue #145, PR #147, merge `712a373`):
+  `docs/workflow/z-escalation.md` (+ README subsection).
+- **Z006 — benchmark** (issue #146, PR #160, merge `454470d`): Qwen4 baseline 10/10 vs
+  worker 8/10; charged completion time 5851 ms vs 47513 ms (switch overhead 21816 ms);
+  completion tokens 464 vs 3110 → **worker underperforms; NOT production enablement**.
+  Evidence: `tools/qwen35-worker/benchmark.ps1`, `docs/research/Z006-worker-benchmark.md`,
+  R-008 in `docs/research/RESEARCH_JOURNAL.md`; comparison table posted on issue #9.
+- **Z007 — final independent verification of Z003–Z006 + docs sync + PR referencing #9**
+  (this cycle): `docs/DECISIONS.md` (D-010 outcome addendum) + this section.
+
+**Production delegation remains disabled** — enabling requires an explicit owner go-ahead.
+
 ## Merged this cycle (2026-12-16)
 
 | PR | Subject | Merge commit | Issue closed |

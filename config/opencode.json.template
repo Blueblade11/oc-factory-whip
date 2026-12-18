@@ -18,6 +18,7 @@
 					"modelID": "qwen4-local",
 					"limit": {
 						"context": 262144,
+						"input": 262144,
 						"output": 65536
 					},
 					"capabilities": {
@@ -36,6 +37,7 @@
 					"modelID": "qwen4-q5-legacy",
 					"limit": {
 						"context": 262144,
+						"input": 262144,
 						"output": 65536
 					},
 					"capabilities": {
@@ -164,7 +166,7 @@
 		{ "action": "shell", "resource": "ssh *", "effect": "ask" }
 	],
 	"experimental": {
-		"subagent_depth": 1
+		"subagent_depth": 2
 	},
 	"plugins": [
 		"-opencode.provider.ollama",
