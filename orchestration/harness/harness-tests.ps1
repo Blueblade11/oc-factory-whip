@@ -3,6 +3,9 @@
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T076: isolate the global agent budget to a temp file for the whole suite
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
 $script:Pass = 0
 $script:Fail = 0
@@ -2308,6 +2311,9 @@ $pT = New-TestProject 'proj-i85f'
 $lockHolder = @'
 param([string]$LockPath, [int]$HoldSec)
 $ErrorActionPreference = 'Stop'
+# T076: isolate the global agent budget to a temp file for the whole suite
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 Start-Sleep -Seconds $HoldSec
 $s.Dispose()
@@ -3273,6 +3279,123 @@ if ($st.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030n pause remain
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # ---------------------------------------------------------------- summary
 Write-Host ''
+# ---------------------------------------------------------------- T076 round-2 budget integration tests
+function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
+$budgetState = Join-Path $env:TEMP "harness-budget-rt2-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+
+# B1: claim acquires a slot
+$p = New-TestProject 'proj-budget-claim'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't1', '-Files', 'a.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B1 claim acquires slot' ($bs.activeCount -ge 1 -or @($bs.slots).Count -ge 1)
+$state = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t = $state.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'B1 task has agentSlot' ($null -ne $t.agentSlot)
+# release via impl-done
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ok')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B1 release on impl-done' (@($bs.slots).Count -eq 0)
+
+# B2: failed claim leaves no slot
+$p = New-TestProject 'proj-budget-noleak'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't1', '-Files', 'a.txt')
+Run-H $p @('add', '-Title', 't2', '-Files', 'a.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$before = @((Get-Content $budgetState -Raw | ConvertFrom-Json).slots).Count
+$threw = $false
+try { Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer') } catch { $threw = $true }
+$after = @((Get-Content $budgetState -Raw | ConvertFrom-Json).slots).Count
+Assert-True 'B2 failed claim no leak' ($after -eq $before)
+
+# B3: capacity exhaustion refused
+$budgetState2 = Join-Path $env:TEMP "harness-budget-cap-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetState2
+@{ version=1; maxTotal=1; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState2
+$p = New-TestProject 'proj-budget-cap'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 't1', '-Files', 'a.txt')
+Run-H $p @('add', '-Title', 't2', '-Files', 'b.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$threw = $false
+try { Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer') } catch { $threw = $true }
+Assert-True 'B3 capacity refused' $threw
+$bs = Get-Content $budgetState2 -Raw | ConvertFrom-Json
+Assert-True 'B3 activeCount 1' (@($bs.slots).Count -eq 1)
+
+# restore suite default state (reset isolated budget before B4-B7)
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+
+# B4: releases on fail and block
+$p = New-TestProject 'proj-budget-failblock'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'f1', '-Files', 'a.txt')
+Run-H $p @('add', '-Title', 'f2', '-Files', 'b.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'x')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B4a release on fail' (@($bs.slots).Count -eq 0)
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p @('block', '-Id', 'T002', '-Reason', 'hold')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B4b release on block' (@($bs.slots).Count -eq 0)
+
+# B5: next respects budget exhaustion (maxTotal=1 full)
+$budgetState3 = Join-Path $env:TEMP "harness-budget-next-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetState3
+@{ version=1; maxTotal=1; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState3
+$p = New-TestProject 'proj-budget-next'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'n1', '-Files', 'a.txt')
+Run-H $p @('add', '-Title', 'n2', '-Files', 'b.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$out = & $script:Harness next -Project $p 2>&1 | Out-String
+Assert-True 'B5 next respects exhausted budget' ($out -like '*No dispatchable tasks*')
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+
+# B6: rebuild restores agentSlot and release works after recovery
+$p = New-TestProject 'proj-budget-rebuild'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'rb', '-Files', 'a.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$st1 = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$slotBefore = ($st1.tasks | Where-Object { $_.id -eq 'T001' }).agentSlot
+Set-Content (Join-Path $p '.harness\tasks.json') -Value 'not-valid-json{{{' -Encoding utf8
+Run-H $p @('list')
+$st2 = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$slotAfter = ($st2.tasks | Where-Object { $_.id -eq 'T001' }).agentSlot
+Assert-True 'B6 rebuild restores agentSlot' ($slotBefore -and $slotAfter -eq $slotBefore)
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ok')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B6 release after rebuild' (@($bs.slots).Count -eq 0)
+
+# B7: reap (abandoned session) releases slot
+$p = New-TestProject 'proj-budget-reap'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'rp', '-Files', 'a.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$stPath = Join-Path $p '.harness\tasks.json'
+$stReap = Get-Content $stPath -Raw | ConvertFrom-Json
+$tReap = $stReap.tasks | Where-Object { $_.id -eq 'T001' }
+$tReap.claimedAt = (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o')
+$stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
+Run-H $p @('reap', '-ThresholdMinutes', '1')
+$bs = Get-Content $budgetState -Raw | ConvertFrom-Json
+Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+# restore suite default state
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0

@@ -166,7 +166,7 @@
 		{ "action": "shell", "resource": "ssh *", "effect": "ask" }
 	],
 	"experimental": {
-		"subagent_depth": 1
+		"subagent_depth": 2
 	},
 	"plugins": [
 		"-opencode.provider.ollama",

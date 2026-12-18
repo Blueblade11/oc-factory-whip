@@ -109,7 +109,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.4'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90): issue-map validates any canonical board ID via board match (prefix token before ':' must exactly match a board id), not a hardcoded T\d+: grammar; 2.2.2 = I85 integration (issue #85): merges the 2.1.1-2.1.5 hardening series into the 2.2.x issue-map line - 2.1.1 = I85B force-reason + worker-death gates + risk-class table; 2.1.2 = I85C required merge-admission gate; 2.1.3 = I85D journal integrity - universal journal-first ordering + journalled init -Register + verify-fail replay fixes + crash-boundary recovery tests; 2.1.4 = I85E reversible integration checkpoints - task-linked integration identity at impl-done + per-task checkpoint manifest + task-scoped restore verb; 2.1.5 = I85F automated drift/coverage safeguards + docs reconciliation - doctor AGENTS.md drift comparison + doc/engine claim-consistency checks (T-85t coverage close-out is test-suite-side; engine behaviour unchanged); 2.2.3 = T032 (issue #84): tool-execution receipts - receipt verb (invoke/result/verify as DISTINCT records, journal-authoritative), impl-done/complete receipt gates (runtime evidence over narration; missing/error/ambiguous receipts are never accepted as success; UNVERIFIED outcome exposed), forensic claim scan + evidence/expect cross-checks
+$script:EngineVersion = '2.2.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget
+$script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
 
 # ---------------------------------------------------------------- utilities
 
@@ -430,10 +431,11 @@ function Repair-StateFromJournal {
                 $byId[$id] = $task
             }
             'claim' {
-                $m = [regex]::Match($detail, '^agent=(\S+) pid=(\d+)')
+                $m = [regex]::Match($detail, '^agent=(\S+) pid=(\d+)(?: slot=(\S+))?')
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'claim' journal event for '$id': $detail" }
                 $t['status'] = 'Assigned'
                 $t['assignedAgent'] = $m.Groups[1].Value
+                $t['agentSlot'] = if ($m.Groups[3].Success) { $m.Groups[3].Value } else { $null }
                 $t['claimedAt'] = $at
                 $pid0 = [int]$m.Groups[2].Value
                 if ($pid0 -gt 0) { $t['workerPid'] = $pid0 } else { $t['workerPid'] = $null }
@@ -1041,6 +1043,15 @@ function Get-NextTasks {
 
     $inFlight = @(Get-InFlightTasks $State)
     $slots = [Math]::Max(0, $State.maxParallel - $inFlight.Count)
+    # T076 (#168): also respect global active-agent budget.
+    $budgetActive = Get-AgentBudgetActiveCount -HarnessDir $harnessDir
+    $budgetStatePath = Get-AgentBudgetStatePath -HarnessDir $harnessDir
+    $budgetMax = 6
+    if (Test-Path $budgetStatePath) {
+        try { $bo = Get-Content $budgetStatePath -Raw | ConvertFrom-Json; if ($bo.maxTotal) { $budgetMax = [int]$bo.maxTotal } } catch {}
+    }
+    $budgetSlots = [Math]::Max(0, $budgetMax - $budgetActive)
+    $slots = [Math]::Min($slots, $budgetSlots)
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
     # NB: PS 5.1 Sort-Object misorders hashtables; project through PSCustomObject
@@ -2043,6 +2054,50 @@ function Record-Receipt {
     Write-Output "$($t.id): receipt recorded op=$Op kind=$Kind status=$statusV"
 }
 
+function Get-AgentBudgetStatePath {
+    param([string]$HarnessDir)
+    if ($env:AGENT_BUDGET_STATE_PATH) { return $env:AGENT_BUDGET_STATE_PATH }
+    # one global budget (beside the engine's orchestration dir), not per-project
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\agent-budget.json')
+}
+
+function Get-AgentBudgetActiveCount {
+    param([string]$HarnessDir)
+    $p = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    if (-not (Test-Path $p)) { return 0 }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj.slots) { return 0 }
+        return @($obj.slots).Count
+    } catch { return 0 }
+}
+
+function Invoke-AgentBudget {
+    param([string[]]$Arguments)
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script:AgentBudgetScript @Arguments 2>&1
+    $code = $LASTEXITCODE
+    return @{ Output = $out; ExitCode = $code }
+}
+
+function Acquire-AgentBudgetSlot {
+    param([string]$HarnessDir, [string]$Kind, [string]$Owner, [string]$TaskId, [string]$ParentSlot)
+    $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    $args = @('-Acquire','-Kind',$Kind,'-Owner',$Owner,'-TaskId',$TaskId,'-StatePath',$sp)
+    if ($ParentSlot) { $args += @('-ParentSlot',$ParentSlot) }
+    $r = Invoke-AgentBudget -Arguments $args
+    if ($r.ExitCode -ne 0) { throw "Agent budget acquire failed: $($r.Output -join ' ')" }
+    return ($r.Output | Select-Object -Last 1).ToString().Trim()
+}
+
+function Release-AgentBudgetSlot {
+    param([string]$HarnessDir, [string]$SlotId)
+    if (-not $SlotId) { return }
+    $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    $args = @('-Release','-Slot',$SlotId,'-StatePath',$sp)
+    Invoke-AgentBudget -Arguments $args | Out-Null
+}
+
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2063,13 +2118,16 @@ function Claim-Task {
         throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap or pass -Force."
     }
     if ($Force -and (Get-OperationRiskClass 'claim-force') -eq 'destructive' -and -not $Reason) {
-        # I85B (issue #85 batch 1): destructive/bypass class — a -Force claim needs an
+        # I85B (issue #85 batch 1): destructive/bypass class - a -Force claim needs an
         # explicit justification (safe-boundary pattern from `update`). Refuse before
         # ANY state change and ANY journal write.
         throw "claim -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
+    # T076 (#168): acquire a global active-agent budget slot before claim (after validations).
+    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
+    $t.agentSlot = $slotId
     $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
     if ($WorkerPid -gt 0) {
         $t.workerPid = $WorkerPid
@@ -2088,7 +2146,7 @@ function Claim-Task {
     # I85B (issue #85 batch 1): a forced claim's reason is journalled alongside
     # the conflicts detail (destructive/bypass class — justification is evidence).
     $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid conflicts=[$($conflicts -join ';')]$forcePart"
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart"
     Write-State $State $harnessDir
     Write-Output "$Id -> Assigned ($Agent)"
 }
@@ -2142,6 +2200,9 @@ function Complete-Impl {
     # hard error when unresolvable), else a best-effort probe of the project's
     # checkout (Write-Checkpoint pattern; nulls proceed, `restore` fails closed).
     $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
+    # T076 (#168): release worker slot on impl-done (in-flight exit).
+    Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    $t.agentSlot = $null
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
@@ -2321,6 +2382,9 @@ function Complete-Task {
     $deliverableRefs = @()
     if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
+    # T076 (#168): release worker slot on complete.
+    Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    $t.agentSlot = $null
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
     if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = (Get-Date).ToUniversalTime().ToString('o') } }
@@ -2355,6 +2419,9 @@ function Fail-Task {
     # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
     # worker is still alive (fail carries the same exposure as block).
     if ((Get-OperationRiskClass 'fail') -eq 'destructive') { Assert-WorkerDead $t 'fail' }
+    # T076 (#168): release worker slot on fail.
+    Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    $t.agentSlot = $null
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
     $t.workerPid = $null
@@ -2404,6 +2471,9 @@ function Block-Task {
     # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
     # worker is still alive (a "safely blocked" task must not keep writing).
     if ((Get-OperationRiskClass 'block') -eq 'destructive') { Assert-WorkerDead $t 'block' }
+    # T076 (#168): release worker slot on block.
+    Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    $t.agentSlot = $null
     $t.blockReason = $Reason
     Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
     Write-Output "$Id -> Blocked ($Reason)"
@@ -2994,6 +3064,9 @@ function Reap-StaleTasks {
             }
             $why = "no worker pid recorded; age $([int]$ageMin)m >= threshold ${ThresholdMinutes}m - treated as abandoned"
         }
+        # T076 (#168): release worker slot on reap.
+        Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+        $t.agentSlot = $null
         $t.status = 'Ready'
         $t.claimedAt = $null
         $t.workerPid = $null
@@ -3005,6 +3078,8 @@ function Reap-StaleTasks {
         Write-Journal $harnessDir 'reap' $t.id "requeued to Ready: $why"
     }
     if ($changed) { $State.updatedAt = $now.ToUniversalTime().ToString('o'); Write-State $State $harnessDir }
+    # T076 (#168): reap expired budget leases too.
+    $br = Invoke-AgentBudget -Arguments @('-Reap','-StatePath',(Get-AgentBudgetStatePath -HarnessDir $harnessDir))
     if ($reaped.Count) { Write-Output "Reaped (requeued to Ready): $($reaped -join ', ')" } else { Write-Output 'No stale tasks to reap.' }
     Write-Output "Held (active or too young): $held"
 }
