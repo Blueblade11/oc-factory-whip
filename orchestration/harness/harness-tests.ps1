@@ -3268,6 +3268,25 @@ if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 $out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -DryRun 2>&1 | Out-String
 if ($out2 -match 'Would POST') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
 
+# T030o (#193): C002 object-schema registry entries ({path,registeredAt}) must not crash the tool
+$regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
+@{
+    projects = @(
+        [pscustomobject]@{ path = $p1; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
+        [pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
+        42
+    )
+} | ConvertTo-Json -Depth 5 | Set-Content $regObj -Encoding UTF8
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$outObj = ''
+$objThrew = $false
+try { $outObj = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regObj -DryRun 2>&1 | Out-String } catch { $objThrew = $true; $outObj = "$_" }
+# $p1 still holds an in-flight task (claimed in T030l); object entries must be resolved, non-path entries skipped
+if (-not $objThrew -and $outObj -match 'In-flight work' -and $outObj -notmatch 'Cannot find drive') {
+    $script:Pass++; Write-Host 'PASS  T030o object-schema registry handled without crash'
+}
+else { $script:Fail++; $script:Failures += 'T030o'; Write-Host "FAIL  T030o threw=$objThrew out='$outObj'" }
+
 # T030n: unload failure -> explicit safe error + pause remains
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # point to unreachable url to force failure
