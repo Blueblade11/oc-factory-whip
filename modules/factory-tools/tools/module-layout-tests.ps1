@@ -226,7 +226,18 @@ try {
         @{ Old = 'config\AGENTS.md'; New = 'modules\factory-config\config\AGENTS.md' },
         @{ Old = 'config\opencode.json.template'; New = 'modules\factory-config\template\opencode.json.template' },
         @{ Old = 'config\profile.schema.json'; New = 'modules\factory-config\schema\profile.schema.json' },
-        @{ Old = 'config\profiles\legacy-basalt.json'; New = 'modules\factory-config\profiles\legacy-basalt.json' }
+        @{ Old = 'config\profiles\legacy-basalt.json'; New = 'modules\factory-config\profiles\legacy-basalt.json' },
+        @{ Old = 'config\local\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\local-README.md' },
+        @{ Old = 'config\local\llama-swap\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\README.md' },
+        @{ Old = 'config\local\llama-swap\swap.yaml'; New = 'modules\factory-adapters\adapters\llama-swap\swap.yaml' },
+        @{ Old = 'tools\deepseek-gate\README.md'; New = 'modules\factory-adapters\adapters\deepseek-gate\README.md' },
+        @{ Old = 'tools\deepseek-gate\gate-config.json'; New = 'modules\factory-adapters\adapters\deepseek-gate\gate-config.json' },
+        @{ Old = 'tools\deepseek-gate\gate.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\gate.py' },
+        @{ Old = 'tools\deepseek-gate\proxy.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\proxy.py' },
+        @{ Old = 'tools\deepseek-gate\_gen_holidays.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\_gen_holidays.py' },
+        @{ Old = 'tools\deepseek-gate\test_gate.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\test_gate.py' },
+        @{ Old = 'tools\deepseek-gate\holidays-cn.json'; New = 'modules\factory-adapters\adapters\deepseek-gate\holidays-cn.json' },
+        @{ Old = 'tools\deepseek-usage-audit.py'; New = 'modules\factory-adapters\adapters\deepseek-gate\usage-audit.py' }
     )
     foreach ($c in $compatCopies) {
         $oldF = Join-Path $repoRoot $c.Old
@@ -238,6 +249,89 @@ try {
         }
         Assert "N: $($c.Old) matches the module source" $same
     }
+
+    # ========================================================================
+    Write-Host 'O. boundary-check default root resolves from the script location'
+    $boundaryOld = Join-Path $repoRoot 'tools\boundary-check.ps1'
+    $boundaryModule = Join-Path $repoModulesRoot 'factory-tools\tools\boundary-check.ps1'
+    Push-Location $repoRoot
+    try {
+        $oOld = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryOld 2>&1 | Out-String
+        $oOldCode = $LASTEXITCODE
+        $oMod = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryModule 2>&1 | Out-String
+        $oModCode = $LASTEXITCODE
+    }
+    finally { Pop-Location }
+    Assert 'O1 old-path shim, no args, from repo root: exit 0' ($oOldCode -eq 0) "exit=$oOldCode out=$oOld"
+    Assert 'O2 old-path shim, no args: PASS summary' ($oOld -match 'PASS: \d+ file\(s\) scanned')
+    Assert 'O3 module path, no args, from repo root: exit 0' ($oModCode -eq 0) "exit=$oModCode out=$oMod"
+    Assert 'O4 module path, no args: PASS summary' ($oMod -match 'PASS: \d+ file\(s\) scanned')
+    $boundaryCwd = Join-Path $work 'boundary-cwd'
+    New-Item -ItemType Directory -Force -Path $boundaryCwd | Out-Null
+    Push-Location $boundaryCwd
+    try {
+        $oCwd = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryModule 2>&1 | Out-String
+        $oCwdCode = $LASTEXITCODE
+    }
+    finally { Pop-Location }
+    Assert 'O5 absolute module path from a different cwd: exit 0' ($oCwdCode -eq 0) "exit=$oCwdCode out=$oCwd"
+    $cleanRoot = Join-Path $work 'boundary-clean'
+    New-Item -ItemType Directory -Force -Path (Join-Path $cleanRoot 'agents') | Out-Null
+    Set-Content -LiteralPath (Join-Path $cleanRoot 'agents\ok.md') -Value 'session model from the active profile' -Encoding UTF8
+    & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryModule -Root $cleanRoot *> $null
+    Assert 'O6 explicit clean -Root: exit 0' ($LASTEXITCODE -eq 0)
+    Set-Content -LiteralPath (Join-Path $cleanRoot 'agents\bad.md') -Value "---`nmodel: foo/bar`n---" -Encoding UTF8
+    & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryModule -Root $cleanRoot *> $null
+    Assert 'O7 explicit violating -Root: exit 1' ($LASTEXITCODE -eq 1)
+    $emptyRoot = Join-Path $work 'boundary-empty'
+    New-Item -ItemType Directory -Force -Path $emptyRoot | Out-Null
+    & $hostExe -NoProfile -ExecutionPolicy Bypass -File $boundaryModule -Root $emptyRoot *> $null
+    Assert 'O8 no boundary target under -Root fails closed: exit 2' ($LASTEXITCODE -eq 2)
+
+    # ========================================================================
+    Write-Host 'P. shims never mask terminating errors'
+    # Native stderr becomes a terminating error under EA Stop on Windows
+    # PowerShell 5.1; the failing invocation is expected, so relax it here.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $bootstrapOld = Join-Path $repoRoot 'tools\bootstrap.ps1'
+    $liveP = Join-Path $work 'live-shim'
+    New-Item -ItemType Directory -Force -Path $liveP | Out-Null
+    $badArgs = @('-DryRun', '-LiveDir', $liveP, '-ProfileVar', 'not-a-hashtable', '-InferenceBaseUrl', 'http://localhost:1/v1')
+    $pDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $bootstrap @badArgs 2>&1 | Out-String
+    $pDirectCode = $LASTEXITCODE
+    $pShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $bootstrapOld @badArgs 2>&1 | Out-String
+    $pShimCode = $LASTEXITCODE
+    Assert 'P1 direct module bad parameter: non-zero exit' ($pDirectCode -ne 0) "exit=$pDirectCode"
+    Assert 'P2 shim bad parameter: non-zero exit (not masked as 0)' ($pShimCode -ne 0) "exit=$pShimCode out=$pShim"
+    Assert 'P3 shim and module exit codes agree on failure' ($pShimCode -eq $pDirectCode) "shim=$pShimCode direct=$pDirectCode"
+    $okArgs = @('-DryRun', '-LiveDir', $liveP, '-InferenceBaseUrl', 'http://localhost:1/v1')
+    $sShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $bootstrapOld @okArgs 2>&1 | Out-String
+    $sShimCode = $LASTEXITCODE
+    $sDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $bootstrap @okArgs 2>&1 | Out-String
+    $sDirectCode = $LASTEXITCODE
+    Assert 'P4 shim dry-run success: exit 0' ($sShimCode -eq 0) "exit=$sShimCode"
+    Assert 'P5 module dry-run success: exit 0' ($sDirectCode -eq 0) "exit=$sDirectCode"
+    Assert 'P6 shim and module dry-run output identical' ($sShim -eq $sDirect)
+    $selectOld = Join-Path $repoRoot 'tools\worker-model-select.ps1'
+    $selectModule = Join-Path $repoModulesRoot 'factory-tools\tools\worker-model-select.ps1'
+    $selShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectOld -Depth 2 -SkipLocalProbe 2>&1 | Out-String
+    $selShimCode = $LASTEXITCODE
+    $selDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectModule -Depth 2 -SkipLocalProbe 2>&1 | Out-String
+    $selDirectCode = $LASTEXITCODE
+    Assert 'P7 worker-model-select shim: exit 0' ($selShimCode -eq 0) "exit=$selShimCode"
+    Assert 'P8 worker-model-select shim exit matches module' ($selShimCode -eq $selDirectCode)
+    $selFields = $null
+    $selFieldsDirect = $null
+    try {
+        $j1 = $selShim | ConvertFrom-Json
+        $selFields = (@($j1.depth, $j1.selected_model, ($j1.fallback_chain -join ','), $j1.tier) -join '|')
+        $j2 = $selDirect | ConvertFrom-Json
+        $selFieldsDirect = (@($j2.depth, $j2.selected_model, ($j2.fallback_chain -join ','), $j2.tier) -join '|')
+    }
+    catch { $selFields = $null; $selFieldsDirect = 'unparsable' }
+    Assert 'P9 worker-model-select shim yields the same selection as the module path' ($null -ne $selFields -and $selFields -eq $selFieldsDirect) "shim=$selFields direct=$selFieldsDirect"
+    $ErrorActionPreference = $prevEap
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

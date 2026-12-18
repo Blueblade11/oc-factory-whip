@@ -13,8 +13,10 @@
     Default targets under -Root:
       * agents/*.md (top-level Markdown only) when agents/ exists;
       * modules/factory-agents/** and modules/factory-core/** text files when the
-        phase-3 module directories exist (they do not exist yet, so today the
-        check covers agents/).
+        phase-3 module directories exist.
+    The default -Root is discovered from the SCRIPT location (module checkout,
+    live install or legacy checkout), never from the current directory; when no
+    root can be resolved the check fails closed (exit 2) unless -Root is given.
 
     File handling rule: only files with a known text extension are scanned
     (Markdown, text, PowerShell, JSON, YAML, TOML, INI, XML and common source
@@ -184,6 +186,27 @@ function Find-BoundaryFindings {
     return $out
 }
 
+function Resolve-BoundaryDefaultRoot {
+    # Discover the repo/install root from the SCRIPT location (never the cwd) by
+    # walking ancestors for a layout marker:
+    #   module checkout : <root>/modules/factory-tools/tools -> <root> (modules/ + orchestration/)
+    #   live install    : <root>/tools                       -> <root> (orchestration/)
+    #   legacy checkout : <root>/tools                       -> <root> (agents/ + orchestration/)
+    param([string]$StartDir)
+    if (-not $StartDir) { return $null }
+    $candidate = [System.IO.Path]::GetFullPath($StartDir)
+    while ($candidate) {
+        $hasModules = Test-Path -LiteralPath (Join-Path $candidate 'modules') -PathType Container
+        $hasOrchestration = Test-Path -LiteralPath (Join-Path $candidate 'orchestration') -PathType Container
+        $hasAgents = Test-Path -LiteralPath (Join-Path $candidate 'agents') -PathType Container
+        if (($hasModules -and $hasOrchestration) -or $hasOrchestration -or $hasAgents) { return $candidate }
+        $parent = Split-Path -Parent $candidate
+        if (-not $parent -or $parent -eq $candidate) { break }
+        $candidate = $parent
+    }
+    return $null
+}
+
 function Invoke-BoundaryCheck {
     # Run the boundary check. Returns an object:
     #   ExitCode     0 clean / 1 violations / 2 usage or IO error
@@ -204,8 +227,12 @@ function Invoke-BoundaryCheck {
     $skipped = @()
 
     if (-not $Root) {
-        if ($script:BoundaryToolsDir) { $Root = Split-Path -Parent $script:BoundaryToolsDir }
-        else { $Root = (Get-Location).Path }
+        # Default root: discovered from the script location, so the check behaves
+        # identically from the old shim path, the module path and any cwd.
+        $Root = Resolve-BoundaryDefaultRoot -StartDir $script:BoundaryToolsDir
+        if (-not $Root) {
+            $errors += "could not resolve a repo/install root from the script location ($script:BoundaryToolsDir) - pass -Root explicitly"
+        }
     }
 
     $rootFull = $null
