@@ -55,7 +55,7 @@ lookback window) via the OpenCode API (`/api/session/active`,
 model:
 
 - **Cooldown state:** `orchestration/state/worker-model-cooldown.json`
-  (gitignored) — entry per `providerID/modelID`: `rate_limited_at`,
+  (gitignored) - entry per `providerID/modelID`: `rate_limited_at`,
   `cool_off_until`, `source`, `retry_after_ms`.
 - **Duration:** `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
   `CooldownMinutes=60`); no retry-after (or manual mark) => 60 minutes; never
@@ -79,6 +79,22 @@ model:
   `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
   (immediate mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (33
   assertions, PS 7 + PS 5.1).
+
+**Windowless scheduled-task launch (T107, issue #221).** The task runs as the
+interactive user (InteractiveToken). `-WindowStyle Hidden` on `powershell.exe`
+alone still flashes a console window under InteractiveToken because Windows
+creates the console before PowerShell hides it. The task therefore launches
+through the windowless VBScript launcher
+(`tools/task-hidden-launcher.vbs`, window style 0, synchronous wait, child exit
+code propagated via `WScript.Quit` so `LastTaskResult` reflects the real
+result):
+
+- **Program/script:** `wscript.exe`
+- **Arguments (exact, re-register as-is):** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+- **Trigger:** every 10 minutes (unchanged).
+
+`//B //NoLogo` suppress script-engine UI and the banner. Do not revert to a
+direct `powershell.exe ... -WindowStyle Hidden` action.
 
 ## Components
 

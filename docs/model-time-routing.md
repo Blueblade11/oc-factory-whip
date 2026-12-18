@@ -144,6 +144,32 @@ the model if a session should follow a new pin. This matches the existing
 profile/stickiness rule documented for the Basalt/Perry setup in
 `config/AGENTS.md`.
 
+## Scheduled task (windowless launch, T107 / issue #221)
+
+The **`OpenCode Time-Routed Model`** Windows Scheduled Task runs the switcher at
+4 weekday boundary triggers (unchanged) as the interactive user
+(InteractiveToken). `-WindowStyle Hidden` on `powershell.exe` alone still
+flashes a console window under InteractiveToken because Windows creates the
+console before PowerShell hides it, so the task launches through the windowless
+VBScript launcher (`tools/task-hidden-launcher.vbs`, window style 0, synchronous
+wait, child exit code propagated via `WScript.Quit` so `LastTaskResult` reflects
+the real result). `//B //NoLogo` suppress script-engine UI and the banner.
+
+Exact action to register (re-register as-is; 4 weekday boundary triggers
+unchanged):
+
+- **Program/script:** `wscript.exe`
+- **Arguments:** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\model-schedule\set-time-routed-model.ps1" -AtBoundary -Quiet`
+
+The companion **`OpenCode Worker Rate-Limit Check`** task (every 10 minutes) uses
+the same launcher:
+
+- **Program/script:** `wscript.exe`
+- **Arguments:** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+
+Do not revert either task to a direct `powershell.exe ... -WindowStyle Hidden`
+action.
+
 ## Review path
 
 1. Template + docs land via PR (this change).
