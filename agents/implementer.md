@@ -36,3 +36,8 @@ Operating rules:
    process kills). Do not touch the Basalt-Ada server or its config.
 6. Keep context lean: read only what the task needs; do not re-explore the
    whole project or restate architecture you were not asked about.
+7. Self-diff check before handoff: review your own work in the worktree with
+   `git status --porcelain` + `git diff`, confirm only the in-scope files
+   changed (stage only those files on your branch), and record the check in
+   your handoff report (see the reporting format in `templates/task-brief.md`
+   and the harness README "Dispatch rules").

@@ -14,6 +14,7 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 - **Files in scope:** {{FILES}}  ← do not modify files outside this list
 - **Dependencies (already completed):** {{DEPS_SUMMARY}}
 - **Priority:** {{PRIORITY}}
+- **Child session ID (repair-resume):** {{SESSION_ID}}  ← on first dispatch leave empty and record the `sessionID` the `subagent` tool returns (task notes or `event -Type note`); fill it when this brief resumes a repair instead of dispatching fresh — see the repair-resume note below and the harness README "Repair-resume and severity routing".
 - **Structured context (if any):** {{CONTEXT_REF}} (path to CONTEXT.md / REQ-NNN ids; omit if none)
 
 ## Required reading (read these FIRST, before any other work)
@@ -36,6 +37,16 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 5. Keep context lean: read only what this task needs; do not re-explore the whole project.
 6. The linked GitHub issue's title must carry the task ID (`Tnnn: Category — Description`).
 
+<!-- Repair-resume (orchestrator-side; full protocol: harness README "Repair-resume and
+     severity routing"). Record the implementer child `sessionID` at dispatch (task notes
+     or `event -Type note` — no engine schema change). On a blocker/major verify-fail,
+     resume that child session with the defect list instead of a fresh dispatch; fall back
+     to fresh dispatch when resumption is unavailable (different parent session, child
+     compacted/evicted or otherwise unusable). Every repair — resumed or fresh — consumes
+     the SAME attempt budget and is journalled as a fail/reopen cycle; the worktree branch
+     is kept until the repair completes. Resumption reuses the child's prompt prefix (KV-
+     cache benefit); a compacted/evicted child pays a full re-read. -->
+
 ## Worktree isolation (isolated agents: implementer, general, build)
 
 Isolated coding subagents run in their own git worktree + branch (opencode-worktrees
@@ -51,5 +62,10 @@ path, branch and base to this brief automatically.
 
 ## Reporting format
 
-Return a concise report: CHANGED (files + summary), WHY, EXERCISED (commands/checks run),
-DEVIATIONS, BLOCKER (if any).
+Before handoff, run a self-diff check in your worktree (`git status --porcelain` +
+`git diff`), confirm only the in-scope files changed, stage only those files on your
+branch, and record the check in your report.
+
+Return a concise report: CHANGED (files + summary; must match the self-diff check), WHY,
+EXERCISED (commands/checks run), DEVIATIONS, BLOCKER (if any), SELF-DIFF (clean / what
+the diff contains).
