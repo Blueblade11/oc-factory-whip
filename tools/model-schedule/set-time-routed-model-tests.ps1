@@ -33,6 +33,11 @@
       T13 live-config safety    -> the suite never references the live config path
       T14 native -File invoke   -> Windows PowerShell 5.1 resolves the default
                                    GateConfigPath without $PSScriptRoot (TR004)
+      T15 boundary mode         -> TR005 -AtBoundary: the 4 trigger cases
+                                   (Fri 00:59/04:01/05:59/10:01 UTC), covered-holiday
+                                   pre-peak override, weekend/no-boundary and
+                                   out-of-tolerance rejections, -Status -AtBoundary
+                                   read-only, -AsOfUtc ambiguity rejection
 
 .EXAMPLE
     pwsh tools\model-schedule\set-time-routed-model-tests.ps1
@@ -135,6 +140,30 @@ function Assert-Decision {
     $script:cfgPath = New-TestConfig ("case-{0:d3}.json" -f $script:caseNo) -Model $initial
     $code = Invoke-Sched @{ AsOfUtc = $When }
     Assert $Name ($code -eq $expectedExit -and (Get-ModelOf $script:cfgPath) -eq $expected) "exit=$code model='$(Get-ModelOf $script:cfgPath)' expected exit=$expectedExit model='$expected'"
+}
+
+# TR005 boundary-mode helpers. -AsOfUtc is rejected with -AtBoundary (ambiguous),
+# so deterministic boundary matching injects the reference clock via
+# -BoundaryClockUtc; the decision is still evaluated at the matched boundary.
+function Assert-BoundaryDecision {
+    param([string]$Name, [string]$Clock, [bool]$ExpectPeak)
+    $expected = $(if ($ExpectPeak) { $peakModel } else { $offModel })
+    $expectedExit = $(if ($ExpectPeak) { 3 } else { 2 })
+    $initial = $(if ($ExpectPeak) { $offModel } else { $peakModel })
+    $script:caseNo++
+    $script:cfgPath = New-TestConfig ("case-{0:d3}.json" -f $script:caseNo) -Model $initial
+    $code = Invoke-Sched @{ AtBoundary = $true; BoundaryClockUtc = $Clock }
+    Assert $Name ($code -eq $expectedExit -and (Get-ModelOf $script:cfgPath) -eq $expected) "exit=$code model='$(Get-ModelOf $script:cfgPath)' expected exit=$expectedExit model='$expected'"
+}
+
+# Boundary-mode rejection: expects exit 1 and an untouched config (fail closed).
+function Assert-BoundaryReject {
+    param([string]$Name, [hashtable]$Extra)
+    $script:caseNo++
+    $script:cfgPath = New-TestConfig ("case-{0:d3}.json" -f $script:caseNo) -Model $offModel
+    $h0 = Get-FileHashText $script:cfgPath
+    $code = Invoke-Sched $Extra
+    Assert $Name ($code -eq 1 -and (Get-FileHashText $script:cfgPath) -eq $h0) "exit=$code"
 }
 
 try {
@@ -338,6 +367,40 @@ try {
     else {
         Assert 'T14 Windows PowerShell 5.1 host available' $false 'powershell.exe not found'
     }
+
+    # ---- T15: boundary mode (-AtBoundary) ------------------------------------
+    Write-Host 'T15 boundary mode: 4 trigger cases, holiday override, rejections, -Status'
+    # The 4 daily triggers (UTC, Mon-Fri): 1 min before each peak start,
+    # 1 min after each peak end. Pre-peak runs select the peak model
+    # (start-inclusive), post-peak runs the off-peak model (end-exclusive).
+    Assert-BoundaryDecision -Name 'T15 Fri 00:59 -> PEAK (hy4-flash)' -Clock '2026-12-18T00:59:00Z' -ExpectPeak $true
+    Assert-BoundaryDecision -Name 'T15 Fri 04:01 -> off-peak (deepseek)' -Clock '2026-12-18T04:01:00Z' -ExpectPeak $false
+    Assert-BoundaryDecision -Name 'T15 Fri 05:59 -> PEAK (hy4-flash)' -Clock '2026-12-18T05:59:00Z' -ExpectPeak $true
+    Assert-BoundaryDecision -Name 'T15 Fri 10:01 -> off-peak (deepseek)' -Clock '2026-12-18T10:01:00Z' -ExpectPeak $false
+    # Covered CN holiday (Mon 2026-02-16) at a pre-peak instant: boundary is
+    # found, but holiday exemption overrides at evaluation -> off-peak.
+    Assert-BoundaryDecision -Name 'T15 holiday 2026-02-16T00:59 -> off-peak (deepseek)' -Clock '2026-02-16T00:59:00Z' -ExpectPeak $false
+    # Weekend / no-boundary-in-tolerance rejections: fail closed, no write.
+    Assert-BoundaryReject -Name 'T15 Sat 00:59 -> no boundary within tolerance, exit 1' -Extra @{ AtBoundary = $true; BoundaryClockUtc = '2026-12-19T00:59:00Z' }
+    Assert-BoundaryReject -Name 'T15 Sun 05:59 -> no boundary within tolerance, exit 1' -Extra @{ AtBoundary = $true; BoundaryClockUtc = '2026-12-20T05:59:00Z' }
+    # Out-of-tolerance rejection on a weekday (nearest boundary ~2h away).
+    Assert-BoundaryReject -Name 'T15 Fri 12:00 -> out of tolerance, exit 1' -Extra @{ AtBoundary = $true; BoundaryClockUtc = '2026-12-18T12:00:00Z' }
+    # Ambiguity / misuse rejections.
+    Assert-BoundaryReject -Name 'T15 bad -BoundaryClockUtc -> exit 1' -Extra @{ AtBoundary = $true; BoundaryClockUtc = 'not-a-date' }
+    Assert-BoundaryReject -Name 'T15 -AsOfUtc + -AtBoundary ambiguous -> exit 1' -Extra @{ AsOfUtc = '2026-12-18T02:30:00Z'; AtBoundary = $true }
+    Assert-BoundaryReject -Name 'T15 -BoundaryClockUtc without -AtBoundary -> exit 1' -Extra @{ BoundaryClockUtc = '2026-12-18T00:59:00Z' }
+    # -Status -AtBoundary: read-only; prints real now + boundary + decision +
+    # target + current; exit 0 on a matched boundary, exit 1 outside tolerance.
+    $cfgPath = New-TestConfig 't15-status.json' -Model $offModel
+    $h0 = Get-FileHashText $cfgPath
+    $st = Invoke-SchedStatus @{ Status = $true; AtBoundary = $true; BoundaryClockUtc = '2026-12-18T00:59:00Z' }
+    Assert 'T15 -Status -AtBoundary exit 0, no write' (($st.Exit -eq 0) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$($st.Exit)"
+    Assert 'T15 -Status -AtBoundary prints real now + boundary + PEAK + target' (
+        ($st.Output.Contains('2026-12-18 00:59:00')) -and ($st.Output -match 'boundary') -and
+        ($st.Output -match 'PEAK') -and ($st.Output -notmatch 'OFF-PEAK') -and ($st.Output.Contains($peakModel))) $st.Output
+    $st = Invoke-SchedStatus @{ Status = $true; AtBoundary = $true; BoundaryClockUtc = '2026-12-18T12:00:00Z' }
+    Assert 'T15 -Status -AtBoundary out-of-tolerance fails closed (exit 1, no write)' (
+        ($st.Exit -eq 1) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$($st.Exit)"
 
     Write-Host ''
     Write-Host "RESULT: $($script:pass) passed, $($script:fail) failed"
