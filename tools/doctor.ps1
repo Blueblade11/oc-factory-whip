@@ -5,6 +5,10 @@
 #   * ~/.config/opencode/opencode.json parses and carries the required keys:
 #       model, plugins (with an opencode-worktrees entry), experimental.subagent_depth
 #   * required agent files exist in the live agents/ dir
+#   * boundary check (T067 phase 2, always-on): factory-agents/factory-core files
+#     carry no inference identity - no `model:` frontmatter key and no provider/
+#     model/endpoint/key-path identifier. Static rules live in
+#     tools/boundary-check.ps1 (shared with its own test suite); a violation FAILs.
 #   * doc/engine claim consistency (repo-internal, read-only; I85F issue #85 batch 5):
 #       - harness README engine-version pin vs the engine's $script:EngineVersion (FAIL
 #         on drift or a missing pin);
@@ -46,6 +50,8 @@
 #                 {file:...}; never printed)
 #   -MaxAgeSec    reuse the engine's cached health probe result if fresher than this
 #                 (0 = always probe; default 0 keeps doctor deterministic)
+#   -BoundaryRoot override the root scanned by the always-on boundary check
+#                 (defaults to RepoRoot; test hook only - never weakens the check)
 #
 # Exit code: 0 = all checks pass, 1 = at least one failure (failures are listed at the end).
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7. No hardcoded current-PC paths.
@@ -84,7 +90,10 @@ param(
     [switch]$CheckCompaction,
 
     # Override the OpenCode log path (defaults to ~/.local/share/opencode/log/opencode.log).
-    [string]$LogPath
+    [string]$LogPath,
+
+    # Root scanned by the always-on boundary check (defaults to RepoRoot).
+    [string]$BoundaryRoot
 )
 
 # NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
@@ -171,6 +180,32 @@ foreach ($a in $requiredAgents) {
     $f = Join-Path (Join-Path $LiveDir 'agents') "$a.md"
     if (Test-Path -LiteralPath $f) { Write-Ok "agents/$a.md" }
     else { Write-Fail "agents/$a.md missing in live install." }
+}
+
+# --- 3a. Boundary check (factory-agents / factory-core, always-on) ---------------
+# T067 phase 2 (epic #151): agent/core files must carry zero inference identity.
+# The static rules live in tools/boundary-check.ps1 (shared with
+# tools/boundary-check-tests.ps1); doctor reports PASS/FAIL and a failure counts
+# toward the exit code. -BoundaryRoot is a test hook only.
+Write-Info '=== boundary check (factory-agents / factory-core) ==='
+$boundaryHelper = Join-Path $PSScriptRoot 'boundary-check.ps1'
+if (-not (Test-Path -LiteralPath $boundaryHelper)) {
+    Write-Fail "boundary-check.ps1 not found at $boundaryHelper"
+}
+else {
+    . $boundaryHelper
+    $boundaryScanRoot = if ($BoundaryRoot) { $BoundaryRoot } else { $RepoRoot }
+    $boundaryResult = Invoke-BoundaryCheck -Root $boundaryScanRoot
+    if ($boundaryResult.ExitCode -eq 0) {
+        Write-Ok "boundary check passed: no inference identity in factory-agents/factory-core targets ($(@($boundaryResult.ScannedFiles).Count) file(s) scanned)"
+    }
+    elseif ($boundaryResult.ExitCode -eq 1) {
+        Write-Fail "boundary check: $(@($boundaryResult.Findings).Count) inference-identity finding(s) under $boundaryScanRoot"
+        foreach ($bf in @($boundaryResult.Findings)) { Write-Host "  $($bf.Path):$($bf.Line): $($bf.Pattern)" }
+    }
+    else {
+        Write-Fail ("boundary check could not run: " + (@($boundaryResult.Errors) -join '; '))
+    }
 }
 
 # --- 3b. Doc/engine claim consistency (repo-internal, always-on, read-only) -------
