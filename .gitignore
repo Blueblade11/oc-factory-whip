@@ -32,6 +32,7 @@ node_modules/
 opencode.db
 opencode.db-shm
 opencode.db-wal
+tools/deepseek-gate/logs/
 vendor/
 models/
 *.basalt
