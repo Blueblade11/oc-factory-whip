@@ -109,7 +109,7 @@
 [CmdletBinding()]
 param(
     [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
-    [string]$GateConfigPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'deepseek-gate\gate-config.json'),
+    [string]$GateConfigPath = '',
     [string]$AgentId = 'time-routed',
     [string]$OffPeakModel = 'opencode-go/deepseek-v4.1-flash',
     [string]$PeakModel = 'opencode-go/hy4-flash',
@@ -229,6 +229,24 @@ function Resolve-GateRelativePath {
 }
 
 # ---------------------------------------------------------------- schedule --
+
+# Resolve the default gate-config path at RUNTIME, not in a parameter default:
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty while parameter defaults
+# are evaluated when the script is invoked via `powershell.exe -File ...`
+# (pwsh 7 populates it). Derive the script directory from the invocation path.
+if ([string]::IsNullOrEmpty($GateConfigPath)) {
+    $scriptDir = $null
+    if ($MyInvocation.MyCommand -and $MyInvocation.MyCommand.Path) {
+        $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    }
+    elseif (-not [string]::IsNullOrEmpty($PSScriptRoot)) {
+        $scriptDir = $PSScriptRoot
+    }
+    if ([string]::IsNullOrEmpty($scriptDir)) {
+        Fail 'cannot resolve the script directory for the default gate config; pass -GateConfigPath explicitly'
+    }
+    $GateConfigPath = Join-Path (Split-Path -Parent $scriptDir) 'deepseek-gate\gate-config.json'
+}
 
 if (-not (Test-Path -LiteralPath $GateConfigPath -PathType Leaf)) {
     Fail "gate config not found: $GateConfigPath (the schedule has a single source; refusing to guess)"

@@ -31,6 +31,8 @@
       T12 bad gate inputs       -> corrupt gate config / midnight-crossing window /
                                    missing agents block / bad -AsOfUtc all fail closed
       T13 live-config safety    -> the suite never references the live config path
+      T14 native -File invoke   -> Windows PowerShell 5.1 resolves the default
+                                   GateConfigPath without $PSScriptRoot (TR004)
 
 .EXAMPLE
     pwsh tools\model-schedule\set-time-routed-model-tests.ps1
@@ -318,6 +320,24 @@ try {
     Write-Host 'T13 suite safety'
     Assert 'T13 no stray temp files left in work dir beyond cases+backups' (
         -not (Test-Path (Join-Path $work 'opencode.json')))
+
+    # ---- T14: native -File invocation (TR004 regression) ----------------------
+    Write-Host 'T14 native -File invocation with default GateConfigPath'
+    $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $ps51) {
+        $cfgPath = New-TestConfig 't14.json' -Model $peakModel
+        $errPath = Join-Path $work 't14.err'
+        $args14 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"",
+                    '-ConfigPath', "`"$cfgPath`"", '-AsOfUtc', '2026-12-16T12:00:00Z', '-Quiet')
+        $proc = Start-Process -FilePath $ps51 -ArgumentList $args14 -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
+        $errText = if (Test-Path -LiteralPath $errPath) { Get-Content -LiteralPath $errPath -Raw } else { '' }
+        Assert 'T14 PS 5.1 -File default GateConfigPath -> exit 2, off-peak model, no stderr' (
+            ($proc.ExitCode -eq 2) -and ((Get-ModelOf $cfgPath) -eq $offModel) -and [string]::IsNullOrEmpty($errText)
+        ) "exit=$($proc.ExitCode) err=$errText"
+    }
+    else {
+        Assert 'T14 Windows PowerShell 5.1 host available' $false 'powershell.exe not found'
+    }
 
     Write-Host ''
     Write-Host "RESULT: $($script:pass) passed, $($script:fail) failed"
