@@ -68,6 +68,19 @@
     ISO-8601 like '2026-12-16T02:30:00Z'; naive input is interpreted AS UTC).
     For deterministic offline tests and scheduled diagnostics only.
 
+.PARAMETER AtBoundary
+    Boundary-triggered mode. When set, the run is accepted only if -Now/-AsOfUtc
+    (the evaluation instant) is within -BoundaryToleranceSec of a configured peak
+    window start or end boundary (seconds-of-day, UTC). Outside that tolerance the
+    script fails closed (exit 1, no write). Use for scheduled post-peak/pre-peak
+    triggers so mid-window or random invocations cannot flip the pin.
+
+.PARAMETER BoundaryToleranceSec
+    Maximum allowed distance (seconds) from a configured peak window boundary when
+    -AtBoundary is set. Default: 120. This covers the scheduled boundary+60s trigger
+    offset plus a jitter margin; it does NOT change the peak/off-peak decision or
+    the model mapping.
+
 .PARAMETER BackupDir
     Backup location. Default: <config dir>\backups\model-schedule\<UTC stamp>\.
 
@@ -114,6 +127,9 @@ param(
     [string]$OffPeakModel = 'opencode-go/deepseek-v4.1-flash',
     [string]$PeakModel = 'opencode-go/hy4-flash',
     [string]$AsOfUtc,
+    [string]$Now,
+    [switch]$AtBoundary,
+    [int]$BoundaryToleranceSec = 120,
     [string]$BackupDir,
     [switch]$Status,
     [switch]$ProbeOnly,
@@ -362,11 +378,18 @@ foreach ($yearProp in $holObj.coverage.PSObject.Properties) {
 
 # ------------------------------------------------------------------- clock --
 
-if ($AsOfUtc) {
+$effectiveNow = $AsOfUtc
+if (-not [string]::IsNullOrEmpty($Now)) {
+    if (-not [string]::IsNullOrEmpty($AsOfUtc) -and $AsOfUtc -ne $Now) {
+        Fail "-Now and -AsOfUtc were both provided with different values ('$Now' vs '$AsOfUtc'); pass one."
+    }
+    $effectiveNow = $Now
+}
+if (-not [string]::IsNullOrEmpty($effectiveNow)) {
     $momentDto = [datetimeoffset]::MinValue
     $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
-    if (-not [datetimeoffset]::TryParse($AsOfUtc, $InvariantCulture, $styles, [ref]$momentDto)) {
-        Fail "-AsOfUtc is not a valid UTC datetime: '$AsOfUtc' (expected e.g. 2026-12-16T02:30:00Z)"
+    if (-not [datetimeoffset]::TryParse($effectiveNow, $InvariantCulture, $styles, [ref]$momentDto)) {
+        Fail "-Now/-AsOfUtc is not a valid UTC datetime: '$effectiveNow' (expected e.g. 2026-12-16T02:30:00Z)"
     }
     $momentUtc = $momentDto.UtcDateTime
 }
@@ -376,6 +399,37 @@ else {
 
 $weekdayName = Get-WeekdayName $momentUtc
 $clockSec = ($momentUtc.Hour * 3600) + ($momentUtc.Minute * 60) + $momentUtc.Second
+
+# ---- boundary proximity gate (fail-closed) ---------------------------------
+# When -AtBoundary is set, the invocation is a scheduled boundary trigger and
+# must be within BoundaryToleranceSec of a configured peak-window boundary
+# (start or end, seconds-of-day UTC). This prevents mid-window/random runs from
+# flipping the pin while tolerating the scheduled boundary+60s offset plus
+# scheduler jitter. Default tolerance 120s = 60s trigger offset + 60s jitter
+# margin (fixes the observed 10:01:00Z post-peak failure where a strict 60s gate
+# rejected the boundary+60s trigger on any jitter).
+if ($AtBoundary) {
+    if ($BoundaryToleranceSec -lt 0) {
+        Fail "-BoundaryToleranceSec must be a non-negative integer (got $BoundaryToleranceSec)"
+    }
+    $boundarySecs = @()
+    foreach ($w in $windows) {
+        $boundarySecs += [int]$w.StartSec
+        $boundarySecs += [int]$w.EndSec
+    }
+    $minDist = [int]::MaxValue
+    foreach ($bSec in $boundarySecs) {
+        $d = [Math]::Abs($clockSec - [int]$bSec)
+        $wrap = 86400 - $d
+        if ($wrap -lt $d) { $d = $wrap }
+        if ($d -lt $minDist) { $minDist = $d }
+    }
+    if ($minDist -gt $BoundaryToleranceSec) {
+        Fail ("-AtBoundary: evaluation instant {0} UTC is {1}s from the nearest configured peak-window boundary (tolerance {2}s). Refusing to act outside the boundary window (fail-closed)." -f `
+            $momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $minDist, $BoundaryToleranceSec)
+    }
+    Write-Info ("boundary check OK: {0}s from nearest boundary (tolerance {1}s)" -f $minDist, $BoundaryToleranceSec)
+}
 
 # Evaluation order mirrors gate.py evaluate(): holiday exemption first, then
 # peak windows (start-inclusive, end-exclusive), then off-peak.
