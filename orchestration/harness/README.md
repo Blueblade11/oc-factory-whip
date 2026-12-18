@@ -201,7 +201,14 @@ plain-text question, a silent stall, or a buried mention in a status report.
   `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. On a rate limit
   (429/quota) or model/provider failure, swap to the next entry in
   `fallback_chain` and retry the same brief; record every swap; if the chain is
-  exhausted escalate — never silently drop work. Full policy:
+  exhausted escalate — never silently drop work. **Rate-limit cool-off
+  (T097, owner 2026-12-18):** the 10-minute scheduled check
+  `tools/worker-rate-limit-check.ps1` (Windows task `OpenCode Worker Rate-Limit
+  Check`) scans recent subagent sessions for 429/rate-limit errors and cools
+  the affected model for up to 1 hour (`orchestration/state/worker-model-cooldown.json`);
+  the selector omits cooling models and the same brief is retried with the next
+  model priority. An immediate dispatch failure marks the model with
+  `-MarkRateLimited <provider/model>`. Full policy:
   `docs/workflow/worker-model-allocation.md`.
 
 ### Repair-resume and severity routing (T064, issue #148)

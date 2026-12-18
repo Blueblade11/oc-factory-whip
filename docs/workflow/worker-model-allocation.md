@@ -44,6 +44,42 @@ in the chain** and retries the **same task brief** (re-dispatch with the next
 `-ExcludeModel` re-runs the selector without the rate-limited model(s); the
 model is excluded for that dispatch, not globally blacklisted.
 
+## Periodic rate-limit check and model cool-off (T097, owner 2026-12-18)
+
+A Windows Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs
+`tools/worker-rate-limit-check.ps1` **every 10 minutes**. It inspects recent
+subagent sessions (sessions with a `parentID`, active or updated within the
+lookback window) via the OpenCode API (`/api/session/active`,
+`/api/session`, `/api/session/{id}/message`) for provider rate-limit errors
+(HTTP 429 / `provider.rate-limit` / "rate limit") and cools off each affected
+model:
+
+- **Cooldown state:** `orchestration/state/worker-model-cooldown.json`
+  (gitignored) — entry per `providerID/modelID`: `rate_limited_at`,
+  `cool_off_until`, `source`, `retry_after_ms`.
+- **Duration:** `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
+  `CooldownMinutes=60`); no retry-after (or manual mark) => 60 minutes; never
+  more than 1 hour from detection; any later existing expiry is preserved.
+- **Selector:** `worker-model-select.ps1` omits cooling models from
+  `selected_model` and `fallback_chain` until `cool_off_until`; expired entries
+  are ignored; corrupt cooldown state is ignored with a recorded reason
+  (advisory, never blocks dispatch). Output includes `cooldown_state`
+  (`path`, `active`).
+- **Retry with next model priority:** on a rate limit the same brief is retried
+  with the next model priority in the ordered chain (depth 1: free opencode-go
+  rotation -> `opencode-go/hy4-flash` -> `llama-local/qwen3.5-4b`; depth 2:
+  `hy4-flash` -> `llama-local/qwen3.5-4b`). An immediate dispatch failure calls
+  `-MarkRateLimited <provider/model>`; the checker's output `next_selection`
+  previews the next-priority model/chain (selector invoked with
+  `-NoRotationAdvance -SkipLocalProbe`).
+- The checker performs no inference calls, never starts/stops servers, and does
+  not modify sessions; it only writes cooldown state (atomic temp+rename).
+- Commands:
+  `pwsh tools/worker-rate-limit-check.ps1` (periodic/manual check);
+  `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
+  (immediate mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (33
+  assertions, PS 7 + PS 5.1).
+
 ## Components
 
 ### 1. Infinite-Quota Eligibility Registry
@@ -81,9 +117,14 @@ model and the designated first paid fallback.)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
 Options: `-ExcludeModel <model-id...>` (skip rate-limited/failed models),
-`-RotationStatePath <file>` (default `orchestration/state/worker-model-rotation.json`,
-gitignored), `-RecordPath <file>` (append audit records), `-Now <iso>` (tests),
-`-WorkerHealthFixturePath <file>` (tests).
+`-CooldownStatePath <file>` (default `orchestration/state/worker-model-cooldown.json`,
+gitignored), `-NoRotationAdvance` (read-only preview; no cursor advance),
+`-SkipLocalProbe` (skip the advisory llama.cpp health probe),
+`-RotationStatePath <file>`, `-RecordPath <file>` (append audit records),
+`-Now <iso>` (tests), `-WorkerHealthFixturePath <file>` (tests).
+
+Tier `none` (chain empty) exits non-zero with `no eligible worker model —
+escalate to Oscar/owner`.
 
 Exit 0 with `selected_model`; exit non-zero with `tier: none` and
 `no eligible worker model — escalate to Oscar/owner` when the chain is empty.
