@@ -13,9 +13,25 @@ layer (`config/local/llama-swap/`, router `:8090`, Basalt `:8080` direct
 recovery) with exclusive residency; multi-model dispatch is **disabled by
 default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
 
-The only external-model exception is the read-only `plan` (Perry) agent, pinned to
-`opencode-go/kimi-k3.1-pro`; every other agent and the top-level default remain
-`basalt/qwen4-local` (see "Agents").
+**Current dispatch model policy (owner 2026-12-18, current harness):** subagent
+models are selected **at dispatch time** — never a fixed per-agent pin — with
+`D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`:
+- **Depth 1** (subagent dispatched by the orchestrator / top level): free
+  `opencode-go` models in rotation (`opencode-go/beam-contributor`,
+  `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) →
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
+- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash` →
+  `llama-local/qwen3.5-4b`.
+On a rate limit (429/quota) or model/provider failure, swap to the next entry in
+`fallback_chain` and retry the same brief; record the swap; escalate when the
+chain is exhausted. Full policy: `docs/workflow/worker-model-allocation.md`.
+
+While Basalt-Ada maintenance is active, the live config's global `policies`
+entry denies the `basalt` provider for every session (`provider.use` deny);
+remove the policy and restore Basalt pins only after maintenance as a separate
+owner-directed step. The read-only `plan` (Perry) agent remains the documented
+external-model exception, pinned to `opencode-go/kimi-k3.1-pro` (owner directive
+2026-12-17).
 
 ## Agent nicknames (personas)
 
@@ -70,20 +86,24 @@ no per-agent automatic fallback field; see "Agents".
 
 ## Agents
 
-**Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
-every agent runs on `basalt/qwen4-local` (Qwen4-35B-A3B IQ3_XXS) except the
-read-only `plan` (Perry) agent, which is pinned to the external
-`opencode-go/kimi-k3.1-pro`.** The 2026-12-16 restoration reverted the 2026-12-13
-Q4 swap-in that had standardised every agent on `basalt/swift-qwen4`
-(pre-swap configs in `backups\q4-swap-20261213\`; the pre-restoration live
-config is archived in `backups\model-restoration-20261216\`). `basalt/qwen4-q5-legacy`
-(UD-Q5_K_XL pack, display `Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable
-legacy/rollback profile, never the default.
+**Model policy (owner 2026-12-18, current harness): every subagent model is
+chosen at dispatch time from the depth chain** (see "Dispatch model policy"
+above; depth 1 free opencode-go rotation → `opencode-go/hy4-flash` →
+`llama-local/qwen3.5-4b`; depth 2 `opencode-go/hy4-flash` →
+`llama-local/qwen3.5-4b`), except the read-only `plan` (Perry) agent, pinned to
+the external `opencode-go/kimi-k3.1-pro`. Historical: the 2026-12-16 baseline
+ran every agent on `basalt/qwen4-local` (Qwen4-35B-A3B GSQ-RCO IQ3_XXS) and
+superseded the 2026-12-13 / 2026-12-18 Basalt profile swaps
+(`backups\q4-swap-20261213\`, `backups\model-restoration-20261216\`).
+`basalt/qwen4-q5-legacy` (UD-Q5_K_XL pack, display `Qwen4 35B-A3B UD-Q5_K_XL`)
+is the selectable legacy/rollback profile, never the default.
 
-- **Build** (implementation, testing, commands), **general** and **explore** pin
-  `model: basalt/qwen4-local` explicitly in `opencode.json` (same as the top-level
-  default). Do not add further per-agent `model` overrides; Perry is the only
-  approved exception.
+- **Build** (implementation, testing, commands), **general** and **explore**
+  models come from the dispatch-time chain for the dispatch depth (the
+  orchestrator/worker passes `selected_model` explicitly as the subagent
+  `model`). Config `agents.*.model` pins are defaults only for unselected
+  dispatches — do not treat them as the policy and do not add further fixed
+  per-agent model overrides; Perry is the only approved pinned exception.
 - **Plan / Perry** (`agents.plan.model` in `opencode.json`): pinned
   `opencode-go/kimi-k3.1-pro` (external managed provider, paid; owner-approved
   2026-12-17 because Perry is rarely called). **Fallback:** if OpenCode Go is
@@ -94,15 +114,18 @@ legacy/rollback profile, never the default.
   `tools\perry-fallback.ps1` (T058, D-019) — probe OpenCode Go, rewrite only
   `agents.plan.model`; the manual one-line revert remains the last-resort
   override.
-- **Orchestrator** (`agents\orchestrator.md`): pinned `basalt/qwen4-local`,
-  mode all; does not delegate to Build/Plan.
-- Sub-agents (explore, general, orchestrator-as-subagent) carry no model of their
-  own: they inherit the parent session's model — parallel sub-agents never cause
-  model swaps.
-- `qwen4-local` (Qwen4-35B-A3B IQ3_XXS) remains the default for every agent
-  except Perry (2026-12-16, amended 2026-12-17). `qwen4-q5-legacy`
-  (Qwen4-35B-A3B UD-Q5_K_XL) is the selectable legacy/rollback profile.
-  Pack-specific rollback procedures live with the Basalt-Ada documentation.
+- **Orchestrator** (`agents\orchestrator.md`): mode all; does not delegate to
+  Build/Plan directly. It selects the model for every subagent it dispatches
+  from the depth-1 chain and swaps to the next entry on rate limit/failure.
+- Sub-agents (explore, general, implementer, verifier, documenter,
+  orchestrator-as-subagent): model chosen at dispatch from the depth chain and
+  passed explicitly by the caller as the subagent `model`. With no explicit
+  model they fall back to the configured agent default pin (a free model).
+- `basalt/qwen4-local` remains the historical production baseline and is blocked
+  during maintenance; `qwen4-q5-legacy` (Qwen4-35B-A3B UD-Q5_K_XL) is the
+  selectable legacy/rollback profile. Pack-specific rollback procedures live
+  with the Basalt-Ada documentation.
+
 
 Only Perry selects a different model; because it is external, ordinary agent usage
 still causes no Basalt router model swaps (and Perry does not consume Basalt VRAM).
@@ -134,8 +157,9 @@ A reusable project execution harness now lives at
   (run after any engine change; live count machine-checked by `tools\doctor.ps1 -SelfTest` against the README pin).
 - **Agents** (`agents\`): `orchestrator` (coordinator, primary), plus
   subagents `implementer` (build/fix/debug), `verifier` (independent
-  stages 1–6, never fixes code), `documenter` (evidence-only docs). All
-  pinned `basalt/qwen4-local` (Perry/`plan` is the documented external exception).
+  stages 1-6, never fixes code), `documenter` (evidence-only docs). Subagent
+  models are chosen at dispatch time from the depth chain (see "Dispatch model
+  policy"; Perry/`plan` is the documented pinned exception).
   Planning role = orchestrator + `explore` (+ Perry).
 - **Worktree isolation (2026-12-14):** the global `opencode-worktrees` plugin
   (pinned v0.2.2 in `opencode.json` `plugins`, `isolatedAgents: implementer,
@@ -146,10 +170,14 @@ A reusable project execution harness now lives at
   `orchestration\harness\README.md` ("Worktree isolation" section) and the
   plugin's bundled `worktree-isolation` skill.
 - **Loop**: orchestrator dispatches one self-contained brief per ready task
-  (`experimental.subagent_depth` = 1 → subagents cannot spawn children),
+  (subagent depth is read from `experimental.subagent_depth` in the active
+  OpenCode config at runtime; default 1 when unset; live config is 2 — a
+  top-level worker may sponsor one child level, children cannot spawn),
   routes completed work through an independent verifier, records verdicts,
   integrates in dependency order, and resumes from persisted state after any
-  interruption. Per-project docs: `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
+  interruption. Model selection: `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`;
+  swap to the next chain model on rate limit/failure. Per-project docs:
+  `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
 - **Issue titles (global rule, 2026-12-15)**: every GitHub issue for a board
   task carries the task ID as its title prefix (`Tnnn: Category — Description`),
   allocated on the board first and validated with `harness.ps1 issue-map`

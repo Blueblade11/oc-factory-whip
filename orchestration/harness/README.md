@@ -3,14 +3,16 @@
 Reusable autonomous-execution harness: one orchestrator (the session's primary
 agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
-over a deterministic task-board engine. **Every agent runs
-`basalt/qwen4-local`** (single Basalt-Ada server; no model swaps, no
-lightweight-model exceptions; OpenCode display name `Qwen4 35B-A3B IQ3_XXS`;
-restored 2026-12-16 per owner directive). `basalt/qwen4-q5-legacy` (display
-name `Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable legacy/rollback profile,
-never the default. Sole exception: the read-only `plan`
-(Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` with documented fallback
-`basalt/qwen4-local` (owner directive 2026-12-17).
+over a deterministic task-board engine. **Subagent models are selected at
+dispatch time** (owner directive 2026-12-18, current harness; supersedes the
+2026-12-16 Basalt baseline while Basalt-Ada maintenance is active): depth 1 =
+free `opencode-go` models in rotation → `opencode-go/hy4-flash` →
+`llama-local/qwen3.5-4b` (local llama.cpp); depth 2 = `opencode-go/hy4-flash` →
+`llama-local/qwen3.5-4b`; rate-limited/failed models swap to the next chain
+entry (see "Dispatch rules" and "Agent → model guarantee"). Sole exception: the
+read-only `plan` (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` (owner
+directive 2026-12-17). `basalt/qwen4-q5-legacy` (display name
+`Qwen4 35B-A3B UD-Q5_K_XL`) remains a selectable legacy/rollback profile.
 
 Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
 Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
@@ -189,6 +191,18 @@ plain-text question, a silent stall, or a buried mention in a status report.
   `templates/task-brief.md` reporting format).
 - Planning role = orchestrator + `explore` (+ Perry/`plan` for read-only planning);
   no separate custom planning agent is needed.
+- **Dispatch model selection (owner 2026-12-18, current harness):** select the
+  subagent model at dispatch time with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <N>`
+  (`N`=1 for a subagent dispatched by the orchestrator/top level; `N`=2 for a
+  child spawned by a level-1 worker) and pass `selected_model` as the `subagent`
+  tool's `model`. Depth 1 chain: free `opencode-go` models in rotation
+  (`beam-contributor`, `subq-savant-1.4-free`, `iceman-contributor-free`) →
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. Depth 2 chain:
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. On a rate limit
+  (429/quota) or model/provider failure, swap to the next entry in
+  `fallback_chain` and retry the same brief; record every swap; if the chain is
+  exhausted escalate — never silently drop work. Full policy:
+  `docs/workflow/worker-model-allocation.md`.
 
 ### Repair-resume and severity routing (T064, issue #148)
 
@@ -764,24 +778,34 @@ Coding subagents run in their own git worktree + branch via the global
 
 ## Agent → model guarantee
 
-**Model baseline (2026-12-16, owner directive; Perry exception 2026-12-17):
-every agent runs `basalt/qwen4-local`** (Qwen4-35B-A3B IQ3_XXS-MTP; OpenCode
-display `Qwen4 35B-A3B IQ3_XXS`), except the read-only `plan` (Perry) agent,
-pinned to `opencode-go/kimi-k3.1-pro` (external managed provider; fallback
-`basalt/qwen4-local`). Top-level `opencode.json` default is `basalt/qwen4-local`;
-all configured agents (`build`/`plan`/`general`/`explore`/`implementer`/`verifier`/
-`documenter`/`orchestrator`) pin their model explicitly in `opencode.json`; `plan`
-is the only one with a different model. `basalt/qwen4-q5-legacy` (display
-`Qwen4 35B-A3B UD-Q5_K_XL`) is the selectable legacy/rollback profile, never the
-default. Do not add further model overrides or alternative models. **Perry
-fallback:** OpenCode v2 has no per-agent automatic fallback field, so if OpenCode
-Go is unreachable/unavailable, revert `agents.plan.model` to `basalt/qwen4-local`
-(one-line edit; OpenCode hot-reloads). Automatic fallback is implemented by the
-watcher script `tools/perry-fallback.ps1` (T058, D-019: reachability probe +
-single-field rewrite; registering a periodic scheduled task is a deployment
-step). Historical: the 2026-12-13 Q4 swap-in had standardised agents on
-`basalt/swift-qwen4` (pre-swap configs archived in the Basalt-Ada checkout's
-`backups\`); the 2026-12-16 restoration reverted it.
+**Current dispatch model policy (owner directive 2026-12-18; supersedes the
+2026-12-16 Basalt baseline and the 2026-12-17 static tier order while Basalt-Ada
+is under maintenance/blocked):** every subagent model is chosen **at dispatch
+time** with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>` — never a fixed model
+pin:
+
+- **Depth 1** (subagent dispatched by the orchestrator / top-level session):
+  free `opencode-go` models **in rotation** (`opencode-go/beam-contributor`,
+  `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`)
+  → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
+- **Depth 2** (child spawned by a level-1 worker):
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`.
+
+On a rate limit (429/quota) or model/provider failure, swap to the next entry
+in the returned `fallback_chain` and retry the same brief (record the swap); if
+the chain is exhausted, escalate. `opencode.json` agent model pins are defaults
+only for dispatches that pass no explicit `model`; the orchestrator passes the
+selected model explicitly to each `subagent` call. The read-only `plan` (Perry)
+agent remains the documented exception, pinned to `opencode-go/kimi-k3.1-pro`
+(`tools/perry-fallback.ps1`, T058/D-019; owner directive 2026-12-17). While
+Basalt-Ada maintenance is active the global `policies` entry
+`{"action":"provider.use","resource":"basalt","effect":"deny"}` blocks every
+session from calling Basalt-Ada; removing the block after maintenance is a
+separate owner-directed step. Historical: the 2026-12-16 baseline pinned every
+agent to `basalt/qwen4-local`; the 2026-12-13 Q4 swap-in had standardised agents
+on `basalt/swift-qwen4`; `basalt/qwen4-q5-legacy` remains a selectable
+legacy/rollback profile when Basalt-Ada is available. Full policy:
+`docs/workflow/worker-model-allocation.md`.
 
 ## Hard safety rules (inherited)
 
