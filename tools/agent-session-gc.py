@@ -61,7 +61,8 @@ def build_cmd(opencode_path, args):
 
 def run_cli(opencode_path, args):
     return subprocess.run(build_cmd(opencode_path, args), capture_output=True,
-                          text=True, timeout=CLI_TIMEOUT)
+                          text=True, encoding="utf-8", errors="replace",
+                          timeout=CLI_TIMEOUT)
 
 
 def api_mutate(opencode_path, method, path, body=None):

@@ -103,6 +103,8 @@ if METHOD == "get":
 
     if PATH == "/api/session/active":
         N = bump("active_calls")
+        if N >= 2 and FIXTURE.get("fail_active_on_refresh"):
+            fail("active refresh failure")
         ACTIVE = list(FIXTURE.get("active", []))
         if N >= 2:
             ACTIVE += FIXTURE.get("active_on_refresh", [])
@@ -215,7 +217,7 @@ def fixture(**overrides):
     return fx
 
 
-def run_tool(fx, args):
+def run_tool(fx, args, opencode=None):
     with open(FIXTURE, "w", encoding="utf-8") as f:
         json.dump(fx, f)
     if os.path.exists(LOG):
@@ -226,7 +228,7 @@ def run_tool(fx, args):
     env["SHIM_FIXTURE"] = FIXTURE
     env["SHIM_LOG"] = LOG
     env["SHIM_STATE"] = STATE
-    r = subprocess.run([PY, TOOL] + args + ["--opencode", SHIM],
+    r = subprocess.run([PY, TOOL] + args + ["--opencode", opencode or SHIM],
                        capture_output=True, text=True, env=env)
     calls = []
     if os.path.exists(LOG):
@@ -235,8 +237,8 @@ def run_tool(fx, args):
     return r, calls
 
 
-def run_now(fx, args):
-    return run_tool(fx, ["--now", str(BASE)] + args)
+def run_now(fx, args, opencode=None):
+    return run_tool(fx, ["--now", str(BASE)] + args, opencode=opencode)
 
 
 def out(r):
@@ -391,6 +393,43 @@ def main():
     check("delete ses_child_old" not in calls, "refreshed-active session never mutated")
     check(o["skipped_running"] == 3, "refresh skip counted (got %d)"
           % o["skipped_running"])
+
+    # 12. project resolution failure: exit 2, zero mutations.
+    r, calls = run_now(fixture(fail_project=True),
+                       ["--project", "D:\\oc-factory-whip", "--apply"])
+    check(r.returncode == 2, "project failure exit 2 (got %d)" % r.returncode)
+    check(calls == [], "project failure performs no mutations")
+    check("error" in out(r), "project failure JSON error")
+
+    # 13. pending-check failure: error recorded, session not mutated, others
+    # still processed, exit 1.
+    r, calls = run_now(fixture(fail_pending=["ses_child_old"]), ["--apply"])
+    o = out(r)
+    check(r.returncode == 1, "pending failure exit 1 (got %d)" % r.returncode)
+    check(any("ses_child_old" in e for e in o["errors"]),
+          "pending failure recorded for ses_child_old (got %r)" % (o["errors"],))
+    check("delete ses_child_old" not in calls,
+          "pending-failed session not mutated")
+    check("delete ses_other_child" in calls,
+          "other sessions still processed after pending failure")
+    check(o["deleted"] == 1, "pending failure deleted 1 (got %d)" % o["deleted"])
+
+    # 14. pre-mutation active refresh failure: exit 2, zero mutations.
+    r, calls = run_now(fixture(fail_active_on_refresh=True), ["--apply"])
+    check(r.returncode == 2, "refresh failure exit 2 (got %d)" % r.returncode)
+    check(calls == [], "refresh failure performs no mutations")
+    check("error" in out(r), "refresh failure JSON error")
+
+    # 15. .cmd --opencode invocation path (cmd /c wrapper around the shim).
+    cmd_shim = os.path.join(TMP, "shim.cmd")
+    with open(cmd_shim, "w", encoding="utf-8") as f:
+        f.write('@echo off\r\n"%s" "%s" %%*\r\n' % (PY, SHIM))
+    r, calls = run_now(fixture(), [], opencode=cmd_shim)
+    check(r.returncode == 0, ".cmd shim exit 0: %s %s" % (r.stdout, r.stderr))
+    o = out(r)
+    check(o["eligible_children"] == ["ses_child_old", "ses_other_child"],
+          ".cmd shim sees same plan (got %r)" % (o["eligible_children"],))
+    check(calls == [], ".cmd shim dry-run performs no mutations")
 
     print("PASS=%d FAIL=%d" % (passed, failed))
     if failed:

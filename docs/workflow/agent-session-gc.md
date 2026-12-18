@@ -14,6 +14,11 @@ Top-level sessions are never auto-deleted by tiers 1–2: archiving is
 reversible (`PATCH /api/session/{id}` with `{"archived": false}`), and the
 optional purge is off by default.
 
+Tier precedence: each session is handled by exactly one tier per run —
+archived **child** sessions still fall under Tier 1 (delete), so Tier 3 purge
+applies to archived top-level sessions (or archived sessions not already
+handled by Tier 1).
+
 ## Selection (API-based)
 
 The tool lists every session by paginating
