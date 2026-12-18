@@ -61,7 +61,7 @@ For multi-step project work, run the harness
 - **Dispatch**: `next` lists conflict-free, dependency-ready tasks within the
   parallelism budget (`maxParallel`, default 3). Spawn one subagent per task
   with a self-contained brief from `templates/task-brief.md`. Subagent depth is
-  read from xperimental.subagent_depth in the active OpenCode config at
+  read from `experimental.subagent_depth` in the active OpenCode config at
   runtime (default 1 when unset; do not hard-code a depth): at depth 1
   subagents cannot spawn children, so every dispatch must be complete in
   itself. Prefer the `implementer` / `verifier` / `documenter` agents when

@@ -109,7 +109,7 @@ still causes no Basalt router model swaps (and Perry does not consume Basalt VRA
 An existing session may still keep its stored model (reselect the model if a
 session was started on another profile).
 
-**Perry (plan) external-model exception + automatic Basalt fallback:** trigger 	ools\perry-fallback.ps1 when OpenCode Go is unreachable (rewrites only gents.plan.model); see script header for deploy/operate. Manual revert: set gents.plan.model to asalt/qwen4-local.
+**Perry (`plan`) external-model exception + automatic Basalt fallback:** trigger `tools\perry-fallback.ps1` when OpenCode Go is unreachable (rewrites only `agents.plan.model`); see script header for deploy/operate. Manual revert: set `agents.plan.model` to `basalt/qwen4-local`.
 
 - The retired `specialist-light` / `specialist-coder` agents (Ollama-exclusive)
   are in `orchestration\retired\agents\` — do not use or re-point them;

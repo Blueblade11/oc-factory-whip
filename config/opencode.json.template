@@ -114,6 +114,9 @@
 		},
 		"qwen35-worker": {
 			"model": "qwen35-worker/qwen3.5-4b"
+		},
+		"time-routed": {
+			"model": "opencode-go/hy4-flash"
 		}
 	},
 	"compaction": {
