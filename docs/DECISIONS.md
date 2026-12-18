@@ -187,6 +187,22 @@ The authorisation and the constraints cannot both hold; the user chose to preser
 on it; Z001 (inspection) completed with independent verification. Cycle-3 (Y001-Y003) remains
 separately paused and untouched. The Qwen4/Basalt-Ada setup is unchanged.
 
+> **Outcome addendum (2026-12-18 — the decision text above is preserved exactly as written at
+> decision time):** the hold on this workstream was reversed by an explicit owner decision
+> 2026-12-17 (recorded as D-020 in the project's `.harness/DECISIONS.md`): the serving path is
+> **Option B — GPU serving with swap lifecycle** (Basalt `POST /v1/unload` → llama.cpp
+> `llama-server.exe` serving Qwen3.5-4B from the cached GGUF at `127.0.0.1:8081` → worker runs →
+> `POST /v1/load` restores `qwen4-local`; Basalt-Ada processes never terminated/restarted; Oscar
+> offline during the worker window). Issue #9 — closed 2026-12-14 as deferred — was reactivated
+> by that decision and its work completed (the issue remains closed with the record). Z003
+> (PR #140, `60c9e25`), Z004 (PR #144, `3abdf7e`, G7 owner-approved human-auth merge), Z005
+> (PR #147, `712a373`) and Z006 (PR #160, `454470d`) are merged; Z007 performs the final
+> independent verification + docs sync. Production delegation remains **disabled** pending
+> explicit user go-ahead — the Z006 benchmark found the worker underperforming the Qwen4
+> baseline (measurement only, NOT production enablement). V001 (Vice Orchestrator integration)
+> remains deferred; the DO-NOT-ADOPT records (#1, #8) are unchanged; D-012's llama-swap records
+> stand as written.
+
 ## D-011 — 2026-12-14 — Repository renamed and made public
 
 **Decision:** the GitHub repository was renamed in place from
