@@ -8,8 +8,12 @@
 #      ~/.config/opencode/ (default live dir). Existing identical files are skipped;
 #      existing DIFFERING files are only overwritten with -Force (a *.pre-bootstrap.bak
 #      copy of the first-seen original is kept).
-#   3. Renders config/opencode.json.template -> ~/.config/opencode/opencode.json,
-#      replacing machine-specific placeholders:
+#   3. Renders the OpenCode config into ~/.config/opencode/opencode.json:
+#        legacy mode (default): config/opencode.json.template with the 4 machine placeholders
+#        profile mode (-Profile): a Factory profile (config/profile.schema.json), MERGED into
+#          any existing opencode.json - profile-owned keys override, unknown keys (extra
+#          providers, MCP servers, user additions) are preserved. See tools/profile-render.ps1.
+#      Legacy placeholders:
 #        {{INFERENCE_BASE_URL}}  <- -InferenceBaseUrl (default http://127.0.0.1:8080/v1)
 #        {{API_KEY_FILE}}        <- -ApiKeyFile / $env:OPENCODE_API_KEY_FILE (omitted if absent)
 #        {{PYTHONW_PATH}}/{{UVX_PATH}} <- -PythonwPath/-UvxPath; when either is missing the
@@ -44,6 +48,17 @@ param(
     # Optional: path to uvx.exe (godot-ai MCP).
     [string]$UvxPath,
 
+    # Optional: render opencode.json from a Factory profile (config/profile.schema.json)
+    # instead of the legacy template. Relative paths resolve against the current
+    # directory first, then the repo root. An existing opencode.json is MERGED, never
+    # blind-replaced (profile-owned keys override; unknown keys are preserved).
+    [string]$Profile,
+
+    # Extra {{VAR}} values for -Profile rendering (name -> value). Resolution order:
+    # profile vars -> these values -> the legacy aliases ({{INFERENCE_BASE_URL}},
+    # {{API_KEY_FILE}}, {{PYTHONW_PATH}}, {{UVX_PATH}}).
+    [hashtable]$ProfileVar = @{},
+
     # Repo checkout root (defaults to the parent of tools/).
     [string]$RepoRoot,
 
@@ -61,6 +76,12 @@ $script:Failures = @()
 function Write-Info  { param([string]$m) Write-Host "[bootstrap] $m" }
 function Write-Warn2 { param([string]$m) Write-Host "[bootstrap][WARN] $m" -ForegroundColor Yellow }
 function Write-Fail  { param([string]$m) Write-Host "[bootstrap][FAIL] $m" -ForegroundColor Red; $script:Failures += $m }
+
+# Pure render helpers (profile validation, {{VAR}} resolution, merge, canonical
+# JSON) shared with tests/profiles/profile-render-tests.ps1.
+$renderHelper = Join-Path $PSScriptRoot 'profile-render.ps1'
+if (-not (Test-Path -LiteralPath $renderHelper)) { throw "render helper not found: $renderHelper" }
+. $renderHelper
 
 # Show a path relative to the repo root when possible (for tidy logs).
 function Get-Rel {
@@ -185,39 +206,39 @@ else { Write-Fail "repo orchestration/ not found at $repoOrch" }
 Write-Info '=== rendering opencode.json ==='
 
 function Render-Config {
-    # Reads the template, applies machine-specific values, returns JSON text.
+    # Legacy mode: template + the 4 machine placeholders (unchanged contract).
     $templatePath = Join-Path $RepoRoot 'config\opencode.json.template'
-    if (-not (Test-Path -LiteralPath $templatePath)) { throw "template not found: $templatePath" }
-    $cfg = (Get-Content -LiteralPath $templatePath -Raw) | ConvertFrom-Json
-
-    $cfg.providers.basalt.settings.baseURL = $InferenceBaseUrl
-
-    if ($ApiKeyFile) {
-        $cfg.providers.basalt.settings.apiKey = '{file:' + $ApiKeyFile + '}'
-    }
-    else {
-        # No API key file: omit the setting entirely rather than ship a broken placeholder.
-        $null = $cfg.providers.basalt.settings.PSObject.Properties.Remove('apiKey')
-        Write-Warn2 'no API key file (-ApiKeyFile / $env:OPENCODE_API_KEY_FILE): omitted providers.basalt.settings.apiKey — set it manually before first use (Basalt-Ada requires a key).'
-    }
-
-    if ($PythonwPath -and $UvxPath) {
-        $srv = $cfg.mcp.servers.'godot-ai'
-        $srv.command = @($srv.command | ForEach-Object {
-            if ($_ -eq '{{PYTHONW_PATH}}') { $PythonwPath }
-            elseif ($_ -eq '{{UVX_PATH}}') { $UvxPath }
-            else { $_ }
-        })
-    }
-    else {
-        if ($PythonwPath -or $UvxPath) {
-            Write-Warn2 'godot-ai MCP needs BOTH -PythonwPath and -UvxPath; got only one — omitting the mcp section.'
-        }
-        $null = $cfg.PSObject.Properties.Remove('mcp')
+    $cfg = Convert-TemplateToConfig -TemplatePath $templatePath -InferenceBaseUrl $InferenceBaseUrl `
+        -ApiKeyFile $ApiKeyFile -PythonwPath $PythonwPath -UvxPath $UvxPath `
+        -Warn { param($m) Write-Warn2 $m }
+    if (-not ($PythonwPath -and $UvxPath)) {
         Write-Info 'godot-ai MCP section omitted (no -PythonwPath/-UvxPath provided).'
     }
-
     return ($cfg | ConvertTo-Json -Depth 100)
+}
+
+function Render-ProfileConfig {
+    # Profile mode: portable base + profile sections, MERGED onto an existing
+    # opencode.json when one is present (never a blind replace).
+    $profilePath = $Profile
+    if (-not (Test-Path -LiteralPath $profilePath)) {
+        $candidate = Join-Path $RepoRoot $Profile
+        if (Test-Path -LiteralPath $candidate) { $profilePath = $candidate }
+        else { throw "profile not found: $Profile" }
+    }
+    $destPath = Join-Path $LiveDir 'opencode.json'
+    $existingCfg = $null
+    if (Test-Path -LiteralPath $destPath) {
+        try { $existingCfg = Read-JsonDocument -Path $destPath }
+        catch { throw "existing opencode.json cannot be parsed - refusing to merge into it: $destPath ($($_.Exception.Message))" }
+    }
+    $legacyAliases = @{}
+    if ($InferenceBaseUrl) { $legacyAliases['INFERENCE_BASE_URL'] = $InferenceBaseUrl }
+    if ($ApiKeyFile) { $legacyAliases['API_KEY_FILE'] = $ApiKeyFile }
+    if ($PythonwPath) { $legacyAliases['PYTHONW_PATH'] = $PythonwPath }
+    if ($UvxPath) { $legacyAliases['UVX_PATH'] = $UvxPath }
+    $cfg = New-ConfigFromProfile -ProfilePath $profilePath -BaseConfig $existingCfg -Overrides $ProfileVar -LegacyAliases $legacyAliases
+    return (ConvertTo-CanonicalJson -InputObject $cfg)
 }
 
 function Show-DiffSummary {
@@ -234,8 +255,14 @@ function Show-DiffSummary {
     }
 }
 
-$rendered = Render-Config
 $destCfg = Join-Path $LiveDir 'opencode.json'
+if ($Profile) {
+    Write-Info ("=== rendering opencode.json from profile: {0} ===" -f $Profile)
+    $rendered = Render-ProfileConfig
+}
+else {
+    $rendered = Render-Config
+}
 if (-not (Test-Path -LiteralPath $destCfg)) {
     Invoke-Action ("write rendered opencode.json -> {0}" -f $destCfg) {
         $parent = Split-Path -Parent $destCfg

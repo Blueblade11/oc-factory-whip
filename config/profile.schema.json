@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/profile.schema.json",
+  "title": "Factory Profile v1",
+  "description": "Provider/model-agnostic inference profile for a Factory (oc-factory) installation: the single source of inference identity, rendered (or merged) into OpenCode's opencode.json. Derived from the restructure investigation's A1 design (docs/investigation/oc-factory-restructure-investigation/A1-profile-schema.md); the dependency-free runtime validator lives in tools/profile-render.ps1 (Test-ProfileDocument) and must stay in sync with this document.",
+  "type": "object",
+  "required": ["schema", "providers", "model"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Profile schema version. The renderer refuses unknown values (fail closed) and points at the migrate step."
+    },
+    "name": {
+      "type": "string",
+      "description": "Human-readable label for the profile (device or project)."
+    },
+    "extends": {
+      "type": "string",
+      "description": "Parent profile path or '@inherit' (project inherits the global profile). Inheritance is a later phase; the phase-1 renderer refuses profiles that declare it instead of silently ignoring it."
+    },
+    "providers": {
+      "type": "object",
+      "description": "Map of arbitrary provider key -> provider configuration. The key is NOT assumed to be any specific backend name; a provider entry may be a full definition or a partial override of a built-in provider (e.g. only settings.baseURL).",
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    },
+    "model": {
+      "type": "string",
+      "description": "Default model as <providerKey>/<modelId>, or the literal '@none' for a control-plane-only install (the renderer then omits the model key).",
+      "pattern": "^(@none|[^/]+/[^/]+)$"
+    },
+    "agents": {
+      "type": "object",
+      "description": "Optional per-agent overrides. Agents not listed inherit the top-level model; fields not listed are preserved from an existing config.",
+      "additionalProperties": { "$ref": "#/$defs/agentOverride" }
+    },
+    "optional": {
+      "$ref": "#/$defs/optional"
+    },
+    "vars": {
+      "type": "object",
+      "description": "Values substituted into {{VAR}} tokens at render time (first match wins, before render-time overrides and the legacy placeholder aliases).",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "package": { "type": "string", "description": "OpenCode provider package; @opencode/ai/providers/openai-compatible for any OpenAI-compatible endpoint." },
+        "settings": { "$ref": "#/$defs/providerSettings" },
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/model" }
+        }
+      }
+    },
+    "providerSettings": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "baseURL": { "type": "string", "description": "Endpoint URL; supports {{VAR}} substitution." },
+        "apiKey": {
+          "type": "string",
+          "pattern": "^(\\{file:.+\\}|\\{env:[A-Za-z_][A-Za-z0-9_]*\\})$",
+          "description": "Must be a {file:...} or {env:...} reference; inline secret values are rejected by the renderer."
+        },
+        "headerTimeout": { "type": "integer" },
+        "chunkTimeout": { "type": "integer" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "name": { "type": "string" },
+        "modelID": { "type": "string", "description": "Optional: a provider may expose a model without an explicit modelID." },
+        "limit": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "context": { "type": "integer", "minimum": 1 },
+            "input": { "type": "integer", "minimum": 1 },
+            "output": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "capabilities": { "type": "object" }
+      }
+    },
+    "agentOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "steps": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "optional": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Portable OpenCode sections; each is emitted only when declared. Sections not declared keep whatever an existing config already has.",
+      "properties": {
+        "mcp": { "type": "object" },
+        "plugins": { "type": "array" },
+        "permissions": { "type": "array" },
+        "compaction": { "type": "object" },
+        "experimental": { "type": "object" },
+        "policies": { "type": "array" }
+      }
+    }
+  }
+}
