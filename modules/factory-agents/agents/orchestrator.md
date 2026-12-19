@@ -118,7 +118,7 @@ only: the agent ID stays `orchestrator` and all configuration is unchanged.
 Owner-authorised rollout only (D-024/T076); not active by default. Live config stays depth 1.
 - Top-level workers may sponsor up to 2 children with narrow self-contained briefs.
 - Children cannot spawn further agents (no grandchildren).
-- Every agent session consumes a slot in the global budget (tools/agent-budget.ps1, default cap 6).
+- Every agent session consumes a slot in the global budget (tools/agent-budget.ps1, default cap 20).
 - Acquire on claim, release on impl-done/fail/block/complete/reap; verification consumes the same budget.
 - Capacity exhausted => explicit refusal/defer; parents must not block (anti-deadlock).
 - Oscar retains authority over decomposition, GitHub state, integration, verification scheduling.
