@@ -140,6 +140,27 @@ Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T','-Stat
 $r = Invoke-Budget @('-ReleaseAll','-StatePath',$sp)
 Assert-True 'C6 ReleaseAll without Force refused' ($r.Code -ne 0)
 
+# C7: default state path matches the engine resolution (T121 #239)
+# Simulate the installed layout in a temp root (<root>\tools\agent-budget.ps1)
+# so the default path is exercised hermetically: exactly one Split-Path -Parent
+# from <root>\tools must land on <root>\orchestration\state\agent-budget.json -
+# the same file the engine resolves from <root>\orchestration\harness
+# (Get-AgentBudgetStatePath). No live state is touched.
+$root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-default-$([guid]::NewGuid())"
+$rootTools = Join-Path $root 'tools'
+New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
+Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
+$o = [System.IO.Path]::GetTempFileName()
+$e = [System.IO.Path]::GetTempFileName()
+$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+$argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Status')
+$proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$defaultPath = $null
+try { $defaultPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
+$expected = Join-Path $root 'orchestration\state\agent-budget.json'
+Assert-True 'C7 default state path matches engine' ($proc.ExitCode -eq 0 -and $defaultPath -eq $expected)
+Remove-Item $o,$e,$root -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host ""
 Write-Host "Results: $script:Pass passed, $script:Fail failed"
 if ($script:Fail -gt 0) { $script:Failures | ForEach-Object { Write-Host "  - $_" }; exit 1 } else { exit 0 }
