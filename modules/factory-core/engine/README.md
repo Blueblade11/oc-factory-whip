@@ -260,18 +260,24 @@ never replaces an issue.
   begins** — including tasks the orchestrator identifies on its own, not just
   user-requested ones. Issue tracking is part of task intake, not optional
   administration.
-- **No duplicates**: before creating an issue, search existing issues
-  (`gh issue list`); reuse and reference a covering issue rather than opening a
-  second one.
+- **No duplicates**: before creating an issue, run ONE targeted search
+  (`gh issue list --search "<distinctive board-id/title terms>" --limit 20
+  --json number,title,state,labels`); reuse that result for the create/reuse
+  decision and downstream checks instead of repeating unchanged searches or
+  dumping the whole backlog.
 - **Issue contents**: descriptive title; problem/objective; expected outcome;
   acceptance criteria; relevant labels (`harness`, `experiment`, `bug`,
   `enhancement`, `documentation`, …).
 - **Cross-link**: put the board id in the issue title/body (e.g. "board Y001")
   and the issue number in the board task's notes/desc. Commits reference `#N`;
   PRs use `Closes #N` / `Refs #N`.
-- **Progress**: update the issue as work proceeds (started, paused, verified,
-  merged). **Close only after implementation and verification are complete** —
-  never on merge alone if verification is pending.
+- **Progress**: comment only at meaningful milestones, batched: implementation
+  started; blocked or verify-fail as one consolidated update; implementation
+  completed and verified; concise close evidence. No comment per minor step,
+  and fetch full issue details (`gh issue view`) only when necessary (duplicate
+  ambiguity, mapping repair, close evidence). **Close only after implementation
+  and verification are complete** — never on merge alone if verification is
+  pending.
 - **Independent findings**: additional independent tasks discovered during
   development get their **own** issues (then their own board tasks).
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
@@ -312,6 +318,11 @@ in the issue body. `Category — Description` is the canonical recommended style
   state — a corrupt/schema-invalid `tasks.json` is reported, never repaired)
   with a per-issue report.
   It must pass for every issue referenced by dispatched work.
+  Build the export from ONLY the issues whose titles carry the board IDs being
+  dispatched (reuse the metadata already retained in session context, e.g.
+  `gh issue list --search "<BoardID>" --json number,title,body,state` per
+  dispatched ID) instead of exporting the bodies of all OPEN issues. The
+  validator itself is unchanged.
 - **Global + remediation**: applies to new and existing projects at
   onboarding/update; projects inherit the rule without restating it. Existing
   actionable issues lacking task IDs: edit title/body (`gh issue edit`),

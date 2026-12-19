@@ -21,7 +21,7 @@
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "63EF3A251DCC6D3712B31F319901D162A7951CC8D8BB6F402CB5B3B1583B2D64"
+      "sha256": "930C2AB15F419E454CBB224BA1C5CBDA471F41F62D484FF806A0AE787EC7D9C2"
     },
     {
       "src": "engine/SKILLS.md",
@@ -61,7 +61,7 @@
     {
       "src": "engine/templates/task-brief.md",
       "dest": "orchestration/harness/templates/task-brief.md",
-      "sha256": "929F0624A06ED93384EF3A5AE0A45AE421D404A196DE49AC532E78398D7B36CD"
+      "sha256": "296D51236AE0CEF113B4CFD55F826CD51CDB6FC9004F310B8EF96A10DEFAE05D"
     },
     {
       "src": "engine/templates/TEST_RESULTS.md",

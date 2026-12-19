@@ -14,6 +14,7 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 - **Files in scope:** {{FILES}}  ← do not modify files outside this list
 - **Dependencies (already completed):** {{DEPS_SUMMARY}}
 - **Priority:** {{PRIORITY}}
+- **Issue context (populated by Oscar at dispatch):** {{ISSUE_NUMBER}} · {{ISSUE_TITLE}} · {{ISSUE_CONTEXT}}
 - **Child session ID (repair-resume):** {{SESSION_ID}}  ← on first dispatch leave empty and record the `sessionID` the `subagent` tool returns (task notes or `event -Type note`); fill it when this brief resumes a repair instead of dispatching fresh — see the repair-resume note below and the harness README "Repair-resume and severity routing".
 - **Structured context (if any):** {{CONTEXT_REF}} (path to CONTEXT.md / REQ-NNN ids; omit if none)
 
@@ -35,7 +36,11 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
 3. Never mark anything "verified" yourself — independent verification is a separate stage.
 4. If blocked, stop and report the exact blocker instead of guessing.
 5. Keep context lean: read only what this task needs; do not re-explore the whole project.
-6. The linked GitHub issue's title must carry the task ID (`Tnnn: Category - Description`).
+6. Issue context is supplied above (`{{ISSUE_NUMBER}}`, `{{ISSUE_TITLE}}`,
+   `{{ISSUE_CONTEXT}}`) and the linked GitHub issue's title carries the task ID
+   (`Tnnn: Category - Description`). Do not call `gh issue*` yourself; report
+   GitHub-relevant facts (status changes, blockers, evidence) to Oscar in your
+   report and he updates the issue.
 7. Dispatch model selection (owner 2026-12-18): if you spawn a child subagent
    (depth 2 — one level only), run `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth 2` and
    pass `selected_model` as the child's `model`; on a rate limit (429/quota) or
