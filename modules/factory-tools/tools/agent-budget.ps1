@@ -43,12 +43,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if (-not $StatePath) {
-    # default relative to the install root: live install = parent of tools/;
-    # module source checkout = <repo>/modules/factory-tools/tools -> <repo>.
+    # default relative to the install root: the tool is installed at
+    # <repo>\tools, so exactly one parent is <repo> - the same state file the
+    # engine resolves from <repo>\orchestration\harness
+    # (<repo>\orchestration\state\agent-budget.json, Get-AgentBudgetStatePath).
     $repoRoot = Split-Path -Parent $PSScriptRoot
-    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
-        $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
-    }
     $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
 }
 
