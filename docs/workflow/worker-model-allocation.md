@@ -25,6 +25,48 @@ subagent's depth — never a fixed per-agent pin:
   depth 2 the orchestrator dispatches level-1 workers; a worker spawning a
   level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
 
+## Search delegation (T104 / #218, owner 2026-12-18)
+
+Every **search operation** runs inside a subagent that is explicitly dispatched
+with model **`opencode-go/hy4-flash`** - never inline by the orchestrator on the
+session/production model. Search operations are:
+
+- **web search/fetch:** the `websearch` and `webfetch` tools;
+- **codebase/research lookups:** `grep`, `glob`, and `explore`-style
+  investigation (e.g. an `explore` subagent).
+
+Dispatch shape: the `subagent` tool with an explicit `model:
+opencode-go/hy4-flash` and a self-contained search brief. Delegation is required
+even when the session model happens to be the same model: the search belongs to
+a separately dispatched subagent session, not to the orchestrator's own turn.
+
+### Precedence vs the depth chain
+
+This is a **narrow override of the depth-based rotation for search operations
+only**:
+
+1. For a search operation the model is `opencode-go/hy4-flash` regardless of
+   depth or the free-model rotation cursor - do not consult
+   `tools/worker-model-select.ps1` for searches.
+2. Every non-search dispatch (implementation, verification, documentation,
+   general work) keeps the normal depth-chain selection above unchanged.
+3. The rate-limit policy below still applies: on HTTP 429 / quota exhaustion or
+   a provider/model failure, swap to the next entry of the documented chain
+   (after `hy4-flash` that is `llama-local/qwen3.5-4b`), retry the same brief,
+   record the swap, and escalate when the chain is exhausted.
+
+The policies are not contradictory: the rotation decides the worker model for
+ordinary delegated work; this rule decides that searches must be delegated at
+all, and pins their model. Where both could apply (a search), this rule wins;
+otherwise the rotation applies.
+
+### Evidence
+
+For every delegated search, record for the verifier: the subagent's model
+(`opencode-go/hy4-flash`), its session ID, the query/brief, and the resulting
+artifact (findings or file written). A search claimed without a real subagent
+dispatch and session ID does not satisfy this rule.
+
 ## Rate limits / failures — swap models, same brief
 
 When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted) or

@@ -119,12 +119,12 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "D0748817A4454AB7FE6CA1E8164CFC1F1B9E3D5ECD85994D2AB765FD7CCD5154"
+      "sha256": "5D06BAACFBE181EDA4E792353536AA9C35477646A99CCDAD5939196C3EBF50F7"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
       "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "BF953E1F6A4CD5CDBEC7EE6C7B1CAE334B7CF7E9EA4DB2B147D177D5621D13FA"
+      "sha256": "3516FE11224C0C0B88FAFEEE0351B3A45EA33BB706381508D91EE9FFECEBC098"
     },
     {
       "src": "tools/module-layout-tests.ps1",
