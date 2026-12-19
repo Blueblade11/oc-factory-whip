@@ -15,7 +15,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 ## Target configuration
 
 - OpenCode `experimental.subagent_depth`: **2** (`config/opencode.json.template`).
-- Factory `maxParallel`: **3** (unchanged; engine default and live board).
+- Factory `maxParallel`: **5** (engine default, raised from 3 per D-065/T109; the factory live board was already set to 5 by D-064).
 - Maximum child agents per top-level worker: **2** (budget tool).
 - Child agents cannot spawn further agents (OpenCode depth 2 + budget tool depth rule).
 - Single global active-agent budget governing all sessions (default cap **6**).

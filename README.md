@@ -101,7 +101,7 @@ Condensed from `orchestration/harness/README.md` ("The loop"):
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness/PROJECT_STATE.md`.
 2. Generate/update tasks for outstanding objectives (`add`; update `PROJECT.md`/`DECISIONS.md`).
-3. `next` → dispatchable tasks (dependency-ready, conflict-free, within `maxParallel` budget — default 3).
+3. `next` → dispatchable tasks (dependency-ready, conflict-free, within `maxParallel` budget — default 5).
 4. Dispatch one subagent per task with a self-contained brief (`templates/task-brief.md`);
    subagent depth is 1, so briefs must carry everything.
 5. Collect results → `impl-done` → dispatch the **verifier** (independent of the
