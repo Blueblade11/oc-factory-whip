@@ -896,7 +896,10 @@ suite-reported count (I85F).
 ### Central engine: atomic update (C003, 2026-12-14, issue #24)
 
 - **`update -Project <p> -Source <repo|harness dir> [-TargetDir ..] [-Registry ..]
-  [-Check]`** — applies a repo engine update to a target engine dir:
+  [-Check]`** - alias of `factory.ps1 update -Module factory-core -Scope global`
+  (Q-5 / T070): the harness forwards to the canonical module-lifecycle implementation
+  so safe-boundary + staging/hash/atomic/rollback logic lives in one place.
+  Applies a repo engine update to a target engine dir:
   1. **Safe boundary:** refuses while any registered (or anchor) project has
      unpaused Assigned/InProgress work; an unreadable board also refuses
      (fail-safe). Paused tasks never block.
