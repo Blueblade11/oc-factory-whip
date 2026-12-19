@@ -129,7 +129,8 @@ agents, no onboarding command, no drift detection. Full operator doc:
 4. Dispatch one subagent per task with a self-contained brief
    (`templates\task-brief.md`). Subagent depth is 2 (`experimental.subagent_depth`):
    a top-level worker may sponsor up to 2 children; children cannot spawn.
-5. Collect results → `impl-done` → dispatch **verifier** (independent of the
+5. On the NEXT activation (notification/board-driven, not a synchronous wait):
+   collect results → `impl-done` → dispatch **verifier** (independent of the
    implementer) → record stage verdicts + evidence.
 6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt
    limit the engine escalates to Blocked — re-strategise or raise an
@@ -211,6 +212,36 @@ plain-text question, a silent stall, or a buried mention in a status report.
   `-MarkRateLimited <provider/model>`. Full policy:
   `docs/workflow/worker-model-allocation.md`.
 
+### Asynchronous dispatch and session availability (T116, issue #234)
+
+OpenCode v2.5.1 `subagent` runs children in the background and returns
+immediately with a `sessionID`; completion is signalled by automatic
+`<background-result kind="subagent" ...>` messages (v2.3.0+) that wake the
+parent. Oscar dispatches + tracks, then finishes his turn and stays available
+for new instructions — never sleep/poll/monitor/wait synchronously.
+
+- **Return immediately** after dispatch + tracking; do not poll session APIs.
+- **Record at dispatch:** child `sessionID` + board task id (+ worktree branch)
+  via `event -Type note` (no engine schema change) — the durable resume handle
+  (survives compaction; protects against the 24 h finished-child GC).
+- **Completion signal:** `<background-result kind="subagent" ...>`; `state="running"`
+  means more work is pending. Older/unknown OpenCode: fall back to board/journal
+  inspection (`checkpoint`/`list`/`reap`) + the recorded sessionID.
+- **On next activation:** inspect outstanding work, match the result/sessionID
+  to its board task, collect the final report, THEN continue the existing
+  workflow (`impl-done` → independent `verifier` → `verify` → `complete` →
+  PR/merge gates). New user instructions are handled without resuming or
+  interrupting existing workers unless intended.
+- **Failure/recovery:** keep task state; use `fail`/`reopen`/attempt-limit,
+  `reap`, repair-resume (sessionID follow-up for blocker/major; fresh dispatch
+  fallback when gone/compacted/different parent). Never bypass a gate.
+- **Preserved:** sole orchestrator; no manager agents/sessions/hierarchy;
+  depth 2; agent budget; `maxParallel`; worktree isolation; file claims;
+  independent verification; GitHub issue tracking; task lifecycle; PR review and
+  human authorisation gates.
+- **Pointer:** full protocol `docs/workflow/async-orchestration.md`; orchestrator
+  agent `## Asynchronous delegation and session availability`.
+
 ### Repair-resume and severity routing (T064, issue #148)
 
 Corrective work does not have to be a fresh dispatch. OpenCode's `subagent` tool
@@ -248,6 +279,9 @@ Protocol:
 - **Cache note:** resuming reuses the child's prompt prefix (KV-cache benefit), but
   a compacted/evicted child pays a full re-read of its context — size the repair
   brief accordingly.
+- **Async dispatch (T116/#234):** repair-resume is the async-delegation recovery
+  path; see `## Asynchronous dispatch and session availability` above and
+  `docs/workflow/async-orchestration.md`.
 
 ## Escalation policy (Z-workstream)
 
