@@ -259,6 +259,9 @@ try {
         $firstDest = Join-Path $gE (([string]$files[0].dest) -replace '/','\')
         $firstOk = (Test-Path -LiteralPath $firstDest) -and ((Hash-File $firstDest) -eq ([string]$files[0].sha256).ToUpperInvariant())
         Assert 'E3 first swapped file rolled back to original' $firstOk
+        # Staging dir must be cleaned up even on failure (T070 repair).
+        $stagingLeak = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'factory-update-factory-skills-*' -ErrorAction SilentlyContinue)
+        Assert 'E4 no staging dir leaked after failed swap' ($stagingLeak.Count -eq 0) "leaked=$($stagingLeak.Count)"
     } else {
         Assert 'E2 injected failure causes non-zero exit' $true 'skipped (not enough files)'
         Assert 'E3 first swapped file rolled back to original' $true 'skipped'
@@ -438,6 +441,77 @@ try {
     $null = Invoke-ScriptFile $factoryTool @('uninstall','-Module','factory-skills','-Scope','global','-From',$repoRoot,'-GlobalRoot',$gL,'-ProjectRegistry',$projRegL,'-ModulesRegistry',$modRegL)
     $afterProj = Get-Content -LiteralPath $projRegL -Raw
     Assert 'L1 projects.json byte-identical after module ops' ($beforeProj -eq $afterProj)
+
+    # ========================================================================
+    Write-Host 'M. compat engine dry-run is plan-only (P10 regression, T070 repair)'
+    $gM = Join-Path $work 'global-M'
+    New-Item -ItemType Directory -Force -Path $gM | Out-Null
+    $srcM = Join-Path $work 'src-M-engine'
+    $tgtM = Join-Path $work 'tgt-M-engine'
+    New-Item -ItemType Directory -Force -Path $srcM | Out-Null
+    New-Item -ItemType Directory -Force -Path $tgtM | Out-Null
+    Copy-Item -Path (Join-Path $repoRoot 'modules\factory-core\engine\*') -Destination $tgtM -Recurse -Force
+    Copy-Item -Path (Join-Path $repoRoot 'modules\factory-core\engine\*') -Destination $srcM -Recurse -Force
+    # make source differ so there is something to update
+    Set-Content -LiteralPath (Join-Path $srcM 'README.md') -Value "DRYRUN changed readme`n" -Encoding UTF8
+    $projM = New-TestProject 'proj-M'
+    New-Board -ProjectPath $projM -TaskStatus 'Pending' -Paused $false
+    $projRegM = Join-Path $work 'projects-M.json'
+    $modRegM = Join-Path $work 'modules-M.json'
+    $regM = [ordered]@{ version = 1; projects = @([ordered]@{ path = $projM; registeredAt = '2026-01-01T00:00:00Z' }) }
+    ($regM | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $projRegM -Encoding UTF8
+    $beforeM = Get-FileMap $tgtM
+    $boardBeforeM = Get-Content -LiteralPath (Join-Path $projM '.harness\tasks.json') -Raw
+    $journalBeforeM = Get-Content -LiteralPath (Join-Path $projM '.harness\journal.jsonl') -Raw
+    $rM = Invoke-ScriptFile $factoryTool @('update','-Module','factory-core','-Scope','global','-From',$srcM,'-TargetDir',$tgtM,'-Project',$projM,'-ProjectRegistry',$projRegM,'-ModulesRegistry',$modRegM,'-DryRun')
+    $afterM = Get-FileMap $tgtM
+    Assert 'M1 compat dry-run exits 0' ($rM.ExitCode -eq 0) "exit=$($rM.ExitCode) out=$($rM.Output)"
+    Assert 'M2 dry-run output indicates DRYRUN/plan' ($rM.Output -match 'DRYRUN' -and ($rM.Output -match 'no changes made' -or $rM.Output -match 'differs'))
+    $sameM = $true
+    foreach ($k in $beforeM.Keys) { if (-not $afterM.ContainsKey($k) -or $afterM[$k] -ne $beforeM[$k]) { $sameM = $false } }
+    foreach ($k in $afterM.Keys) { if (-not $beforeM.ContainsKey($k)) { $sameM = $false } }
+    Assert 'M3 target tree byte-identical before/after dry-run' $sameM
+    $prevsM = @(Get-ChildItem -LiteralPath $tgtM -Recurse -Force -Filter '*.prev' -ErrorAction SilentlyContinue)
+    Assert 'M4 no .prev files created by dry-run' ($prevsM.Count -eq 0) "prevs=$($prevsM.Count)"
+    $stagingM = Test-Path -LiteralPath (Join-Path $tgtM 'update-staging')
+    Assert 'M5 no staging dir left by dry-run' (-not $stagingM)
+    Assert 'M6 modules registry not created by dry-run' (-not (Test-Path -LiteralPath $modRegM))
+    $boardAfterM = Get-Content -LiteralPath (Join-Path $projM '.harness\tasks.json') -Raw
+    $journalAfterM = Get-Content -LiteralPath (Join-Path $projM '.harness\journal.jsonl') -Raw
+    Assert 'M7 board unchanged by dry-run' ($boardBeforeM -eq $boardAfterM)
+    Assert 'M8 journal unchanged by dry-run' ($journalBeforeM -eq $journalAfterM)
+    $readmeM = Get-Content -LiteralPath (Join-Path $tgtM 'README.md') -Raw
+    Assert 'M9 target file content actually unchanged (README not rewritten)' ($readmeM -notmatch 'DRYRUN changed readme')
+
+    # Also verify -Check still read-only on compat path (regression guard)
+    $rM2 = Invoke-ScriptFile $factoryTool @('update','-Module','factory-core','-Scope','global','-From',$srcM,'-TargetDir',$tgtM,'-Project',$projM,'-ProjectRegistry',$projRegM,'-ModulesRegistry',$modRegM,'-Check')
+    $afterM2 = Get-FileMap $tgtM
+    $sameM2 = $true
+    foreach ($k in $beforeM.Keys) { if (-not $afterM2.ContainsKey($k) -or $afterM2[$k] -ne $beforeM[$k]) { $sameM2 = $false } }
+    Assert 'M10 compat -Check exits 0' ($rM2.ExitCode -eq 0) "exit=$($rM2.ExitCode)"
+    Assert 'M11 compat -Check leaves target unchanged' $sameM2
+    Assert 'M12 compat -Check did not create modules registry' (-not (Test-Path -LiteralPath $modRegM))
+
+    # ========================================================================
+    Write-Host 'N. update refusal exits 1 (not 2) on safe-boundary refusal (T070 repair)'
+    $gN = Join-Path $work 'global-N'
+    New-Item -ItemType Directory -Force -Path $gN | Out-Null
+    $srcN = Join-Path $work 'src-N-engine'
+    $tgtN = Join-Path $work 'tgt-N-engine'
+    New-Item -ItemType Directory -Force -Path $srcN | Out-Null
+    New-Item -ItemType Directory -Force -Path $tgtN | Out-Null
+    Copy-Item -Path (Join-Path $repoRoot 'modules\factory-core\engine\*') -Destination $tgtN -Recurse -Force
+    Copy-Item -Path (Join-Path $repoRoot 'modules\factory-core\engine\*') -Destination $srcN -Recurse -Force
+    Set-Content -LiteralPath (Join-Path $srcN 'README.md') -Value "changed`n" -Encoding UTF8
+    $projN = New-TestProject 'proj-N'
+    New-Board -ProjectPath $projN -TaskStatus 'InProgress' -Paused $false
+    $projRegN = Join-Path $work 'projects-N.json'
+    $modRegN = Join-Path $work 'modules-N.json'
+    $regN = [ordered]@{ version = 1; projects = @([ordered]@{ path = $projN; registeredAt = '2026-01-01T00:00:00Z' }) }
+    ($regN | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $projRegN -Encoding UTF8
+    $rN = Invoke-ScriptFile $factoryTool @('update','-Module','factory-core','-Scope','global','-From',$srcN,'-TargetDir',$tgtN,'-Project',$projN,'-ProjectRegistry',$projRegN,'-ModulesRegistry',$modRegN)
+    Assert 'N1 safe-boundary refusal exits 1' ($rN.ExitCode -eq 1) "exit=$($rN.ExitCode) out=$($rN.Output)"
+    Assert 'N2 refusal message present' ($rN.Output -match 'Safe boundary')
 
 }
 finally {

@@ -26,7 +26,7 @@
 #             [-Registry <projects.json>] [-GlobalRoot <dir>] [-SourceRoot <dir>] [-NoRegister]
 #   factory.ps1 uninstall -Project <path> [-DryRun] [-Force]
 #             [-Registry <projects.json>] [-GlobalRoot <dir>] [-NoRegister]
-#   factory.ps1 update     (phase 5 - not implemented yet)
+#   factory.ps1 update   -Scope global|project -Module <name>|all [-From <repo|path>] [-Check] [-DryRun]
 #   factory.ps1 help
 #
 # Behaviour:
@@ -996,33 +996,37 @@ function Invoke-FactoryAtomicSwap {
 
     $swapped = New-Object System.Collections.ArrayList
     try {
-        foreach ($f in $FileMap) {
-            $src = Join-Path $StagingDir ($f.Rel -replace '/', '\\')
-            $dst = $f.DestFull
-            $prev = "$dst.prev"
-            $dstParent = Split-Path -Parent $dst
-            if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
-            $hadPrev = $false
-            if (Test-Path -LiteralPath $dst) {
-                Move-Item -LiteralPath $dst -Destination $prev -Force
-                $hadPrev = $true
+        try {
+            foreach ($f in $FileMap) {
+                $src = Join-Path $StagingDir ($f.Rel -replace '/', '\\')
+                $dst = $f.DestFull
+                $prev = "$dst.prev"
+                $dstParent = Split-Path -Parent $dst
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
+                $hadPrev = $false
+                if (Test-Path -LiteralPath $dst) {
+                    Move-Item -LiteralPath $dst -Destination $prev -Force
+                    $hadPrev = $true
+                }
+                [void]$swapped.Add(@{ Dst = $dst; Prev = $prev; HadPrev = $hadPrev; Rel = $f.Rel })
+                Move-Item -LiteralPath $src -Destination $dst -Force
             }
-            [void]$swapped.Add(@{ Dst = $dst; Prev = $prev; HadPrev = $hadPrev; Rel = $f.Rel })
-            Move-Item -LiteralPath $src -Destination $dst -Force
+        }
+        catch {
+            for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+                $rec = $swapped[$i]
+                try {
+                    if ($rec.HadPrev) { if (Test-Path -LiteralPath $rec.Prev) { Move-Item -LiteralPath $rec.Prev -Destination $rec.Dst -Force } }
+                    elseif (Test-Path -LiteralPath $rec.Dst) { Remove-Item -LiteralPath $rec.Dst -Force }
+                }
+                catch { Write-FactoryWarn "ROLLBACK FAILED for '$($rec.Rel)': $($_.Exception.Message)" }
+            }
+            throw "Module update failed and was rolled back: $($_.Exception.Message)"
         }
     }
-    catch {
-        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
-            $rec = $swapped[$i]
-            try {
-                if ($rec.HadPrev) { if (Test-Path -LiteralPath $rec.Prev) { Move-Item -LiteralPath $rec.Prev -Destination $rec.Dst -Force } }
-                elseif (Test-Path -LiteralPath $rec.Dst) { Remove-Item -LiteralPath $rec.Dst -Force }
-            }
-            catch { Write-FactoryWarn "ROLLBACK FAILED for '$($rec.Rel)': $($_.Exception.Message)" }
-        }
-        throw "Module update failed and was rolled back: $($_.Exception.Message)"
+    finally {
+        if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force }
 }
 
 
@@ -1058,7 +1062,8 @@ function Invoke-FactoryEngineCompatUpdate {
         [string]$TargetEngineDir,
         [string]$ProjectRegistryPath,
         [string]$AnchorProjectPath,
-        [switch]$CheckOnly
+        [switch]$CheckOnly,
+        [switch]$DryRun
     )
     if (-not $Source) { throw 'update requires -From/-Source <repo checkout or its orchestration\harness dir>' }
     $srcEngine = $Source.TrimEnd('\', '/')
@@ -1086,6 +1091,18 @@ function Invoke-FactoryEngineCompatUpdate {
         return
     }
 
+    if ($DryRun) {
+        $same = 0; $diff = 0; $new = 0
+        foreach ($rel in $files) {
+            $s = Join-Path $srcEngine $rel; $t = Join-Path $tgtEngine $rel
+            if (-not (Test-Path -LiteralPath $t)) { $new++; Write-Output "DRYRUN new:      $rel" }
+            elseif ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash) { $diff++; Write-Output "DRYRUN differs:  $rel" }
+            else { $same++ }
+        }
+        Write-Output "DRYRUN update: $same identical, $diff differing, $new new (no changes made)"
+        return
+    }
+
     # Safe-boundary scan (factory-core only): refuse while any registered board has active unpaused work.
     $regPath = $ProjectRegistryPath
     if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $tgtEngine) 'state\projects.json' }
@@ -1096,91 +1113,95 @@ function Invoke-FactoryEngineCompatUpdate {
     $staging = Join-Path $tgtEngine 'update-staging'
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    foreach ($rel in $files) {
-        $dest = Join-Path $staging $rel
-        $parent = Split-Path -Parent $dest
-        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-        Copy-Item -LiteralPath (Join-Path $srcEngine $rel) -Destination $dest -Force
-        $hs = (Get-FileHash -LiteralPath (Join-Path $srcEngine $rel) -Algorithm SHA256).Hash
-        $hd = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
-        if ($hs -ne $hd) { throw "Staging hash mismatch for '$rel'" }
-    }
-
-    # Atomic swap with *.prev backups; automatic rollback on any failure.
-    $versionBefore = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
-    $swapped = New-Object System.Collections.ArrayList
     try {
         foreach ($rel in $files) {
-            $src = Join-Path $staging $rel
-            $dst = Join-Path $tgtEngine $rel
-            $prev = "$dst.prev"
-            $dstParent = Split-Path -Parent $dst
-            if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
-            $hadPrev = $false
-            if (Test-Path -LiteralPath $dst) {
-                Move-Item -LiteralPath $dst -Destination $prev -Force
-                $hadPrev = $true
-            }
-            [void]$swapped.Add(@{ rel = $rel; hadPrev = $hadPrev })
-            Move-Item -LiteralPath $src -Destination $dst -Force
+            $dest = Join-Path $staging $rel
+            $parent = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $srcEngine $rel) -Destination $dest -Force
+            $hs = (Get-FileHash -LiteralPath (Join-Path $srcEngine $rel) -Algorithm SHA256).Hash
+            $hd = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+            if ($hs -ne $hd) { throw "Staging hash mismatch for '$rel'" }
         }
-    }
-    catch {
-        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
-            $rec = $swapped[$i]
-            $dst = Join-Path $tgtEngine $rec.rel
-            $prev = "$($dst).prev"
-            try {
-                if ($rec.hadPrev) { if (Test-Path -LiteralPath $prev) { Move-Item -LiteralPath $prev -Destination $dst -Force } }
-                elseif (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
-            }
-            catch { Write-Output "ROLLBACK FAILED for '$($rec.rel)': $_" }
-        }
-        throw "Engine update failed and was rolled back: $($_.Exception.Message)"
-    }
 
-    $stateDir = Join-Path (Split-Path -Parent $tgtEngine) 'state'
-    if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
-    $versionAfter = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
-    $entry = [ordered]@{
-        at    = (Get-Date).ToUniversalTime().ToString('o')
-        cmd   = 'update'
-        from  = $versionBefore
-        to    = $versionAfter
-        files = $files.Count
-        ok    = $true
-    }
-    Add-Content -LiteralPath (Join-Path $stateDir 'update-journal.jsonl') -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
-
-    $boards = @()
-    if ($regPath -and (Test-Path -LiteralPath $regPath)) {
+        # Atomic swap with *.prev backups; automatic rollback on any failure.
+        $versionBefore = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
+        $swapped = New-Object System.Collections.ArrayList
         try {
-            $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += [string]$p.path } }
-        } catch { }
-    }
-    if ($AnchorProjectPath) {
-        $anchorRoot = $AnchorProjectPath
-        try { $anchorRoot = (Get-Item -LiteralPath $AnchorProjectPath).FullName } catch { }
-        if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
-    }
-    foreach ($root in $boards) {
-        $hd = Join-Path $root '.harness'
-        $jPath = Join-Path $hd 'journal.jsonl'
-        if (Test-Path -LiteralPath $jPath) {
-            $ev = [ordered]@{
-                at     = (Get-Date).ToUniversalTime().ToString('o')
-                cmd    = 'engine-update'
-                taskId = ''
-                detail = "engine updated: $($files.Count) files replaced (v$versionBefore -> v$versionAfter; see orchestration\state\update-journal.jsonl)"
+            foreach ($rel in $files) {
+                $src = Join-Path $staging $rel
+                $dst = Join-Path $tgtEngine $rel
+                $prev = "$dst.prev"
+                $dstParent = Split-Path -Parent $dst
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
+                $hadPrev = $false
+                if (Test-Path -LiteralPath $dst) {
+                    Move-Item -LiteralPath $dst -Destination $prev -Force
+                    $hadPrev = $true
+                }
+                [void]$swapped.Add(@{ rel = $rel; hadPrev = $hadPrev })
+                Move-Item -LiteralPath $src -Destination $dst -Force
             }
-            Add-Content -LiteralPath $jPath -Value ($ev | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
         }
-    }
+        catch {
+            for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+                $rec = $swapped[$i]
+                $dst = Join-Path $tgtEngine $rec.rel
+                $prev = "$($dst).prev"
+                try {
+                    if ($rec.hadPrev) { if (Test-Path -LiteralPath $prev) { Move-Item -LiteralPath $prev -Destination $dst -Force } }
+                    elseif (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
+                }
+                catch { Write-Output "ROLLBACK FAILED for '$($rec.rel)': $_" }
+            }
+            throw "Engine update failed and was rolled back: $($_.Exception.Message)"
+        }
 
-    Remove-Item -LiteralPath $staging -Recurse -Force
-    Write-Output "Engine updated: $($files.Count) files (target '$tgtEngine'; v$versionBefore -> v$versionAfter)"
-    return
+        $stateDir = Join-Path (Split-Path -Parent $tgtEngine) 'state'
+        if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
+        $versionAfter = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
+        $entry = [ordered]@{
+            at    = (Get-Date).ToUniversalTime().ToString('o')
+            cmd   = 'update'
+            from  = $versionBefore
+            to    = $versionAfter
+            files = $files.Count
+            ok    = $true
+        }
+        Add-Content -LiteralPath (Join-Path $stateDir 'update-journal.jsonl') -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
+
+        $boards = @()
+        if ($regPath -and (Test-Path -LiteralPath $regPath)) {
+            try {
+                $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += [string]$p.path } }
+            } catch { }
+        }
+        if ($AnchorProjectPath) {
+            $anchorRoot = $AnchorProjectPath
+            try { $anchorRoot = (Get-Item -LiteralPath $AnchorProjectPath).FullName } catch { }
+            if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
+        }
+        foreach ($root in $boards) {
+            $hd = Join-Path $root '.harness'
+            $jPath = Join-Path $hd 'journal.jsonl'
+            if (Test-Path -LiteralPath $jPath) {
+                $ev = [ordered]@{
+                    at     = (Get-Date).ToUniversalTime().ToString('o')
+                    cmd    = 'engine-update'
+                    taskId = ''
+                    detail = "engine updated: $($files.Count) files replaced (v$versionBefore -> v$versionAfter; see orchestration\state\update-journal.jsonl)"
+                }
+                Add-Content -LiteralPath $jPath -Value ($ev | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
+            }
+        }
+
+        Write-Output "Engine updated: $($files.Count) files (target '$tgtEngine'; v$versionBefore -> v$versionAfter)"
+        return
+    }
+    finally {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # ---------------------------------------------------------------- module-level update / uninstall (T070)
@@ -1241,52 +1262,43 @@ function Invoke-FactoryModuleUpdate {
         # Modules registry record is still updated (journal-first) unless -Check.
         $src = $From
         if (-not $src) { $src = $SourceRoot }
-        Invoke-FactoryEngineCompatUpdate -Source $src -TargetEngineDir $TargetDir -ProjectRegistryPath $ProjectRegistryPath -AnchorProjectPath $ProjectPath -CheckOnly:$CheckOnly
-        if (-not $CheckOnly) {
-            # Record factory-core in modules registry (best-effort; do not fail the update that already succeeded).
-            try {
-                $srcEngine = $src.TrimEnd('\', '/')
-                $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
-                if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $srcEngine 'orchestration\harness' }
-                $srcModRoot = Split-Path -Parent (Split-Path -Parent $srcEngine)
-                $manifestPath = Join-Path (Join-Path $srcModRoot 'factory-core') 'manifest.json'
-                $manifestSha = $null
-                $ver = Get-FactoryEngineVersion -Path (Join-Path $TargetDir 'harness.ps1')
-                $fileRecs = [ordered]@{}
-                if (Test-Path -LiteralPath $manifestPath) {
-                    $manifestSha = Get-FactoryFileSha256 -Path $manifestPath
-                    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                    $srcMod = $srcModRoot
-                    foreach ($f in @($manifest.files)) {
-                        $dest = [string]$f.dest
-                        $t = Join-Path $TargetDir ($dest -replace '^orchestration/harness/', '' -replace '/', '\')
-                        # for engine-compat, target files live under TargetDir by relative name
-                    }
-                }
-                # build file records from actual target
-                $fileSet = Get-FactoryEngineUpdateFileSet -EngineDir $srcEngine
-                foreach ($rel in $fileSet) {
-                    $tf = Join-Path $TargetDir $rel
-                    if (Test-Path -LiteralPath $tf) { $fileRecs[($rel -replace '\\','/')] = (Get-FactoryFileSha256 -Path $tf) }
-                }
-                $modReg = Read-FactoryModulesRegistry -Path $ModulesRegistryPath
-                if ($null -eq $modReg) { $modReg = New-FactoryModulesRegistry }
-                $scopeKey = 'global'
-                $root = Split-Path -Parent $TargetDir
-                $rec = [ordered]@{
-                    version = $ver
-                    source = $src
-                    installedAt = (Get-Date).ToUniversalTime().ToString('o')
-                    manifestSha256 = $manifestSha
-                    files = $fileRecs
-                }
-                $journal = Get-FactoryModulesJournalPath -RegistryPath $ModulesRegistryPath
-                Add-FactoryModulesJournal -JournalPath $journal -Event 'update-module' -Detail ([ordered]@{ scope = $scopeKey; module = 'factory-core'; version = $ver; source = $src })
-                Set-FactoryInstalledModuleRecord -Registry $modReg -ScopeKey $scopeKey -ModuleName 'factory-core' -Record $rec -Root $root
-                Write-FactoryModulesRegistry -Path $ModulesRegistryPath -Registry $modReg
-            } catch {
-                Write-FactoryWarn "module registry record not updated: $($_.Exception.Message)"
+        Invoke-FactoryEngineCompatUpdate -Source $src -TargetEngineDir $TargetDir -ProjectRegistryPath $ProjectRegistryPath -AnchorProjectPath $ProjectPath -CheckOnly:$CheckOnly -DryRun:$DryRun
+        if (-not $CheckOnly -and -not $DryRun) {
+            # Record factory-core in modules registry (fail-closed on registry write failure).
+            # Engine files were already swapped atomically above; a registry failure is reported
+            # explicitly so the caller can reconcile (no silent drift).
+            $srcEngine = $src.TrimEnd('\', '/')
+            $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
+            if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $srcEngine 'orchestration\harness' }
+            $srcModRoot = Split-Path -Parent (Split-Path -Parent $srcEngine)
+            $manifestPath = Join-Path (Join-Path $srcModRoot 'factory-core') 'manifest.json'
+            $manifestSha = $null
+            $ver = Get-FactoryEngineVersion -Path (Join-Path $TargetDir 'harness.ps1')
+            $fileRecs = [ordered]@{}
+            if (Test-Path -LiteralPath $manifestPath) {
+                $manifestSha = Get-FactoryFileSha256 -Path $manifestPath
             }
+            # build file records from actual target
+            $fileSet = Get-FactoryEngineUpdateFileSet -EngineDir $srcEngine
+            foreach ($rel in $fileSet) {
+                $tf = Join-Path $TargetDir $rel
+                if (Test-Path -LiteralPath $tf) { $fileRecs[($rel -replace '\\','/')] = (Get-FactoryFileSha256 -Path $tf) }
+            }
+            $modReg = Read-FactoryModulesRegistry -Path $ModulesRegistryPath
+            if ($null -eq $modReg) { $modReg = New-FactoryModulesRegistry }
+            $scopeKey = 'global'
+            $root = Split-Path -Parent $TargetDir
+            $rec = [ordered]@{
+                version = $ver
+                source = $src
+                installedAt = (Get-Date).ToUniversalTime().ToString('o')
+                manifestSha256 = $manifestSha
+                files = $fileRecs
+            }
+            $journal = Get-FactoryModulesJournalPath -RegistryPath $ModulesRegistryPath
+            Add-FactoryModulesJournal -JournalPath $journal -Event 'update-module' -Detail ([ordered]@{ scope = $scopeKey; module = 'factory-core'; version = $ver; source = $src })
+            Set-FactoryInstalledModuleRecord -Registry $modReg -ScopeKey $scopeKey -ModuleName 'factory-core' -Record $rec -Root $root
+            Write-FactoryModulesRegistry -Path $ModulesRegistryPath -Registry $modReg
         }
         return
     }
@@ -1643,6 +1655,8 @@ if ($script:FactoryInvokedDirectly) {
     }
     catch {
         Write-FactoryError $_.Exception.Message
+        $msg = $_.Exception.Message
+        if ($msg -match '(?i)safe.boundary|corrupted|refusing to|refused|hash mismatch') { exit 1 }
         exit 2
     }
 }

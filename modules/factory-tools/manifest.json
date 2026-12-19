@@ -64,7 +64,7 @@
     {
       "src": "tools/factory-lifecycle-tests.ps1",
       "dest": "tools/factory-lifecycle-tests.ps1",
-      "sha256": "0E3B81F06BB6DB40EBF3BD047073A2AD3B70BFA7DA06B3A7D35415DE64186E45"
+      "sha256": "CA78397BF4DF993C418F2B4EEA9852CE4F2680231E0D3E75D723F5FF0D1E4CDA"
     },
     {
       "src": "tools/factory-modules.ps1",
@@ -79,7 +79,7 @@
     {
       "src": "tools/factory.ps1",
       "dest": "tools/factory.ps1",
-      "sha256": "89FCD2476CEA0BB399D6DFCE52BF034B5FC9E373C7303AE27D7420EFFB1EB318"
+      "sha256": "85B7D4F46D6FDA44E00CE05AF172EB8CE31088401FBFB703C0380E456FB17176"
     },
     {
       "src": "tools/global-pause.ps1",
