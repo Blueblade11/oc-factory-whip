@@ -120,7 +120,7 @@ Write-Host ''
 $p = New-TestProject 'proj-init'
 Assert-Ok 'T-01a init creates state' $p @('init')
 $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
-if ($st.version -eq 1 -and $st.maxParallel -eq 3) { $script:Pass++; Write-Host 'PASS  T-01b state shape (version, maxParallel)' }
+if ($st.version -eq 1 -and $st.maxParallel -eq 5) { $script:Pass++; Write-Host 'PASS  T-01b state shape (version, maxParallel)' }
 else { $script:Fail++; $script:Failures += 'T-01b'; Write-Host 'FAIL  T-01b state shape' }
 $missing = @('PROJECT.md', 'DECISIONS.md', 'TEST_RESULTS.md', 'CHANGELOG.md', 'evidence') |
     Where-Object { -not (Test-Path (Join-Path $p ".harness\$_")) }
@@ -1999,7 +1999,7 @@ if ($vR10) { $script:Pass++; Write-Host 'PASS  T-85r10 verify-fail event replays
 else { $script:Fail++; $script:Failures += 'T-85r10'; Write-Host "FAIL  T-85r10 - status=$($t6.status) rec=$($t6.verification | ConvertTo-Json -Compress)" }
 # r11: top-level board identity
 $rootR = (Get-Item $pR).FullName
-if ($stR.version -eq 1 -and $stR.maxParallel -eq 3 -and $stR.project -eq $rootR -and $stR.createdAt) {
+if ($stR.version -eq 1 -and $stR.maxParallel -eq 5 -and $stR.project -eq $rootR -and $stR.createdAt) {
     $script:Pass++; Write-Host 'PASS  T-85r11 rebuilt board identity (version/maxParallel/project/createdAt from the init event)'
 }
 else { $script:Fail++; $script:Failures += 'T-85r11'; Write-Host "FAIL  T-85r11 - version=$($stR.version) project=$($stR.project)" }
@@ -3415,6 +3415,27 @@ $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+# T109 (#225, D-065): engine default maxParallel raised 3 -> 5 (fresh boards only)
+$p = New-TestProject 'proj-t109-default-maxparallel'
+Run-H $p @('init')
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+Assert-True 'T109 fresh init default maxParallel is 5' ([int]$st.maxParallel -eq 5)
+
+# T109: init on an existing board does not change its maxParallel (no -Force overwrite; existing state preserved)
+$p2 = New-TestProject 'proj-t109-preserve-maxparallel'
+Run-H $p2 @('init', '-MaxParallel', '2')
+$stBefore = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
+Assert-True 'T109 explicit init maxParallel is 2' ([int]$stBefore.maxParallel -eq 2)
+$threw = $false
+try { Run-H $p2 @('init') } catch { $threw = $true }
+Assert-True 'T109 re-init without Force is refused' $threw
+$stAfter = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
+Assert-True 'T109 re-init refusal preserves maxParallel' ([int]$stAfter.maxParallel -eq 2)
+# Force re-init keeps existing state file (templates-only reseed) so maxParallel remains unchanged
+Run-H $p2 @('init', '-Force')
+$stForce = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
+Assert-True 'T109 Force re-init preserves existing maxParallel' ([int]$stForce.maxParallel -eq 2)
 
 # restore suite default state
 $env:AGENT_BUDGET_STATE_PATH = $budgetState

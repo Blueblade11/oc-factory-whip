@@ -222,7 +222,7 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
 - **Throughput implication (audit §4.4, §6):** "parallel" subagents share one
   resident model — requests interleave on a single inference server. Wall-clock
   parallelism is bounded by the router, not by OpenCode; this is the dominant
-  throughput constraint. `maxParallel` (default 3, engine-enforced) caps task-level
+  throughput constraint. `maxParallel` (default 5, engine-enforced; raised from 3 per D-065/T109) caps task-level
   concurrency; parallelism is treated as architectural interleave, not speedup.
 - Hard rules (never kill the server; swaps only via API; config changes need a
   coordinated restart) are inherited from `config/AGENTS.md`.
