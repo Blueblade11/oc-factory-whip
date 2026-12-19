@@ -1,0 +1,19 @@
+# Code owners for paths that decide what passes and for risky edit targets.
+# Owner decisions: D-055 / issue #211 (T103), 2026-12-18.
+
+# Human owner only (G7 / human-approval-required paths).
+.github/workflows/ci.yml @Blueblade11
+.github/CODEOWNERS @Blueblade11
+config/opencode.json.template @Blueblade11
+opencode.json @Blueblade11
+agents/ @Blueblade11
+tools/bootstrap.ps1 @Blueblade11
+tools/doctor.ps1 @Blueblade11
+tools/backup.ps1 @Blueblade11
+tools/restore.ps1 @Blueblade11
+
+# Harness engine and acceptance suites: orchestrator + human owner.
+orchestration/harness/harness.ps1 @OscarOcHarness @Blueblade11
+orchestration/harness/harness-tests.ps1 @OscarOcHarness @Blueblade11
+tools/check.ps1 @OscarOcHarness @Blueblade11
+tests/ @OscarOcHarness @Blueblade11

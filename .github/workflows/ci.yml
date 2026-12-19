@@ -16,6 +16,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check script (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/check.ps1 2>&1 |
+            Tee-Object -FilePath check-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 check.ps1 FAILED'; exit 1 }
+
+      - name: Check script (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/check.ps1 2>&1 |
+            Tee-Object -FilePath check-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'pwsh 7 check.ps1 FAILED'; exit 1 }
+
       - name: Self-tests (Windows PowerShell 5.1)
         shell: pwsh
         run: |
@@ -44,6 +60,8 @@ jobs:
         with:
           name: selftest-logs
           path: |
+            check-winps.log
+            check-pwsh7.log
             selftest-winps.log
             selftest-pwsh7.log
           if-no-files-found: warn
