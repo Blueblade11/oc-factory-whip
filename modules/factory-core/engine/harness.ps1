@@ -1046,7 +1046,7 @@ function Get-NextTasks {
     # T076 (#168): also respect global active-agent budget.
     $budgetActive = Get-AgentBudgetActiveCount -HarnessDir $harnessDir
     $budgetStatePath = Get-AgentBudgetStatePath -HarnessDir $harnessDir
-    $budgetMax = 6
+    $budgetMax = 20
     if (Test-Path $budgetStatePath) {
         try { $bo = Get-Content $budgetStatePath -Raw | ConvertFrom-Json; if ($bo.maxTotal) { $budgetMax = [int]$bo.maxTotal } } catch {}
     }
