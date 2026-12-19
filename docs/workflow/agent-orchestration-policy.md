@@ -7,7 +7,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 - **Installed version:** `opencode v2.5.1` (`C:\Users\Blu\.opencode\bin\opencode.exe`; verified with `opencode --version`).
 - **`experimental.subagent_depth` semantics** (docs `https://opencode.ai/docs/config?format=md` → Experimental → "Subagent depth"; source `packages/core/src/session/subagent-depth.ts` in anomalyco/opencode — `reached()` walks the parent chain, default `experimental.subagent_depth ?? 1`): "sets how deeply subagents can start their own subagents. Defaults to 1 ... Set to 2 to allow one additional level of nested subagents, or 0 to prevent all subagent launches."
   - With **depth 2**: primary/top-level session (Oscar) → **worker = level-1 subagent** → **child = level-2 subagent**. A level-2 child cannot spawn further (fails `Subagent depth limit reached (2)`). So a top-level worker can sponsor children, and children cannot spawn agents — mechanically by the OpenCode depth limit.
-- **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 6) are enforced by the central budget tool + protocol, not by OpenCode.
+- **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 20) are enforced by the central budget tool + protocol, not by OpenCode.
 - **Per-agent permissions:** OpenCode agent config supports `permissions` (e.g. deny a tool for an agent); the subagent tool requires the `subagent` permission. Denying `subagent` for child agents is a possible extra hardening but is NOT applied in this task (agent definitions other than `agents/orchestrator.md` are out of scope) — follow-up. Depth-2 children are already mechanically unable to spawn.
 - **Lifecycle hooks:** OpenCode v2 plugin API exposes server hooks / tool transforms / permission evaluate hooks (`https://opencode.ai/docs/build/plugins/server`). A plugin-based hard interceptor for direct `subagent` tool calls is therefore theoretically possible, but is NOT implemented here (would require installing/deploying a plugin into live config — out of scope). Current strongest enforced boundary = central budget tool + harness claim/transition integration + orchestrator protocol; direct OpenCode subagent tool calls remain protocol-only (**documented limitation**).
 - **Template inheritance:** `tools/bootstrap.ps1` renders `config/opencode.json.template` → live `~/.config/opencode/opencode.json` (bootstrap.ps1 reads the template and applies machine-specific values; see also `INSTALLATION.md`). The canonical template is the right place for `subagent_depth: 2`; rendered project/live configs inherit it when re-rendered.
@@ -18,7 +18,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 - Factory `maxParallel`: **5** (engine default, raised from 3 per D-065/T109; the factory live board was already set to 5 by D-064).
 - Maximum child agents per top-level worker: **2** (budget tool).
 - Child agents cannot spawn further agents (OpenCode depth 2 + budget tool depth rule).
-- Single global active-agent budget governing all sessions (default cap **6**).
+- Single global active-agent budget governing all sessions (default cap **20**).
 
 ## Model selection per depth (owner 2026-12-18, current harness)
 
@@ -55,7 +55,7 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 
 - `claim` acquires a top-level slot (after all validations — a refused claim leaves no slot and no state change); task records `agentSlot`; journal `claim` carries `slot=<id>`.
 - Slot released on `impl-done`, `fail`, `block`, `complete`, and `reap` (abandoned/stale sessions); `reap` also invokes budget `-Reap` (lease expiry).
-- `next` reflects exhaustion by reducing/zeroing dispatchable slots (reads the persisted `maxTotal`; no hardcoded cap).
+- `next` reflects exhaustion by reducing/zeroing dispatchable slots (reads the persisted `maxTotal`; falls back to the engine constant 20 when state is missing).
 - Accounting survives journal rebuild: the rebuilt task's `agentSlot` is restored from the claim journal `slot=` field, so release still works after recovery.
 - **Independent verification** consumes the same global budget: the orchestrator acquires a slot for the verifier session via the budget tool before dispatch and releases after; this must not block the mandatory verification gate (if capacity is exhausted, defer/queue the verification dispatch — never skip verification).
 
