@@ -26,7 +26,7 @@
 #             [-Registry <projects.json>] [-GlobalRoot <dir>] [-SourceRoot <dir>] [-NoRegister]
 #   factory.ps1 uninstall -Project <path> [-DryRun] [-Force]
 #             [-Registry <projects.json>] [-GlobalRoot <dir>] [-NoRegister]
-#   factory.ps1 update     (phase 5 - not implemented yet)
+#   factory.ps1 update   -Scope global|project -Module <name>|all [-From <repo|path>] [-Check] [-DryRun]
 #   factory.ps1 help
 #
 # Behaviour:
@@ -67,7 +67,21 @@ param(
     [string]$GlobalRoot = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode'),
     # Source root override (repo checkout or live install); default from script location.
     [string]$SourceRoot,
-    [switch]$NoRegister
+    [switch]$NoRegister,
+    # Module lifecycle (T070): per-module update/uninstall scope and selectors.
+    [string]$Scope = 'global',
+    [string]$Module,
+    [switch]$Check,
+    [Alias('Source')]
+    [string]$From,
+    # Installed-modules registry override (default <GlobalRoot>/orchestration/state/modules.json).
+    [string]$ModulesRegistry,
+    # Required reason when -Force is used to override a dependency or a modified-file refusal.
+    [string]$Reason,
+    # Harness-alias compat: target engine/install dir (global scope) override.
+    [string]$TargetDir,
+    # Projects registry override for safe-boundary scan (defaults to <GlobalRoot>/orchestration/state/projects.json).
+    [string]$ProjectRegistry
 )
 
 $ErrorActionPreference = 'Stop'
@@ -718,20 +732,855 @@ function Invoke-FactoryUninstall {
     return 0
 }
 
+
+# ---------------------------------------------------------------- modules registry (T070)
+# Sibling registry (default <GlobalRoot>/orchestration/state/modules.json) records
+# installed modules per scope. Journal-first + atomic writes; corrupt registry is
+# refused fail-closed (never silently reset). Projects registry (projects.json)
+# is NEVER touched by these helpers.
+
+function Resolve-FactoryModulesRegistryPath {
+    param([string]$ModulesRegistry, [string]$GlobalRoot)
+    if ($ModulesRegistry) { return $ModulesRegistry }
+    return (Join-Path (Join-Path (Join-Path $GlobalRoot 'orchestration') 'state') 'modules.json')
+}
+
+function Get-FactoryModulesJournalPath {
+    param([string]$RegistryPath)
+    return ([System.IO.Path]::ChangeExtension($RegistryPath, '.journal.jsonl'))
+}
+
+function Read-FactoryModulesRegistry {
+    # $null when missing/empty; throws when corrupt (fail closed).
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if (-not $raw -or -not $raw.Trim()) { return $null }
+    try { $reg = $raw | ConvertFrom-Json }
+    catch { throw "Modules registry corrupted at '$Path': $($_.Exception.Message). Fix or remove it, then re-run." }
+    if ($null -eq $reg) { return $null }
+    if (-not $reg.PSObject.Properties['scopes']) {
+        throw "Modules registry at '$Path' has no 'scopes' object. Fix or remove it, then re-run."
+    }
+    return $reg
+}
+
+function Write-FactoryModulesRegistry {
+    # Atomic write (tmp + move).
+    param([string]$Path, $Registry)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $tmp = "$Path.tmp"
+    ($Registry | ConvertTo-Json -Depth 20) | Set-Content -LiteralPath $tmp -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Add-FactoryModulesJournal {
+    # Journal-first: append before the state write. Best-effort directory create.
+    param([string]$JournalPath, [string]$Event, $Detail)
+    $dir = Split-Path -Parent $JournalPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $entry = [ordered]@{
+        at     = (Get-Date).ToUniversalTime().ToString('o')
+        event  = $Event
+        detail = $Detail
+    }
+    Add-Content -LiteralPath $JournalPath -Value ($entry | ConvertTo-Json -Compress -Depth 20) -Encoding UTF8
+}
+
+function Get-FactoryScopeKey {
+    param([string]$Scope, [string]$ProjectPath)
+    if ($Scope -eq 'project') {
+        if (-not $ProjectPath) { throw 'project scope requires -Project <path>' }
+        return "project:$ProjectPath"
+    }
+    return 'global'
+}
+
+function New-FactoryModulesRegistry {
+    return [pscustomobject]@{ version = 1; scopes = [pscustomobject]@{} }
+}
+
+function Ensure-FactoryScope {
+    # Returns the scope object; creates it in-memory if missing.
+    param($Registry, [string]$ScopeKey, [string]$Root)
+    if (-not $Registry.scopes.PSObject.Properties[$ScopeKey]) {
+        $scopeObj = [pscustomobject]@{ root = $Root; modules = [pscustomobject]@{} }
+        $Registry.scopes | Add-Member -NotePropertyName $ScopeKey -NotePropertyValue $scopeObj
+    }
+    $scope = $Registry.scopes.PSObject.Properties[$ScopeKey].Value
+    if (-not $scope.PSObject.Properties['modules']) {
+        $scope | Add-Member -NotePropertyName 'modules' -NotePropertyValue ([pscustomobject]@{})
+    }
+    if (-not $scope.PSObject.Properties['root'] -or -not $scope.root) {
+        if ($scope.PSObject.Properties['root']) { $scope.root = $Root }
+        else { $scope | Add-Member -NotePropertyName 'root' -NotePropertyValue $Root }
+    }
+    return $scope
+}
+
+function Get-FactoryInstalledModuleRecord {
+    param($Registry, [string]$ScopeKey, [string]$ModuleName)
+    if (-not $Registry) { return $null }
+    if (-not $Registry.scopes.PSObject.Properties[$ScopeKey]) { return $null }
+    $scope = $Registry.scopes.PSObject.Properties[$ScopeKey].Value
+    if (-not $scope.PSObject.Properties['modules']) { return $null }
+    $mods = $scope.modules
+    if (-not $mods.PSObject.Properties[$ModuleName]) { return $null }
+    return $mods.PSObject.Properties[$ModuleName].Value
+}
+
+function Set-FactoryInstalledModuleRecord {
+    param($Registry, [string]$ScopeKey, [string]$ModuleName, $Record, [string]$Root)
+    $scope = Ensure-FactoryScope -Registry $Registry -ScopeKey $ScopeKey -Root $Root
+    $mods = $scope.modules
+    if ($mods.PSObject.Properties[$ModuleName]) { $mods.PSObject.Properties[$ModuleName].Value = $Record }
+    else { $mods | Add-Member -NotePropertyName $ModuleName -NotePropertyValue $Record }
+}
+
+function Remove-FactoryInstalledModuleRecord {
+    param($Registry, [string]$ScopeKey, [string]$ModuleName)
+    if (-not $Registry) { return $false }
+    if (-not $Registry.scopes.PSObject.Properties[$ScopeKey]) { return $false }
+    $scope = $Registry.scopes.PSObject.Properties[$ScopeKey].Value
+    if (-not $scope.PSObject.Properties['modules']) { return $false }
+    $mods = $scope.modules
+    if (-not $mods.PSObject.Properties[$ModuleName]) { return $false }
+    $mods.PSObject.Properties.Remove($ModuleName)
+    return $true
+}
+
+# ---------------------------------------------------------------- module resolution
+
+function Get-FactoryModuleFileSet {
+    # Returns @( @{Src; Dest; Sha256; Rel} ) for a module manifest.
+    param([object]$Module, [switch]$VerifyHashes)
+    $files = @()
+    foreach ($f in @($Module.Files)) {
+        $src = [System.IO.Path]::GetFullPath((Join-Path $Module.Root ([string]$f.src)))
+        $dest = Test-FactoryRelativeDest ([string]$f.dest)
+        if (-not $dest) { throw "module '$($Module.Name)': invalid dest '$($f.dest)'" }
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "module '$($Module.Name)': source missing: $src" }
+        $sha = ([string]$f.sha256).ToUpperInvariant()
+        if ($VerifyHashes) {
+            $actual = Get-FactoryFileSha256 -Path $src
+            if ($actual -ne $sha) { throw "module '$($Module.Name)': sha256 mismatch for '$($f.src)' (manifest $sha, actual $actual)" }
+        }
+        $files += [pscustomobject]@{ Src = $src; Dest = $dest; Sha256 = $sha; Rel = ([string]$f.src) }
+    }
+    return @($files)
+}
+
+function Resolve-FactoryModuleClosure {
+    # Resolve requested module names to a dependency-closed, install-ordered list.
+    param([object[]]$Modules, [string[]]$Requested)
+    $byName = @{}
+    foreach ($m in $Modules) { $byName[$m.Name] = $m }
+    $names = @()
+    if (-not $Requested -or $Requested.Count -eq 0 -or ($Requested.Count -eq 1 -and $Requested[0] -eq 'all')) {
+        $names = @($Modules | ForEach-Object { $_.Name })
+    }
+    else {
+        foreach ($r in $Requested) {
+            if (-not $byName.ContainsKey($r)) { throw "unknown module '$r' (available: $((@($byName.Keys | Sort-Object) -join ', ')))" }
+            $names += $r
+        }
+    }
+    $expanded = @{}
+    $queue = @($names)
+    while ($queue.Count -gt 0) {
+        $n = $queue[0]
+        if ($queue.Count -gt 1) { $queue = @($queue[1..($queue.Count - 1)]) } else { $queue = @() }
+        if ($expanded.ContainsKey($n)) { continue }
+        if (-not $byName.ContainsKey($n)) { throw "unknown module '$n' in dependency closure" }
+        $expanded[$n] = $true
+        foreach ($req in @($byName[$n].Requires)) {
+            $dep = ([string]$req -split '@')[0]
+            if ($dep -and -not $expanded.ContainsKey($dep)) { $queue += $dep }
+        }
+    }
+    $order = Resolve-FactoryModuleOrder -Modules $Modules
+    if (@($order.Errors).Count -gt 0) { throw "module dependency resolution failed: $(@($order.Errors) -join '; ')" }
+    $result = @()
+    foreach ($n in @($order.Order)) { if ($expanded.ContainsKey($n)) { $result += $n } }
+    foreach ($n in @($expanded.Keys | Sort-Object)) { if ($result -notcontains $n) { $result += $n } }
+    return @($result)
+}
+
+function Get-FactoryModuleDependents {
+    # Installed modules that require $ModuleName.
+    param($Registry, [string]$ScopeKey, [string]$ModuleName, [object[]]$Modules)
+    $deps = @()
+    if (-not $Registry) { return @() }
+    if (-not $Registry.scopes.PSObject.Properties[$ScopeKey]) { return @() }
+    $scope = $Registry.scopes.PSObject.Properties[$ScopeKey].Value
+    if (-not $scope.PSObject.Properties['modules']) { return @() }
+    $modsObj = $scope.modules
+    foreach ($prop in @($modsObj.PSObject.Properties)) {
+        $other = $prop.Name
+        if ($other -eq $ModuleName) { continue }
+        $requires = @()
+        $manifest = @($Modules | Where-Object { $_.Name -eq $other } | Select-Object -First 1)
+        if ($manifest) { $requires = @($manifest.Requires) }
+        else {
+            $rec = $prop.Value
+            if ($rec -and $rec.PSObject.Properties['requires']) { $requires = @($rec.requires) }
+        }
+        foreach ($req in $requires) {
+            $dep = ([string]$req -split '@')[0]
+            if ($dep -eq $ModuleName) { $deps += $other; break }
+        }
+    }
+    return @($deps | Sort-Object -Unique)
+}
+
+# ---------------------------------------------------------------- safe boundary (factory-core)
+
+function Test-FactorySafeBoundary {
+    # Returns $null when safe, or a refusal message when active work exists.
+    param([string]$ProjectRegistryPath, [string]$AnchorProjectPath)
+    $boards = @()
+    if ($ProjectRegistryPath -and (Test-Path -LiteralPath $ProjectRegistryPath)) {
+        $raw = Get-Content -LiteralPath $ProjectRegistryPath -Raw -Encoding UTF8
+        if ($raw -and $raw.Trim()) {
+            try { $rj = $raw | ConvertFrom-Json }
+            catch { return "Safe-boundary scan: cannot parse project registry '$ProjectRegistryPath' ($($_.Exception.Message)). Refusing update." }
+            foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += [string]$p.path } }
+        }
+    }
+    if ($AnchorProjectPath) {
+        $anchorRoot = $AnchorProjectPath
+        try { $anchorRoot = (Get-Item -LiteralPath $AnchorProjectPath).FullName } catch { }
+        if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
+    }
+    $busy = @()
+    foreach ($root in $boards) {
+        $stPath = Join-Path $root '.harness\tasks.json'
+        if (-not (Test-Path -LiteralPath $stPath)) { continue }
+        $st = $null
+        try { $st = Get-Content -LiteralPath $stPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+        catch { return "Safe-boundary scan: cannot parse board at '$root' ($($_.Exception.Message)). Refusing to update while any registered board is unreadable." }
+        foreach ($t in @($st.tasks)) {
+            if ($t.status -in @('Assigned', 'InProgress') -and -not $t.paused) {
+                $busy += "$($t.id) ($($t.status)) in $root"
+            }
+        }
+    }
+    if ($busy.Count -gt 0) {
+        return "Safe boundary: refusing engine update while active work exists:`n  $(($busy | ForEach-Object { $_ }) -join "`n  ")"
+    }
+    return $null
+}
+
+# ---------------------------------------------------------------- atomic file swap
+
+function Invoke-FactoryAtomicSwap {
+    # Stage+verify+atomic swap with *.prev backups and automatic rollback.
+    # FileMap items: @{ Src; DestFull; Rel }
+    param(
+        [object[]]$FileMap,
+        [string]$StagingDir
+    )
+    if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $StagingDir | Out-Null
+
+    foreach ($f in $FileMap) {
+        $stagePath = Join-Path $StagingDir ($f.Rel -replace '/', '\\')
+        $stageParent = Split-Path -Parent $stagePath
+        if ($stageParent -and -not (Test-Path -LiteralPath $stageParent)) { New-Item -ItemType Directory -Force -Path $stageParent | Out-Null }
+        Copy-Item -LiteralPath $f.Src -Destination $stagePath -Force
+        $hs = (Get-FileHash -LiteralPath $f.Src -Algorithm SHA256).Hash
+        $hd = (Get-FileHash -LiteralPath $stagePath -Algorithm SHA256).Hash
+        if ($hs -ne $hd) { throw "Staging hash mismatch for '$($f.Rel)'" }
+    }
+
+    $swapped = New-Object System.Collections.ArrayList
+    try {
+        try {
+            foreach ($f in $FileMap) {
+                $src = Join-Path $StagingDir ($f.Rel -replace '/', '\\')
+                $dst = $f.DestFull
+                $prev = "$dst.prev"
+                $dstParent = Split-Path -Parent $dst
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
+                $hadPrev = $false
+                if (Test-Path -LiteralPath $dst) {
+                    Move-Item -LiteralPath $dst -Destination $prev -Force
+                    $hadPrev = $true
+                }
+                [void]$swapped.Add(@{ Dst = $dst; Prev = $prev; HadPrev = $hadPrev; Rel = $f.Rel })
+                Move-Item -LiteralPath $src -Destination $dst -Force
+            }
+        }
+        catch {
+            for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+                $rec = $swapped[$i]
+                try {
+                    if ($rec.HadPrev) { if (Test-Path -LiteralPath $rec.Prev) { Move-Item -LiteralPath $rec.Prev -Destination $rec.Dst -Force } }
+                    elseif (Test-Path -LiteralPath $rec.Dst) { Remove-Item -LiteralPath $rec.Dst -Force }
+                }
+                catch { Write-FactoryWarn "ROLLBACK FAILED for '$($rec.Rel)': $($_.Exception.Message)" }
+            }
+            throw "Module update failed and was rolled back: $($_.Exception.Message)"
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+
+# ---------------------------------------------------------------- engine-compat update (harness alias, T070/Q-5)
+
+function Get-FactoryEngineUpdateFileSet {
+    # Same file set as harness.ps1 Get-EngineUpdateFileSet.
+    param([string]$EngineDir)
+    $files = @()
+    foreach ($rel in @('harness.ps1', 'harness-tests.ps1', 'README.md')) {
+        if (Test-Path -LiteralPath (Join-Path $EngineDir $rel)) { $files += $rel }
+    }
+    $tplPath = Join-Path $EngineDir 'templates'
+    if (Test-Path -LiteralPath $tplPath) {
+        $engineResolved = (Get-Item -LiteralPath $EngineDir).FullName
+        $prefix = $engineResolved.Length + 1
+        Get-ChildItem -LiteralPath $tplPath -Recurse -File | ForEach-Object {
+            $fn = $_.FullName
+            if (-not $fn.StartsWith($engineResolved, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Get-FactoryEngineUpdateFileSet: path form mismatch ('$fn' vs '$engineResolved') - refusing to guess a relative path"
+            }
+            $files += $fn.Substring($prefix)
+        }
+    }
+    return @($files)
+}
+
+function Invoke-FactoryEngineCompatUpdate {
+    # Canonical implementation for `harness.ps1 update` / `factory.ps1 update -Module factory-core`.
+    # Preserves the proven safe-boundary + staging/hash/atomic/rollback behavior and output.
+    param(
+        [string]$Source,
+        [string]$TargetEngineDir,
+        [string]$ProjectRegistryPath,
+        [string]$AnchorProjectPath,
+        [switch]$CheckOnly,
+        [switch]$DryRun
+    )
+    if (-not $Source) { throw 'update requires -From/-Source <repo checkout or its orchestration\harness dir>' }
+    $srcEngine = $Source.TrimEnd('\', '/')
+    $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
+    if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $srcEngine 'orchestration\harness' }
+    if (-not (Test-Path -LiteralPath (Join-Path $srcEngine 'harness.ps1'))) {
+        throw "Source engine not found at '$srcEngine' (expected harness.ps1)"
+    }
+    $tgtEngine = $TargetEngineDir
+    if (-not $tgtEngine) { throw 'update requires -TargetDir <engine dir> (or a resolvable global install root)' }
+    if (-not (Test-Path -LiteralPath $tgtEngine)) { throw "Target engine dir not found: '$tgtEngine'" }
+
+    $files = Get-FactoryEngineUpdateFileSet -EngineDir $srcEngine
+    if (-not $files.Count) { throw "No engine files found in source '$srcEngine'" }
+
+    if ($CheckOnly) {
+        $same = 0; $diff = 0; $new = 0
+        foreach ($rel in $files) {
+            $s = Join-Path $srcEngine $rel; $t = Join-Path $tgtEngine $rel
+            if (-not (Test-Path -LiteralPath $t)) { $new++; Write-Output "new:      $rel" }
+            elseif ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash) { $diff++; Write-Output "differs:  $rel" }
+            else { $same++ }
+        }
+        Write-Output "update -Check: $same identical, $diff differing, $new new (no changes made)"
+        return
+    }
+
+    if ($DryRun) {
+        $same = 0; $diff = 0; $new = 0
+        foreach ($rel in $files) {
+            $s = Join-Path $srcEngine $rel; $t = Join-Path $tgtEngine $rel
+            if (-not (Test-Path -LiteralPath $t)) { $new++; Write-Output "DRYRUN new:      $rel" }
+            elseif ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash) { $diff++; Write-Output "DRYRUN differs:  $rel" }
+            else { $same++ }
+        }
+        Write-Output "DRYRUN update: $same identical, $diff differing, $new new (no changes made)"
+        return
+    }
+
+    # Safe-boundary scan (factory-core only): refuse while any registered board has active unpaused work.
+    $regPath = $ProjectRegistryPath
+    if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $tgtEngine) 'state\projects.json' }
+    $refusal = Test-FactorySafeBoundary -ProjectRegistryPath $regPath -AnchorProjectPath $AnchorProjectPath
+    if ($refusal) { throw $refusal }
+
+    # Stage + hash-verify (clean stale staging first)
+    $staging = Join-Path $tgtEngine 'update-staging'
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    try {
+        foreach ($rel in $files) {
+            $dest = Join-Path $staging $rel
+            $parent = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $srcEngine $rel) -Destination $dest -Force
+            $hs = (Get-FileHash -LiteralPath (Join-Path $srcEngine $rel) -Algorithm SHA256).Hash
+            $hd = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+            if ($hs -ne $hd) { throw "Staging hash mismatch for '$rel'" }
+        }
+
+        # Atomic swap with *.prev backups; automatic rollback on any failure.
+        $versionBefore = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
+        $swapped = New-Object System.Collections.ArrayList
+        try {
+            foreach ($rel in $files) {
+                $src = Join-Path $staging $rel
+                $dst = Join-Path $tgtEngine $rel
+                $prev = "$dst.prev"
+                $dstParent = Split-Path -Parent $dst
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
+                $hadPrev = $false
+                if (Test-Path -LiteralPath $dst) {
+                    Move-Item -LiteralPath $dst -Destination $prev -Force
+                    $hadPrev = $true
+                }
+                [void]$swapped.Add(@{ rel = $rel; hadPrev = $hadPrev })
+                Move-Item -LiteralPath $src -Destination $dst -Force
+            }
+        }
+        catch {
+            for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+                $rec = $swapped[$i]
+                $dst = Join-Path $tgtEngine $rec.rel
+                $prev = "$($dst).prev"
+                try {
+                    if ($rec.hadPrev) { if (Test-Path -LiteralPath $prev) { Move-Item -LiteralPath $prev -Destination $dst -Force } }
+                    elseif (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
+                }
+                catch { Write-Output "ROLLBACK FAILED for '$($rec.rel)': $_" }
+            }
+            throw "Engine update failed and was rolled back: $($_.Exception.Message)"
+        }
+
+        $stateDir = Join-Path (Split-Path -Parent $tgtEngine) 'state'
+        if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
+        $versionAfter = Get-FactoryEngineVersion -Path (Join-Path $tgtEngine 'harness.ps1')
+        $entry = [ordered]@{
+            at    = (Get-Date).ToUniversalTime().ToString('o')
+            cmd   = 'update'
+            from  = $versionBefore
+            to    = $versionAfter
+            files = $files.Count
+            ok    = $true
+        }
+        Add-Content -LiteralPath (Join-Path $stateDir 'update-journal.jsonl') -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
+
+        $boards = @()
+        if ($regPath -and (Test-Path -LiteralPath $regPath)) {
+            try {
+                $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += [string]$p.path } }
+            } catch { }
+        }
+        if ($AnchorProjectPath) {
+            $anchorRoot = $AnchorProjectPath
+            try { $anchorRoot = (Get-Item -LiteralPath $AnchorProjectPath).FullName } catch { }
+            if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
+        }
+        foreach ($root in $boards) {
+            $hd = Join-Path $root '.harness'
+            $jPath = Join-Path $hd 'journal.jsonl'
+            if (Test-Path -LiteralPath $jPath) {
+                $ev = [ordered]@{
+                    at     = (Get-Date).ToUniversalTime().ToString('o')
+                    cmd    = 'engine-update'
+                    taskId = ''
+                    detail = "engine updated: $($files.Count) files replaced (v$versionBefore -> v$versionAfter; see orchestration\state\update-journal.jsonl)"
+                }
+                Add-Content -LiteralPath $jPath -Value ($ev | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
+            }
+        }
+
+        Write-Output "Engine updated: $($files.Count) files (target '$tgtEngine'; v$versionBefore -> v$versionAfter)"
+        return
+    }
+    finally {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# ---------------------------------------------------------------- module-level update / uninstall (T070)
+
+function Get-FactorySourceModuleSet {
+    param([string]$From, [string]$SourceRoot)
+    $root = $From
+    if (-not $root) { $root = $SourceRoot }
+    if (-not $root) { throw 'update requires -From <repo|path> (or a resolvable source root)' }
+    if (-not (Test-Path -LiteralPath $root)) { throw "source not found: $root" }
+    $root = (Get-Item -LiteralPath $root).FullName
+    # Accept repo root, modules dir, or a harness dir (for compat - caller will use compat path)
+    $modulesRoot = Join-Path $root 'modules'
+    if (-not (Test-Path -LiteralPath $modulesRoot)) {
+        # maybe the user passed modules/ directly
+        if (Test-Path -LiteralPath (Join-Path $root 'factory-core\manifest.json')) { $modulesRoot = $root }
+        else {
+            $probe = Join-Path $root 'orchestration\harness\harness.ps1'
+            if (Test-Path -LiteralPath $probe) { $modulesRoot = Join-Path $root 'modules' }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $modulesRoot)) {
+        throw "cannot locate modules/ under source '$root'"
+    }
+    $verify = Invoke-FactoryModuleVerify -ModulesRoot $modulesRoot -ExpectedModules @()
+    if (-not $verify.Ok) {
+        throw "source module manifests are invalid: $(@($verify.Errors) -join '; ')"
+    }
+    return [pscustomobject]@{ Root = $root; ModulesRoot = $modulesRoot; Modules = @($verify.Modules) }
+}
+
+function Invoke-FactoryModuleUpdate {
+    param(
+        [string]$Scope,
+        [string[]]$ModuleNames,
+        [string]$From,
+        [string]$SourceRoot,
+        [string]$GlobalRoot,
+        [string]$TargetDir,
+        [string]$ProjectPath,
+        [string]$ProjectRegistryPath,
+        [string]$ModulesRegistryPath,
+        [switch]$CheckOnly,
+        [switch]$DryRun
+    )
+    $scopeNorm = $Scope.ToLowerInvariant()
+    if (@('global','project') -notcontains $scopeNorm) { throw "invalid -Scope '$Scope' (expected global or project)" }
+
+    # Engine-compat path: harness alias forwards factory-core with TargetDir = engine dir.
+    $isEngineCompat = $false
+    if ($scopeNorm -eq 'global' -and $TargetDir) {
+        $tgtLooksLikeEngine = Test-Path -LiteralPath (Join-Path $TargetDir 'harness.ps1')
+        $modIsCore = (-not $ModuleNames -or $ModuleNames.Count -eq 0 -or ($ModuleNames.Count -eq 1 -and ($ModuleNames[0] -eq '' -or $ModuleNames[0] -eq 'factory-core' -or $ModuleNames[0] -eq 'all')))
+        # Use compat path when TargetDir is an engine dir. This preserves exact harness behavior/output.
+        if ($tgtLooksLikeEngine -and $modIsCore) { $isEngineCompat = $true }
+    }
+    if ($isEngineCompat) {
+        # Modules registry record is still updated (journal-first) unless -Check.
+        $src = $From
+        if (-not $src) { $src = $SourceRoot }
+        Invoke-FactoryEngineCompatUpdate -Source $src -TargetEngineDir $TargetDir -ProjectRegistryPath $ProjectRegistryPath -AnchorProjectPath $ProjectPath -CheckOnly:$CheckOnly -DryRun:$DryRun
+        if (-not $CheckOnly -and -not $DryRun) {
+            # Record factory-core in modules registry (fail-closed on registry write failure).
+            # Engine files were already swapped atomically above; a registry failure is reported
+            # explicitly so the caller can reconcile (no silent drift).
+            $srcEngine = $src.TrimEnd('\', '/')
+            $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
+            if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $srcEngine 'orchestration\harness' }
+            $srcModRoot = Split-Path -Parent (Split-Path -Parent $srcEngine)
+            $manifestPath = Join-Path (Join-Path $srcModRoot 'factory-core') 'manifest.json'
+            $manifestSha = $null
+            $ver = Get-FactoryEngineVersion -Path (Join-Path $TargetDir 'harness.ps1')
+            $fileRecs = [ordered]@{}
+            if (Test-Path -LiteralPath $manifestPath) {
+                $manifestSha = Get-FactoryFileSha256 -Path $manifestPath
+            }
+            # build file records from actual target
+            $fileSet = Get-FactoryEngineUpdateFileSet -EngineDir $srcEngine
+            foreach ($rel in $fileSet) {
+                $tf = Join-Path $TargetDir $rel
+                if (Test-Path -LiteralPath $tf) { $fileRecs[($rel -replace '\\','/')] = (Get-FactoryFileSha256 -Path $tf) }
+            }
+            $modReg = Read-FactoryModulesRegistry -Path $ModulesRegistryPath
+            if ($null -eq $modReg) { $modReg = New-FactoryModulesRegistry }
+            $scopeKey = 'global'
+            $root = Split-Path -Parent $TargetDir
+            $rec = [ordered]@{
+                version = $ver
+                source = $src
+                installedAt = (Get-Date).ToUniversalTime().ToString('o')
+                manifestSha256 = $manifestSha
+                files = $fileRecs
+            }
+            $journal = Get-FactoryModulesJournalPath -RegistryPath $ModulesRegistryPath
+            Add-FactoryModulesJournal -JournalPath $journal -Event 'update-module' -Detail ([ordered]@{ scope = $scopeKey; module = 'factory-core'; version = $ver; source = $src })
+            Set-FactoryInstalledModuleRecord -Registry $modReg -ScopeKey $scopeKey -ModuleName 'factory-core' -Record $rec -Root $root
+            Write-FactoryModulesRegistry -Path $ModulesRegistryPath -Registry $modReg
+        }
+        return
+    }
+
+    $srcSet = Get-FactorySourceModuleSet -From $From -SourceRoot $SourceRoot
+    $requested = @()
+    if ($ModuleNames) { $requested = @($ModuleNames | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() }) }
+    if ($requested.Count -eq 0) { $requested = @('all') }
+    $closure = Resolve-FactoryModuleClosure -Modules $srcSet.Modules -Requested $requested
+
+    $scopeKey = Get-FactoryScopeKey -Scope $scopeNorm -ProjectPath $ProjectPath
+    $targetRoot = $GlobalRoot
+    if ($TargetDir) { $targetRoot = $TargetDir }
+    if ($scopeNorm -eq 'project') {
+        if (-not $ProjectPath) { throw 'project scope requires -Project <path>' }
+        $targetRoot = (Join-Path $ProjectPath '.factory')
+    }
+
+    # Validate registry is readable before any writes (fail closed)
+    $modulesReg = Read-FactoryModulesRegistry -Path $ModulesRegistryPath
+    $journalPath = Get-FactoryModulesJournalPath -RegistryPath $ModulesRegistryPath
+
+    $plan = @()
+    foreach ($name in $closure) {
+        $mod = @($srcSet.Modules | Where-Object { $_.Name -eq $name } | Select-Object -First 1)
+        if (-not $mod) { throw "resolved module not found: $name" }
+        $fileSet = Get-FactoryModuleFileSet -Module $mod -VerifyHashes
+        $files = @()
+        foreach ($f in $fileSet) {
+            $destRel = $f.Dest
+            $destFull = Join-Path $targetRoot ($destRel -replace '/', '\\')
+            $files += [pscustomobject]@{ Src = $f.Src; DestFull = $destFull; DestRel = $destRel; Sha256 = $f.Sha256; Rel = $destRel }
+        }
+        $plan += [pscustomobject]@{ Name = $name; Version = $mod.Version; Module = $mod; Files = $files; ManifestPath = $mod.ManifestPath }
+    }
+
+    # Check mode: read-only version delta report
+    if ($CheckOnly) {
+        foreach ($p in $plan) {
+            $installed = Get-FactoryInstalledModuleRecord -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $p.Name
+            $oldVer = $null
+            $oldManifest = $null
+            if ($installed) {
+                if ($installed.PSObject.Properties['version']) { $oldVer = [string]$installed.version }
+                if ($installed.PSObject.Properties['manifestSha256']) { $oldManifest = [string]$installed.manifestSha256 }
+            }
+            $newManifest = Get-FactoryFileSha256 -Path $p.ManifestPath
+            $changed = @()
+            $newCount = 0; $diffCount = 0; $sameCount = 0
+            foreach ($f in $p.Files) {
+                if (-not (Test-Path -LiteralPath $f.DestFull)) { $newCount++; $changed += "new:      $($f.DestRel)" }
+                else {
+                    $actual = Get-FactoryFileSha256 -Path $f.DestFull
+                    if ($actual -ne $f.Sha256) { $diffCount++; $changed += "differs:  $($f.DestRel)" }
+                    else { $sameCount++ }
+                }
+            }
+            $status = 'up-to-date'
+            if ($newCount -gt 0 -or $diffCount -gt 0) { $status = 'update-available' }
+            elseif (-not $installed) { $status = 'not-installed' }
+            $fromVer = $(if ($oldVer) { $oldVer } else { '(none)' })
+            Write-Output "module: $($p.Name)  installed=$fromVer  source=$($p.Version)  status=$status  ($sameCount identical, $diffCount differing, $newCount new)"
+            foreach ($c in $changed) { Write-Output "  $c" }
+        }
+        return 0
+    }
+
+    # Safe-boundary scan for factory-core (global or project)
+    $hasCore = @($plan | Where-Object { $_.Name -eq 'factory-core' }).Count -gt 0
+    if ($hasCore) {
+        $refusal = Test-FactorySafeBoundary -ProjectRegistryPath $ProjectRegistryPath -AnchorProjectPath $ProjectPath
+        if ($refusal) { throw $refusal }
+    }
+
+    # Dry run
+    if ($DryRun) {
+        foreach ($p in $plan) {
+            $installed = Get-FactoryInstalledModuleRecord -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $p.Name
+            $oldVer = $(if ($installed -and $installed.PSObject.Properties['version']) { [string]$installed.version } else { '(none)' })
+            Write-FactoryInfo "DRYRUN update module $($p.Name) ($oldVer -> $($p.Version)) scope=$scopeNorm"
+            foreach ($f in $p.Files) { Write-FactoryInfo ("  DRYRUN write  {0}" -f $f.DestRel) }
+        }
+        return 0
+    }
+
+    if ($null -eq $modulesReg) { $modulesReg = New-FactoryModulesRegistry }
+
+    foreach ($p in $plan) {
+        # stage+verify+atomic swap
+        $staging = Join-Path ([System.IO.Path]::GetTempPath()) ("factory-update-" + $p.Name + "-" + [guid]::NewGuid().ToString('N').Substring(0,8))
+        # Journal-first
+        $manifestSha = Get-FactoryFileSha256 -Path $p.ManifestPath
+        Add-FactoryModulesJournal -JournalPath $journalPath -Event 'update-module' -Detail ([ordered]@{
+            scope = $scopeKey; module = $p.Name; version = $p.Version; source = $srcSet.Root; manifestSha256 = $manifestSha
+        })
+        Invoke-FactoryAtomicSwap -FileMap $p.Files -StagingDir $staging
+
+        # Build installed file record (from target after swap)
+        $fileRecs = [ordered]@{}
+        foreach ($f in $p.Files) {
+            $fileRecs[$f.DestRel] = (Get-FactoryFileSha256 -Path $f.DestFull)
+        }
+        $rec = [ordered]@{
+            version = $p.Version
+            source = $srcSet.Root
+            installedAt = (Get-Date).ToUniversalTime().ToString('o')
+            manifestSha256 = $manifestSha
+            files = $fileRecs
+        }
+        Set-FactoryInstalledModuleRecord -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $p.Name -Record $rec -Root $targetRoot
+        Write-FactoryModulesRegistry -Path $ModulesRegistryPath -Registry $modulesReg
+        Write-FactoryInfo ("updated module {0} v{1} ({2} file(s), scope={3})" -f $p.Name, $p.Version, $p.Files.Count, $scopeNorm)
+    }
+
+    return 0
+}
+
+function Invoke-FactoryModuleUninstall {
+    param(
+        [string]$Scope,
+        [string]$ModuleName,
+        [string]$From,
+        [string]$SourceRoot,
+        [string]$GlobalRoot,
+        [string]$TargetDir,
+        [string]$ProjectPath,
+        [string]$ProjectRegistryPath,
+        [string]$ModulesRegistryPath,
+        [switch]$DryRun,
+        [switch]$Force,
+        [string]$Reason
+    )
+    $scopeNorm = $Scope.ToLowerInvariant()
+    if (@('global','project') -notcontains $scopeNorm) { throw "invalid -Scope '$Scope' (expected global or project)" }
+    if (-not $ModuleName) { throw 'uninstall -Module requires -Module <name>' }
+
+    $scopeKey = Get-FactoryScopeKey -Scope $scopeNorm -ProjectPath $ProjectPath
+    $targetRoot = $GlobalRoot
+    if ($TargetDir) { $targetRoot = $TargetDir }
+    if ($scopeNorm -eq 'project') {
+        if (-not $ProjectPath) { throw 'project scope requires -Project <path>' }
+        $targetRoot = (Join-Path $ProjectPath '.factory')
+    }
+
+    $modulesReg = Read-FactoryModulesRegistry -Path $ModulesRegistryPath
+    $journalPath = Get-FactoryModulesJournalPath -RegistryPath $ModulesRegistryPath
+
+    $record = Get-FactoryInstalledModuleRecord -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $ModuleName
+    if (-not $record) {
+        Write-FactoryInfo "nothing to uninstall: module '$ModuleName' is not installed in scope '$scopeNorm'"
+        return 0
+    }
+
+    # Load source manifests if available (for dependency info / requires names). Optional.
+    $mods = @()
+    try {
+        $srcSet = Get-FactorySourceModuleSet -From $From -SourceRoot $SourceRoot
+        $mods = @($srcSet.Modules)
+    } catch { $mods = @() }
+
+    # Refuse if another installed module requires this one.
+    $dependents = Get-FactoryModuleDependents -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $ModuleName -Modules $mods
+    if ($dependents.Count -gt 0) {
+        if (-not $Force) {
+            throw "refusing to uninstall '$ModuleName': required by installed module(s): $($dependents -join ', ') (use -Force -Reason <why> to override)"
+        }
+        if (-not $Reason) { throw "refusing to uninstall '$ModuleName' with -Force: -Reason is required when overriding dependency refusal" }
+        Write-FactoryWarn "force-uninstalling '$ModuleName' despite dependents ($($dependents -join ', ')): $Reason"
+    }
+
+    # Build file list from installed record (manifest-tracked only)
+    $files = @()
+    if ($record.PSObject.Properties['files'] -and $record.files) {
+        foreach ($prop in @($record.files.PSObject.Properties)) {
+            $rel = [string]$prop.Name
+            $sha = [string]$prop.Value
+            $files += [pscustomobject]@{ Rel = $rel; Sha256 = $sha.ToUpperInvariant() }
+        }
+    }
+    if ($files.Count -eq 0) {
+        # Fallback: try manifest from source if available
+        $manifest = @($mods | Where-Object { $_.Name -eq $ModuleName } | Select-Object -First 1)
+        if ($manifest) {
+            foreach ($f in @($manifest.Files)) { $files += [pscustomobject]@{ Rel = ([string]$f.dest); Sha256 = ([string]$f.sha256).ToUpperInvariant() } }
+        }
+    }
+
+    # Safety checks: refuse to delete files whose hash differs (user-modified) unless -Force.
+    $modified = @()
+    $targets = @()
+    foreach ($f in $files) {
+        $destRel = Test-FactoryRelativeDest $f.Rel
+        if (-not $destRel) { throw "refusing: recorded path is not a safe relative path: '$($f.Rel)'" }
+        $full = [System.IO.Path]::GetFullPath((Join-Path $targetRoot ($destRel -replace '/', '\\')))
+        $rootFull = [System.IO.Path]::GetFullPath($targetRoot).TrimEnd('\','/') + [System.IO.Path]::DirectorySeparatorChar
+        # allow exact root? no, files only
+        if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "refusing: recorded path escapes target root: '$($f.Rel)'"
+        }
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+        $actual = (Get-FactoryFileSha256 -Path $full).ToUpperInvariant()
+        if ($actual -ne $f.Sha256) { $modified += $destRel }
+        $targets += [pscustomobject]@{ Full = $full; Rel = $destRel }
+    }
+
+    if ($modified.Count -gt 0) {
+        if (-not $Force) {
+            throw "refusing to remove user-modified file(s) for module '$ModuleName' (hash mismatch): $($modified -join ', ') (use -Force -Reason <why> to override)"
+        }
+        if (-not $Reason) { throw "refusing to remove modified file(s) with -Force: -Reason is required" }
+        Write-FactoryWarn "force-removing modified file(s) for '$ModuleName': $($modified -join ', '); reason: $Reason"
+    }
+
+    if ($DryRun) {
+        Write-FactoryInfo "DRYRUN uninstall module $ModuleName (scope=$scopeNorm)"
+        foreach ($t in $targets) { Write-FactoryInfo ("  DRYRUN remove {0}" -f $t.Rel) }
+        Write-FactoryInfo "  DRYRUN remove registry entry for $ModuleName"
+        return 0
+    }
+
+    # Journal-first
+    $detail = [ordered]@{ scope = $scopeKey; module = $ModuleName; source = $(if ($record.PSObject.Properties['source']) { [string]$record.source } else { $null }) }
+    if ($Reason) { $detail['reason'] = $Reason }
+    Add-FactoryModulesJournal -JournalPath $journalPath -Event 'uninstall-module' -Detail $detail
+
+    foreach ($t in $targets) {
+        Remove-Item -LiteralPath $t.Full -Force
+    }
+
+    # Prune empty dirs under target root (only within known dest directories of this module).
+    $dirs = @()
+    foreach ($t in $targets) {
+        $p = Split-Path -Parent $t.Full
+        while ($p -and $p.Length -gt $targetRoot.Length) {
+            if ($dirs -notcontains $p) { $dirs += $p }
+            $p = Split-Path -Parent $p
+        }
+    }
+    foreach ($d in ($dirs | Sort-Object { $_.Length } -Descending)) {
+        if (Test-Path -LiteralPath $d) {
+            $entries = @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)
+            if ($entries.Count -eq 0) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    # Update registry (remove entry only)
+    if ($null -eq $modulesReg) { $modulesReg = New-FactoryModulesRegistry }
+    [void](Remove-FactoryInstalledModuleRecord -Registry $modulesReg -ScopeKey $scopeKey -ModuleName $ModuleName)
+    Write-FactoryModulesRegistry -Path $ModulesRegistryPath -Registry $modulesReg
+
+    Write-FactoryInfo ("uninstall complete: module {0} removed ({1} file(s), scope={2})" -f $ModuleName, $targets.Count, $scopeNorm)
+    return 0
+}
 # ---------------------------------------------------------------- CLI
 
 function Show-FactoryHelp {
     Write-Output @"
-factory.ps1 - Factory CLI for project layers (phase 4)
+factory.ps1 - Factory CLI (project layers + module lifecycle)
 
   install   -Project <path> [-Mode linked|vendored] [-DryRun] [-Force]
             [-Registry <projects.json>] [-GlobalRoot <dir>] [-SourceRoot <dir>] [-NoRegister]
             create <project>/.factory (linked default: pin the global engine;
             vendored: copy factory-core into .factory/engine) and register the project
+
   uninstall -Project <path> [-DryRun] [-Force]
             [-Registry <projects.json>] [-GlobalRoot <dir>] [-NoRegister]
             remove ONLY the recorded project layer (hash-verified) + its registry entry
-  update    (phase 5 - not implemented yet; use harness.ps1 update for the engine)
+
+  uninstall -Module <name> [-Scope global|project] [-Project <path>] [-DryRun] [-Force] [-Reason <why>]
+            [-GlobalRoot <dir>] [-SourceRoot <dir>] [-From <repo|path>] [-ModulesRegistry <path>]
+            remove ONLY the manifest-tracked files installed by that module + its registry entry.
+            Refuses if another installed module requires it unless -Force -Reason is given.
+            Refuses to remove user-modified files (hash mismatch) unless -Force -Reason.
+
+  update    [-Scope global|project] [-Module <name>|all] [-Check] [-From <repo|path>]
+            [-DryRun] [-Project <path>] [-GlobalRoot <dir>] [-SourceRoot <dir>]
+            [-Registry <projects.json>] [-ModulesRegistry <modules.json>] [-TargetDir <dir>]
+            per-module update: resolve module + dependency closure, stage+verify+atomic swap
+            with *.prev backups and automatic rollback. factory-core updates run the
+            safe-boundary scan (refuses while any registered board has unpaused active work).
+            -Check reports version delta (read-only). journal-first + idempotent.
+
   help
 
 Exit codes: 0 = ok, 1 = failure/refused, 2 = usage/IO error.
@@ -741,6 +1590,13 @@ Exit codes: 0 = ok, 1 = failure/refused, 2 = usage/IO error.
 if ($script:FactoryInvokedDirectly) {
     try {
         $verb = $Verb.ToLowerInvariant()
+        $globalFull = [System.IO.Path]::GetFullPath($GlobalRoot)
+        $src = Resolve-FactorySourceRoot -Root $SourceRoot
+        $projRegPath = Resolve-FactoryRegistryPath -Registry $ProjectRegistry -GlobalRoot $globalFull
+        # Back-compat: -Registry was the projects registry for install/uninstall -Project.
+        if (-not $ProjectRegistry -and $Registry) { $projRegPath = Resolve-FactoryRegistryPath -Registry $Registry -GlobalRoot $globalFull }
+        $modulesRegPath = Resolve-FactoryModulesRegistryPath -ModulesRegistry $ModulesRegistry -GlobalRoot $globalFull
+
         switch ($verb) {
             'install' {
                 if (-not $Project) { Write-FactoryError 'install requires -Project <path>'; exit 2 }
@@ -751,26 +1607,40 @@ if ($script:FactoryInvokedDirectly) {
                     Write-FactoryError "invalid -Mode '$Mode' (expected linked or vendored)"
                     exit 2
                 }
-                $src = Resolve-FactorySourceRoot -Root $SourceRoot
-                $globalFull = [System.IO.Path]::GetFullPath($GlobalRoot)
-                $regPath = Resolve-FactoryRegistryPath -Registry $Registry -GlobalRoot $globalFull
                 $code = Invoke-FactoryInstall -ProjectPath $projectDir -Mode $modeNorm -DryRun:$DryRun -Force:$Force `
-                    -RegistryPath $regPath -NoRegister:$NoRegister -SourceRoot $src -GlobalRoot $globalFull
+                    -RegistryPath $projRegPath -NoRegister:$NoRegister -SourceRoot $src -GlobalRoot $globalFull
                 exit $code
             }
             'uninstall' {
-                if (-not $Project) { Write-FactoryError 'uninstall requires -Project <path>'; exit 2 }
+                if ($Module) {
+                    $scopeNorm = $Scope.ToLowerInvariant()
+                    $projectDir = $null
+                    if ($Project) {
+                        $projectDir = Resolve-FactoryProjectPath -Path $Project
+                        if (-not $projectDir) { exit 2 }
+                    }
+                    $code = Invoke-FactoryModuleUninstall -Scope $scopeNorm -ModuleName $Module -From $From -SourceRoot $src `
+                        -GlobalRoot $globalFull -TargetDir $TargetDir -ProjectPath $projectDir -ProjectRegistryPath $projRegPath `
+                        -ModulesRegistryPath $modulesRegPath -DryRun:$DryRun -Force:$Force -Reason $Reason
+                    exit $code
+                }
+                if (-not $Project) { Write-FactoryError 'uninstall requires -Project <path> (or -Module <name> for module uninstall)'; exit 2 }
                 $projectDir = Resolve-FactoryProjectPath -Path $Project
                 if (-not $projectDir) { exit 2 }
-                $globalFull = [System.IO.Path]::GetFullPath($GlobalRoot)
-                $regPath = Resolve-FactoryRegistryPath -Registry $Registry -GlobalRoot $globalFull
                 $code = Invoke-FactoryUninstall -ProjectPath $projectDir -DryRun:$DryRun -Force:$Force `
-                    -RegistryPath $regPath -NoRegister:$NoRegister
+                    -RegistryPath $projRegPath -NoRegister:$NoRegister
                 exit $code
             }
             'update' {
-                Write-FactoryError 'update is not implemented yet (phase 5); for the engine file set use orchestration/harness/harness.ps1 update'
-                exit 2
+                $scopeNorm = $Scope.ToLowerInvariant()
+                $projectDir = $Project
+                if ($projectDir -and (Test-Path -LiteralPath $projectDir)) { $projectDir = (Get-Item -LiteralPath $projectDir).FullName }
+                $moduleNames = @()
+                if ($Module) { $moduleNames = @($Module -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+                Invoke-FactoryModuleUpdate -Scope $scopeNorm -ModuleNames $moduleNames -From $From -SourceRoot $src `
+                    -GlobalRoot $globalFull -TargetDir $TargetDir -ProjectPath $projectDir -ProjectRegistryPath $projRegPath `
+                    -ModulesRegistryPath $modulesRegPath -CheckOnly:$Check -DryRun:$DryRun
+                exit 0
             }
             'help' {
                 Show-FactoryHelp
@@ -785,6 +1655,8 @@ if ($script:FactoryInvokedDirectly) {
     }
     catch {
         Write-FactoryError $_.Exception.Message
+        $msg = $_.Exception.Message
+        if ($msg -match '(?i)safe.boundary|corrupted|refusing to|refused|hash mismatch') { exit 1 }
         exit 2
     }
 }

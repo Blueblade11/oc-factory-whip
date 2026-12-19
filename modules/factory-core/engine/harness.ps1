@@ -2563,134 +2563,45 @@ function Get-EngineUpdateFileSet {
 }
 
 function Invoke-EngineUpdate {
-    # C003 (issue #24): apply a repo engine update to a target engine dir at a safe
-    # boundary. Staging -> hash-verify -> atomic swap with *.prev backups -> automatic
-    # rollback on any failure. Read-side: -Check reports without changing anything.
+    # Q-5 / T070: `harness.ps1 update` is an alias of `factory.ps1 update` for
+    # factory-core. Delegate to the canonical module-lifecycle implementation so
+    # safe-boundary + staging/hash/atomic/rollback logic lives in one place.
     param([string]$ProjectPath)
     if (-not $Source) { throw 'update requires -Source <repo checkout or its orchestration\harness dir>' }
-    $srcEngine = $Source.TrimEnd('\', '/')   # D2 fix: trailing separator broke prefix math
-    $probe = Join-Path $srcEngine 'orchestration\harness\harness.ps1'
-    if (Test-Path -LiteralPath $probe) { $srcEngine = Join-Path $Source 'orchestration\harness' }
-    if (-not (Test-Path -LiteralPath (Join-Path $srcEngine 'harness.ps1'))) {
-        throw "Source engine not found at '$srcEngine' (expected harness.ps1)"
-    }
     $tgtEngine = $TargetDir
     if (-not $tgtEngine) { $tgtEngine = $PSScriptRoot }
-    if (-not (Test-Path -LiteralPath $tgtEngine)) { throw "Target engine dir not found: '$tgtEngine'" }
-    $files = Get-EngineUpdateFileSet -EngineDir $srcEngine
-    if (-not $files.Count) { throw "No engine files found in source '$srcEngine'" }
-
-    if ($Check) {
-        $same = 0; $diff = 0; $new = 0
-        foreach ($rel in $files) {
-            $s = Join-Path $srcEngine $rel; $t = Join-Path $tgtEngine $rel
-            if (-not (Test-Path -LiteralPath $t)) { $new++; Write-Output "new:      $rel" }
-            elseif ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash) { $diff++; Write-Output "differs:  $rel" }
-            else { $same++ }
-        }
-        Write-Output "update -Check: $same identical, $diff differing, $new new (no changes made)"
-        return
-    }
-
-    # 1. Safe-boundary scan: refuse while ANY registered (or the anchor) project has
-    #    unpaused Assigned/InProgress work. Unreadable board = refuse (fail-safe).
-    #    I85B (issue #85 batch 1): risk class 'deployment-publishing' — this scan IS
-    #    the enforcement gate for that class (see $script:OperationRiskTable); kept
-    #    as-is, referenced from the table.
     $regPath = $Registry
     if (-not $regPath) { $regPath = Join-Path (Split-Path -Parent $tgtEngine) 'state\projects.json' }
-    $boards = @()
-    if (Test-Path -LiteralPath $regPath) {
-        $rj = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($p in @($rj.projects)) { if ($p -and $p.path) { $boards += $p.path } }
+
+    $factoryTool = $null
+    $candidates = @(
+        (Join-Path $PSScriptRoot '..\..\factory-tools\tools\factory.ps1'),
+        (Join-Path $PSScriptRoot '..\..\tools\factory.ps1'),
+        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'tools\factory.ps1')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c) { $factoryTool = (Get-Item -LiteralPath $c).FullName; break }
     }
-    $anchorRoot = (Get-Item $ProjectPath).FullName
-    if ($boards -notcontains $anchorRoot) { $boards += $anchorRoot }
-    $busy = @()
-    foreach ($root in $boards) {
-        $stPath = Join-Path $root '.harness\tasks.json'
-        if (-not (Test-Path -LiteralPath $stPath)) { continue }
-        $st = $null
-        try { $st = Get-Content -LiteralPath $stPath -Raw -Encoding UTF8 | ConvertFrom-Json }
-        catch { throw "Safe-boundary scan: cannot parse board at '$root' ($($_.Exception.Message)). Refusing to update while any registered board is unreadable." }
-        foreach ($t in @($st.tasks)) {
-            if ($t.status -in @('Assigned', 'InProgress') -and -not $t.paused) {
-                $busy += "$($t.id) ($($t.status)) in $root"
-            }
-        }
-    }
-    if ($busy.Count) {
-        throw "Safe boundary: refusing engine update while active work exists:`n  $(($busy | ForEach-Object { $_ }) -join "`n  ")"
+    if (-not $factoryTool) {
+        throw "factory.ps1 not found; cannot forward harness update (looked for: $($candidates -join '; '))"
     }
 
-    # 2. Stage + hash-verify (clean first: interrupted-update resume, mission test 9).
-    $staging = Join-Path $tgtEngine 'update-staging'
-    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    foreach ($rel in $files) {
-        $dest = Join-Path $staging $rel
-        $parent = Split-Path -Parent $dest
-        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-        Copy-Item -LiteralPath (Join-Path $srcEngine $rel) -Destination $dest -Force
-        $hs = (Get-FileHash -LiteralPath (Join-Path $srcEngine $rel) -Algorithm SHA256).Hash
-        $hd = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
-        if ($hs -ne $hd) { throw "Staging hash mismatch for '$rel'" }
-    }
+    $globalRoot = Split-Path -Parent (Split-Path -Parent $tgtEngine)
+    $modulesReg = Join-Path (Join-Path $globalRoot 'orchestration\state') 'modules.json'
+    $fargs = @('update', '-Module', 'factory-core', '-Scope', 'global', '-From', $Source, '-TargetDir', $tgtEngine, '-Project', $ProjectPath, '-ProjectRegistry', $regPath, '-GlobalRoot', $globalRoot, '-ModulesRegistry', $modulesReg)
+    if ($Check) { $fargs += '-Check' }
 
-    # 3. Atomic swap with *.prev backups; automatic rollback on any failure (mission test 4).
-    $versionBefore = Get-EngineVersionFromFile -EngineDir $tgtEngine
-    $swapped = New-Object System.Collections.ArrayList
+    $hostExe = (Get-Process -Id $PID).Path
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        foreach ($rel in $files) {
-            $src = Join-Path $staging $rel
-            $dst = Join-Path $tgtEngine $rel
-            $prev = "$dst.prev"
-            if (Test-Path -LiteralPath $dst) {
-                Move-Item -LiteralPath $dst -Destination $prev -Force
-                [void]$swapped.Add(@{ rel = $rel; hadPrev = $true })
-            }
-            else { [void]$swapped.Add(@{ rel = $rel; hadPrev = $false }) }
-            # D1 fix: the target parent may not exist yet (adding a new file to an older install).
-            $dstParent = Split-Path -Parent $dst
-            if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Force -Path $dstParent | Out-Null }
-            Move-Item -LiteralPath $src -Destination $dst -Force
-        }
+        $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $factoryTool @fargs 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
     }
-    catch {
-        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
-            $rec = $swapped[$i]
-            $dst = Join-Path $tgtEngine $rec.rel
-            $prev = "$($dst).prev"
-            try {
-                if ($rec.hadPrev) { if (Test-Path -LiteralPath $prev) { Move-Item -LiteralPath $prev -Destination $dst -Force } }
-                elseif (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
-            }
-            catch { Write-Output "ROLLBACK FAILED for '$($rec.rel)': $_" }
-        }
-        throw "Engine update failed and was rolled back: $($_.Exception.Message)"
-    }
-
-    # 4. Journal: central update journal beside the target + engine-update event per project.
-    $stateDir = Join-Path (Split-Path -Parent $tgtEngine) 'state'
-    if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
-    $versionAfter = Get-EngineVersionFromFile -EngineDir $tgtEngine
-    $entry = [ordered]@{
-        at      = (Get-Date).ToUniversalTime().ToString('o')
-        cmd     = 'update'
-        from    = $versionBefore
-        to      = $versionAfter
-        files   = $files.Count
-        ok      = $true
-    }
-    Add-Content -Path (Join-Path $stateDir 'update-journal.jsonl') -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
-    foreach ($root in $boards) {
-        $hd = Join-Path $root '.harness'
-        if (Test-Path -LiteralPath (Join-Path $hd 'journal.jsonl')) {
-            Write-Journal $hd 'engine-update' '' "engine updated: $($files.Count) files replaced (v$versionBefore -> v$versionAfter; see orchestration\state\update-journal.jsonl)"
-        }
-    }
-    Remove-Item -LiteralPath $staging -Recurse -Force
-    Write-Output "Engine updated: $($files.Count) files (target '$tgtEngine'; v$versionBefore -> v$versionAfter)"
+    foreach ($o in $output) { Write-Output $o.ToString() }
+    if ($code -ne 0) { throw "factory update failed (exit $code)" }
 }
 
 function Write-Event {
