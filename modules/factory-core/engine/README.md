@@ -120,7 +120,7 @@ agents, no onboarding command, no drift detection. Full operator doc:
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
 2. Generate/update tasks for outstanding objectives (`add`; update `PROJECT.md`/`DECISIONS.md`).
 3. `next` → dispatchable tasks (dependency-ready, conflict-free, within
-   `maxParallel` budget — default 3; lower it if the runtime is loaded).
+   `maxParallel` budget — default 5; lower it if the runtime is loaded).
 4. Dispatch one subagent per task with a self-contained brief
    (`templates\task-brief.md`). Subagent depth is 2 (`experimental.subagent_depth`):
    a top-level worker may sponsor up to 2 children; children cannot spawn.
@@ -845,7 +845,7 @@ Rules for a billable session:
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
 checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 391 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 396 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

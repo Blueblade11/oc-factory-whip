@@ -21,7 +21,7 @@
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "1D77C3428132CFD8A3F6938ABB7B2555D021929D203F3F73793EA2F0839183E3"
+      "sha256": "63EF3A251DCC6D3712B31F319901D162A7951CC8D8BB6F402CB5B3B1583B2D64"
     },
     {
       "src": "engine/SKILLS.md",
