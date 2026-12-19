@@ -19,7 +19,7 @@
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "582A2668636FCF883C5CB10DDE04F596E52CE2A67E320C3658087BE44764C7E6"
+      "sha256": "41228F028B6778D7B14FDF0A986363EE8DD6D9F351CAFEECA9D3037B67F1F929"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
