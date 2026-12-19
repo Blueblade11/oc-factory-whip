@@ -66,20 +66,24 @@ board P0A–P0D; evidence `.harness/evidence/P0/`, issues #1–#7 in
   engine is a deliberate hold — owner decision, do not edit silently.
 
 ### 4. Apply the workflow contract (issue policy)
-- Search existing issues first (no duplicates); create/link an issue for every
-  actionable task, preserving its T id, with objective, acceptance criteria,
-  dependencies, and accurate status. Historical completed tasks: no issues
-  unless the owner asks.
+- One targeted duplicate search per new request
+  (`gh issue list --search "<distinctive board-id/title terms>" --limit 20
+  --json number,title,state,labels`); reuse the result instead of repeating
+  searches. Create/link an issue for every actionable task, preserving its T
+  id, with objective, acceptance criteria, dependencies, and accurate status.
+  Historical completed tasks: no issues unless the owner asks.
 - Lifecycle rules: new task → issue created/reused and linked to the T id;
-  claim/start → issue updated; blocked → issue reflects the blocker;
-  verify-fail → issue stays open; verified completion → issue closed with
-  evidence; GitHub unavailable → local execution continues and the
-  reconciliation is queued (never lost).
+  comment only at milestones (implementation started; blocked or verify-fail
+  as one consolidated update; implementation completed and verified; concise
+  close evidence); verified completion → issue closed with evidence; GitHub
+  unavailable → local execution continues and the reconciliation is queued
+  (never lost).
 - Mandatory title format (issue #66): every issue title carries the task's
   board ID as a prefix (`Tnnn: Category — Description`), the same ID in the
-  issue body, and the mapping validated with `harness.ps1 -Project <p>
-  issue-map -Issues <gh-export.json>` before dispatch; task IDs are never
-  derived from issue numbers.
+  issue body, and the mapping validated before dispatch with `harness.ps1
+  -Project <p> issue-map -Issues <gh-export.json>` built from only the issues
+  whose titles carry the dispatched board IDs (the validator itself is
+  unchanged); task IDs are never derived from issue numbers.
 
 **Remediation for existing issues**: actionable issues whose titles lack the
 task ID get their title/body edited (`gh issue edit`) to the prefixed format;
