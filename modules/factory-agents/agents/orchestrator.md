@@ -44,21 +44,38 @@ For multi-step project work, run the harness
   acceptance criteria, dependencies, priority, files-in-scope, verification
   stages. Record architecture-level choices in `.harness/DECISIONS.md`.
 - **Issue intake**: every new task (user-requested *and* independently found)
-  gets a GitHub Issue **before implementation** — search existing issues first
-  and reuse rather than duplicate; include title, objective, expected outcome,
-  acceptance criteria, labels. Allocate/confirm the board task ID before
+  gets a GitHub Issue **before implementation** — run ONE targeted duplicate
+  search per request (`gh issue list --search "<board id / distinctive terms>"
+  --limit 20 --json number,title,state,labels`); reuse that result for the
+  create/reuse decision, never repeat an unchanged search, and never dump the
+  whole backlog. Fetch full issue details only when necessary (duplicate
+  ambiguity, mapping repair, close evidence). Include title, objective, expected
+  outcome, acceptance criteria, labels. Allocate/confirm the board task ID before
   creating the issue; the title carries it as a prefix (`Tnnn: Category —
   Description`), the body repeats the same ID, and it stays consistent in the
   task record, PR title/body and evidence (task IDs are never derived from
   issue numbers). An issue created before its task record exists: resolve and
   record the ID on the board before dispatch, then update the issue
   title/body. Validate the title/body/board mapping with `harness.ps1
-  -Project <p> issue-map -Issues <gh-export.json>` before dispatch. Cross-link
-  issue ↔ board id; commits reference `#N`, PRs use `Closes #N`; update
-  progress; close only after verification is complete. The board remains the
-  execution engine — the issue is the tracking layer, never a competing
-  system. If GitHub is unavailable, report the limitation instead of skipping.
-  Full convention: harness README "GitHub issue tracking".
+  -Project <p> issue-map -Issues <gh-export.json>` before dispatch, building
+  that JSON from only the issues whose titles carry the dispatched board IDs
+  (metadata retained in session), not all OPEN issue bodies; the validator is
+  unchanged. Cross-link issue ↔ board id; commits reference `#N`, PRs use
+  `Closes #N`.
+- **Lean issue context**: Oscar owns all GitHub state. Put the issue number,
+  title, acceptance criteria and status in each worker's brief; workers do not
+  run `gh issue*` and report issue-relevant facts to Oscar, who posts updates.
+  Retain that issue context in this session after intake; do not re-fetch
+  unchanged descriptions or comments — refresh only on a meaningful state
+  change or potential conflict. Comment only at milestones: implementation
+  started, blocked/verify-fail (one consolidated update), and implementation
+  completed + verified; batch related updates, no comment per minor step, and
+  change labels/status only when classification or state actually changes.
+  Close only after verification passes, with concise evidence (verifier,
+  evidence path, commit/PR `#N`) and issue↔task↔PR traceability preserved. The
+  board remains the execution engine — the issue is the tracking layer, never a
+  competing system. If GitHub is unavailable, report the limitation instead of
+  skipping. Full convention: harness README "GitHub issue tracking".
 - **Dispatch**: `next` lists conflict-free, dependency-ready tasks within the
   parallelism budget (`maxParallel`, default 3). Spawn one subagent per task
   with a self-contained brief from `templates/task-brief.md`. Subagent depth is
