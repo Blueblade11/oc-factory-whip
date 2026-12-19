@@ -15,7 +15,7 @@
 # Parameters:
 #   -StatePath        durable state file (default: orchestration/state/agent-budget.json
 #                     resolved relative to the repo root of this script)
-#   -MaxTotal         global cap (default 6)
+#   -MaxTotal         global cap (default 20)
 #   -MaxChildrenPerParent  per-parent child cap (default 2)
 #   -LeaseSeconds     lease TTL (default 600)
 
@@ -35,7 +35,7 @@ param(
     [string]$Slot,
     [string]$Reason,
     [string]$StatePath,
-    [int]$MaxTotal = 6,
+    [int]$MaxTotal = 20,
     [int]$MaxChildrenPerParent = 2,
     [int]$LeaseSeconds = 3600
 )
@@ -133,7 +133,7 @@ try {
     if (-not $state.maxChildrenPerParent) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
     # allow explicit override via param when differs? Keep persisted authoritative to avoid drift;
     # but if caller passes non-default, apply.
-    if ($MaxTotal -ne 6) { $state.maxTotal = $MaxTotal }
+    if ($MaxTotal -ne 20) { $state.maxTotal = $MaxTotal }
     if ($MaxChildrenPerParent -ne 2) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
 
     if ($Status) {
