@@ -140,26 +140,60 @@ Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T','-Stat
 $r = Invoke-Budget @('-ReleaseAll','-StatePath',$sp)
 Assert-True 'C6 ReleaseAll without Force refused' ($r.Code -ne 0)
 
-# C7: default state path matches the engine resolution (T121 #239)
-# Simulate the installed layout in a temp root (<root>\tools\agent-budget.ps1)
-# so the default path is exercised hermetically: exactly one Split-Path -Parent
-# from <root>\tools must land on <root>\orchestration\state\agent-budget.json -
-# the same file the engine resolves from <root>\orchestration\harness
-# (Get-AgentBudgetStatePath). No live state is touched.
+# C7: default state path matches the engine resolution (T121 #239, #271)
+# Exercise the SHIPPED module path (modules/factory-tools/tools/agent-budget.ps1):
+# the dual-layout root detection must resolve the repo root, not the module dir.
+# -Status is a normal, non-destructive operation (it reaps expired leases); the
+# state/lock files are removed afterwards only if this test created them, so a
+# live budget state is never deleted.
+function Invoke-DefaultStatus {
+    param([string]$ScriptPath)
+    $o = [System.IO.Path]::GetTempFileName()
+    $e = [System.IO.Path]::GetTempFileName()
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $statusPath = $null
+    try { $statusPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
+    Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
+    return @{ Code = $proc.ExitCode; StatePath = $statusPath }
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+    # module source layout: <repo>/modules/factory-tools/tools -> <repo>
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+}
+$expected = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
+$lockPath = "$expected.lock"
+$stateDir = Split-Path -Parent $expected
+$stateExisted = Test-Path -LiteralPath $expected
+$lockExisted = Test-Path -LiteralPath $lockPath
+$dirExisted = Test-Path -LiteralPath $stateDir
+try {
+    $r = Invoke-DefaultStatus $tool
+    Assert-True 'C7 default state path matches engine (shipped module path)' ($r.Code -eq 0 -and $r.StatePath -eq $expected)
+}
+finally {
+    if (-not $stateExisted) { Remove-Item -LiteralPath $expected -Force -ErrorAction SilentlyContinue }
+    if (-not $lockExisted) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
+    if (-not $dirExisted -and (Test-Path -LiteralPath $stateDir) -and
+        -not (Get-ChildItem -LiteralPath $stateDir -Force -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $stateDir -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# C7b: legacy install layout (<root>\tools\agent-budget.ps1) still resolves <root>.
+# The orchestration/ marker is what distinguishes the two layouts.
 $root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-default-$([guid]::NewGuid())"
 $rootTools = Join-Path $root 'tools'
 New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'orchestration') -Force | Out-Null
 Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
-$o = [System.IO.Path]::GetTempFileName()
-$e = [System.IO.Path]::GetTempFileName()
-$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
-$argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Status')
-$proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
-$defaultPath = $null
-try { $defaultPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
-$expected = Join-Path $root 'orchestration\state\agent-budget.json'
-Assert-True 'C7 default state path matches engine' ($proc.ExitCode -eq 0 -and $defaultPath -eq $expected)
-Remove-Item $o,$e,$root -Recurse -Force -ErrorAction SilentlyContinue
+$r = Invoke-DefaultStatus (Join-Path $rootTools 'agent-budget.ps1')
+$expectedLegacy = Join-Path $root 'orchestration\state\agent-budget.json'
+Assert-True 'C7b default state path matches engine (legacy tools/ layout)' ($r.Code -eq 0 -and $r.StatePath -eq $expectedLegacy)
+Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "Results: $script:Pass passed, $script:Fail failed"
