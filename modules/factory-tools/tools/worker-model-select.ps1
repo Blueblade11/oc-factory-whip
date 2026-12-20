@@ -1,20 +1,24 @@
 <#
 .SYNOPSIS
     Dispatch-time selector for worker model allocation (T075 #161; depth-based
-    rotation/fallback policy, owner directive 2026-12-18).
+    rotation/fallback policy, owner directive 2026-12-18; #279 basalt/qwen4-local).
 
 .DESCRIPTION
-    Owner policy (current harness, 2026-12-18; supersedes the 2026-12-17 strict
-    tier order):
+    Owner policy (current harness, 2026-12-20; supersedes 2026-12-18):
 
       Depth 1 (subagent dispatched by the orchestrator / top level):
         free opencode-go models in rotation
+          -> basalt/qwen4-local
           -> opencode-go/hy4-flash
-          -> llama-local/qwen3.5-4b (local llama.cpp)
 
       Depth 2 (child spawned by a level-1 worker):
-        opencode-go/hy4-flash
-          -> llama-local/qwen3.5-4b (local llama.cpp)
+        basalt/qwen4-local
+          -> opencode-go/hy4-flash
+
+      Escalation (-Escalation, hard engineering only):
+        opencode-go/deepseek-v4.1-flash
+          -> opencode-go/hy4-flash
+          -> basalt/qwen4-local
 
     Prints JSON with an ordered candidate chain. `selected_model` is the first
     candidate (pass it as the subagent tool's `model`); on a rate limit
@@ -32,20 +36,22 @@
 param(
     [ValidateSet(1, 2)]
     [int]$Depth = 1,
+    [switch]$Escalation,                  # hard-engineering escalation chain (overrides depth chain)
     [string]$RegistryDir = 'docs/registries/worker-models',
     [string]$Now = $null,
-    [string]$BasaltUrl = 'http://127.0.0.1:8080',        # deprecated: Basalt is not part of the current chain
-    [string]$WorkerUrl = 'http://10.0.0.18:8080',        # llama-local (llama.cpp) base URL, read-only health probe
+    [string]$BasaltUrl = 'http://127.0.0.1:8080',        # Basalt-Ada base URL (advisory probe when -ProbeBasalt)
+    [string]$WorkerUrl = 'http://10.0.0.18:8080',        # deprecated: llama.cpp URL (accepted for caller compatibility)
     [int]$TimeoutSec = 5,
-    [string]$ApiKeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',  # deprecated (unused)
-    [string]$BasaltModelsFixturePath = $null,            # deprecated (accepted for caller compatibility)
+    [string]$ApiKeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',  # Basalt API key (for advisory probe)
+    [string]$BasaltModelsFixturePath = $null,            # fixture for Basalt /v1/models probe (tests)
     [string]$BasaltStatusFixturePath = $null,            # deprecated (accepted for caller compatibility)
-    [string]$WorkerHealthFixturePath = $null,
+    [string]$WorkerHealthFixturePath = $null,            # deprecated (accepted for caller compatibility)
+    [switch]$ProbeBasalt,                 # advisory Basalt reachability probe (does not block dispatch)
     [string]$RecordPath = $null,
     [string]$RotationStatePath = $null,
     [string]$CooldownStatePath = $null,   # default orchestration/state/worker-model-cooldown.json (rate-limit cool-off)
     [switch]$NoRotationAdvance,           # read-only preview: do not advance the rotation cursor
-    [switch]$SkipLocalProbe,              # skip the advisory llama.cpp /health probe
+    [switch]$SkipLocalProbe,              # skip advisory local/Basalt probe
     [string[]]$ExcludeModel = @()
 )
 
@@ -151,31 +157,49 @@ function Emit-Result {
     if ($recordOutPath) { Add-Content -LiteralPath $recordOutPath -Value $json }
 }
 
-# --- local llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
-$llamaReachable = $null
+# --- local Basalt/llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
+$localReachable = $null
 if ($SkipLocalProbe) {
-    $reasons.Add('local llama.cpp health probe skipped (-SkipLocalProbe)')
+    $reasons.Add('local Basalt health probe skipped (-SkipLocalProbe)')
 } else {
-    $llamaReachable = $false
+    $localReachable = $false
     try {
         if ($WorkerHealthFixturePath) {
+            # backwards compat: legacy llama.cpp health fixture
             $wRaw = [System.IO.File]::ReadAllText($WorkerHealthFixturePath)
             if ($wRaw -match 'UNREACHABLE') { throw 'unreachable' }
-            $llamaReachable = $true
+            $localReachable = $true
+        } elseif ($BasaltModelsFixturePath) {
+            $bRaw = [System.IO.File]::ReadAllText($BasaltModelsFixturePath)
+            if ($bRaw -match 'UNREACHABLE') { throw 'unreachable' }
+            $null = $bRaw | ConvertFrom-Json
+            $localReachable = $true
+        } elseif ($ProbeBasalt) {
+            $headers = @{}
+            if ($ApiKeyFile -and (Test-Path -LiteralPath $ApiKeyFile)) {
+                $k = ([System.IO.File]::ReadAllText($ApiKeyFile)).Trim()
+                if ($k) { $headers['Authorization'] = "Bearer $k" }
+            }
+            $wResp = Invoke-WebRequest -Uri "$($BasaltUrl.TrimEnd('/'))/v1/models" -UseBasicParsing -TimeoutSec $TimeoutSec -Headers $headers
+            if ($wResp.StatusCode -ge 200 -and $wResp.StatusCode -lt 300) { $localReachable = $true }
         } else {
-            $wResp = Invoke-WebRequest -Uri "$($WorkerUrl.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec $TimeoutSec
-            if ($wResp.StatusCode -ge 200 -and $wResp.StatusCode -lt 300) { $llamaReachable = $true }
+            # no probe requested; do not guess reachability
+            $localReachable = $null
+            $reasons.Add('local Basalt probe not requested (dispatch attempt decides)')
         }
-    } catch { $llamaReachable = $false }
+    } catch { $localReachable = $false }
 }
+$llamaReachableCompat = $null
+if ($WorkerHealthFixturePath) { $llamaReachableCompat = $localReachable }
 $localSnapshot = [ordered]@{
-    llama = [ordered]@{ url = $WorkerUrl; reachable = $llamaReachable }
+    basalt = [ordered]@{ url = $BasaltUrl; reachable = $localReachable }
+    llama  = [ordered]@{ url = $WorkerUrl; reachable = $llamaReachableCompat }  # deprecated; kept for caller compatibility
 }
 
 # --- depth 1 free opencode-go models (eligible + fresh), rotated ---
 $freeCandidates = New-Object System.Collections.Generic.List[string]
 $freeEvidence = $null
-if ($Depth -eq 1 -and $infReg -and $infReg.entries) {
+if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
     foreach ($e in $infReg.entries) {
         if ($e.eligibility_status -ne 'eligible') { continue }
         if ($e.provider -and $e.provider -ne 'opencode-go') { continue }
@@ -228,19 +252,25 @@ function Add-ChainCandidate {
     if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
     $chain.Add($ModelId)
 }
-if ($Depth -eq 1) {
+if ($Escalation) {
+    $reasons.Add('escalation: hard-engineering chain (deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local)')
+    Add-ChainCandidate 'opencode-go/deepseek-v4.1-flash'
+    Add-ChainCandidate 'opencode-go/hy4-flash'
+    Add-ChainCandidate 'basalt/qwen4-local'
+} elseif ($Depth -eq 1) {
     foreach ($m in $freeOrdered) { $chain.Add($m) }
     if ($freeOrdered.Count -gt 0) {
         $reasons.Add("depth 1: free opencode-go models in rotation (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
     } else {
         $reasons.Add('depth 1: no eligible+fresh (non-cooling) free opencode-go model in the infinite-quota registry')
     }
+    Add-ChainCandidate 'basalt/qwen4-local'
     Add-ChainCandidate 'opencode-go/hy4-flash'
 } else {
     $reasons.Add('depth 2: free-model rotation is not used at depth 2')
+    Add-ChainCandidate 'basalt/qwen4-local'
     Add-ChainCandidate 'opencode-go/hy4-flash'
 }
-Add-ChainCandidate 'llama-local/qwen3.5-4b'
 
 # dedupe preserving order (defensive)
 $seen = @{}
@@ -251,8 +281,11 @@ function Get-Tier {
     param([string]$ModelId)
     if (-not $ModelId) { return 'none' }
     if ($ModelId -eq 'opencode-go/hy4-flash') { return 'hy4-flash' }
+    if ($ModelId -eq 'opencode-go/deepseek-v4.1-flash') { return 'deepseek-escalation' }
+    if ($ModelId -eq 'basalt/qwen4-local') { return 'qwen4-local' }
     if ($ModelId -like 'opencode-go/*') { return 'free-rotation' }
     if ($ModelId -like 'llama-local/*') { return 'local' }
+    if ($ModelId -like 'basalt/*') { return 'local' }
     return 'none'
 }
 
@@ -265,6 +298,7 @@ if ($ordered.Count -eq 0) {
     $reasons.Add('no eligible worker model — escalate to Oscar/owner')
     $result = [ordered]@{
         depth = $Depth
+        escalation = [bool]$Escalation
         selected_model = $null
         fallback_chain = @()
         tier = 'none'
@@ -283,7 +317,7 @@ if ($ordered.Count -eq 0) {
 # advance rotation cursor when a free model leads the depth-1 chain
 if ($NoRotationAdvance) {
     $reasons.Add('rotation cursor not advanced (-NoRotationAdvance)')
-} elseif ($Depth -eq 1 -and $freeOrdered.Count -gt 0 -and $nextCursor -ne $null) {
+} elseif (-not $Escalation -and $Depth -eq 1 -and $freeOrdered.Count -gt 0 -and $nextCursor -ne $null) {
     try {
         $stateDir = Split-Path -Parent $RotationStatePath
         if ($stateDir -and -not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
@@ -299,11 +333,13 @@ if ($NoRotationAdvance) {
 
 $selected = $ordered[0]
 if ($SkipLocalProbe) { }
-elseif ($llamaReachable) { $reasons.Add('local llama.cpp health probe reachable') }
-else { $reasons.Add('local llama.cpp health probe unreachable (final fallback remains in chain; dispatch attempt decides)') }
+elseif ($null -eq $localReachable) { }
+elseif ($localReachable) { $reasons.Add('local Basalt probe reachable') }
+else { $reasons.Add('local Basalt probe unreachable (fallback remains in chain; dispatch attempt decides)') }
 
 $result = [ordered]@{
     depth = $Depth
+    escalation = [bool]$Escalation
     selected_model = $selected
     fallback_chain = @($ordered)
     tier = Get-Tier $selected
