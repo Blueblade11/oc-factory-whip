@@ -42,7 +42,7 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
    GitHub-relevant facts (status changes, blockers, evidence) to Oscar in your
    report and he updates the issue.
 7. Dispatch model selection (owner 2026-12-18): if you spawn a child subagent
-   (depth 2 — one level only), run `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth 2` and
+   (depth 2 - one level only), run `tools/worker-model-select.ps1 -Depth 2` and
    pass `selected_model` as the child's `model`; on a rate limit (429/quota) or
    model/provider failure swap to the next `fallback_chain` entry and retry the
    same brief. Depth-1 models are selected by the orchestrator.

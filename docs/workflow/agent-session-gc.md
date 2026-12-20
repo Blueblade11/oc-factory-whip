@@ -65,13 +65,13 @@ non-empty `data` array means the session is waiting on the user → skipped.
 Dry-run (default; computes and reports the plan, performs no mutations):
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py
+python tools/agent-session-gc.py
 ```
 
 Apply (the production automation command):
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --apply
+python tools/agent-session-gc.py --apply
 ```
 
 Options:
@@ -90,9 +90,9 @@ Options:
 Examples:
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --project D:/oc-factory-whip
-python D:\oc-factory-whip\tools\agent-session-gc.py --purge-archived-days 90 --apply
-python D:\oc-factory-whip\tools\agent-session-gc.py --now 2026-12-18T00:00:00Z --max-age-hours 48
+python tools/agent-session-gc.py --project .
+python tools/agent-session-gc.py --purge-archived-days 90 --apply
+python tools/agent-session-gc.py --now 2026-12-18T00:00:00Z --max-age-hours 48
 ```
 
 ## Output
@@ -123,7 +123,7 @@ The 6-hourly OpenCode automation invokes the wrapper
 which runs:
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --apply
+python tools/agent-session-gc.py --apply
 ```
 
 The wrapper command is unchanged: with the new defaults it deletes idle
@@ -138,7 +138,7 @@ pending input, projects) and asserts selection, skips, mutation calls, exit
 codes and failure handling. No real service or database is touched.
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc-tests.py
+python tools/agent-session-gc-tests.py
 ```
 
 ## Limitations
