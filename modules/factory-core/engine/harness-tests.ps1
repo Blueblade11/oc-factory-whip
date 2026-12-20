@@ -113,6 +113,58 @@ function Invoke-HFile {
     }
 }
 
+function Invoke-HInProcess {
+    # In-process counterpart of Invoke-HFile for tests that do NOT exercise the
+    # process boundary (issue #291). `exit N` in a &-invoked script sets
+    # $LASTEXITCODE without ending the caller (T-17c precedent), so Exit stays
+    # observable; a terminating engine error (what a child process turns into
+    # exit 1) is caught and exposed as Err/Threw instead of aborting the suite.
+    # NOTE: a success path that ran a native command can leave a non-zero
+    # $LASTEXITCODE behind (e.g. `git cat-file -e` on an absent path), so success
+    # assertions use Threw - the exact in-process equivalent of "process exit 0".
+    param([string]$Proj, [string[]]$Cmd)
+    $global:LASTEXITCODE = 0
+    $out = ''; $err = ''
+    try {
+        $params = ConvertTo-HarnessParams $Cmd
+        $params['Project'] = $Proj
+        $out = & $script:Harness @params 2>&1 | Out-String
+    } catch { $err = "$($_.Exception.Message)" }
+    [pscustomobject]@{ Exit = $LASTEXITCODE; Out = $out; Err = $err; Threw = ($err -ne '') }
+}
+
+function Get-FileFingerprint {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+
+function Assert-RefusedSideEffectFree {
+    # One assertion for the "refusal/dry-run must touch nothing" class (issue
+    # #291): snapshots every watched path (SHA256, '<absent>' when missing), runs
+    # $Action, then requires the watched set to be byte-identical. Refusal is
+    # asserted too when asked: -Throws (engine call in-process) or -NonZeroExit
+    # (Invoke-HFile child). Without either switch only side-effect freedom is
+    # asserted (dry-run / refusal already asserted separately).
+    param([string]$Name, [string[]]$Watched, [scriptblock]$Action, [switch]$Throws, [switch]$NonZeroExit)
+    $before = @{}
+    foreach ($w in $Watched) { $before[$w] = Get-FileFingerprint $w }
+    $threw = $false; $exit = 0
+    try {
+        $res = & $Action
+        if ($null -ne $res -and $res.PSObject.Properties['Exit']) { $exit = [int]$res.Exit }
+        if ($null -ne $res -and $res.PSObject.Properties['Threw'] -and $res.Threw) { $threw = $true }
+    }
+    catch { $threw = $true }
+    $changed = @($Watched | Where-Object { (Get-FileFingerprint $_) -ne $before[$_] })
+    $refusalOk = ((-not $Throws) -or $threw) -and ((-not $NonZeroExit) -or ($threw -or $exit -ne 0))
+    if ($refusalOk -and $changed.Count -eq 0) { $script:Pass++; Write-Host "PASS  $Name" }
+    else {
+        $script:Fail++; $script:Failures += $Name
+        Write-Host "FAIL  $Name (threw=$threw exit=$exit changed=$($changed -join ', '))"
+    }
+}
+
 Write-Host "harness.ps1 self-tests  (temp root: $script:TmpRoot)"
 Write-Host ''
 
@@ -1218,25 +1270,9 @@ if (@($jrn2 | Where-Object { $_ -like '*"cmd":"sync"*' -and $_ -like '*T002*' })
 }
 else { $script:Fail++; $script:Failures += 'T-26b2'; Write-Host 'FAIL  T-26b2 — no sync journal entry for T002' }
 
-# c: static ordering guard — inside Set-TaskStatus the journal write must precede the
-#    state write. MUST fail against the pre-fix engine (proven via `git show main:`).
-$engineText = Get-Content $script:Harness -Raw
-$fnStart = $engineText.IndexOf('function Set-TaskStatus')
-$fnEnd = $engineText.IndexOf("`nfunction ", $fnStart + 1)
-if ($fnStart -lt 0 -or $fnEnd -lt 0) {
-    $script:Fail++; $script:Failures += 'T-26c'; Write-Host 'FAIL  T-26c — Set-TaskStatus body not found'
-}
-else {
-    $fnBody = $engineText.Substring($fnStart, $fnEnd - $fnStart)
-    $iJournal = $fnBody.IndexOf('Write-Journal')
-    $iState = $fnBody.IndexOf('Write-State')
-    if (($iJournal -ge 0) -and ($iState -ge 0) -and ($iJournal -lt $iState)) {
-        $script:Pass++; Write-Host 'PASS  T-26c Set-TaskStatus journals before writing state (static ordering)'
-    }
-    else {
-        $script:Fail++; $script:Failures += 'T-26c'; Write-Host "FAIL  T-26c — Write-State not after Write-Journal (iJournal=$iJournal iState=$iState)"
-    }
-}
+# c: static ordering guard lives in the T-85m $mGuards loop below (issue #291
+#    consolidation: Set-TaskStatus is one more journal-before-state path, checked
+#    by the same Test-JournalBefore mechanism instead of a bespoke block).
 
 # ---------------------------------------------------------------- T-27 journal-derived rebuild (IMP-005, issue #5, board Y001)
 # The journal is the authority: a corrupt/unparseable/schema-invalid tasks.json of a
@@ -1267,15 +1303,22 @@ $r = Invoke-HFile $p @('list')
 if ($r.Exit -eq 0 -and $r.Err -like '*rebuilt from journal.jsonl*') { $script:Pass++; Write-Host 'PASS  T-27a corrupt state rebuilt from journal (notice on stderr)' }
 else { $script:Fail++; $script:Failures += 'T-27a'; Write-Host "FAIL  T-27a — exit=$($r.Exit) err='$($r.Err.Trim())'" }
 
-# a2: restored state matches the pre-corruption board
+# a2/a5/a6: one composite assertion on the rebuilt board (issue #291: these
+# three checked the same fixture separately) - statuses match the journal-derived
+# board, add-detail is lossless, and completion note + FR-09 usage are restored.
 $st = Read-StateJson $statePath
 $t1 = @($st.tasks | Where-Object { $_.id -eq 'T001' })[0]
 $t2 = @($st.tasks | Where-Object { $_.id -eq 'T002' })[0]
 $t3 = @($st.tasks | Where-Object { $_.id -eq 'T003' })[0]
-if ($st -and @($st.tasks).Count -eq 3 -and $t1.status -eq 'Completed' -and $t2.status -eq 'Failed' -and $t3.status -eq 'Ready') {
-    $script:Pass++; Write-Host 'PASS  T-27a2 rebuilt statuses match the journal-derived board'
+if ($st -and @($st.tasks).Count -eq 3 -and $t1.status -eq 'Completed' -and $t2.status -eq 'Failed' -and $t3.status -eq 'Ready' -and
+    $t1.agent -eq 'implX' -and [int]$t1.priority -eq 2 -and $t1.description -eq 'desc text' -and $t1.outcome -eq 'outcome text' -and
+    $t1.accept -eq 'accept text' -and $t1.notes -eq 'shipped v1' -and $t1.usage -and $t1.usage.tokens -eq '1234') {
+    $script:Pass++; Write-Host 'PASS  T-27a2/a5/a6 rebuilt board: statuses, full add-detail, completion note + FR-09 usage all restored'
 }
-else { $script:Fail++; $script:Failures += 'T-27a2'; Write-Host "FAIL  T-27a2 — T001=$($t1.status) T002=$($t2.status) T003=$($t3.status)" }
+else {
+    $script:Fail++; $script:Failures += 'T-27a2/a5/a6'
+    Write-Host "FAIL  T-27a2/a5/a6 — T001=$($t1.status) T002=$($t2.status) T003=$($t3.status) agent=$($t1.agent) prio=$($t1.priority) desc='$($t1.description)' notes='$($t1.notes)' usage=$($t1.usage)"
+}
 
 # a3: the corrupt snapshot is preserved byte-identical as tasks.json.corrupt-*
 $backups = @(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.corrupt-*')
@@ -1289,18 +1332,6 @@ if (@(Get-ChildItem (Join-Path $p '.harness') -Filter 'tasks.json.tmp-*').Count 
     $script:Pass++; Write-Host 'PASS  T-27a4 no tmp-* orphans after rebuild (atomic write)'
 }
 else { $script:Fail++; $script:Failures += 'T-27a4'; Write-Host 'FAIL  T-27a4 — tmp orphans left behind' }
-
-# a5: full add-detail (agent/priority/desc/outcome/accept) survives the rebuild losslessly
-if ($t1.agent -eq 'implX' -and [int]$t1.priority -eq 2 -and $t1.description -eq 'desc text' -and $t1.outcome -eq 'outcome text' -and $t1.accept -eq 'accept text') {
-    $script:Pass++; Write-Host 'PASS  T-27a5 full add-detail lossless across rebuild'
-}
-else { $script:Fail++; $script:Failures += 'T-27a5'; Write-Host "FAIL  T-27a5 — agent=$($t1.agent) prio=$($t1.priority) desc='$($t1.description)'" }
-
-# a6: complete-note + FR-09 usage telemetry restored (journal carries both)
-if ($t1.notes -eq 'shipped v1' -and $t1.usage -and $t1.usage.tokens -eq '1234') {
-    $script:Pass++; Write-Host 'PASS  T-27a6 completion note + FR-09 usage restored from journal'
-}
-else { $script:Fail++; $script:Failures += 'T-27a6'; Write-Host "FAIL  T-27a6 — notes='$($t1.notes)' usage=$($t1.usage)" }
 
 # b: schema-invalid tasks.json (bad status) -> rebuild
 $stB = Read-StateJson $statePath
@@ -1442,16 +1473,13 @@ Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 Run-H $p @('start', '-Id', 'T001')
 $statePath = Join-Path $p '.harness\tasks.json'
 $journalPath = Join-Path $p '.harness\journal.jsonl'
-$beforeState = [System.IO.File]::ReadAllText($statePath)
-$journalLinesBefore = @(Get-Content $journalPath).Count
 Assert-Throws 'T-85a force-without-reason refused' $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Force')
 Assert-Status 'T-85a2 refused claim left task Ready' $p 'T002' 'Ready'
-$afterState = [System.IO.File]::ReadAllText($statePath)
-$journalLinesAfter = @(Get-Content $journalPath).Count
-if ($afterState -eq $beforeState -and $journalLinesAfter -eq $journalLinesBefore) {
-    $script:Pass++; Write-Host 'PASS  T-85a3 force-without-reason refusal is side-effect free (state + journal untouched)'
+Assert-RefusedSideEffectFree 'T-85a3 force-without-reason refusal is side-effect free (state + journal untouched)' @($statePath, $journalPath) -Throws {
+    $params = ConvertTo-HarnessParams @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Force')
+    $params['Project'] = $p
+    $null = & $script:Harness @params 2>&1
 }
-else { $script:Fail++; $script:Failures += 'T-85a3'; Write-Host 'FAIL  T-85a3 — refusal mutated state/journal' }
 Assert-Ok 'T-85b force-with-reason allowed' $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Force', '-Reason', 'overlap acknowledged by orchestrator') 'T002 -> Assigned'
 $jrn = @(Get-Content $journalPath | Where-Object { $_ -like '*"cmd":"claim"*' -and $_ -like '*T002*' -and $_ -like '*overlap acknowledged by orchestrator*' -and $_ -like '*conflicts=*' })
 if ($jrn.Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-85b2 force reason journalled alongside conflicts detail' }
@@ -1601,13 +1629,15 @@ if ($jrnAfter -eq $jrnLinesBefore -and -not @(Get-Content $jrnPath | Where-Objec
     $script:Pass++; Write-Host 'PASS  T-85i4 rejection wrote no journal event (side-effect free)'
 }
 else { $script:Fail++; $script:Failures += 'T-85i4'; Write-Host 'FAIL  T-85i4 — rejection touched the journal' }
-$h = Invoke-HFile $p @('merge-admission', '-Id', 'T001', '-Ref', 't85i', '-Base', $base, '-Head', $head)
-if ($h.Exit -ne 0) { $script:Pass++; Write-Host 'PASS  T-85i5 REJECT exits non-zero (mechanically consumable)' }
-else { $script:Fail++; $script:Failures += 'T-85i5'; Write-Host 'FAIL  T-85i5 — REJECT exited 0' }
+$h = Invoke-HInProcess $p @('merge-admission', '-Id', 'T001', '-Ref', 't85i', '-Base', $base, '-Head', $head)
+# REJECT is a terminating refusal in-process; a child process turns it into a
+# non-zero exit, so Threw is the exact in-process equivalent of the exit contract.
+if ($h.Threw) { $script:Pass++; Write-Host 'PASS  T-85i5 REJECT is a mechanically consumable refusal (child process exits non-zero)' }
+else { $script:Fail++; $script:Failures += 'T-85i5'; Write-Host 'FAIL  T-85i5 — REJECT was not refused' }
 
 # j: interface-change flags recorded on the same diff (the run REJECTs on overlap;
 # the record is the artifact under test).
-$h = Invoke-HFile $p @('merge-admission', '-Id', 'T001', '-Ref', 't85j', '-Base', $base, '-Head', $head)
+$h = Invoke-HInProcess $p @('merge-admission', '-Id', 'T001', '-Ref', 't85j', '-Base', $base, '-Head', $head)
 $recJ = Get-Content (Join-Path $admissionDir 'T001-t85j\record.json') -Raw | ConvertFrom-Json
 $flagsJ = @($recJ.interfaceFlags) -join '; '
 if ($flagsJ -like '*rename-delete-claimed:T003:src/c.txt*') { $script:Pass++; Write-Host 'PASS  T-85j rename of an in-flight claimed file recorded as an interface flag' }
@@ -1618,7 +1648,7 @@ if ($flagsJ -like '*dependency-manifest:package.json*') { $script:Pass++; Write-
 else { $script:Fail++; $script:Failures += 'T-85j3'; Write-Host "FAIL  T-85j3 — dependency-manifest flag missing: $flagsJ" }
 
 # k: missing test-coverage evidence (owning task never impl-done) -> REJECT, fail closed.
-$h = Invoke-HFile $p @('merge-admission', '-Id', 'T004', '-Ref', 't85k', '-Base', $base, '-Head', $head)
+$h = Invoke-HInProcess $p @('merge-admission', '-Id', 'T004', '-Ref', 't85k', '-Base', $base, '-Head', $head)
 $recK = Get-Content (Join-Path $admissionDir 'T004-t85k\record.json') -Raw | ConvertFrom-Json
 if ($recK.verdict -eq 'REJECT' -and ((@($recK.reasons) -join ';') -like '*coverage:missing-tests*')) {
     $script:Pass++; Write-Host 'PASS  T-85k missing coverage evidence rejected (fail closed)'
@@ -1669,6 +1699,7 @@ function Test-JournalBefore {
 }
 $engineTextM = Get-Content $script:Harness -Raw
 $mGuards = @(
+    @{ N = 'T-26c';  D = 'Set-TaskStatus: journal before state write';        Fn = 'Set-TaskStatus'; J = 'Write-Journal';                             S = 'Write-State' },
     @{ N = 'T-85m';  D = 'init base state: journal before state write';      Fn = 'Init-Harness';  J = "Write-Journal `$harnessDir 'init'";      S = 'Set-Content (Get-StatePath $harnessDir)' },
     @{ N = 'T-85m2'; D = 'init -HealthUrl config: journal before state write'; Fn = 'Init-Harness'; J = "Write-Journal `$harnessDir 'health-config'"; S = 'Write-State' },
     @{ N = 'T-85m3'; D = 'next health-probe cache: journal before state write'; Fn = 'Get-NextTasks'; J = "Write-Journal `$harnessDir 'health-probe'"; S = 'Write-State' },
@@ -1939,24 +1970,8 @@ if ($rR.Exit -eq 0 -and $rR.Err -like '*rebuilt from journal.jsonl*' -and $stR -
     $script:Pass++; Write-Host 'PASS  T-85r rebuild succeeds over verify-fail/register-era journals; corrupt snapshot preserved'
 }
 else { $script:Fail++; $script:Failures += 'T-85r'; Write-Host "FAIL  T-85r - exit=$($rR.Exit) err='$($rR.Err.Trim())' tasks=$(@($stR.tasks).Count)" }
-# r2: T001 add-detail + lifecycle status
-if ($t1.status -eq 'Completed' -and $t1.agent -eq 'implM' -and [int]$t1.priority -eq 2 -and $t1.description -eq 'desc M' -and
-    $t1.outcome -eq 'out M' -and $t1.accept -eq 'acc M' -and ($t1.files -join ',') -eq 'a.txt,b.txt' -and ($t1.verify -join ',') -eq '1,2,3') {
-    $script:Pass++; Write-Host 'PASS  T-85r2 T001 add-detail (agent/priority/desc/outcome/accept/files/verify) + status lossless'
-}
-else { $script:Fail++; $script:Failures += 'T-85r2'; Write-Host "FAIL  T-85r2 - status=$($t1.status) agent=$($t1.agent) prio=$($t1.priority) files=$($t1.files -join ',')" }
-# r3: T001 claim/failure/notes metadata (attempts from the verify-fail, assignedAgent from the second claim)
-if ([int]$t1.attempts -eq 1 -and $t1.lastFailureKind -eq 'transient' -and $t1.failedAt -and $t1.assignedAgent -eq 'implZ' -and
-    $null -eq $t1.claimedAt -and $null -eq $t1.workerPid -and $t1.notes -eq 'shipped M' -and $t1.implDoneAt) {
-    $script:Pass++; Write-Host 'PASS  T-85r3 T001 attempts/failure-kind/failedAt/assignedAgent/claims-released/notes preserved'
-}
-else { $script:Fail++; $script:Failures += 'T-85r3'; Write-Host "FAIL  T-85r3 - attempts=$($t1.attempts) kind=$($t1.lastFailureKind) agent=$($t1.assignedAgent) notes=$($t1.notes)" }
-# r4: T001 completion telemetry - tokens AND usage AND note in one complete (I85D fix 3)
-if ($t1.usage.tokens -eq '333' -and $t1.usage.raw -eq 'raw M' -and ($t1.deliverables -join ',') -eq 'a.txt,b.txt') {
-    $script:Pass++; Write-Host 'PASS  T-85r4 T001 completion telemetry: tokens+usage+note+deliverables unpolluted (complete-detail strip fix)'
-}
-else { $script:Fail++; $script:Failures += 'T-85r4'; Write-Host "FAIL  T-85r4 - tokens=$($t1.usage.tokens) raw=$($t1.usage.raw) deliverables=$($t1.deliverables -join ',')" }
-# r5: T001 verification records after reopen (3 fresh records; by/usage unpolluted - I85D fix 2)
+# r2-r5: T001 metadata as ONE composite (issue #291) - add-detail + status,
+# claim/failure/notes, completion telemetry, verification records.
 $vR5 = $false
 if (@($t1.verification).Count -eq 3) {
     $vr = @($t1.verification)
@@ -1965,44 +1980,48 @@ if (@($t1.verification).Count -eq 3) {
             $vr[1].stage -eq 2 -and $vr[1].result -eq 'pass' -and $vr[1].note -eq 'n2b' -and $vr[1].by -eq 'external-verifier' -and
             $vr[2].stage -eq 3 -and $vr[2].result -eq 'skip' -and $vr[2].note -eq 'n/a' -and $vr[2].at)
 }
-if ($vR5) { $script:Pass++; Write-Host 'PASS  T-85r5 T001 verification records (stage/result/note/evidence/by/usage/at) unpolluted - lazy-by fix' }
-else { $script:Fail++; $script:Failures += 'T-85r5'; Write-Host "FAIL  T-85r5 - count=$(@($t1.verification).Count) rec0=$($t1.verification[0] | ConvertTo-Json -Compress)" }
-# r6: T002 promoted via the replay mirror + pause marker preserved
-if ($t2.status -eq 'Ready' -and $t2.paused -eq $true -and ($t2.files -join ',') -eq 'b.txt' -and ($t2.deps -join ',') -eq 'T001') {
-    $script:Pass++; Write-Host 'PASS  T-85r6 T002 dependency promotion mirrored in rebuild + paused marker preserved'
+if ($t1.status -eq 'Completed' -and $t1.agent -eq 'implM' -and [int]$t1.priority -eq 2 -and $t1.description -eq 'desc M' -and
+    $t1.outcome -eq 'out M' -and $t1.accept -eq 'acc M' -and ($t1.files -join ',') -eq 'a.txt,b.txt' -and ($t1.verify -join ',') -eq '1,2,3' -and
+    [int]$t1.attempts -eq 1 -and $t1.lastFailureKind -eq 'transient' -and $t1.failedAt -and $t1.assignedAgent -eq 'implZ' -and
+    $null -eq $t1.claimedAt -and $null -eq $t1.workerPid -and $t1.notes -eq 'shipped M' -and $t1.implDoneAt -and
+    $t1.usage.tokens -eq '333' -and $t1.usage.raw -eq 'raw M' -and ($t1.deliverables -join ',') -eq 'a.txt,b.txt' -and $vR5) {
+    $script:Pass++; Write-Host 'PASS  T-85r2-r5 T001 metadata lossless: add-detail/status, claim+failure, completion telemetry, verification records'
 }
-else { $script:Fail++; $script:Failures += 'T-85r6'; Write-Host "FAIL  T-85r6 - status=$($t2.status) paused=$($t2.paused)" }
-# r7: T003 block marker preserved
-if ($t3.status -eq 'Blocked' -and $t3.blockReason -eq 'waiting owner') {
-    $script:Pass++; Write-Host 'PASS  T-85r7 T003 Blocked + blockReason preserved'
+else {
+    $script:Fail++; $script:Failures += 'T-85r2-r5'
+    Write-Host "FAIL  T-85r2-r5 - status=$($t1.status) agent=$($t1.agent) prio=$($t1.priority) files=$($t1.files -join ',') attempts=$($t1.attempts) kind=$($t1.lastFailureKind) notes=$($t1.notes) tokens=$($t1.usage.tokens) v=$vR5"
 }
-else { $script:Fail++; $script:Failures += 'T-85r7'; Write-Host "FAIL  T-85r7 - status=$($t3.status) reason=$($t3.blockReason)" }
-# r8: T004 fail-command metadata (reason/kind/rootCause/attempts)
-if ($t4.status -eq 'Failed' -and [int]$t4.attempts -eq 1 -and $t4.failureReason -eq 'boom D' -and $t4.lastFailureKind -eq 'permanent' -and
+# r6-r8: T002/T003/T004 lifecycle metadata as ONE composite - dependency
+# promotion + pause marker, block marker, fail-command metadata.
+if ($t2.status -eq 'Ready' -and $t2.paused -eq $true -and ($t2.files -join ',') -eq 'b.txt' -and ($t2.deps -join ',') -eq 'T001' -and
+    $t3.status -eq 'Blocked' -and $t3.blockReason -eq 'waiting owner' -and
+    $t4.status -eq 'Failed' -and [int]$t4.attempts -eq 1 -and $t4.failureReason -eq 'boom D' -and $t4.lastFailureKind -eq 'permanent' -and
     $t4.rootCause -eq 'root D' -and $t4.failedAt -and $t4.assignedAgent -eq 'implW' -and $null -eq $t4.claimedAt) {
-    $script:Pass++; Write-Host 'PASS  T-85r8 T004 fail metadata (reason/kind/rootCause/attempts/failedAt) preserved'
+    $script:Pass++; Write-Host 'PASS  T-85r6-r8 lifecycle metadata preserved: T002 promotion+pause, T003 block, T004 fail metadata'
 }
-else { $script:Fail++; $script:Failures += 'T-85r8'; Write-Host "FAIL  T-85r8 - status=$($t4.status) reason=$($t4.failureReason) kind=$($t4.lastFailureKind)" }
-# r9: T005 live-claim metadata: workerPid recovered from the journal; workerPidStart is the documented non-recoverable
-if ($t5.status -eq 'Assigned' -and $t5.assignedAgent -eq 'implE' -and $t5.claimedAt -and [int]$t5.workerPid -eq $PID -and $null -eq $t5.workerPidStart) {
-    $script:Pass++; Write-Host 'PASS  T-85r9 T005 claim metadata preserved (assignedAgent/claimedAt/workerPid; workerPidStart non-recoverable by design)'
+else {
+    $script:Fail++; $script:Failures += 'T-85r6-r8'
+    Write-Host "FAIL  T-85r6-r8 - t2=$($t2.status)/paused=$($t2.paused) t3=$($t3.status)/$($t3.blockReason) t4=$($t4.status)/$($t4.failureReason)/$($t4.lastFailureKind)"
 }
-else { $script:Fail++; $script:Failures += 'T-85r9'; Write-Host "FAIL  T-85r9 - status=$($t5.status) pid=$($t5.workerPid) start=$($t5.workerPidStart)" }
-# r10: T006 verify-fail record with tokens persists (I85D fixes 1+2: closing quote + lazy by)
+# r9-r11: T005 live-claim + T006 verify-fail record + board identity as ONE composite.
+# workerPidStart is the documented non-recoverable (process start time is not a
+# journal field); the top-level identity comes from the init event.
 $vR10 = $false
 if ($t6.status -eq 'Failed' -and [int]$t6.attempts -eq 1 -and $t6.lastFailureKind -eq 'permanent' -and $t6.failedAt -and @($t6.verification).Count -eq 1) {
     $vf = @($t6.verification)[0]
     $vR10 = ($vf.stage -eq 1 -and $vf.result -eq 'fail' -and $vf.note -eq 'nF' -and $vf.evidence -eq 'evF' -and
              $vf.by -eq 'vSix' -and $vf.usage -eq '666' -and $vf.at)
 }
-if ($vR10) { $script:Pass++; Write-Host 'PASS  T-85r10 verify-fail event replays (closing-quote fix) and its record keeps by+tokens (lazy-by fix)' }
-else { $script:Fail++; $script:Failures += 'T-85r10'; Write-Host "FAIL  T-85r10 - status=$($t6.status) rec=$($t6.verification | ConvertTo-Json -Compress)" }
-# r11: top-level board identity
 $rootR = (Get-Item $pR).FullName
-if ($stR.version -eq 1 -and $stR.maxParallel -eq 5 -and $stR.project -eq $rootR -and $stR.createdAt) {
-    $script:Pass++; Write-Host 'PASS  T-85r11 rebuilt board identity (version/maxParallel/project/createdAt from the init event)'
+if ($t5.status -eq 'Assigned' -and $t5.assignedAgent -eq 'implE' -and $t5.claimedAt -and [int]$t5.workerPid -eq $PID -and $null -eq $t5.workerPidStart -and
+    $vR10 -and
+    $stR.version -eq 1 -and $stR.maxParallel -eq 5 -and $stR.project -eq $rootR -and $stR.createdAt) {
+    $script:Pass++; Write-Host 'PASS  T-85r9-r11 T005 claim metadata (workerPidStart non-recoverable by design), T006 verify-fail record, board identity'
 }
-else { $script:Fail++; $script:Failures += 'T-85r11'; Write-Host "FAIL  T-85r11 - version=$($stR.version) project=$($stR.project)" }
+else {
+    $script:Fail++; $script:Failures += 'T-85r9-r11'
+    Write-Host "FAIL  T-85r9-r11 - t5=$($t5.status)/pid=$($t5.workerPid)/start=$($t5.workerPidStart) v10=$vR10 version=$($stR.version) project=$($stR.project)"
+}
 
 # ---------------------------------------------------------------- T-85s reversible integration checkpoints (I85E, issue #85 batch 4)
 # Issue #85 work order 4 / issue #19: task-owned integration checkpoints.
@@ -2106,27 +2125,22 @@ Invoke-GitIn $pS @('checkout', $baseS, '--', 'src/a.txt', 'src/b.txt') | Out-Nul
 Invoke-GitIn $pS @('commit', '-m', 'regression: task work lost') | Out-Null
 
 # s6: -Check is a dry run — reports the plan, ZERO side effects.
-$jrnCountS6 = @(Get-Content $jrnPathS).Count
-$mfHashS6 = (Get-FileHash -LiteralPath $mfPathS).Hash
-$aBeforeS6 = Get-Content (Join-Path $pS 'src\a.txt') -Raw
-$hChk = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Check')
-if ($hChk.Exit -eq 0 -and $hChk.Out -like '*restore CHECK*' -and $hChk.Out -like '*restore: src/a.txt*' -and $hChk.Out -like '*conflicts=0*') {
+$hChk = Invoke-HInProcess $pS @('restore', '-Id', 'T001', '-Check')
+if (-not $hChk.Threw -and $hChk.Out -like '*restore CHECK*' -and $hChk.Out -like '*restore: src/a.txt*' -and $hChk.Out -like '*conflicts=0*') {
     $script:Pass++; Write-Host 'PASS  T-85s6 restore -Check reports the plan (dry run)'
 }
-else { $script:Fail++; $script:Failures += 'T-85s6'; Write-Host "FAIL  T-85s6 — exit=$($hChk.Exit) out=$($hChk.Out)" }
-if ((@(Get-Content $jrnPathS).Count -eq $jrnCountS6) -and ((Get-FileHash -LiteralPath $mfPathS).Hash -eq $mfHashS6) -and
-    ((Get-Content (Join-Path $pS 'src\a.txt') -Raw) -eq $aBeforeS6)) {
-    $script:Pass++; Write-Host 'PASS  T-85s6b restore -Check has zero side effects (journal/manifest/files untouched)'
+else { $script:Fail++; $script:Failures += 'T-85s6'; Write-Host "FAIL  T-85s6 — threw=$($hChk.Threw) out=$($hChk.Out)" }
+Assert-RefusedSideEffectFree 'T-85s6b restore -Check has zero side effects (journal/manifest/files untouched)' @($jrnPathS, $mfPathS, (Join-Path $pS 'src\a.txt')) {
+    $null = Invoke-HInProcess $pS @('restore', '-Id', 'T001', '-Check')
 }
-else { $script:Fail++; $script:Failures += 'T-85s6b'; Write-Host 'FAIL  T-85s6b — dry run changed something' }
 
 # s7: THE MANDATED ROLLBACK ROUND-TRIP — task-owned changes restored from the
 # recorded identity; ALL unrelated work preserved; board untouched.
-$hRes = Invoke-HFile $pS @('restore', '-Id', 'T001')
-if ($hRes.Exit -eq 0 -and $hRes.Out -like '*restore applied*') {
+$hRes = Invoke-HInProcess $pS @('restore', '-Id', 'T001')
+if (-not $hRes.Threw -and $hRes.Out -like '*restore applied*') {
     $script:Pass++; Write-Host 'PASS  T-85s7 restore applies the task-owned changes from the checkpoint'
 }
-else { $script:Fail++; $script:Failures += 'T-85s7'; Write-Host "FAIL  T-85s7 — exit=$($hRes.Exit) err=$($hRes.Err)" }
+else { $script:Fail++; $script:Failures += 'T-85s7'; Write-Host "FAIL  T-85s7 — threw=$($hRes.Threw) err=$($hRes.Err)" }
 $aNow = Get-Content (Join-Path $pS 'src\a.txt') -Raw
 $bNow = Get-Content (Join-Path $pS 'src\b.txt') -Raw
 if ($aNow -like '*a-task*' -and $bNow -like '*b-task*') {
@@ -2154,30 +2168,28 @@ else { $script:Fail++; $script:Failures += 'T-85s7f'; Write-Host "FAIL  T-85s7f 
 # s8: an owned file with uncommitted work -> refusal (conflict-vs-Force pattern),
 # nothing clobbered, nothing journalled.
 Add-Content (Join-Path $pS 'src\a.txt') 'DIRTY-UNRELATED'
-$jrnCountS8 = @(Get-Content $jrnPathS).Count
-$hDirty = Invoke-HFile $pS @('restore', '-Id', 'T001')
-if ($hDirty.Exit -ne 0 -and $hDirty.Err -like '*would clobber*') {
+$hDirty = Invoke-HInProcess $pS @('restore', '-Id', 'T001')
+if ($hDirty.Threw -and $hDirty.Err -like '*would clobber*') {
     $script:Pass++; Write-Host 'PASS  T-85s8 restore refuses on dirty owned files (fail-safe)'
 }
-else { $script:Fail++; $script:Failures += 'T-85s8'; Write-Host "FAIL  T-85s8 — exit=$($hDirty.Exit) err=$($hDirty.Err)" }
-if ((Get-Content (Join-Path $pS 'src\a.txt') -Raw) -like '*DIRTY-UNRELATED*' -and (@(Get-Content $jrnPathS).Count -eq $jrnCountS8)) {
-    $script:Pass++; Write-Host 'PASS  T-85s8b dirty refusal is side-effect free (content + journal intact)'
+else { $script:Fail++; $script:Failures += 'T-85s8'; Write-Host "FAIL  T-85s8 — threw=$($hDirty.Threw) err=$($hDirty.Err)" }
+Assert-RefusedSideEffectFree 'T-85s8b dirty refusal is side-effect free (content + journal intact)' @((Join-Path $pS 'src\a.txt'), $jrnPathS) -NonZeroExit {
+    Invoke-HInProcess $pS @('restore', '-Id', 'T001')
 }
-else { $script:Fail++; $script:Failures += 'T-85s8b'; Write-Host 'FAIL  T-85s8b — refusal touched the tree/journal' }
 
 # s9: conflict bypass needs -Reason (I85B force justification); the reason is
 # journalled with the restore event; the dirty work is then replaced as ordered.
-$hForceNo = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Force')
-if ($hForceNo.Exit -ne 0 -and $hForceNo.Err -like '*requires -Reason*') {
+$hForceNo = Invoke-HInProcess $pS @('restore', '-Id', 'T001', '-Force')
+if ($hForceNo.Threw -and $hForceNo.Err -like '*requires -Reason*') {
     $script:Pass++; Write-Host 'PASS  T-85s9 restore -Force without -Reason is refused (destructive class)'
 }
-else { $script:Fail++; $script:Failures += 'T-85s9'; Write-Host "FAIL  T-85s9 — exit=$($hForceNo.Exit) err=$($hForceNo.Err)" }
-$hForce = Invoke-HFile $pS @('restore', '-Id', 'T001', '-Force', '-Reason', 'operator decision')
+else { $script:Fail++; $script:Failures += 'T-85s9'; Write-Host "FAIL  T-85s9 — threw=$($hForceNo.Threw) err=$($hForceNo.Err)" }
+$hForce = Invoke-HInProcess $pS @('restore', '-Id', 'T001', '-Force', '-Reason', 'operator decision')
 $aForce = Get-Content (Join-Path $pS 'src\a.txt') -Raw
-if ($hForce.Exit -eq 0 -and $aForce -like '*a-task*' -and $aForce -notlike '*DIRTY-UNRELATED*') {
+if (-not $hForce.Threw -and $aForce -like '*a-task*' -and $aForce -notlike '*DIRTY-UNRELATED*') {
     $script:Pass++; Write-Host 'PASS  T-85s9b reasoned -Force overrides the conflict and restores the task version'
 }
-else { $script:Fail++; $script:Failures += 'T-85s9b'; Write-Host "FAIL  T-85s9b — exit=$($hForce.Exit) a=$aForce" }
+else { $script:Fail++; $script:Failures += 'T-85s9b'; Write-Host "FAIL  T-85s9b — threw=$($hForce.Threw) a=$aForce" }
 # (Decode first: PS 5.1's ConvertTo-Json escapes the detail's single quotes as
 # \u0027, so a raw-line -like on quote characters is edition-fragile.)
 $evForce = @(Get-Content $jrnPathS | ForEach-Object { $_ | ConvertFrom-Json } |
@@ -2188,24 +2200,24 @@ if ($evForce.Count -eq 1) {
 else { $script:Fail++; $script:Failures += 'T-85s9c'; Write-Host "FAIL  T-85s9c — matches=$($evForce.Count)" }
 
 # s10: fail closed — unknown task, missing manifest, corrupt manifest.
-$hUnknown = Invoke-HFile $pS @('restore', '-Id', 'T999')
-if ($hUnknown.Exit -ne 0 -and $hUnknown.Err -like '*Task not found*') {
+$hUnknown = Invoke-HInProcess $pS @('restore', '-Id', 'T999')
+if ($hUnknown.Threw -and $hUnknown.Err -like '*Task not found*') {
     $script:Pass++; Write-Host 'PASS  T-85s10 restore on an unknown task is refused'
 }
-else { $script:Fail++; $script:Failures += 'T-85s10'; Write-Host "FAIL  T-85s10 — exit=$($hUnknown.Exit)" }
+else { $script:Fail++; $script:Failures += 'T-85s10'; Write-Host "FAIL  T-85s10 — threw=$($hUnknown.Threw) err=$($hUnknown.Err)" }
 Run-H $pS @('add', '-Title', 'never impl-done')                    # T004
-$hNoMf = Invoke-HFile $pS @('restore', '-Id', 'T004')
-if ($hNoMf.Exit -ne 0 -and $hNoMf.Err -like '*no checkpoint manifest*') {
+$hNoMf = Invoke-HInProcess $pS @('restore', '-Id', 'T004')
+if ($hNoMf.Threw -and $hNoMf.Err -like '*no checkpoint manifest*') {
     $script:Pass++; Write-Host 'PASS  T-85s10b restore without a manifest fails closed'
 }
-else { $script:Fail++; $script:Failures += 'T-85s10b'; Write-Host "FAIL  T-85s10b — exit=$($hNoMf.Exit) err=$($hNoMf.Err)" }
+else { $script:Fail++; $script:Failures += 'T-85s10b'; Write-Host "FAIL  T-85s10b — threw=$($hNoMf.Threw) err=$($hNoMf.Err)" }
 $mfBackupS10 = Get-Content -LiteralPath $mfPathS -Raw
 Set-Content -LiteralPath $mfPathS -Value 'not-json{' -Encoding utf8
-$hCorrupt = Invoke-HFile $pS @('restore', '-Id', 'T001')
-if ($hCorrupt.Exit -ne 0 -and $hCorrupt.Err -like '*corrupt*') {
+$hCorrupt = Invoke-HInProcess $pS @('restore', '-Id', 'T001')
+if ($hCorrupt.Threw -and $hCorrupt.Err -like '*corrupt*') {
     $script:Pass++; Write-Host 'PASS  T-85s10c corrupt manifest fails closed'
 }
-else { $script:Fail++; $script:Failures += 'T-85s10c'; Write-Host "FAIL  T-85s10c — exit=$($hCorrupt.Exit) err=$($hCorrupt.Err)" }
+else { $script:Fail++; $script:Failures += 'T-85s10c'; Write-Host "FAIL  T-85s10c — threw=$($hCorrupt.Threw) err=$($hCorrupt.Err)" }
 Set-Content -LiteralPath $mfPathS -Value $mfBackupS10 -Encoding utf8
 
 # s11: non-git project — impl-done proceeds (best-effort probe, null identity,
@@ -2222,21 +2234,21 @@ if ($mfNoGit -and -not $mfNoGit.branch -and -not $mfNoGit.commit) {
 }
 else { $script:Fail++; $script:Failures += 'T-85s11'; Write-Host "FAIL  T-85s11 — $($mfNoGit | ConvertTo-Json -Compress)" }
 Assert-Status 'T-85s11b best-effort probe never blocks impl-done' $pS2 'T001' 'AwaitingVerification'
-$hNoId = Invoke-HFile $pS2 @('restore', '-Id', 'T001')
-if ($hNoId.Exit -ne 0 -and $hNoId.Err -like '*no recorded integration branch*') {
+$hNoId = Invoke-HInProcess $pS2 @('restore', '-Id', 'T001')
+if ($hNoId.Threw -and $hNoId.Err -like '*no recorded integration branch*') {
     $script:Pass++; Write-Host 'PASS  T-85s11c restore fails closed without a recorded identity'
 }
-else { $script:Fail++; $script:Failures += 'T-85s11c'; Write-Host "FAIL  T-85s11c — exit=$($hNoId.Exit) err=$($hNoId.Err)" }
+else { $script:Fail++; $script:Failures += 'T-85s11c'; Write-Host "FAIL  T-85s11c — threw=$($hNoId.Threw) err=$($hNoId.Err)" }
 
 # s12: merge-admission ACCEPT links the admission record to the manifest.
 # (Runs BEFORE the rebuild tests below on purpose: a journal rebuild does not
 # reconstruct handoff blocks — by design, the manifest is the durable carrier —
 # and merge admission's coverage gate reads handoff.tests from the live record.)
-$hAdm = Invoke-HFile $pS @('merge-admission', '-Id', 'T001', '-Ref', 't85s', '-Files', 'src/a.txt,src/b.txt')
-if ($hAdm.Exit -eq 0 -and $hAdm.Out -like '*merge-admission ACCEPT*') {
+$hAdm = Invoke-HInProcess $pS @('merge-admission', '-Id', 'T001', '-Ref', 't85s', '-Files', 'src/a.txt,src/b.txt')
+if (-not $hAdm.Threw -and $hAdm.Out -like '*merge-admission ACCEPT*') {
     $script:Pass++; Write-Host 'PASS  T-85s12 merge-admission ACCEPT on the checkpointed task'
 }
-else { $script:Fail++; $script:Failures += 'T-85s12'; Write-Host "FAIL  T-85s12 — exit=$($hAdm.Exit) out=$($hAdm.Out) err=$($hAdm.Err)" }
+else { $script:Fail++; $script:Failures += 'T-85s12'; Write-Host "FAIL  T-85s12 — threw=$($hAdm.Threw) out=$($hAdm.Out) err=$($hAdm.Err)" }
 $mfAdm = Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json
 if ($mfAdm.merge -and $mfAdm.merge.ref -eq 't85s' -and "$($mfAdm.merge.admissionRecord)" -like '*admission*T001-t85s*record.json*') {
     $script:Pass++; Write-Host 'PASS  T-85s12b admission record linked to the checkpoint manifest (ref + record path)'
@@ -2245,11 +2257,11 @@ else { $script:Fail++; $script:Failures += 'T-85s12b'; Write-Host "FAIL  T-85s12
 
 # s13: `event -Type merge -Id ..` stamps the manifest merge record (journal-first;
 # prior linkage fields preserved).
-$hEvM = Invoke-HFile $pS @('event', '-Id', 'T001', '-Type', 'merge', '-Detail', 'merged via feat-t85s')
-if ($hEvM.Exit -eq 0 -and $hEvM.Out -like '*merge record stamped*') {
+$hEvM = Invoke-HInProcess $pS @('event', '-Id', 'T001', '-Type', 'merge', '-Detail', 'merged via feat-t85s')
+if (-not $hEvM.Threw -and $hEvM.Out -like '*merge record stamped*') {
     $script:Pass++; Write-Host 'PASS  T-85s13 event -Type merge stamps the checkpoint manifest'
 }
-else { $script:Fail++; $script:Failures += 'T-85s13'; Write-Host "FAIL  T-85s13 — exit=$($hEvM.Exit) out=$($hEvM.Out)" }
+else { $script:Fail++; $script:Failures += 'T-85s13'; Write-Host "FAIL  T-85s13 — threw=$($hEvM.Threw) out=$($hEvM.Out)" }
 $mfEv = Get-Content -LiteralPath $mfPathS -Raw | ConvertFrom-Json
 if ($mfEv.merge.detail -eq 'merged via feat-t85s' -and $mfEv.merge.at -and $mfEv.merge.ref -eq 't85s' -and
     "$($mfEv.merge.admissionRecord)" -like '*record.json*') {
@@ -2259,12 +2271,12 @@ else { $script:Fail++; $script:Failures += 'T-85s13b'; Write-Host "FAIL  T-85s13
 
 # s14: a merge event for a task WITHOUT a manifest stays journal-only (additive
 # linkage; nothing created, nothing mutated).
-$hEvNo = Invoke-HFile $pS @('event', '-Id', 'T004', '-Type', 'merge', '-Detail', 'no manifest task')
-if ($hEvNo.Exit -eq 0 -and $hEvNo.Out -like '*event journalled*' -and $hEvNo.Out -notlike '*stamped*' -and
+$hEvNo = Invoke-HInProcess $pS @('event', '-Id', 'T004', '-Type', 'merge', '-Detail', 'no manifest task')
+if (-not $hEvNo.Threw -and $hEvNo.Out -like '*event journalled*' -and $hEvNo.Out -notlike '*stamped*' -and
     -not (Test-Path (Join-Path $pS '.harness\evidence\checkpoints\T004\manifest.json'))) {
     $script:Pass++; Write-Host 'PASS  T-85s14 merge event without a manifest stays journal-only'
 }
-else { $script:Fail++; $script:Failures += 'T-85s14'; Write-Host "FAIL  T-85s14 — exit=$($hEvNo.Exit) out=$($hEvNo.Out)" }
+else { $script:Fail++; $script:Failures += 'T-85s14'; Write-Host "FAIL  T-85s14 — threw=$($hEvNo.Threw) out=$($hEvNo.Out)" }
 
 # s15: journal/replay treatment (I85D consistency) — the 'restore' event is
 # journal-only: a rebuild tolerates it and the board comes back correct.
@@ -2929,38 +2941,23 @@ New-Item -ItemType Directory -Force -Path $imDir | Out-Null
 # a: title without prefix -> FAIL, exit 1
 $imA = Join-Path $imDir 'a.json'
 Set-Content $imA -Value '[{"number":1,"title":"no prefix here","body":"see T001","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imA)
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imA)
 if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #1') -and $r.Out.Contains('missing task-ID prefix') -and
     $r.Out.Contains('issue-map: 1 checked, 1 failed')) {
     $script:Pass++; Write-Host 'PASS  T-66a title without prefix -> FAIL, exit 1'
 }
 else { $script:Fail++; $script:Failures += 'T-66a'; Write-Host "FAIL  T-66a — exit=$($r.Exit) out='$($r.Out)'" }
 
-# b: title T014: where the issue number is 14 and no board task T014 exists
-#    -> FAIL 'unknown task ID' + issue-number/task-ID confusion wording
-$imB = Join-Path $imDir 'b.json'
-Set-Content $imB -Value '[{"number":14,"title":"T014: something","body":"T014","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imB)
-if ($r.Exit -eq 1 -and $r.Out.Contains('unknown task ID') -and $r.Out.Contains('possible issue-number/task-ID confusion')) {
-    $script:Pass++; Write-Host 'PASS  T-66b unknown task ID + issue-number/task-ID confusion wording'
-}
-else { $script:Fail++; $script:Failures += 'T-66b'; Write-Host "FAIL  T-66b — exit=$($r.Exit) out='$($r.Out)'" }
+# b: (issue #291) folded into the parametrized ID-family validators after T-90:
+#    unknown task ID + issue-number/task-ID confusion wording, shared with T-90c.
 
-# c: two OPEN issues with the same valid board ID -> BOTH FAIL 'duplicate task-ID mapping'
-$imC = Join-Path $imDir 'c.json'
-Set-Content $imC -Value '[{"number":21,"title":"T001: first","body":"ref T001 here","state":"OPEN"},{"number":22,"title":"T001: second","body":"ref T001 here","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imC)
-$dupCount = [regex]::Matches($r.Out, 'duplicate task-ID mapping').Count
-if ($r.Exit -eq 1 -and $dupCount -eq 2 -and $r.Out.Contains('[FAIL] #21') -and $r.Out.Contains('[FAIL] #22') -and
-    $r.Out.Contains('issue-map: 2 checked, 2 failed')) {
-    $script:Pass++; Write-Host 'PASS  T-66c duplicate task-ID mapping fails every issue carrying the ID'
-}
-else { $script:Fail++; $script:Failures += 'T-66c'; Write-Host "FAIL  T-66c — exit=$($r.Exit) dups=$dupCount out='$($r.Out)'" }
+# c: (issue #291) folded into the parametrized ID-family validators after T-90:
+#    duplicate task-ID mapping, shared with T-90g.
 
 # d: valid title but the body lacks the ID token -> FAIL 'body does not reference'
 $imD = Join-Path $imDir 'd.json'
 Set-Content $imD -Value '[{"number":31,"title":"T002: work item","body":"no identifier in body","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imD)
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imD)
 if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #31') -and $r.Out.Contains('body does not reference')) {
     $script:Pass++; Write-Host 'PASS  T-66d body lacking the ID token -> FAIL'
 }
@@ -2971,7 +2968,7 @@ $imE = Join-Path $imDir 'e.json'
 Set-Content $imE -Value '[{"number":41,"title":"T001: implement thing","body":"fully covers T001 for real","state":"OPEN"}]' -Encoding UTF8
 $stHash0 = (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash
 $jrnHash0 = (Get-FileHash (Join-Path $p '.harness\journal.jsonl')).Hash
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imE)
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imE)
 if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #41') -and $r.Out.Contains('issue-map: 1 checked, 0 failed') -and
     (Get-FileHash (Join-Path $p '.harness\tasks.json')).Hash -eq $stHash0 -and
     (Get-FileHash (Join-Path $p '.harness\journal.jsonl')).Hash -eq $jrnHash0) {
@@ -2982,14 +2979,14 @@ else { $script:Fail++; $script:Failures += 'T-66e'; Write-Host "FAIL  T-66e — 
 # f: CLOSED issue with violations -> ignored by default (exit 0)
 $imF = Join-Path $imDir 'f.json'
 Set-Content $imF -Value '[{"number":51,"title":"bad title no prefix","body":"x","state":"CLOSED"}]' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imF)
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imF)
 if ($r.Exit -eq 0 -and $r.Out.Contains('issue-map: 0 checked, 0 failed') -and -not $r.Out.Contains('[FAIL]')) {
     $script:Pass++; Write-Host 'PASS  T-66f CLOSED issue with violations ignored by default'
 }
 else { $script:Fail++; $script:Failures += 'T-66f'; Write-Host "FAIL  T-66f — exit=$($r.Exit) out='$($r.Out)'" }
 
 # f2: the same CLOSED issue IS checked with -All (exit 1)
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imF, '-All')
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imF, '-All')
 if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #51') -and $r.Out.Contains('missing task-ID prefix') -and
     $r.Out.Contains('issue-map: 1 checked, 1 failed')) {
     $script:Pass++; Write-Host 'PASS  T-66f2 -All includes CLOSED issues (exit 1)'
@@ -3009,7 +3006,7 @@ else { $script:Fail++; $script:Failures += 'T-66h'; Write-Host "FAIL  T-66h — 
 # i: '.issues' wrapper accepted; state matching is case-insensitive ('open' is checked)
 $imI = Join-Path $imDir 'i.json'
 Set-Content $imI -Value '{"issues":[{"number":61,"title":"T002: wrapped","body":"mentions T002 here","state":"open"}]}' -Encoding UTF8
-$r = Invoke-HFile $p @('issue-map', '-Issues', $imI)
+$r = Invoke-HInProcess $p @('issue-map', '-Issues', $imI)
 if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #61') -and $r.Out.Contains('issue-map: 1 checked, 0 failed')) {
     $script:Pass++; Write-Host 'PASS  T-66i .issues wrapper + case-insensitive state accepted'
 }
@@ -3083,7 +3080,7 @@ New-Item -ItemType Directory -Force -Path $im90Dir | Out-Null
 #    -> PASS (pre-fix: 'missing task-ID prefix'; #88/#89 = F006/F007, same shape)
 $im90A = Join-Path $im90Dir 'a.json'
 Set-Content $im90A -Value '[{"number":87,"title":"F005: Docs - issue-map wording","body":"corrective for the F005 board task","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90A)
+$r = Invoke-HInProcess $p90 @('issue-map', '-Issues', $im90A)
 if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #87 F005') -and $r.Out.Contains('issue-map: 1 checked, 0 failed')) {
     $script:Pass++; Write-Host 'PASS  T-90a F-series title (F005:) passes via board match'
 }
@@ -3092,31 +3089,21 @@ else { $script:Fail++; $script:Failures += 'T-90a'; Write-Host "FAIL  T-90a — 
 # b: other non-T board-id forms (PH3 / I85C / P01) in one file -> all PASS
 $im90B = Join-Path $im90Dir 'b.json'
 Set-Content $im90B -Value '[{"number":101,"title":"PH3: phase work","body":"for PH3","state":"OPEN"},{"number":102,"title":"I85C: gate work","body":"refs I85C","state":"OPEN"},{"number":103,"title":"P01: policy work","body":"covers P01","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90B)
+$r = Invoke-HInProcess $p90 @('issue-map', '-Issues', $im90B)
 if ($r.Exit -eq 0 -and $r.Out.Contains('[PASS] #101 PH3') -and $r.Out.Contains('[PASS] #102 I85C') -and
     $r.Out.Contains('[PASS] #103 P01') -and $r.Out.Contains('issue-map: 3 checked, 0 failed')) {
     $script:Pass++; Write-Host 'PASS  T-90b PH/I85/P0-form titles pass via board match'
 }
 else { $script:Fail++; $script:Failures += 'T-90b'; Write-Host "FAIL  T-90b — exit=$($r.Exit) out='$($r.Out)'" }
 
-# c: unknown ids refused - 'T005:' (issue #5, no board T005) keeps the
-#    issue-number/task-ID confusion wording (generalized to any prefix);
-#    garbage prefix 'X999:' refused as unknown
-$im90C = Join-Path $im90Dir 'c.json'
-Set-Content $im90C -Value '[{"number":5,"title":"T005: nope","body":"T005","state":"OPEN"},{"number":9,"title":"X999: junk","body":"X999","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90C)
-if ($r.Exit -eq 1 -and $r.Out.Contains('issue-map: 2 checked, 2 failed') -and
-    $r.Out.Contains('unknown task ID T005') -and $r.Out.Contains('possible issue-number/task-ID confusion') -and
-    $r.Out.Contains('unknown task ID X999')) {
-    $script:Pass++; Write-Host 'PASS  T-90c unknown T005/X999 refused (confusion wording generalized)'
-}
-else { $script:Fail++; $script:Failures += 'T-90c'; Write-Host "FAIL  T-90c — exit=$($r.Exit) out='$($r.Out)'" }
+# c: (issue #291) folded into the parametrized ID-family validators at the end of
+#    this section: unknown task ID + confusion wording, shared with T-66b.
 
 # d: the #90 trap - retitling to an EXISTING but WRONG board id ('T001:' while the
 #    body is about F005) is refused by the body-reference check, never accepted
 $im90D = Join-Path $im90Dir 'd.json'
 Set-Content $im90D -Value '[{"number":87,"title":"T001: Docs - retitled to silence the gate","body":"corrective for the F005 board task","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90D)
+$r = Invoke-HInProcess $p90 @('issue-map', '-Issues', $im90D)
 if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #87') -and $r.Out.Contains('body does not reference the task ID')) {
     $script:Pass++; Write-Host 'PASS  T-90d existing-but-wrong id (T001 trap) refused via body reference'
 }
@@ -3126,7 +3113,7 @@ else { $script:Fail++; $script:Failures += 'T-90d'; Write-Host "FAIL  T-90d — 
 #    'missing task-ID prefix'; near-miss 'F005x' and wrong case 'f005' -> unknown
 $im90E = Join-Path $im90Dir 'e.json'
 Set-Content $im90E -Value '[{"number":11,"title":": empty token","body":"F005","state":"OPEN"},{"number":12,"title":"F005x: near miss","body":"F005x","state":"OPEN"},{"number":13,"title":"f005: wrong case","body":"f005","state":"OPEN"},{"number":14,"title":"F005","body":"F005","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90E)
+$r = Invoke-HInProcess $p90 @('issue-map', '-Issues', $im90E)
 $missCount = [regex]::Matches($r.Out, 'missing task-ID prefix').Count
 if ($r.Exit -eq 1 -and $r.Out.Contains('issue-map: 4 checked, 4 failed') -and $missCount -eq 2 -and
     $r.Out.Contains('unknown task ID F005x') -and $r.Out.Contains('unknown task ID f005')) {
@@ -3138,21 +3125,14 @@ else { $script:Fail++; $script:Failures += 'T-90e'; Write-Host "FAIL  T-90e — 
 #    body does not reference it -> refused)
 $im90F = Join-Path $im90Dir 'f.json'
 Set-Content $im90F -Value '[{"number":21,"title":"P01: policy work","body":"no identifier in body","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90F)
+$r = Invoke-HInProcess $p90 @('issue-map', '-Issues', $im90F)
 if ($r.Exit -eq 1 -and $r.Out.Contains('[FAIL] #21') -and $r.Out.Contains('body does not reference the task ID')) {
     $script:Pass++; Write-Host 'PASS  T-90f non-T id with missing body reference refused'
 }
 else { $script:Fail++; $script:Failures += 'T-90f'; Write-Host "FAIL  T-90f — exit=$($r.Exit) out='$($r.Out)'" }
 
-# g: uniqueness (IM-4) applies to non-T ids: two issues on F005 -> both fail
-$im90G = Join-Path $im90Dir 'g.json'
-Set-Content $im90G -Value '[{"number":31,"title":"F005: first","body":"ref F005","state":"OPEN"},{"number":32,"title":"F005: second","body":"ref F005","state":"OPEN"}]' -Encoding UTF8
-$r = Invoke-HFile $p90 @('issue-map', '-Issues', $im90G)
-$dup90Count = [regex]::Matches($r.Out, 'duplicate task-ID mapping').Count
-if ($r.Exit -eq 1 -and $dup90Count -eq 2 -and $r.Out.Contains('[FAIL] #31') -and $r.Out.Contains('[FAIL] #32')) {
-    $script:Pass++; Write-Host 'PASS  T-90g duplicate non-T id mapping fails every issue carrying the ID'
-}
-else { $script:Fail++; $script:Failures += 'T-90g'; Write-Host "FAIL  T-90g — exit=$($r.Exit) dups=$dup90Count out='$($r.Out)'" }
+# g: (issue #291) folded into the parametrized ID-family validators below:
+#    duplicate non-T id mapping, shared with T-66c.
 
 # h: exit-2 semantics preserved on the non-T fixture board (malformed issues input)
 $im90H = Join-Path $im90Dir 'broken.json'
@@ -3162,6 +3142,49 @@ if ($r.Exit -eq 2 -and $r.Err.Contains('issue-map')) {
     $script:Pass++; Write-Host 'PASS  T-90h malformed input on non-T board -> exit 2'
 }
 else { $script:Fail++; $script:Failures += 'T-90h'; Write-Host "FAIL  T-90h — exit=$($r.Exit) err='$($r.Err)'" }
+
+# Parametrized ID-family validation (issue #291): T-66b/c and T-90c/g asserted the
+# same two validators once per id family. ONE case table per validator now covers
+# engine ids (T###) and manual ids (F/PH/I85/P0 forms) alike.
+function Assert-IssueMapCases {
+    # Runs each case in-process and aggregates all mismatches into one assertion.
+    # Case keys: Proj, Dir, File, Json, Exit, Must[], Summary, Repeat=@{Text;Count}.
+    param([string]$Name, [hashtable[]]$Cases)
+    $fails = @()
+    foreach ($case in $Cases) {
+        $path = Join-Path $case.Dir "$($case.File).json"
+        Set-Content $path -Value $case.Json -Encoding UTF8
+        $r = Invoke-HInProcess $case.Proj @('issue-map', '-Issues', $path)
+        if ($r.Exit -ne $case.Exit) { $fails += "$($case.File): exit=$($r.Exit) expected $($case.Exit)" }
+        foreach ($m in @($case.Must)) { if (-not $r.Out.Contains($m)) { $fails += "$($case.File): out missing '$m'" } }
+        if ($case.Summary -and -not $r.Out.Contains($case.Summary)) { $fails += "$($case.File): summary missing '$($case.Summary)'" }
+        if ($case.Repeat) {
+            $n = [regex]::Matches($r.Out, $case.Repeat.Text).Count
+            if ($n -ne $case.Repeat.Count) { $fails += "$($case.File): '$($case.Repeat.Text)' x$n expected $($case.Repeat.Count)" }
+        }
+    }
+    if ($fails.Count -eq 0) { $script:Pass++; Write-Host "PASS  $Name" }
+    else { $script:Fail++; $script:Failures += $Name; Write-Host "FAIL  $Name — $($fails -join '; ')" }
+}
+Assert-IssueMapCases 'T-66b/T-90c unknown task IDs refused with the confusion hint (T and non-T families)' @(
+    @{ Proj = $p; Dir = $imDir; File = 'b'; Exit = 1
+       Json = '[{"number":14,"title":"T014: something","body":"T014","state":"OPEN"}]'
+       Must = @('unknown task ID', 'possible issue-number/task-ID confusion') },
+    @{ Proj = $p90; Dir = $im90Dir; File = 'c'; Exit = 1
+       Json = '[{"number":5,"title":"T005: nope","body":"T005","state":"OPEN"},{"number":9,"title":"X999: junk","body":"X999","state":"OPEN"}]'
+       Must = @('unknown task ID T005', 'possible issue-number/task-ID confusion', 'unknown task ID X999')
+       Summary = 'issue-map: 2 checked, 2 failed' }
+)
+Assert-IssueMapCases 'T-66c/T-90g duplicate task-ID mapping fails every issue carrying the ID (T and non-T families)' @(
+    @{ Proj = $p; Dir = $imDir; File = 'c'; Exit = 1
+       Json = '[{"number":21,"title":"T001: first","body":"ref T001 here","state":"OPEN"},{"number":22,"title":"T001: second","body":"ref T001 here","state":"OPEN"}]'
+       Must = @('[FAIL] #21', '[FAIL] #22', 'issue-map: 2 checked, 2 failed')
+       Repeat = @{ Text = 'duplicate task-ID mapping'; Count = 2 } },
+    @{ Proj = $p90; Dir = $im90Dir; File = 'g'; Exit = 1
+       Json = '[{"number":31,"title":"F005: first","body":"ref F005","state":"OPEN"},{"number":32,"title":"F005: second","body":"ref F005","state":"OPEN"}]'
+       Must = @('[FAIL] #31', '[FAIL] #32')
+       Repeat = @{ Text = 'duplicate task-ID mapping'; Count = 2 } }
+)
 
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause / play
@@ -3176,7 +3199,7 @@ $pA = New-TestProject 'gp-a'
 & $script:Harness init -Project $pA | Out-Null
 & $script:Harness add -Project $pA -Title 'T1' -Id 'T1' | Out-Null
 & $script:Harness global-pause -Project $pA | Out-Null
-$r = Invoke-HFile $pA @('next')
+$r = Invoke-HInProcess $pA @('next')
 if ($r.Out -match 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030a pause blocks next' } else { $script:Fail++; $script:Failures += 'T030a'; Write-Host "FAIL  T030a out='$($r.Out)'" }
 # claim should throw
 $threw = $false
@@ -3187,13 +3210,13 @@ if ($threw) { $script:Pass++; Write-Host 'PASS  T030b pause blocks claim' } else
 if (-not (Test-Path $gpStatePath) -or ((Get-Content $gpStatePath -Raw | ConvertFrom-Json).paused -eq $false)) { $script:Pass++; Write-Host 'PASS  T030c play clears pause' } else { $script:Fail++; $script:Failures += 'T030c'; Write-Host 'FAIL  T030c' }
 
 # T030d: play when not paused reports not-paused
-$r = Invoke-HFile $pA @('global-play')
+$r = Invoke-HInProcess $pA @('global-play')
 if ($r.Out -match 'not globally paused') { $script:Pass++; Write-Host 'PASS  T030d play not-paused' } else { $script:Fail++; $script:Failures += 'T030d'; Write-Host "FAIL  T030d out='$($r.Out)'" }
 
 # T030e: idempotent pause
 & $script:Harness global-pause -Project $pA | Out-Null
 & $script:Harness global-pause -Project $pA | Out-Null
-$r = Invoke-HFile $pA @('global-pause')
+$r = Invoke-HInProcess $pA @('global-pause')
 if ($r.Out -match 'ENABLED|Already') { $script:Pass++; Write-Host 'PASS  T030e pause idempotent' } else { $script:Fail++; $script:Failures += 'T030e'; Write-Host "FAIL  T030e" }
 & $script:Harness global-play -Project $pA | Out-Null
 & $script:Harness global-play -Project $pA | Out-Null
@@ -3220,11 +3243,11 @@ $p2 = New-TestProject 'gp-mp2'
 & $script:Harness add -Project $p2 -Title 'B' -Id 'B1' | Out-Null
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 & $script:Harness global-pause -Project $p1 | Out-Null
-$r1 = Invoke-HFile $p1 @('next')
-$r2 = Invoke-HFile $p2 @('next')
+$r1 = Invoke-HInProcess $p1 @('next')
+$r2 = Invoke-HInProcess $p2 @('next')
 if ($r1.Out -match 'GLOBAL PAUSE ACTIVE' -and $r2.Out -match 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030g multi-project pause blocks dispatch' } else { $script:Fail++; $script:Failures += 'T030g'; Write-Host "FAIL  T030g" }
 & $script:Harness global-play -Project $p1 | Out-Null
-$r1 = Invoke-HFile $p1 @('next')
+$r1 = Invoke-HInProcess $p1 @('next')
 if ($r1.Out -notmatch 'GLOBAL PAUSE ACTIVE') { $script:Pass++; Write-Host 'PASS  T030h multi-project play restores dispatch' } else { $script:Fail++; $script:Failures += 'T030h'; Write-Host "FAIL  T030h" }
 
 # T030i: repeated pause idempotency at state level (pausedAt unchanged)
@@ -3234,7 +3257,7 @@ $first = (Get-Content $gpStatePath2 -Raw | ConvertFrom-Json).pausedAt
 Start-Sleep -Milliseconds 50
 & $script:Harness global-pause -Project $p1 | Out-Null
 $second = (Get-Content $gpStatePath2 -Raw | ConvertFrom-Json).pausedAt
-$r = Invoke-HFile $p1 @('global-pause')
+$r = Invoke-HInProcess $p1 @('global-pause')
 if ($first -eq $second -and $r.Out -match 'Already globally paused') { $script:Pass++; Write-Host 'PASS  T030i repeated pause idempotent (pausedAt unchanged)' } else { $script:Fail++; $script:Failures += 'T030i'; Write-Host "FAIL  T030i" }
 
 # T030j: process restart persistence
@@ -3416,26 +3439,16 @@ Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
 
-# T109 (#225, D-065): engine default maxParallel raised 3 -> 5 (fresh boards only)
-$p = New-TestProject 'proj-t109-default-maxparallel'
-Run-H $p @('init')
-$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
-Assert-True 'T109 fresh init default maxParallel is 5' ([int]$st.maxParallel -eq 5)
-
-# T109: init on an existing board does not change its maxParallel (no -Force overwrite; existing state preserved)
+# T109 (#225, D-065): the fresh-board default maxParallel (5) is asserted by
+# T-01b, and the refused re-init by T-01d. What remains T109-specific is that an
+# EXPLICIT maxParallel survives both a refused re-init and a -Force re-init -
+# one composite assertion over the same fixture (issue #291).
 $p2 = New-TestProject 'proj-t109-preserve-maxparallel'
 Run-H $p2 @('init', '-MaxParallel', '2')
-$stBefore = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
-Assert-True 'T109 explicit init maxParallel is 2' ([int]$stBefore.maxParallel -eq 2)
-$threw = $false
-try { Run-H $p2 @('init') } catch { $threw = $true }
-Assert-True 'T109 re-init without Force is refused' $threw
-$stAfter = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
-Assert-True 'T109 re-init refusal preserves maxParallel' ([int]$stAfter.maxParallel -eq 2)
-# Force re-init keeps existing state file (templates-only reseed) so maxParallel remains unchanged
+try { Run-H $p2 @('init') } catch { }
 Run-H $p2 @('init', '-Force')
 $stForce = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
-Assert-True 'T109 Force re-init preserves existing maxParallel' ([int]$stForce.maxParallel -eq 2)
+Assert-True 'T109 explicit maxParallel preserved across refused and forced re-init' ([int]$stForce.maxParallel -eq 2)
 
 # restore suite default state
 $env:AGENT_BUDGET_STATE_PATH = $budgetState
