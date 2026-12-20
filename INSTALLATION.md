@@ -32,7 +32,7 @@ existing install), `BACKUP_AND_RECOVERY.md` (operational state).
 | OpenCode | 2.5.1, standalone binary | **Required** | Single inference provider configured below; service listens on `127.0.0.1:28894` by default |
 | git | 2.56.x | **Required** | Clone the repo; the worktree-isolation plugin shells out to git |
 | PowerShell | 5.1 (Windows default) | **Required** | Runs the harness scripts |
-| PowerShell 7 (`pwsh`) | any recent | Optional | `orchestration/harness/README.md` documents engine self-tests via `pwsh harness-tests.ps1` |
+| PowerShell 7 (`pwsh`) | any recent | Optional | `modules/factory-core/engine/README.md` documents engine self-tests via `pwsh harness-tests.ps1` |
 | gh CLI | 2.106.x | Optional | Issues backlog only (D-001); needs `repo` scope, plus `read:project` for Projects v2 |
 | Python 3.12 + uvx + godot-ai 4.5.3 | — | Optional | Only for the godot-ai MCP server (Godot editor bridge) |
 
@@ -66,11 +66,17 @@ pwsh tools/bootstrap.ps1          # preview with -DryRun first
 pwsh tools/bootstrap.ps1          # deploy for real
 ```
 
-`bootstrap.ps1` deploys the repo content into `~/.config/opencode` — `agents/*.md`
-into `agents/`, `config/AGENTS.md` verbatim into the live `AGENTS.md` (no
-placeholder substitution; a fresh machine's global instructions file comes from
-this copy), and `orchestration/` into `orchestration/` — and renders
-`config/opencode.json.template` into the live `opencode.json`. The template has
+`bootstrap.ps1` deploys the Factory modules into `~/.config/opencode`
+(`modules/<name>/manifest.json` is the source of truth for the file set and
+destinations): `factory-core` → `orchestration/harness/`, `factory-agents` →
+`agents/`, `factory-tools` → `tools/`, `factory-config` → `AGENTS.md` +
+`orchestration/factory/`, `factory-skills` → `skills/`, `factory-commands` →
+`commands/` (plus the optional adapter module under `factory/` with
+`-IncludeOptional`). `AGENTS.md` is copied verbatim (no placeholder
+substitution; a fresh machine's global instructions file comes from this copy).
+It then renders `modules/factory-config/template/opencode.json.template` (the
+repo-root `config/opencode.json.template` is a compatibility copy) into the live
+`opencode.json`. The template has
 four placeholders — you must supply the machine-specific values (category B, see
 `MIGRATION.md`):
 
@@ -139,12 +145,12 @@ unavailable (no GPU, no Basalt-Ada needed):
 3. **Engine self-tests** (after any engine change, and on fresh install):
 
    ```powershell
-   pwsh <repo>\orchestration\harness\harness-tests.ps1
+   pwsh <repo>\modules\factory-core\engine\harness-tests.ps1
    ```
 
    Expect all passed / 0 failed; exits non-zero on failure. The count is
-   engine-version-dependent: as of engine 2.2.3 (current `main`, 2026-12-17)
-   the suite reports 357 passed / 0 failed. `doctor.ps1 -SelfTest` (§2.3)
+   engine-version-dependent: as of engine 2.2.5 (current `main`, 2026-12-20)
+   the suite reports 396 passed / 0 failed. `doctor.ps1 -SelfTest` (§2.3)
    runs the same suite and should agree.
 
 **Inference checks** — require a reachable inference endpoint (local or remote):
@@ -174,7 +180,7 @@ repo → live, never the reverse.
    live files are taken automatically.
 3. `tools/doctor.ps1 -SelfTest` (add `-CompareLive` to check drift) — must pass
    before you trust the update.
-4. Engine self-tests: `pwsh orchestration\harness\harness-tests.ps1` — required
+4. Engine self-tests: `pwsh modules\factory-core\engine\harness-tests.ps1` — required
    whenever the engine (`harness.ps1` / `harness-tests.ps1`) changed.
 
 Rules: never edit files under `~/.config/opencode` that came from the repo without
