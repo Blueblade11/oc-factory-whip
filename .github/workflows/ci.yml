@@ -1,7 +1,8 @@
 name: harness-ci
 
-# Runs the harness engine self-test suite on Windows under BOTH PowerShell
-# editions (Windows PowerShell 5.1 + PowerShell 7). Required status check for
+# Runs the harness engine self-test suite and the module-layout tests on
+# Windows under BOTH PowerShell editions (Windows PowerShell 5.1 + PowerShell
+# 7), then verifies the factory module manifests. Required status check for
 # the autonomous-merge policy (docs/workflow/autonomous-merge-policy.md, gate
 # G2/G6): any nonzero exit or test failure fails the job; logs are archived.
 
@@ -38,6 +39,36 @@ jobs:
           $tail | Write-Host
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
+      - name: Module layout tests (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/module-layout-tests.ps1 2>&1 |
+            Tee-Object -FilePath module-layout-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 module layout tests FAILED'; exit 1 }
+          $tail = Get-Content module-layout-winps.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Module layout tests (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/module-layout-tests.ps1 2>&1 |
+            Tee-Object -FilePath module-layout-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'pwsh 7 module layout tests FAILED'; exit 1 }
+          $tail = Get-Content module-layout-pwsh7.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Factory modules verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/factory-modules.ps1 verify 2>&1 |
+            Tee-Object -FilePath factory-modules-verify.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'factory-modules verify FAILED'; exit 1 }
+
       - name: Archive test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -46,4 +77,7 @@ jobs:
           path: |
             selftest-winps.log
             selftest-pwsh7.log
+            module-layout-winps.log
+            module-layout-pwsh7.log
+            factory-modules-verify.log
           if-no-files-found: warn
