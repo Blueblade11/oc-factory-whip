@@ -15,7 +15,7 @@ subagent's depth — never a fixed per-agent pin:
 |---|---|
 | **1** - subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
 | **2** - child spawned by a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` | `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp) |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` |
 
 - **Free models** are the eligible + fresh entries of the infinite-quota
   eligibility registry, tried **in rotation** (durable round-robin cursor) so

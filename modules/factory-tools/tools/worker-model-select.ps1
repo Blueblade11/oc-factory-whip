@@ -159,8 +159,6 @@ function Emit-Result {
 
 # --- local Basalt/llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
 $localReachable = $null
-$probeLabel = 'basalt'
-$probeUrl = $BasaltUrl
 if ($SkipLocalProbe) {
     $reasons.Add('local Basalt health probe skipped (-SkipLocalProbe)')
 } else {
@@ -171,8 +169,6 @@ if ($SkipLocalProbe) {
             $wRaw = [System.IO.File]::ReadAllText($WorkerHealthFixturePath)
             if ($wRaw -match 'UNREACHABLE') { throw 'unreachable' }
             $localReachable = $true
-            $probeLabel = 'llama'
-            $probeUrl = $WorkerUrl
         } elseif ($BasaltModelsFixturePath) {
             $bRaw = [System.IO.File]::ReadAllText($BasaltModelsFixturePath)
             if ($bRaw -match 'UNREACHABLE') { throw 'unreachable' }
