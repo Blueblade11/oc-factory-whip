@@ -11,19 +11,27 @@ unless dispatched as a subagent.
 Models are chosen **at dispatch time** from the chain for the dispatched
 subagent's depth — never a fixed per-agent pin:
 
-| Depth | Chain (first try → fallback) |
+| Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp) |
-| **2** — child spawned by a level-1 worker | `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp) |
+| **1** - subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **2** - child spawned by a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` |
 
 - **Free models** are the eligible + fresh entries of the infinite-quota
   eligibility registry, tried **in rotation** (durable round-robin cursor) so
   consecutive depth-1 dispatches cycle through all eligible free models.
-- **`opencode-go/hy4-flash`** is the first paid fallback at both depths.
-- **`llama-local/qwen3.5-4b`** (llama.cpp) is always the final fallback.
+- **`basalt/qwen4-local`** (Basalt-Ada, local) is the first fallback after the
+  free rotation at depth 1, and the first candidate at depth 2.
+- **`opencode-go/hy4-flash`** is the paid fallback after `basalt/qwen4-local`
+  at depth 1/2.
+- **Escalation** (`-Escalation`) is for hard engineering only:
+  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` ->
+  `basalt/qwen4-local`. Never automatic.
 - Depth follows the active `experimental.subagent_depth` (read at runtime): with
   depth 2 the orchestrator dispatches level-1 workers; a worker spawning a
   level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
+- `llama-local/qwen3.5-4b` is no longer in any dispatch chain (replaced by
+  `basalt/qwen4-local`, #279).
 
 ## Search delegation (T104 / #218, owner 2026-12-18)
 
@@ -52,7 +60,7 @@ only**:
    general work) keeps the normal depth-chain selection above unchanged.
 3. The rate-limit policy below still applies: on HTTP 429 / quota exhaustion or
    a provider/model failure, swap to the next entry of the documented chain
-   (after `hy4-flash` that is `llama-local/qwen3.5-4b`), retry the same brief,
+   (after `hy4-flash` follow the documented chain for the dispatch), retry the same brief,
    record the swap, and escalate when the chain is exhausted.
 
 The policies are not contradictory: the rotation decides the worker model for
@@ -109,8 +117,10 @@ model:
   (`path`, `active`).
 - **Retry with next model priority:** on a rate limit the same brief is retried
   with the next model priority in the ordered chain (depth 1: free opencode-go
-  rotation -> `opencode-go/hy4-flash` -> `llama-local/qwen3.5-4b`; depth 2:
-  `hy4-flash` -> `llama-local/qwen3.5-4b`). An immediate dispatch failure calls
+  rotation -> `basalt/qwen4-local` -> `opencode-go/hy4-flash`; depth 2:
+  `basalt/qwen4-local` -> `opencode-go/hy4-flash`; escalation:
+  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` ->
+  `basalt/qwen4-local`). An immediate dispatch failure calls
   `-MarkRateLimited <provider/model>`; the checker's output `next_selection`
   previews the next-priority model/chain (selector invoked with
   `-NoRotationAdvance -SkipLocalProbe`).
@@ -135,11 +145,13 @@ Staleness: entries older than `max_age_days` (default 7, configurable) are
 effectively ineligible (skipped by the selector, remaining entries rotate).
 
 ### 2. Local Model Availability
-Local llama.cpp = the `llama-local` provider (`qwen3.5-4b`). The selector
-performs a read-only GET `${WorkerUrl}/health` (default `http://10.0.0.18:8080`)
-and reports reachability in `local_availability`; the final chain entry always
-includes `llama-local/qwen3.5-4b` and the dispatch attempt is the authority.
-Never start/stop/unload/restart anything.
+Local worker = `basalt/qwen4-local` (Basalt-Ada, `http://127.0.0.1:8080`).
+The selector may perform a read-only advisory probe when `-ProbeBasalt` is set
+(or when a Basalt models fixture is supplied for tests) and reports reachability
+in `local_availability.basalt`; the dispatch attempt is the authority.
+Never start/stop/unload/restart anything. Deprecated llama.cpp probe params
+(`WorkerUrl`/`WorkerHealthFixturePath`/`SkipLocalProbe`) are accepted for
+backwards compatibility.
 
 ### 3. Cheaper-Model Audit
 Same cadence. Rank top 3 paid chat models by cost, capability, context, reliability.
@@ -149,7 +161,7 @@ model and the designated first paid fallback.)
 
 ## Selector
 
-`tools/worker-model-select.ps1 -Depth <1|2>` prints JSON:
+`tools/worker-model-select.ps1 -Depth <1|2>` (or `-Escalation`) prints JSON:
 
 - `depth` — 1 or 2
 - `selected_model` — first candidate; pass it as the `subagent` tool's `model`
@@ -158,12 +170,15 @@ model and the designated first paid fallback.)
 - `rotation_index`, `rotation_count` — free-model cursor position (depth 1)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
-Options: `-ExcludeModel <model-id...>` (skip rate-limited/failed models),
-`-CooldownStatePath <file>` (default `orchestration/state/worker-model-cooldown.json`,
-gitignored), `-NoRotationAdvance` (read-only preview; no cursor advance),
-`-SkipLocalProbe` (skip the advisory llama.cpp health probe),
-`-RotationStatePath <file>`, `-RecordPath <file>` (append audit records),
-`-Now <iso>` (tests), `-WorkerHealthFixturePath <file>` (tests).
+Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
+(skip rate-limited/failed models), `-CooldownStatePath <file>` (default
+`orchestration/state/worker-model-cooldown.json`, gitignored),
+`-NoRotationAdvance` (read-only preview; no cursor advance),
+`-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
+reachability probe), `-RotationStatePath <file>`, `-RecordPath <file>` (append
+audit records), `-Now <iso>` (tests), `-WorkerHealthFixturePath <file>` (legacy
+llama.cpp fixture, compat), `-BasaltModelsFixturePath <file>` (Basalt probe
+fixture, tests).
 
 Tier `none` (chain empty) exits non-zero with `no eligible worker model —
 escalate to Oscar/owner`.
@@ -190,8 +205,9 @@ Scheduling is a deployment step (not created here).
 ## Example usage
 
 ```powershell
-pwsh tools/worker-model-select.ps1 -Depth 1   # level-1 subagent dispatch
-pwsh tools/worker-model-select.ps1 -Depth 2   # level-2 child (spawned by a level-1 worker)
+pwsh tools/worker-model-select.ps1 -Depth 1      # level-1 subagent dispatch
+pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child (spawned by a level-1 worker)
+pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
-pwsh tools/worker-model-allocation-tests.ps1  # 51 assertions, PS 7 + PS 5.1
+pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
 ```

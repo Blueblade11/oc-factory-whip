@@ -61,7 +61,7 @@
     {
       "src": "engine/templates/task-brief.md",
       "dest": "orchestration/harness/templates/task-brief.md",
-      "sha256": "296D51236AE0CEF113B4CFD55F826CD51CDB6FC9004F310B8EF96A10DEFAE05D"
+      "sha256": "F3679F3F3A8EED7C43287950B3C7E73D7C831C212797812B6A97E33AB6ADF7C2"
     },
     {
       "src": "engine/templates/TEST_RESULTS.md",
