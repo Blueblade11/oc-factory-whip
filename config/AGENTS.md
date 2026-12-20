@@ -49,7 +49,7 @@ have no nickname.
 
 | Alias (stable API/routing ID) | OpenCode display name | Pack (`%USERPROFILE%\Basalt-Ada\models\`) | Role |
 |---|---|---|---|
-| `qwen4-local` | `Qwen4 35B-A3B IQ3_XXS` | `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins, restored 2026-12-16 (owner directive); verified IQ3_XXS quantization; MTP drafting, spec 8 |
+| `qwen4-local` | `Qwen4 IQ3_XXS (bartowski)` | `Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins; IQ3_XXS experts + DFlash 2 drafter, spec 8, kv int8, 262144 context. (Earlier `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` pack retired 2026-12-20, T156/#268.) |
 | `qwen4-q5-legacy` | `Qwen4 35B-A3B UD-Q5_K_XL` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Selectable legacy/rollback profile; verified UD-Q5_K_XL quantization; MTP + DFlash2 drafting, spec 8 |
 | `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 | `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
