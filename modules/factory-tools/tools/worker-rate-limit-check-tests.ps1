@@ -140,7 +140,7 @@ Assert 'new entry kept' ($st7.models.'opencode-go/free-a' -ne $null)
 $cd8 = Join-Path $stateDir 'cooldown8.json'
 $out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') 2>&1
 $r8 = $out | ConvertFrom-Json
-Assert 'next priority after cooling free+hy4 is local llama' ($r8.next_selection.selected_model -eq 'llama-local/qwen3.5-4b' -and $r8.next_selection.tier -eq 'local')
+Assert 'next priority after cooling free+hy4 is basalt/qwen4-local' ($r8.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8.next_selection.tier -eq 'qwen4-local')
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
