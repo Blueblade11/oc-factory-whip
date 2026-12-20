@@ -129,7 +129,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "C6230A0244CC541B40B0CD836638848555953FC5ADB12EB88DE0247CA556B3AA"
+      "sha256": "413985A7DDBBCFC6F9D7688D6F1E537A00EE060BEBDEB5FFEA2CF840501A1270"
     },
     {
       "src": "tools/perry-fallback-tests.ps1",
