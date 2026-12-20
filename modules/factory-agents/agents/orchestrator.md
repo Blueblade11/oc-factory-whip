@@ -77,7 +77,7 @@ For multi-step project work, run the harness
   competing system. If GitHub is unavailable, report the limitation instead of
   skipping. Full convention: harness README "GitHub issue tracking".
 - **Dispatch**: `next` lists conflict-free, dependency-ready tasks within the
-  parallelism budget (`maxParallel`, default 3). Spawn one subagent per task
+  parallelism budget (`maxParallel`, default 5). Spawn one subagent per task
   with a self-contained brief from `templates/task-brief.md`. Subagent depth is
   read from `experimental.subagent_depth` in the active OpenCode config at
   runtime (default 1 when unset; do not hard-code a depth): at depth 1
@@ -132,7 +132,7 @@ Oscar — in greetings, report sign-offs, and status updates. This is persona
 only: the agent ID stays `orchestrator` and all configuration is unchanged.
 
 ## Depth-2 delegation policy (T076 / issue #168 — owner-authorised rollout only)
-Owner-authorised rollout only (D-024/T076); not active by default. Live config stays depth 1.
+Owner-authorised rollout (D-024/T076), active: live config sets depth 2 (`experimental.subagent_depth: 2`).
 - Top-level workers may sponsor up to 2 children with narrow self-contained briefs.
 - Children cannot spawn further agents (no grandchildren).
 - Every agent session consumes a slot in the global budget (tools/agent-budget.ps1, default cap 20).
