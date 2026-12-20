@@ -71,6 +71,7 @@ import proxy  # noqa: E402
 
 PROXY_PY = os.path.join(GATE_DIR, "proxy.py")
 SET_GATE_PS1 = os.path.join(GATE_DIR, "set-gate.ps1")
+START_PROXY_PS1 = os.path.join(GATE_DIR, "start-proxy.ps1")
 DEFAULT_CONFIG = os.path.join(GATE_DIR, "gate-config.json")
 DEFAULT_HOLIDAYS = os.path.join(GATE_DIR, "holidays-cn.json")
 
@@ -1324,6 +1325,61 @@ class TestSetGateScript(unittest.TestCase):
                 os.remove(self.config_path)
                 for name in self.backups():
                     os.remove(os.path.join(self.tmp.name, name))
+
+
+# ---------------------------------------------------------------------------
+# start-proxy.ps1 (regression: issue #293 -- pwsh 7 parses JSON ints as Int64)
+# ---------------------------------------------------------------------------
+
+
+class TestStartProxyScript(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shells = available_shells()
+        if not cls.shells:
+            raise unittest.SkipTest("no PowerShell interpreter found")
+
+    def test_listen_port_accepted_under_every_shell(self):
+        # Occupy an ephemeral port so the proxy can never actually start, then
+        # run start-proxy.ps1 against a config naming that port. Whatever the
+        # outcome (already running / bind failure), it must NOT be the port
+        # validation error -- ConvertFrom-Json returns Int64 on pwsh 7 and the
+        # old `-isnot [int]` check rejected a valid config there (issue #293).
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        tmp = tempfile.TemporaryDirectory(prefix="dsg293-startproxy-")
+        self.addCleanup(tmp.cleanup)
+        config_path = os.path.join(tmp.name, "gate-config.json")
+        write_json(config_path, {
+            "enabled": True,
+            "listenHost": "127.0.0.1",
+            "listenPort": port,
+            "upstreamBaseUrl": "https://api.deepseek.com",
+            "holidayExempt": True,
+            "peakWindowsUtc": [
+                {"days": ["Mon"], "startUtc": "01:00", "endUtc": "04:00"},
+            ],
+            "maxBodyBytes": 67108864,
+            "logPath": os.path.join(tmp.name, "gate.jsonl"),
+            "holidaysPath": os.path.join(GATE_DIR, "holidays-cn.json"),
+        })
+
+        for label, shell in self.shells:
+            with self.subTest(shell=label):
+                result = subprocess.run(
+                    [shell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", START_PROXY_PS1, "-ConfigPath", config_path],
+                    capture_output=True, text=True, timeout=120,
+                    encoding="utf-8", errors="replace")
+                output = (result.stdout or "") + (result.stderr or "")
+                self.assertNotIn(
+                    "listenPort must be an integer", output,
+                    "%s rejected a valid integer listenPort: %r" % (label, output))
+                self.assertNotEqual(result.returncode, 0, output)
 
 
 # ---------------------------------------------------------------------------
