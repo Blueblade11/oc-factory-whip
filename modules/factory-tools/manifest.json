@@ -189,7 +189,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "5D107A5D201BBC309FDA0175A6ED29A047E6A62496E4A775D5B072D7E7312A1C"
+      "sha256": "3B2782667DAA6B896A93C2E5EB5A47B90B5D7CD4F82B761ACDD1B0CFD055D132"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
