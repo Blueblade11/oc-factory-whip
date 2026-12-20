@@ -14,8 +14,8 @@ recovery) with exclusive residency; multi-model dispatch is **disabled by
 default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
 
 **Current dispatch model policy (owner 2026-12-18, current harness):** subagent
-models are selected **at dispatch time** — never a fixed per-agent pin — with
-`D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`:
+models are selected **at dispatch time** - never a fixed per-agent pin - with
+`tools/worker-model-select.ps1 -Depth <1|2>`:
 - **Depth 1** (subagent dispatched by the orchestrator / top level): free
   `opencode-go` models in rotation (`opencode-go/beam-contributor`,
   `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) →
@@ -175,7 +175,7 @@ A reusable project execution harness now lives at
   top-level worker may sponsor one child level, children cannot spawn),
   routes completed work through an independent verifier, records verdicts,
   integrates in dependency order, and resumes from persisted state after any
-  interruption. Model selection: `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`;
+  interruption. Model selection: `tools/worker-model-select.ps1 -Depth <1|2>`;
   swap to the next chain model on rate limit/failure. Per-project docs:
   `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
 - **Issue titles (global rule, 2026-12-15)**: every GitHub issue for a board
