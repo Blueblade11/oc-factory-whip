@@ -49,7 +49,7 @@
     {
       "src": "tools/boundary-check.ps1",
       "dest": "tools/boundary-check.ps1",
-      "sha256": "C2831DFC25C8FE34BE78F92407A28D7081C3F99805B3E0962D57EFC8B87DC890"
+      "sha256": "842BA87819469EA22CC9A358F652CB10112840BFB143118BC7F117303706E741"
     },
     {
       "src": "tools/demo-central-engine.ps1",
