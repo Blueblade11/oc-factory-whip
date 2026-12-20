@@ -48,6 +48,23 @@ function Assert {
 $work = Join-Path $env:TEMP ('factory-module-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
+# Hermetic dependency stubs: bootstrap.ps1 -DryRun still runs its read-only
+# dependency checks (git, a PowerShell host, opencode), so a runner without the
+# opencode CLI on PATH would fail L*/P* for the wrong reason. Prepend a temp
+# stub dir for the duration of the suite; the caller's PATH is restored in the
+# outer finally. git and a PowerShell host are expected on the runner already.
+$stubBin = Join-Path $work 'stub-bin'
+New-Item -ItemType Directory -Force -Path $stubBin | Out-Null
+Set-Content -LiteralPath (Join-Path $stubBin 'opencode.cmd') -Encoding ASCII -Value @(
+    '@echo off',
+    'rem TEST FIXTURE - stub opencode CLI created by module-layout-tests.ps1.',
+    'rem It exists only so bootstrap.ps1 dependency checks see opencode on PATH;',
+    'rem it is never the host install and does nothing.',
+    'exit /b 0'
+)
+$savedPath = $env:PATH
+$env:PATH = $stubBin + [System.IO.Path]::PathSeparator + $savedPath
+
 function New-FixtureModuleTree {
     # Build a temp modules root. $Modules: name -> @{ Kind; Version; Requires;
     # Files = @( @{ Src; Dest; Content; Sha? } ) } (Sha overrides the real hash).
@@ -202,6 +219,8 @@ try {
 
     # ========================================================================
     Write-Host 'L. bootstrap -DryRun is side-effect free (temp LiveDir)'
+    $ocResolved = Get-Command opencode -ErrorAction SilentlyContinue
+    Assert 'L0 opencode resolves to the test stub, not the host install' ($null -ne $ocResolved -and $ocResolved.Source.StartsWith($stubBin, 'OrdinalIgnoreCase')) "source=$(if ($ocResolved) { $ocResolved.Source } else { '<none>' })"
     $live = Join-Path $work 'live-empty'
     New-Item -ItemType Directory -Force -Path $live | Out-Null
     $bootOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -DryRun -LiveDir $live -InferenceBaseUrl 'http://localhost:1/v1' 2>&1 | Out-String
@@ -337,6 +356,7 @@ try {
     $ErrorActionPreference = $prevEap
 }
 finally {
+    $env:PATH = $savedPath
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
