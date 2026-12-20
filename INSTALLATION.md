@@ -56,14 +56,14 @@ committing agent runs.
 ### 2.1 Clone the repository
 
 ```powershell
-git clone <repo-url> D:\oc-factory-whip   # or any path you prefer
+git clone <repo-url> <repo-root>   # or any path you prefer
 ```
 
 ### 2.2 Deploy + render config
 
 ```powershell
-D:\oc-factory-whip\tools\bootstrap.ps1          # preview with -DryRun first
-D:\oc-factory-whip\tools\bootstrap.ps1          # deploy for real
+pwsh tools/bootstrap.ps1          # preview with -DryRun first
+pwsh tools/bootstrap.ps1          # deploy for real
 ```
 
 `bootstrap.ps1` deploys the repo content into `~/.config/opencode` — `agents/*.md`
@@ -90,7 +90,7 @@ repo and never deployed by git — place them out-of-band (see §2.5 and
 real endpoint URL:
 
 ```powershell
-D:\oc-factory-whip\tools\bootstrap.ps1 -InferenceBaseUrl http://<host>:8080/v1
+pwsh tools/bootstrap.ps1 -InferenceBaseUrl http://<host>:8080/v1
 ```
 
 `-InferenceBaseUrl` renders `{{INFERENCE_BASE_URL}}` (default
@@ -104,7 +104,7 @@ confirm reachability later with `doctor.ps1 -CheckService` (§2.5).
 ### 2.3 Verify the install
 
 ```powershell
-D:\oc-factory-whip\tools\doctor.ps1 -SelfTest
+pwsh tools/doctor.ps1 -SelfTest
 ```
 
 `doctor.ps1 -SelfTest` validates the installation (deployed files, rendered config,
@@ -133,7 +133,7 @@ unavailable (no GPU, no Basalt-Ada needed):
 2. **Doctor self-test**:
 
    ```powershell
-   D:\oc-factory-whip\tools\doctor.ps1 -SelfTest
+   pwsh tools/doctor.ps1 -SelfTest
    ```
 
 3. **Engine self-tests** (after any engine change, and on fresh install):
