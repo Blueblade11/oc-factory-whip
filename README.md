@@ -11,7 +11,7 @@ Sole exception: the read-only `plan` (Perry) agent uses external
 
 Future expansion to gentrify the harness will be considered in the future, after full feature implentation is completed and verified.
 
-- Full protocol: [`orchestration/harness/README.md`](orchestration/harness/README.md)
+- Full protocol: [`modules/factory-core/engine/README.md`](modules/factory-core/engine/README.md)
 - Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - Audit: [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md)
 - Finish line: [`docs/COMPLETION-CHECKLIST.md`](docs/COMPLETION-CHECKLIST.md)
@@ -31,10 +31,11 @@ work, not an acceptance criterion.
 
 | Path | Role |
 |---|---|
-| `agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) |
+| `modules/factory-agents/agents/` | Agent definitions: `orchestrator.md`, `implementer.md`, `verifier.md`, `documenter.md` (YAML frontmatter + role prompt; all pinned `basalt/qwen4-local`) |
 | `config/` | `opencode.json.template` — the global OpenCode config with machine-specific values replaced by `{{PLACEHOLDERS}}`; `AGENTS.md` — global agent instructions (documents example live paths) |
 | `docs/` | Project docs: `DECISIONS.md` (decision log), `ISSUE_POLICY.md`, `SANDBOX_INVENTORY.md`, `reports/` (verification records) |
-| `orchestration/harness/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`), `selftest-results/`, `README.md` (protocol), `HARNESS_AUDIT_REPORT.md` |
+| `modules/factory-core/engine/` | The engine: `harness.ps1` (task board), `harness-tests.ps1` (self-tests), `templates/` (PROJECT/DECISIONS/TEST_RESULTS/CHANGELOG seeds + `task-brief.md`, `context.md`, `codebase-map.md`, `decision-question.md`), `README.md` (protocol), `SKILLS.md` |
+| `orchestration/harness/` | Audit + archive: `HARNESS_AUDIT_REPORT.md` (2026-12-14 audit), `selftest-results/`, and legacy engine copies (canonical source is `modules/factory-core/engine/`) |
 | `orchestration/retired/` | Immutable history of the retired 2026-12-12 Ollama-based delegation stack — scripts, templates, registry and specialist definitions. Do not use or re-point. |
 | `orchestration/state/` | *(excluded from git)* validation-campaign records and verification evidence |
 | `.gitignore` | Excludes operational state, secrets, backups, runtime/model artefacts (see D-006 in `docs/DECISIONS.md`) |
@@ -91,19 +92,19 @@ exclusive model residency; workers do not run concurrently with the Qwen4 pack.
 |---|---|
 | Install on a new machine | [`INSTALLATION.md`](INSTALLATION.md) |
 | Move the harness to a new Windows PC | [`MIGRATION.md`](MIGRATION.md) |
-| Run the engine self-tests | `pwsh orchestration/harness/harness-tests.ps1` (deterministic; exits non-zero on failure; run after any engine change) |
-| Harness command reference | `pwsh orchestration/harness/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume, checkpoint, event, stats, update, reap, report, sync` |
+| Run the engine self-tests | `pwsh modules/factory-core/engine/harness-tests.ps1` (deterministic; exits non-zero on failure; run after any engine change) |
+| Harness command reference | `pwsh modules/factory-core/engine/harness.ps1 help` — `init, add, list, next, claim, start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume, checkpoint, event, stats, update, reap, report, sync` |
 | Initialise a project's task board | `harness.ps1 init -Project <path>` → creates `<project>\.harness\` |
 
 ## The loop (orchestrator)
 
-Condensed from `orchestration/harness/README.md` ("The loop"):
+Condensed from `modules/factory-core/engine/README.md` ("The loop"):
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness/PROJECT_STATE.md`.
 2. Generate/update tasks for outstanding objectives (`add`; update `PROJECT.md`/`DECISIONS.md`).
 3. `next` → dispatchable tasks (dependency-ready, conflict-free, within `maxParallel` budget — default 5).
 4. Dispatch one subagent per task with a self-contained brief (`templates/task-brief.md`);
-   subagent depth is 1, so briefs must carry everything.
+   subagent depth is 2, so briefs must carry everything.
 5. Collect results → `impl-done` → dispatch the **verifier** (independent of the
    implementer) → record stage verdicts + evidence.
 6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt limit
@@ -163,8 +164,8 @@ immutable; see `orchestration/README.md` and `MIGRATION.md`.
 
 **Verified:**
 
-- **Harness engine** - 357/357 self-tests passing (engine 2.2.3, verified 2026-12-17,
-  both editions, T-01..T-90h); re-run any time: `pwsh orchestration/harness/harness-tests.ps1`.
+- **Harness engine** - 396/396 self-tests passing (engine 2.2.5; re-run 2026-12-20 on
+  PowerShell 7); re-run any time: `pwsh modules/factory-core/engine/harness-tests.ps1`.
 - **Worktree isolation** — verified end-to-end 2026-12-14 (8 checks: concurrent
   isolated agents, distinct branches/worktrees, main-checkout preservation,
   empty-worktree cleanup, failure work-retention, review-merge-integration):

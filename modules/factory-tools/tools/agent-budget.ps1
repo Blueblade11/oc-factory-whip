@@ -17,7 +17,7 @@
 #                     resolved relative to the repo root of this script)
 #   -MaxTotal         global cap (default 20)
 #   -MaxChildrenPerParent  per-parent child cap (default 2)
-#   -LeaseSeconds     lease TTL (default 600)
+#   -LeaseSeconds     lease TTL (default 3600)
 
 [CmdletBinding()]
 param(
@@ -43,11 +43,18 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if (-not $StatePath) {
-    # default relative to the install root: the tool is installed at
-    # <repo>\tools, so exactly one parent is <repo> - the same state file the
-    # engine resolves from <repo>\orchestration\harness
-    # (<repo>\orchestration\state\agent-budget.json, Get-AgentBudgetStatePath).
+    # Default relative to the install root (same dual-layout heuristic as the
+    # sibling tools, e.g. global-pause.ps1 / worker-model-select.ps1):
+    #   live install  : <root>\tools                        -> <root>
+    #   module source : <repo>\modules\factory-tools\tools  -> <repo>
+    # The orchestration/ marker decides which parent is the root, so the
+    # default is always <root>\orchestration\state\agent-budget.json - the
+    # documented location (docs/workflow/agent-orchestration-policy.md).
     $repoRoot = Split-Path -Parent $PSScriptRoot
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+        $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+    }
+    if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
     $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
 }
 

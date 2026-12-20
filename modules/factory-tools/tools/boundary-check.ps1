@@ -43,7 +43,7 @@
     pwsh tools/boundary-check.ps1
 
 .EXAMPLE
-    pwsh tools/boundary-check.ps1 -Root . -Paths agents/orchestrator.md
+    pwsh tools/boundary-check.ps1 -Root . -Paths modules/factory-agents/agents/orchestrator.md
 #>
 [CmdletBinding()]
 param(

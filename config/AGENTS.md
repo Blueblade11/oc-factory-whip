@@ -14,14 +14,16 @@ recovery) with exclusive residency; multi-model dispatch is **disabled by
 default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
 
 **Current dispatch model policy (owner 2026-12-18, current harness):** subagent
-models are selected **at dispatch time** — never a fixed per-agent pin — with
-`D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`:
+models are selected **at dispatch time** - never a fixed per-agent pin - with
+`tools/worker-model-select.ps1 -Depth <1|2>`:
 - **Depth 1** (subagent dispatched by the orchestrator / top level): free
   `opencode-go` models in rotation (`opencode-go/beam-contributor`,
-  `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) →
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
-- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash` →
-  `llama-local/qwen3.5-4b`.
+  `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) ->
+  `basalt/qwen4-local` -> `opencode-go/hy4-flash`.
+- **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
+  `opencode-go/hy4-flash`.
+- **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
 On a rate limit (429/quota) or model/provider failure, swap to the next entry in
 `fallback_chain` and retry the same brief; record the swap; escalate when the
 chain is exhausted. Full policy: `docs/workflow/worker-model-allocation.md`.
@@ -88,9 +90,10 @@ no per-agent automatic fallback field; see "Agents".
 
 **Model policy (owner 2026-12-18, current harness): every subagent model is
 chosen at dispatch time from the depth chain** (see "Dispatch model policy"
-above; depth 1 free opencode-go rotation → `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`; depth 2 `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`), except the read-only `plan` (Perry) agent, pinned to
+above; depth 1 free opencode-go rotation -> `basalt/qwen4-local` ->
+`opencode-go/hy4-flash`; depth 2 `basalt/qwen4-local` ->
+`opencode-go/hy4-flash`; escalation `opencode-go/deepseek-v4.1-flash` ->
+`opencode-go/hy4-flash` -> `basalt/qwen4-local`), except the read-only `plan` (Perry) agent, pinned to
 the external `opencode-go/kimi-k3.1-pro`. Historical: the 2026-12-16 baseline
 ran every agent on `basalt/qwen4-local` (Qwen4-35B-A3B GSQ-RCO IQ3_XXS) and
 superseded the 2026-12-13 / 2026-12-18 Basalt profile swaps
@@ -175,7 +178,7 @@ A reusable project execution harness now lives at
   top-level worker may sponsor one child level, children cannot spawn),
   routes completed work through an independent verifier, records verdicts,
   integrates in dependency order, and resumes from persisted state after any
-  interruption. Model selection: `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`;
+  interruption. Model selection: `tools/worker-model-select.ps1 -Depth <1|2>`;
   swap to the next chain model on rate limit/failure. Per-project docs:
   `.harness\{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md`.
 - **Issue titles (global rule, 2026-12-15)**: every GitHub issue for a board
