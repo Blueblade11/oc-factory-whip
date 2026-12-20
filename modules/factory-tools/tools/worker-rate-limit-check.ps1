@@ -14,8 +14,9 @@
 
     worker-model-select.ps1 omits cooling models from selection/fallback_chain;
     the orchestrator retries the SAME brief with the next model priority from
-    the selector chain (depth 1: free opengo rotation -> opencode-go/hy4-flash
-    -> llama-local/qwen3.5-4b; depth 2: hy4-flash -> llama-local/qwen3.5-4b).
+    the selector chain (depth 1: free opencode-go rotation -> basalt/qwen4-local
+    -> opencode-go/hy4-flash; depth 2: basalt/qwen4-local -> opencode-go/hy4-flash;
+    escalation: deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local).
 
     -MarkRateLimited <model...> marks models immediately (e.g. on a dispatch
     failure) for the same cool-off cap. -SkipDetection disables the session
