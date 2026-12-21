@@ -3450,6 +3450,79 @@ Run-H $p2 @('init', '-Force')
 $stForce = Get-Content (Join-Path $p2 '.harness\tasks.json') -Raw | ConvertFrom-Json
 Assert-True 'T109 explicit maxParallel preserved across refused and forced re-init' ([int]$stForce.maxParallel -eq 2)
 
+# ---------------------------------------------------------------- T236 corrective-task conventions (#328)
+# 1) Auto ID allocation when -Id omitted + collision-proof
+$p = New-TestProject 'proj-t236-autoid'
+Run-H $p @('init')
+Assert-Ok 'T236a auto-id allocates T001 when -Id omitted' $p @('add', '-Title', 'first') 'T001 -> Ready'
+Assert-Ok 'T236b auto-id allocates T002 (no collision)' $p @('add', '-Title', 'second') 'T002 -> Ready'
+# Manual ID leaves a gap; auto-allocation must still avoid collisions and pick next unused
+Run-H $p @('add', '-Id', 'T010', '-Title', 'manual gap')
+$out = & $script:Harness add -Project $p -Title 'after gap' 2>&1 | Out-String
+Assert-True 'T236c auto-id after manual gap avoids collision (allocates T011)' ($out -match 'T011 -> Ready')
+# Explicit duplicate is refused
+Assert-Throws 'T236d explicit duplicate id refused' $p @('add', '-Id', 'T001', '-Title', 'dup')
+
+# 2) Task kind presets verify stages at add time (explicit -Verify wins)
+$p = New-TestProject 'proj-t236-kind'
+Run-H $p @('init')
+Assert-Ok 'T236e doc-only kind presets verify [1,6]' $p @('add', '-Title', 'doc fix', '-TaskKind', 'doc-only') 'T001 -> Ready'
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t1 = $st.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T236f doc-only kind stored on task' ($t1.taskKind -eq 'doc-only')
+Assert-True 'T236g doc-only preset stages are 1,6' ((@($t1.verify) -join ',') -eq '1,6')
+Assert-Ok 'T236h explicit -Verify overrides kind preset' $p @('add', '-Title', 'doc but custom', '-TaskKind', 'doc-only', '-Verify', '1,2,6') 'T002 -> Ready'
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t2 = $st.tasks | Where-Object { $_.id -eq 'T002' }
+Assert-True 'T236i explicit -Verify wins over preset' ((@($t2.verify) -join ',') -eq '1,2,6')
+Assert-Throws 'T236j unknown task kind refused' $p @('add', '-Title', 'bad kind', '-TaskKind', 'bogus')
+Assert-Ok 'T236k code kind maps to full stages' $p @('add', '-Title', 'code task', '-TaskKind', 'code') 'T003 -> Ready'
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t3 = $st.tasks | Where-Object { $_.id -eq 'T003' }
+Assert-True 'T236l code kind stages are 1-6' ((@($t3.verify) -join ',') -eq '1,2,3,4,5,6')
+
+# 3) CorrectiveOf records relationship WITHOUT hard Deps edge
+$p = New-TestProject 'proj-t236-corrective'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'parent', '-Files', 'a.txt')
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'ok')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'needs correction')
+# corrective added while parent is Failed - must be Ready (no dep edge)
+Assert-Ok 'T236m corrective added (no deps) becomes Ready' $p @('add', '-Title', 'corrective fix', '-CorrectiveOf', 'T001') 'T002 -> Ready'
+$st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t2 = $st.tasks | Where-Object { $_.id -eq 'T002' }
+Assert-True 'T236n correctiveOf stored on task' ($t2.correctiveOf -eq 'T001')
+Assert-True 'T236o corrective has no hard deps' ((@($t2.deps)).Count -eq 0)
+Assert-Status 'T236p corrective is Ready (not gated by parent)' $p 'T002' 'Ready'
+# The key wedge case: reopening the corrected parent must NOT wedge the corrective
+Run-H $p @('reopen', '-Id', 'T001')
+Assert-Status 'T236q parent reopened to Ready' $p 'T001' 'Ready'
+Assert-Status 'T236r corrective remains Ready after parent reopen (no wedge)' $p 'T002' 'Ready'
+
+# CorrectiveOf validation
+Assert-Throws 'T236s CorrectiveOf target must exist' $p @('add', '-Title', 'bad', '-CorrectiveOf', 'T999')
+Assert-Throws 'T236t CorrectiveOf cannot reference self' $p @('add', '-Id', 'T099', '-Title', 'self', '-CorrectiveOf', 'T099')
+Assert-Throws 'T236u CorrectiveOf cannot also be in Deps' $p @('add', '-Title', 'dep conflict', '-CorrectiveOf', 'T001', '-Deps', 'T001')
+
+# 4) Journal rebuild preserves correctiveOf and taskKind
+$p = New-TestProject 'proj-t236-rebuild'
+Run-H $p @('init')
+Run-H $p @('add', '-Title', 'parent task', '-Files', 'p.txt')
+Run-H $p @('add', '-Title', 'doc corrective', '-CorrectiveOf', 'T001', '-TaskKind', 'doc-only')
+# corrupt tasks.json to force journal rebuild
+Set-Content (Join-Path $p '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $p @('list')
+$stAfter = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t2b = $stAfter.tasks | Where-Object { $_.id -eq 'T002' }
+Assert-True 'T236v rebuild preserves correctiveOf' ($t2b.correctiveOf -eq 'T001')
+Assert-True 'T236w rebuild preserves taskKind' ($t2b.taskKind -eq 'doc-only')
+Assert-True 'T236x rebuild preserves kind-preset verify stages' ((@($t2b.verify) -join ',') -eq '1,6')
+$t1b = $stAfter.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T236y rebuild keeps null correctiveOf for normal task' ($null -eq $t1b.correctiveOf)
+Assert-True 'T236z rebuild keeps null taskKind for normal task' ($null -eq $t1b.taskKind)
+
 # restore suite default state
 $env:AGENT_BUDGET_STATE_PATH = $budgetState
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
