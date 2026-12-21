@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>oc-factory-whip — Architecture Dashboard</title>
   <link rel="stylesheet" href="style.css">
+  <script>(function(){try{var t=localStorage.getItem('dashboard-theme');if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','light');}})();</script>
 </head>
 <body>
   <div class="app">
@@ -13,6 +14,7 @@
         <h1>oc-factory-whip</h1>
         <div class="repo">architecture dashboard</div>
         <div class="head" id="head-sha">head: —</div>
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle theme">Light</button>
       </div>
       <nav class="nav" id="tabs" aria-label="Dashboard sections"></nav>
       <footer>
@@ -30,6 +32,7 @@
           <h2>Overview — component map</h2>
           <p>Seven architectural components from ARCHITECTURE.md §1 plus the GitHub/gh integration status. Click a box for its path, role and key facts. This dashboard reads the board from disk; it never starts or stops any inference server.</p>
         </div>
+        <div id="component-map"></div>
         <div class="grid" id="component-grid"></div>
         <div class="detail hidden" id="component-detail"></div>
       </section>
@@ -72,6 +75,7 @@
           <h2>Task Lifecycle</h2>
           <p>Engine-enforced state machine (ARCHITECTURE.md §4). Click a state for its entry conditions and rules. Side states are shown dashed.</p>
         </div>
+        <div id="lifecycle-diagram"></div>
         <div class="lifecycle-flow" id="lifecycle-flow"></div>
         <div class="detail hidden" id="lifecycle-detail"></div>
         <div class="table-wrap" style="margin-top:20px">
@@ -88,6 +92,7 @@
           <p>Read from <span class="code">/api/tasks</span> (the on-disk harness board). Search, filter and expand rows. The rest of the dashboard stays usable if the board is unavailable.</p>
         </div>
         <div id="board-banner"></div>
+        <div id="board-chart"></div>
         <div class="counts" id="board-counts"></div>
         <div class="toolbar">
           <input type="text" id="board-search" placeholder="Search id or title…" aria-label="Search tasks">

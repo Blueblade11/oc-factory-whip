@@ -1,4 +1,6 @@
-# Architecture Dashboard (D001 / issue #310)
+# Architecture Dashboard
+
+Theming: light mode default, dark via header toggle persisted in localStorage (dashboard-theme). Overview includes a component-map SVG diagram. (D001 / issue #310)
 
 An interactive, fully offline HTML dashboard for exploring the `oc-factory-whip`
 architecture with **live task-board data served from disk**. All static content
@@ -110,6 +112,6 @@ own URL in a browser.
 
 - `launch.ps1` — PowerShell HTTP launcher (PS 5.1 + pwsh 7)
 - `index.html` — dashboard shell
-- `style.css` — dark theme
+- `style.css` - light default theme with dark override via data-theme
 - `architecture-data.js` — static structured architecture model (`ARCH_DATA`)
 - `app.js` — vanilla JS rendering and API integration
