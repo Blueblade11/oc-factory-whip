@@ -54,7 +54,7 @@
     {
       "src": "adapters/deepseek-gate/start-proxy.ps1",
       "dest": "factory/adapters/deepseek-gate/start-proxy.ps1",
-      "sha256": "BB94057DECBD440965F9CD52A5E0805C1831E4A90F52D6D2FF9BDF270AB99BB7"
+      "sha256": "46E2040575C5BDCBA8957DCEAB4B607CDE8AFE4616068EF3D122F35AF467E539"
     },
     {
       "src": "adapters/deepseek-gate/stop-proxy.ps1",
@@ -64,7 +64,7 @@
     {
       "src": "adapters/deepseek-gate/test_gate.py",
       "dest": "factory/adapters/deepseek-gate/test_gate.py",
-      "sha256": "8AB272D256DA9D605343DB7C9850A088E53152B602067F3D726E4F59E0B60372"
+      "sha256": "B9B899DB4A1B78E038FB3EF812AB14ED061E2E6BF5ECC525BA501B847A7788B2"
     },
     {
       "src": "adapters/deepseek-gate/usage-audit.py",
