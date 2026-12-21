@@ -1,4 +1,4 @@
-# harness.ps1 — OpenCode project execution harness: task board engine.
+﻿# harness.ps1 — OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
