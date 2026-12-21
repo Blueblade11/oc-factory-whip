@@ -1,4 +1,4 @@
-﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -3454,6 +3454,78 @@ Assert-True 'T109 explicit maxParallel preserved across refused and forced re-in
 $env:AGENT_BUDGET_STATE_PATH = $budgetState
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
 
+# ---------------------------------------------------------------- T300 / #325 decision-model gate (opt-in, default OFF, hermetic)
+# Evidence: issue #325 + docs/workflow/decision-model-gating.md.
+# Scope: tools/decision-gate.ps1 (no harness dispatch-path changes; no network).
+$dg = Join-Path $PSScriptRoot '..\..\..\tools\decision-gate.ps1'
+if (-not (Test-Path -LiteralPath $dg)) { $dg = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'tools\decision-gate.ps1' }
+
+# T300a: default OFF => no-op, no network, stable typed result (no -Enabled, no env flag).
+$dgOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'Needs escalation?' -Kind yes_no -Json 2>&1 | Out-String
+$dgRes = $null; $dgParseOk = $false
+try { $dgRes = $dgOut | ConvertFrom-Json; $dgParseOk = $true } catch { }
+Assert-True 'T300a default-off returns JSON' $dgParseOk
+Assert-True 'T300a gate_enabled=false' ($null -ne $dgRes -and $dgRes.gate_enabled -eq $false)
+Assert-True 'T300a decision null' ($null -ne $dgRes -and $null -eq $dgRes.decision)
+Assert-True 'T300a fallback disabled' ($null -ne $dgRes -and $dgRes.fallback_reason -eq 'disabled')
+Assert-True 'T300a no status code' ($null -ne $dgRes -and [int]$dgRes.status_code -eq 0)
+
+# T300b: default OFF even with bogus endpoint/key would not matter (no call) - env flag absent.
+$env:HARNESS_DECISION_GATE = $null
+$dgOut2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -Endpoint 'http://example.invalid/nope' -Json 2>&1 | Out-String
+$dgRes2 = $null; try { $dgRes2 = $dgOut2 | ConvertFrom-Json } catch { }
+Assert-True 'T300b default-off ignores endpoint (no network)' ($null -ne $dgRes2 -and $dgRes2.gate_enabled -eq $false -and $dgRes2.fallback_reason -eq 'disabled')
+
+# T300c: enabled + fixture parses typed yes_no decision.
+$fxYes = Join-Path $script:TmpRoot 't300-yes.json'
+'{"id":"dec-1","decision":"yes","confidence":0.91,"usage":{"input_tokens":12,"output_tokens":0}}' | Set-Content -LiteralPath $fxYes -Encoding UTF8
+$dgOut3 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Hard engineering?' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -KeyEnv 'T300_NONEXISTENT_KEY' -Json 2>&1 | Out-String
+$dgRes3 = $null; try { $dgRes3 = $dgOut3 | ConvertFrom-Json } catch { }
+Assert-True 'T300c parses yes_no true' ($null -ne $dgRes3 -and $dgRes3.gate_enabled -eq $true -and $dgRes3.decision -eq $true)
+Assert-True 'T300c confidence parsed' ($null -ne $dgRes3 -and [double]$dgRes3.confidence -eq 0.91)
+Assert-True 'T300c no fallback' ($null -ne $dgRes3 -and $dgRes3.fallback_used -eq $false)
+Assert-True 'T300c raw id' ($null -ne $dgRes3 -and $dgRes3.raw_id -eq 'dec-1')
+
+# T300d: typed choice/score parsing.
+$fxChoice = Join-Path $script:TmpRoot 't300-choice.json'
+'{"result":{"answer":"depth-2","confidence":0.7}}' | Set-Content -LiteralPath $fxChoice -Encoding UTF8
+$dgRes4 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Route?' -Kind choice -Options 'depth-1','depth-2' -FixtureResponsePath $fxChoice -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300d choice parsed' ($dgRes4.decision -eq 'depth-2' -and $dgRes4.kind -eq 'choice')
+$fxScore = Join-Path $script:TmpRoot 't300-score.json'
+'{"decision":"0.42","confidence":"0.8"}' | Set-Content -LiteralPath $fxScore -Encoding UTF8
+$dgRes5 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Score?' -Kind score -FixtureResponsePath $fxScore -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300e score normalized to number' ([double]$dgRes5.decision -eq 0.42 -and [double]$dgRes5.confidence -eq 0.8)
+
+# T300f-h: 401/403/429 safe fallbacks.
+foreach ($code in @(401,403,429)) {
+    $r = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureStatusCode $code -FixtureResponsePath $fxYes -Json 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-True "T300f http_$code fallback_used" ($r.fallback_used -eq $true -and $r.fallback_reason -eq "http_$code")
+    Assert-True "T300f http_$code decision null" ($null -eq $r.decision)
+    Assert-True "T300f http_$code status preserved" ([int]$r.status_code -eq $code)
+}
+
+# T300i: missing key on enabled path => safe fallback (fail-open), no secret leak.
+$env:T300_NONEXISTENT_KEY = $null
+$dgResNoKey = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -KeyEnv 'T300_NONEXISTENT_KEY' -KeyFileEnv 'T300_NONEXISTENT_KEY_FILE' -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300i missing key fallback' ($dgResNoKey.fallback_used -eq $true -and $dgResNoKey.fallback_reason -like 'missing_api_key*')
+Assert-True 'T300i missing key no decision' ($null -eq $dgResNoKey.decision)
+
+# T300j: usage log records redacted/minimal fields (no key).
+$usageLog = Join-Path $script:TmpRoot 't300-usage.jsonl'
+$null = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -UsageLogPath $usageLog -Json 2>&1 | Out-String
+$usageLines = @(Get-Content -LiteralPath $usageLog)
+Assert-True 'T300j usage log written' ($usageLines.Count -ge 1)
+$usageRec = $usageLines[-1] | ConvertFrom-Json
+Assert-True 'T300j usage has status/model' ([int]$usageRec.status_code -eq 200 -and $usageRec.model -eq 'jev-1.16')
+Assert-True 'T300j usage has no key fields' (-not ($usageLines[-1] -match 'Bearer|api[_-]?key|sk-'))
+
+# T300k: env flag enables (explicit opt-in path) with fixture - proves default-off is the only gate.
+$env:HARNESS_DECISION_GATE = '1'
+$dgResEnv = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$env:HARNESS_DECISION_GATE = $null
+Assert-True 'T300k env flag opt-in works' ($dgResEnv.gate_enabled -eq $true -and $dgResEnv.decision -eq $true)
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+
