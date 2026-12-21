@@ -3449,7 +3449,7 @@ Run-H $main @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
 Run-H $main @('claim','-Id','T001','-Agent','impl') | Out-Null
 Run-H $main @('start','-Id','T001') | Out-Null
 $wt = Join-Path $script:TmpRoot 't234-collect-wt'
-git -C $main worktree add -b wt-t234 $wt HEAD 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main -GitArgs @('worktree', 'add', '-b', 'wt-t234', $wt, 'HEAD')
 $evDir = Join-Path $wt '.harness\evidence\T001'
 New-Item -ItemType Directory -Force -Path $evDir | Out-Null
 Set-Content (Join-Path $evDir 'summary.md') '# evidence from worktree' -Encoding utf8
@@ -3460,7 +3460,7 @@ $mainEv = Join-Path $main '.harness\evidence\T001\summary.md'
 Assert-True 'T234 impl-done collects evidence from linked worktree to main' (Test-Path -LiteralPath $mainEv)
 $mainCsv = Join-Path $main '.harness\evidence\T001\data.csv'
 Assert-True 'T234 collected csv too' (Test-Path -LiteralPath $mainCsv)
-git -C $main worktree remove $wt --force 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main -GitArgs @('worktree', 'remove', $wt, '--force')
 
 # T234b: impl-done run from INSIDE worktree collects to main
 $main2 = New-TestProject 't234-collect-main2'
@@ -3471,7 +3471,7 @@ Run-H $main2 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
 Run-H $main2 @('claim','-Id','T001','-Agent','impl') | Out-Null
 Run-H $main2 @('start','-Id','T001') | Out-Null
 $wt2 = Join-Path $script:TmpRoot 't234-collect-wt2'
-git -C $main2 worktree add -b wt-t234b $wt2 HEAD 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'add', '-b', 'wt-t234b', $wt2, 'HEAD')
 Copy-Item -Recurse -LiteralPath (Join-Path $main2 '.harness') -Destination (Join-Path $wt2 '.harness')
 $evDir2 = Join-Path $wt2 '.harness\evidence\T001'
 New-Item -ItemType Directory -Force -Path $evDir2 | Out-Null
@@ -3479,7 +3479,7 @@ Set-Content (Join-Path $evDir2 'summary.md') '# from wt' -Encoding utf8
 Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
 $mainEv2 = Join-Path $main2 '.harness\evidence\T001\summary.md'
 Assert-True 'T234 impl-done from worktree collects to main' (Test-Path -LiteralPath $mainEv2)
-git -C $main2 worktree remove $wt2 --force 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'remove', $wt2, '--force')
 
 # T234c: merge event collects evidence from linked worktree
 $main3 = New-TestProject 't234-merge-collect'
@@ -3488,14 +3488,14 @@ Set-Content (Join-Path $main3 'a.txt') 'x' -Encoding utf8; git -C $main3 add a.t
 Run-H $main3 @('init','-MaxParallel','2') | Out-Null
 Run-H $main3 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
 $wt3 = Join-Path $script:TmpRoot 't234-collect-wt3'
-git -C $main3 worktree add -b wt-t234c $wt3 HEAD 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main3 -GitArgs @('worktree', 'add', '-b', 'wt-t234c', $wt3, 'HEAD')
 $evDir3 = Join-Path $wt3 '.harness\evidence\T001'
 New-Item -ItemType Directory -Force -Path $evDir3 | Out-Null
 Set-Content (Join-Path $evDir3 'note.txt') 'merged' -Encoding utf8
 Run-H $main3 @('event','-Type','merge','-Id','T001','-Detail','merged') | Out-Null
 $mainEv3 = Join-Path $main3 '.harness\evidence\T001\note.txt'
 Assert-True 'T234 merge event collects evidence from linked worktree' (Test-Path -LiteralPath $mainEv3)
-git -C $main3 worktree remove $wt3 --force 2>$null | Out-Null
+$null = Invoke-GitIn -Repo $main3 -GitArgs @('worktree', 'remove', $wt3, '--force')
 
 # T235 (#327): claims-check validates numeric claims against CSVs
 $p = New-TestProject 't235-claims-pass'
