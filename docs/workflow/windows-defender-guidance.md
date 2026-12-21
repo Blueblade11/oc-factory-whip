@@ -67,14 +67,15 @@ do not remove policy-managed entries on your own.
 
 ## 3. Check whether MsMpEng.exe is actually the cost
 
-Disk I/O and CPU counters for Defender's engine, sampled around one
-representative build:
+Disk I/O counters for Defender's engine, sampled around one representative
+build (`Win32_Process` exposes them; `Get-Process` does not):
 
 ```powershell
-Get-Process MsMpEng |
-    Select-Object Id, CPU,
+Get-CimInstance Win32_Process -Filter "Name='MsMpEng.exe'" |
+    Select-Object Name,
         @{n='ReadMB';  e={[math]::Round($_.ReadTransferCount  / 1MB, 1)}},
-        @{n='WriteMB'; e={[math]::Round($_.WriteTransferCount / 1MB, 1)}}
+        @{n='WriteMB'; e={[math]::Round($_.WriteTransferCount / 1MB, 1)}},
+        ReadOperationCount, WriteOperationCount, WorkingSetSize
 ```
 
 Take a snapshot before and after the build and compare. For a continuous view:
