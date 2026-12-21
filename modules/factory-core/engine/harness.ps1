@@ -68,6 +68,7 @@ param(
     [string]$Note,
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
+    [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
@@ -547,10 +548,43 @@ function Repair-StateFromJournal {
             'reopen' {
                 # The engine only journals 'reopen' when attempts < maxAttempts
                 # (the escalation path journals 'reopen-escalated' instead).
+                # T237 (issue #324 item D): -KeepStages events carry
+                #   keepStages=[..] resetStages=[..] deliverable='<fp>'
+                # BEFORE the trailing note. Replay keeps exactly the carried stages
+                # (re-stamped with the same carry provenance). A legacy event (no
+                # keepStages group) clears everything, as before.
+                $prevRecs = @($t['verification'])
                 $t['verification'] = @()
                 $mn = [regex]::Match($detail, " note='(.*)'$")
                 if ($mn.Success -and $mn.Groups[1].Value) { $t['notes'] = $mn.Groups[1].Value }
+                $mk = [regex]::Match($detail, ' keepStages=\[([^\]]*)\]')
+                if ($mk.Success) {
+                    $keep = @()
+                    if ($mk.Groups[1].Value) { $keep = @($mk.Groups[1].Value -split ',' | ForEach-Object { [int]$_ }) }
+                    $md = [regex]::Match($detail, " deliverable='([^']*)'")
+                    $fp = $(if ($md.Success) { $md.Groups[1].Value } else { $null })
+                    $recs = @()
+                    foreach ($r in $prevRecs) {
+                        if ([int]$r['stage'] -in $keep) {
+                            $r['carried'] = $true
+                            $r['carriedAt'] = $at
+                            if ($fp) { $r['deliverable'] = $fp }
+                            $recs += ,$r
+                        }
+                    }
+                    $t['verification'] = $recs
+                }
                 $t['status'] = 'Ready'
+                $t['updatedAt'] = $at
+            }
+            'carried-invalidated' {
+                # T237 (issue #324 item D): a new handoff changed the deliverable,
+                # so carried-forward verdicts were dropped (fail closed).
+                $m = [regex]::Match($detail, "^stages=\[([^\]]*)\] reason='(.*)' deliverable='([^']*)'$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'carried-invalidated' journal event for '$id': $detail" }
+                $stages = @()
+                if ($m.Groups[1].Value) { $stages = @($m.Groups[1].Value -split ',' | ForEach-Object { [int]$_ }) }
+                $t['verification'] = @($t['verification'] | Where-Object { [int]$_['stage'] -notin $stages })
                 $t['updatedAt'] = $at
             }
             'reopen-escalated' {
@@ -2361,6 +2395,22 @@ function Complete-Impl {
     # hard error when unresolvable), else a best-effort probe of the project's
     # checkout (Write-Checkpoint pattern; nulls proceed, `restore` fails closed).
     $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
+    # T237 (issue #324 item D): a carried-forward verdict is bound to the
+    # deliverable it was issued against (fingerprint = branch|commit|handoff
+    # files, see Get-DeliverableFingerprint). A NEW handoff with a DIFFERENT
+    # deliverable identity invalidates every carried record - fail closed, a
+    # stale verdict never gates a changed deliverable. Journal-first (P008):
+    # the invalidation event precedes the state write, and replay drops the
+    # same stages, so a crash between the two recovers forward.
+    $carried = @($t.verification | Where-Object { $_['carried'] })
+    if ($carried.Count -gt 0) {
+        $newDeliverable = Get-DeliverableFingerprint -Branch $identity.branch -Commit $identity.commit -Files $Files
+        $droppedStages = @($carried | Where-Object { [string]$_['deliverable'] -ne $newDeliverable } | ForEach-Object { [int]$_['stage'] } | Sort-Object -Unique)
+        if ($droppedStages.Count -gt 0) {
+            Write-Journal $harnessDir 'carried-invalidated' $Id "stages=[$($droppedStages -join ',')] reason='deliverable changed' deliverable='$newDeliverable'"
+            $t.verification = @($t.verification | Where-Object { [int]$_['stage'] -notin $droppedStages })
+        }
+    }
     # T076 (#168): release worker slot on impl-done (in-flight exit).
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
     $t.agentSlot = $null
@@ -2604,6 +2654,28 @@ function Fail-Task {
     Write-Output "$Id -> Failed (attempts=$($t.attempts)/$($t.maxAttempts))"
 }
 
+function Get-DeliverableFingerprint {
+    # T237 (issue #324 item D): stable identity of the deliverable a verification
+    # verdict was issued against. Components: the I85E integration identity
+    # (branch + HEAD commit) plus the impl-done handoff file list - the engine's
+    # durable notion of "the thing that was verified". SHA-256 hex keeps the
+    # value journal-safe (no quotes/spaces to escape). Pass -Task to read the
+    # identity from the task's current handoff, or the explicit parts.
+    param($Task, [string]$Branch, [string]$Commit, [string]$Files)
+    if ($PSBoundParameters.ContainsKey('Task') -and $null -ne $Task) {
+        $handoff = $Task['handoff']
+        if ($null -ne $handoff) {
+            $Branch = [string]$handoff['branch']
+            $Commit = [string]$handoff['commit']
+            $Files = [string]$handoff['files']
+        }
+    }
+    $canonical = "$Branch|$Commit|$Files"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($canonical)) } finally { $sha.Dispose() }
+    return ([System.BitConverter]::ToString($digest)).Replace('-', '')
+}
+
 function Reopen-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2618,14 +2690,66 @@ function Reopen-Task {
         Write-State $State $harnessDir
         throw $t.blockReason
     }
-    $t.verification = @()   # fresh verification pass required after rework
+    $detail = "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
+    $keptStageList = @()
+    $resetStageList = @()
+    if ($KeepStages) {
+        # T237 (issue #324 item D): carry forward pass/skip verdicts for stages
+        # unaffected by the failure. Fail-closed rules:
+        #   - a stage with a FAILED record is never carried (re-verification required);
+        #   - only DECLARED stages are carried (an undeclared verdict can never gate);
+        #   - each carried record is stamped carried/deliverable=<fingerprint> and is
+        #     invalidated by a later impl-done that hands off a CHANGED deliverable.
+        $declared = @($t.verify | ForEach-Object { [int]$_ })
+        $failedStages = @($t.verification | Where-Object { $_['result'] -eq 'fail' } | ForEach-Object { [int]$_['stage'] })
+        $deliverable = Get-DeliverableFingerprint -Task $t
+        # A journal-rebuilt board does not reconstruct the handoff: when it is
+        # absent but the prior carried records agree on one deliverable identity,
+        # reuse it (the next impl-done still compares against it - never looser).
+        if ($null -eq $t['handoff']) {
+            $priorFps = @($t.verification | Where-Object { $_['carried'] -and $_['deliverable'] } | ForEach-Object { [string]$_['deliverable'] } | Sort-Object -Unique)
+            if ($priorFps.Count -eq 1) { $deliverable = $priorFps[0] }
+        }
+        $carriedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $kept = @()
+        foreach ($rec in @($t.verification)) {
+            $stage = [int]$rec['stage']
+            if ($stage -notin $declared) { continue }
+            if ($rec['result'] -notin @('pass', 'skip')) { continue }
+            if ($stage -in $failedStages) { continue }
+            $kept += ,[ordered]@{
+                stage       = $stage
+                result      = $rec['result']
+                note        = $rec['note']
+                evidence    = $rec['evidence']
+                by          = $rec['by']
+                usage       = $rec['usage']
+                at          = $rec['at']
+                carried     = $true
+                carriedAt   = $carriedAt
+                deliverable = $deliverable
+            }
+        }
+        $keptStageList = @($kept | ForEach-Object { [int]$_['stage'] } | Sort-Object)
+        $resetStageList = @($declared | Where-Object { $_ -notin $keptStageList } | Sort-Object -Unique)
+        $t.verification = $kept
+        $detail += " keepStages=[$($keptStageList -join ',')] resetStages=[$($resetStageList -join ',')] deliverable='$deliverable'"
+    }
+    else {
+        $t.verification = @()   # fresh verification pass required after rework
+    }
     if ($Note) { $t.notes = $Note }
     # Journal carries the reopen note too, so a journal-derived rebuild
-    # (IMP-005) restores task notes losslessly.
+    # (IMP-005) restores task notes losslessly. Fixed detail order: note LAST.
     $notePart = if ($Note) { " note='$Note'" } else { '' }
-    Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "reopened (attempts=$($t.attempts)/$($t.maxAttempts))$notePart"
+    Set-TaskStatus $State $t 'Ready' $harnessDir 'reopen' "$detail$notePart"
     $kindHint = if ($t.lastFailureKind) { "; previous failure kind: $($t.lastFailureKind)" } else { '' }
-    Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared$kindHint)"
+    if ($KeepStages) {
+        Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); kept verification stages [$($keptStageList -join ',')]; pending re-verification [$($resetStageList -join ',')]$kindHint)"
+    }
+    else {
+        Write-Output "$Id -> Ready (attempt $($t.attempts + 1) of $($t.maxAttempts); previous verification records cleared$kindHint)"
+    }
 }
 
 function Block-Task {
@@ -3531,7 +3655,11 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         never completed)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
             (worker-death gate: refused while the recorded worker pid is alive — I85B)
-  reopen    -Project <path> -Id .. [-Note ..]           Failed -> Ready (escalates at attempt limit)
+  reopen    -Project <path> -Id .. [-Note ..] [-KeepStages]
+                                                       Failed -> Ready (escalates at attempt limit);
+                                                       -KeepStages carries forward pass/skip verdicts for
+                                                       unaffected stages (a changed deliverable invalidates
+                                                       them at the next impl-done; failed stages always reset)
   block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive — I85B)
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
