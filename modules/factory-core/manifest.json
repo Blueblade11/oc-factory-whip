@@ -21,7 +21,7 @@
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "44E274FFF929FFC094069378358809E43543165BD44E942E6C991195DEA5EF3B"
+      "sha256": "56CEA853DFFD12038A2C6CCBFE6830BD48707090252632F01734193842655CA6"
     },
     {
       "src": "engine/SKILLS.md",
@@ -46,7 +46,7 @@
     {
       "src": "engine/templates/decision-question.md",
       "dest": "orchestration/harness/templates/decision-question.md",
-      "sha256": "FE8D16C34AFA6F6CEE0CC0D85F521F27503DF706F7F07255D884B38F9B087AB7"
+      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
     },
     {
       "src": "engine/templates/DECISIONS.md",

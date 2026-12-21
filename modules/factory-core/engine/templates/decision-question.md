@@ -51,5 +51,7 @@ pwsh -NoProfile -File orchestration/harness/harness.ps1 event -Project <path> -I
 ```
 
 - Architecture-level decisions: also `.harness/DECISIONS.md`.
-- Authorization-bound operations: use the `human-auth` skill ledger.
+- Authorization-bound operations: use the `human-auth` skill ledger, EXCEPT
+  PR merges into `Blueblade11`-owned repos (2026-12-21 directive D-220 / issue
+  #343: ledger waived; G7 paths still human-gated).
 - Update task notes/status when the answer changes course.

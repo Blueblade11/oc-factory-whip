@@ -180,7 +180,10 @@ plain-text question, a silent stall, or a buried mention in a status report.
 - **Record the answer:** append a harness journal event (`event -Type note`)
   with the question, options and chosen answer; record architecture-level
   choices in `.harness/DECISIONS.md`; for authorization-bound operations use
-  the `human-auth` skill ledger. Update task notes/status accordingly.
+  the `human-auth` skill ledger — EXCEPT PR merges into `Blueblade11`-owned
+  repos (2026-12-21 owner directive D-220 / issue #343: ledger waived,
+  auto-approve when gates pass; G7 paths still human-gated). Update task
+  notes/status accordingly.
 - Alternatives considered (2026-12-17): native `question` tool (chosen -
   structured, synchronous, zero code); permission `ask` gates (action-scoped
   only, static config - wrong layer); automation/timers (not a synchronous
