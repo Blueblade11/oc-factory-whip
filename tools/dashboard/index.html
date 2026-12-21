@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>oc-factory-whip — Architecture Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <h1>oc-factory-whip</h1>
+        <div class="repo">architecture dashboard</div>
+        <div class="head" id="head-sha">head: —</div>
+      </div>
+      <nav class="nav" id="tabs" aria-label="Dashboard sections"></nav>
+      <footer>
+        Read-only · local only<br>
+        Source: ARCHITECTURE.md<br>
+        Live board: .harness/tasks.json
+      </footer>
+    </aside>
+
+    <main class="main">
+      <div id="global-banner"></div>
+
+      <section class="view" id="view-overview">
+        <div class="view-head">
+          <h2>Overview — component map</h2>
+          <p>Seven architectural components from ARCHITECTURE.md §1 plus the GitHub/gh integration status. Click a box for its path, role and key facts. This dashboard reads the board from disk; it never starts or stops any inference server.</p>
+        </div>
+        <div class="grid" id="component-grid"></div>
+        <div class="detail hidden" id="component-detail"></div>
+      </section>
+
+      <section class="view" id="view-agents">
+        <div class="view-head">
+          <h2>Agents &amp; Orchestration</h2>
+          <p>Agent roster, isolation scope and dispatch-time model routing. The live roster from <span class="code">/api/agents</span> is merged with an embedded fallback so this tab works offline.</p>
+        </div>
+        <div class="banner info" id="agents-config"></div>
+        <div class="banner info" id="agents-source">Loading roster…</div>
+        <div class="grid" id="agent-grid"></div>
+        <div class="detail hidden" id="agent-detail"></div>
+
+        <h3 style="margin-top:28px">Dispatch-time model chain (depth 1)</h3>
+        <div class="steps" id="dispatch-chain"></div>
+        <div class="table-wrap" style="margin-top:12px">
+          <table>
+            <thead><tr><th>Rule</th></tr></thead>
+            <tbody id="dispatch-rules"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="view" id="view-workflows">
+        <div class="view-head">
+          <h2>Workflows</h2>
+          <p>Development and git/worktree workflows from ARCHITECTURE.md §3. Click any step to see what happens there.</p>
+        </div>
+        <h3>Development workflow (§3.1)</h3>
+        <div class="steps" id="dev-steps"></div>
+        <div class="detail hidden" id="dev-detail"></div>
+        <h3 style="margin-top:28px">Git / worktree workflow (§3.2)</h3>
+        <div class="steps" id="git-steps"></div>
+        <div class="detail hidden" id="git-detail"></div>
+      </section>
+
+      <section class="view" id="view-lifecycle">
+        <div class="view-head">
+          <h2>Task Lifecycle</h2>
+          <p>Engine-enforced state machine (ARCHITECTURE.md §4). Click a state for its entry conditions and rules. Side states are shown dashed.</p>
+        </div>
+        <div class="lifecycle-flow" id="lifecycle-flow"></div>
+        <div class="detail hidden" id="lifecycle-detail"></div>
+        <div class="table-wrap" style="margin-top:20px">
+          <table>
+            <thead><tr><th style="width:60px">Stage</th><th>Verification stage</th></tr></thead>
+            <tbody id="stage-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="view" id="view-board">
+        <div class="view-head">
+          <h2>Task Board <span class="badge">LIVE</span></h2>
+          <p>Read from <span class="code">/api/tasks</span> (the on-disk harness board). Search, filter and expand rows. The rest of the dashboard stays usable if the board is unavailable.</p>
+        </div>
+        <div id="board-banner"></div>
+        <div class="counts" id="board-counts"></div>
+        <div class="toolbar">
+          <input type="text" id="board-search" placeholder="Search id or title…" aria-label="Search tasks">
+          <select id="board-status" aria-label="Filter by status"><option value="">All statuses</option></select>
+          <select id="board-priority" aria-label="Filter by priority"><option value="">All priorities</option></select>
+          <select id="board-agent" aria-label="Filter by agent"><option value="">All agents</option></select>
+          <button type="button" id="board-refresh">Refresh</button>
+          <span class="muted" id="board-updated"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:90px">ID</th>
+                <th>Title</th>
+                <th style="width:150px">Status</th>
+                <th style="width:70px">Prio</th>
+                <th style="width:130px">Agent</th>
+                <th style="width:70px">Tries</th>
+              </tr>
+            </thead>
+            <tbody id="board-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="view" id="view-model">
+        <div class="view-head">
+          <h2>Model Routing</h2>
+          <p>Single-resident-model constraint, dispatch chain, the Perry exception and throughput implications (ARCHITECTURE.md §8). This dashboard never contacts the inference server.</p>
+        </div>
+        <div class="grid" id="model-grid"></div>
+      </section>
+
+      <section class="view" id="view-boundaries">
+        <div class="view-head">
+          <h2>Repo Boundaries</h2>
+          <p>What is committed versus kept on-machine (ARCHITECTURE.md §9, D-006). This dashboard adds only new files under <span class="code">tools/dashboard/</span>.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th style="width:60px">Cat</th><th style="width:220px">Name</th><th>Content</th><th style="width:320px">Handling</th></tr></thead>
+            <tbody id="boundary-body"></tbody>
+          </table>
+        </div>
+        <div id="repo-panel" class="detail hidden" style="margin-top:20px"></div>
+      </section>
+
+      <section class="view" id="view-gaps">
+        <div class="view-head">
+          <h2>Known Gaps</h2>
+          <p>Orientation items from ARCHITECTURE.md §10 (audit §7). Click a card for details.</p>
+        </div>
+        <div class="grid" id="gap-grid"></div>
+        <div class="detail hidden" id="gap-detail"></div>
+      </section>
+    </main>
+  </div>
+
+  <noscript>This dashboard requires JavaScript (vanilla, no external dependencies).</noscript>
+  <script src="architecture-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
