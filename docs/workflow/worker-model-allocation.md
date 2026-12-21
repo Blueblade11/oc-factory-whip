@@ -15,7 +15,7 @@ subagent's depth — never a fixed per-agent pin:
 |---|---|
 | **1** - subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
 | **2** - child spawned by a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (the DeepSeek entry is omitted during DeepSeek peak windows - see the peak-price gate below) |
 
 - **Free models** are the eligible + fresh entries of the infinite-quota
   eligibility registry, tried **in rotation** (durable round-robin cursor) so
@@ -26,7 +26,9 @@ subagent's depth — never a fixed per-agent pin:
   at depth 1/2.
 - **Escalation** (`-Escalation`) is for hard engineering only:
   `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` ->
-  `basalt/qwen4-local`. Never automatic.
+  `basalt/qwen4-local`. Never automatic. During DeepSeek peak windows the
+  DeepSeek entry is omitted (hard gate below), leaving
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
 - Depth follows the active `experimental.subagent_depth` (read at runtime): with
   depth 2 the orchestrator dispatches level-1 workers; a worker spawning a
   level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
@@ -40,6 +42,41 @@ subagent's depth — never a fixed per-agent pin:
   is free rotation -> `opencode-go/hy4-flash`, depth 2 is
   `opencode-go/hy4-flash`, and escalation is
   `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+
+## DeepSeek peak-price gate (#304, enforced)
+
+DeepSeek prices API usage higher during its peak hours and the owner's rule is
+that DeepSeek is **never used during peak**. The schedule is NOT duplicated
+here: the single source of truth is `tools/deepseek-gate/gate-config.json`
+(`peakWindowsUtc`, `holidayExempt`, `holidaysPath`) plus
+`tools/deepseek-gate/holidays-cn.json` (CN public holidays). Current peak
+windows are Mon-Fri UTC 01:00-04:00 and 06:00-10:00, start-**inclusive** /
+end-**exclusive**; covered CN holidays are exempt all day; weekends are
+off-peak.
+
+Enforcement (no longer advisory):
+
+- `tools/worker-model-select.ps1` evaluates the schedule on every run
+  (`tools/model-schedule/deepseek-peak-gate.ps1`, same semantics as
+  `set-time-routed-model.ps1` / `gate.py`) and **omits every DeepSeek model
+  from ALL emitted chains during peak** - free rotation, depth 1, depth 2 and
+  escalation. The output reports `deepseek_gate` (`allowed`, `reason_code`,
+  `reason`, `gate_config_path`, `evaluated_at`). At peak the escalation chain
+  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+- Off-peak and on covered CN holidays DeepSeek stays allowed and remains the
+  escalation preference.
+- **Fail closed:** a corrupt/missing gate config or holiday calendar, invalid
+  schedule data, or an unparseable instant blocks DeepSeek (`gate_error`) -
+  it is never silently allowed.
+- **Manual/direct pins** (agent config, session model, hand-picked dispatch)
+  bypass the selector, so before pinning DeepSeek on ANY path run the hard
+  check:
+  `pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>`
+  - exit 0 = allowed, exit 3 = **BLOCKED (do not dispatch)**. Without
+  `-Model` it reports the current schedule decision as JSON.
+- The HTTP proxy (`docs/deepseek-price-gate.md`) still governs direct
+  `api.deepseek.com` traffic; it cannot see `opencode-go/*` requests, which is
+  exactly why this dispatch-layer gate exists.
 
 ## Search delegation (T104 / #218, owner 2026-12-18)
 
@@ -201,13 +238,18 @@ model and the designated first paid fallback.)
 - `selected_model` — first candidate; pass it as the `subagent` tool's `model`
 - `fallback_chain` — ordered candidates to try on rate limit / timeout / failure
 - `tier` — `free-rotation` | `hy4-flash` | `local` | `none`
-- `exclude_local_models` — whether the maintenance switch was active
-- `rotation_index`, `rotation_count` — free-model cursor position (depth 1)
+- `exclude_local_models` - whether the maintenance switch was active
+- `deepseek_gate` - DeepSeek peak-price decision (`allowed`, `reason_code`,
+  `reason`, `gate_config_path`, `evaluated_at`); `allowed=false` means DeepSeek
+  was omitted from every chain (peak or fail-closed)
+- `rotation_index`, `rotation_count` - free-model cursor position (depth 1)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
 Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
 (skip rate-limited/failed models), `-ExcludeLocalModels` (maintenance switch:
-drop local-provider models, read-only), `-CooldownStatePath <file>` (default
+drop local-provider models, read-only), `-GateConfigPath <file>` (DeepSeek gate
+config; default resolves `gate-config.json` from the repo/adapter layout),
+`-CooldownStatePath <file>` (default
 `orchestration/state/worker-model-cooldown.json`, gitignored),
 `-NoRotationAdvance` (read-only preview; no cursor advance),
 `-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
@@ -247,4 +289,5 @@ pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels  # local maintenance: no local-provider models
 pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
+pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1  # peak gate, PS 7 + PS 5.1
 ```

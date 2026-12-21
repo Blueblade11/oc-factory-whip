@@ -117,6 +117,16 @@
       "sha256": "A41A4F8F1B69644CFEA776BDA1E342E090D3B58E95A0252978EFBDB66245FC1B"
     },
     {
+      "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
+      "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
+      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
+    },
+    {
+      "src": "tools/model-schedule/deepseek-peak-gate.ps1",
+      "dest": "tools/model-schedule/deepseek-peak-gate.ps1",
+      "sha256": "97A18FE567B6347C3FBE811A81E8097C9B803EA4AE07967A7C5E2061C4D54A98"
+    },
+    {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "sha256": "5D06BAACFBE181EDA4E792353536AA9C35477646A99CCDAD5939196C3EBF50F7"
@@ -189,7 +199,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "7AD956255F281BCB8414A0EF444DA6D142FFDAB1CB3DC9E1A38137EF05EE740F"
+      "sha256": "C3AFB261844C33A896458D4675AF0ADF31D11AC1F06B33AC70102A9F9588A26F"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",

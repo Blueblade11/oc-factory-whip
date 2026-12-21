@@ -11,7 +11,7 @@
     {
       "src": "config/AGENTS.md",
       "dest": "AGENTS.md",
-      "sha256": "EAF5E19B5D94FC4FB94DB1B7C9F5F9CB2E28E017501E34138AAB4513989295A1"
+      "sha256": "7B59AE72CD95F414B3C87A4DA195EDE8EA80210271A8B0F0E17BBCE842B61387"
     },
     {
       "src": "profiles/legacy-basalt.json",
