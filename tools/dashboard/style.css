@@ -10,20 +10,7 @@
 }
 .theme-toggle { margin:8px 0; padding:6px 10px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); border-radius:6px; cursor:pointer; font-size:12px; }
 .nav .tab-icon { width:18px; height:18px; flex:0 0 18px; display:inline-block; }
-/* Architecture dashboard — dark theme, no external assets. */
-:root {
-  --bg: #0d1117;
-  --panel: #161b22;
-  --panel-2: #1c2230;
-  --border: #30363d;
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --accent: #58a6ff;
-  --accent-2: #7ee787;
-  --warn: #f2cc60;
-  --danger: #f85149;
-  --purple: #bc8cff;
-}
+/* Architecture dashboard - dark theme values merged into [data-theme="dark"] override above. */
 
 * { box-sizing: border-box; }
 

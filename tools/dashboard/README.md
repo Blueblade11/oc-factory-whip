@@ -1,6 +1,6 @@
 # Architecture Dashboard
 
-Theming: light mode default, dark via header toggle persisted in localStorage (dashboard-theme). Graphical SVG elements added to Overview, Lifecycle, Board, Workflows. (D001 / issue #310)
+Theming: light mode default, dark via header toggle persisted in localStorage (dashboard-theme). Overview includes a component-map SVG diagram. (D001 / issue #310)
 
 An interactive, fully offline HTML dashboard for exploring the `oc-factory-whip`
 architecture with **live task-board data served from disk**. All static content
