@@ -148,7 +148,6 @@
     var comps2 = arr(D.components);
     for (var i = 0; i < comps2.length; i++) {
       (function (c) {
-      (function (c) {
         var card = node('div', 'card');
         card.appendChild(node('h3', null, c.name));
         card.appendChild(node('div', 'path', c.path));
