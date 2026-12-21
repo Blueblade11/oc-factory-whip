@@ -3695,6 +3695,125 @@ $dgResEnv = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -
 $env:HARNESS_DECISION_GATE = $null
 Assert-True 'T300k env flag opt-in works' ($dgResEnv.gate_enabled -eq $true -and $dgResEnv.decision -eq $true)
 
+# ---------------------------------------------------------------- T237 / #324 (D): reopen -KeepStages carry-forward
+# Scope: harness.ps1 Reopen-Task + Complete-Impl + journal replay. A reopen must
+# be able to carry forward pass/skip verdicts for stages unaffected by the
+# failure, while staying fail-closed: the failed stage is never carried, an
+# undeclared stage never gates, and a CHANGED deliverable invalidates every
+# carried verdict at the next impl-done.
+
+function New-KeepStagesFixture {
+    # Board with T001 declaring stages 1,2,3: 1,2 pass, 3 fail -> Failed (attempts=1).
+    param([string]$Name)
+    $proj = New-TestProject $Name
+    Run-H $proj @('init')
+    Run-H $proj @('add', '-Title', 'keep-stages task', '-Verify', '1,2,3', '-Files', 'src/a.ps1')
+    Run-H $proj @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Run-H $proj @('start', '-Id', 'T001')
+    Run-H $proj @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+    Run-H $proj @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl ok', '-By', 'external-verifier')
+    Run-H $proj @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'pass', '-Note', 'lint ok', '-By', 'external-verifier')
+    Run-H $proj @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'fail', '-Note', 'tests red', '-By', 'external-verifier')
+    return $proj
+}
+function Get-T237Task {
+    param([string]$Proj, [string]$TaskId = 'T001')
+    return ((Get-Content (Join-Path $Proj '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq $TaskId })
+}
+
+# (a) backward compatible: reopen WITHOUT -KeepStages still wipes every record.
+$pT237 = New-KeepStagesFixture 'proj-t237-plain'
+Assert-Ok 'T237a plain reopen output unchanged' $pT237 @('reopen', '-Id', 'T001') 'previous verification records cleared'
+$t237 = Get-T237Task $pT237
+Assert-True 'T237a2 plain reopen clears all verification records' (@($t237.verification).Count -eq 0)
+$j237 = @(Get-Content (Join-Path $pT237 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"reopen"*' }) | Select-Object -Last 1
+Assert-True 'T237a3 plain reopen journal carries no keepStages' ($j237 -notlike '*keepStages=*')
+
+# (b) -KeepStages: passing stages survive, the failed stage is reset.
+$pT237 = New-KeepStagesFixture 'proj-t237-keep'
+$out237 = ''; $ok237 = $false
+try { $out237 = & $script:Harness reopen -Project $pT237 -Id T001 -KeepStages 2>&1 | Out-String; $ok237 = $true } catch { }
+Assert-True 'T237b reopen -KeepStages output lists kept + pending stages' ($ok237 -and $out237 -match 'kept verification stages \[1,2\]' -and $out237 -match 'pending re-verification \[3\]')
+$t237 = Get-T237Task $pT237
+$stages237 = @($t237.verification | ForEach-Object { [int]$_.stage } | Sort-Object)
+Assert-True 'T237b2 passing stages survive' (($stages237 -join ',') -eq '1,2')
+Assert-True 'T237b3 failed stage reset (stage 3 absent)' (3 -notin $stages237)
+Assert-True 'T237b4 verdict payload preserved (result/by/note)' (@($t237.verification | Where-Object { $_.result -eq 'pass' -and $_.by -eq 'external-verifier' -and $_.note -in @('impl ok', 'lint ok') }).Count -eq 2)
+Assert-True 'T237b5 carried records are marked carried' (@($t237.verification | Where-Object { $_.carried -eq $true }).Count -eq 2)
+Assert-True 'T237b6 task is Ready' ($t237.status -eq 'Ready')
+
+# (d) the journal records the carry-forward explicitly.
+$j237 = @(Get-Content (Join-Path $pT237 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"reopen"*' }) | Select-Object -Last 1
+Assert-True 'T237d journal records keepStages/resetStages/deliverable' ($j237 -match 'keepStages=\[1,2\]' -and $j237 -match 'resetStages=\[3\]' -and $j237 -match 'deliverable=.*[0-9A-F]{64}')
+
+# (c) gating is NOT weakened: the failed stage stays unresolved until re-verified.
+Run-H $pT237 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT237 @('start', '-Id', 'T001')
+$gated237 = $false; $gateMsg237 = ''
+try { Run-H $pT237 @('complete', '-Id', 'T001') } catch { $gated237 = $true; $gateMsg237 = "$_" }
+Assert-True 'T237c complete refused while failed stage unresolved' ($gated237 -and $gateMsg237 -like '*unresolved stages: 3*')
+Assert-Ok 'T237c2 re-verify only the failed stage' $pT237 @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'pass', '-By', 'external-verifier') 'T001 -> Verified'
+Assert-Ok 'T237c3 complete once all declared stages resolved' $pT237 @('complete', '-Id', 'T001') 'T001 -> Completed'
+
+# (c2) a CHANGED deliverable invalidates carried verdicts (fail closed).
+$pT237 = New-KeepStagesFixture 'proj-t237-changed'
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+Run-H $pT237 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT237 @('start', '-Id', 'T001')
+Run-H $pT237 @('impl-done', '-Id', 'T001', '-Files', 'src/other.ps1', '-Tests', 'suite green v2')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237f changed deliverable invalidates carried verdicts' (@($t237.verification).Count -eq 0)
+$inv237 = @(Get-Content (Join-Path $pT237 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"carried-invalidated"*' })
+Assert-True 'T237f2 invalidation journalled explicitly' ($inv237.Count -eq 1 -and $inv237[-1] -match 'stages=\[1,2\]')
+Run-H $pT237 @('verify', '-Id', 'T001', '-Stage', '3', '-Result', 'pass', '-By', 'external-verifier')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237f3 re-verified failed stage alone cannot reach Verified' ($t237.status -eq 'AwaitingVerification')
+$gated237 = $false
+try { Run-H $pT237 @('complete', '-Id', 'T001') } catch { $gated237 = $true }
+Assert-True 'T237f4 complete still refused after invalidation' $gated237
+
+# (c3) an UNCHANGED deliverable keeps carried verdicts.
+$pT237 = New-KeepStagesFixture 'proj-t237-same'
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+Run-H $pT237 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT237 @('start', '-Id', 'T001')
+Run-H $pT237 @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237g same deliverable keeps carried verdicts' (@($t237.verification).Count -eq 2)
+
+# (e) idempotent repeat reopen: a second failure+reopen keeps the same stage set.
+$pT237 = New-KeepStagesFixture 'proj-t237-idem'
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+Run-H $pT237 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT237 @('start', '-Id', 'T001')
+Run-H $pT237 @('fail', '-Id', 'T001', '-Reason', 'still red')      # attempts=2
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237e repeat reopen idempotent stage set' ((@($t237.verification | ForEach-Object { [int]$_.stage } | Sort-Object) -join ',') -eq '1,2')
+Assert-True 'T237e2 repeat reopen keeps one record per stage (no duplicates)' (@($t237.verification).Count -eq 2)
+Assert-True 'T237e3 repeat reopen keeps verdict identity' (@($t237.verification | Where-Object { $_.by -eq 'external-verifier' }).Count -eq 2)
+Assert-Throws 'T237e4 reopen on a non-Failed task refused' $pT237 @('reopen', '-Id', 'T001')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237e5 refused reopen changed nothing' ((@($t237.verification).Count -eq 2) -and ($t237.status -eq 'Ready'))
+
+# (f) journal-derived rebuild restores carried records + provenance losslessly.
+$pT237 = New-KeepStagesFixture 'proj-t237-rebuild'
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+$fp237 = [string](Get-T237Task $pT237).verification[0].deliverable
+Set-Content (Join-Path $pT237 '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT237 @('list')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237h journal rebuild restores carried stages' ((@($t237.verification | ForEach-Object { [int]$_.stage } | Sort-Object) -join ',') -eq '1,2')
+Assert-True 'T237h2 rebuild restores carry provenance' (@($t237.verification | Where-Object { $_.carried -eq $true -and [string]$_.deliverable -eq $fp237 }).Count -eq 2)
+# A repeat reopen on the rebuilt board (handoff not reconstructed) must keep the
+# same deliverable identity instead of clobbering it with an empty one.
+Run-H $pT237 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT237 @('start', '-Id', 'T001')
+Run-H $pT237 @('fail', '-Id', 'T001', '-Reason', 'still red')
+Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
+$t237 = Get-T237Task $pT237
+Assert-True 'T237h3 repeat reopen after rebuild preserves deliverable identity' (@($t237.verification | Where-Object { [string]$_.deliverable -eq $fp237 }).Count -eq 2)
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
