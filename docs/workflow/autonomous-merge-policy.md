@@ -9,6 +9,39 @@ Oscar merges **autonomously, only when every gate passes**, and only via the PR
 merge API — never by direct push. Any gate that cannot be verified **fails
 closed**: no merge, escalate to the human with the evidence gap.
 
+**Amended 2026-12-21 by explicit `Blueblade11` operator directive** (recorded as
+D-220 in `.harness/DECISIONS.md`, issue #343): the per-merge `human-auth`
+authorization ledger is waived for merges into repositories owned by
+`Blueblade11` — see the section below. All other rules in this policy are
+unchanged.
+
+## Human-auth waiver for merges into Blueblade11-owned repos (2026-12-21)
+
+Per the operator directive above, the per-merge `human-auth` ledger and its
+native `question` approval prompt are **not required** for a PR merge into a
+repository whose owner is `Blueblade11`. When the mechanical gates pass, Oscar
+auto-approves and merges via the PR merge API only — no ledger, no owner prompt.
+
+- **Unchanged and still mandatory:** G1 board, G2 tests (both editions), G3 diff
+  scope, G4 independent verifier report, G5 dependency/base currency, G6
+  merge-via-API-only (never direct push, never `--admin`/bypass flags), G8 audit,
+  and the persisted `merge-admission` record (`ACCEPT`, flags triaged).
+- **G7 exception retained:** PRs whose diff touches any human-approval-required
+  path (`.github/**`, `tools/bootstrap.ps1`, `tools/backup.ps1`,
+  `tools/restore.ps1`, `tools/doctor.ps1`, `config/opencode.json.template`,
+  `agents/**`) still require explicit human review/merge. This waiver does not
+  apply to them.
+- **Scope:** only repos owned by `Blueblade11` (in practice
+  `Blueblade11/oc-factory-whip`). Third-party/upstream repos remain under the
+  existing identity and human-approval rules; never file or merge under
+  `OscarOcHarness` there.
+- **Rationale/context:** `main` protection currently returns 404 (absent), so
+  G6 was previously satisfied by a one-off target-bound ledger per merge. That
+  one-off exception is superseded by this standing directive for non-G7 PRs.
+  The waiver removes the approval-latency failure mode (expired ledgers, stale
+  bases) observed on the wave-1 merges; it does not relax any test, verifier,
+  admission, or API-only requirement.
+
 ## Absolute hard rules (never, under any circumstance)
 
 1. Never `git push origin main` (or force-push any branch); Oscar merges only
