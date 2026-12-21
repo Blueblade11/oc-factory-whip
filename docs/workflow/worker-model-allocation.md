@@ -202,6 +202,36 @@ model:
   (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (45
   assertions, PS 7 + PS 5.1).
 
+## Daily free-model availability probe (T229, owner 2026-12-21)
+
+The free rotation is only as good as its registry freshness: entries older than
+`max_age_days` are skipped by the selector. A once-daily probe
+(`tools/worker-model-availability-probe.ps1`) re-verifies every eligible free
+`opencode-go` model through a cheap inference call
+(`POST /api/experimental/generate/text` via `opencode api`, minimal prompt,
+stateless, no tools) and keeps the registry honest:
+
+- **Success:** the entry's `last_verified_at` is refreshed → stays in rotation.
+- **Rate limit / quota (429):** the model is cooled off in the shared
+  `orchestration/state/worker-model-cooldown.json` (same schema as the 10-minute
+  checker, `source: availability-probe`, capped at 1 hour) → the selector skips
+  it until expiry.
+- **Provider error / confirmed model-gone:** `eligibility_status` is set to
+  `ineligible` in the registry (provider-wide failures are never written - the
+  registry is left unchanged and the run fails).
+- **Corrupt registry:** fails closed (exit 2), nothing written.
+- **Auth:** the probe never handles credentials - the OpenCode server holds them
+  and `opencode api` authenticates the local call.
+- **Safety:** it never starts/stops/unloads an inference server and never probes
+  local-provider entries (`basalt/*`, `llama-local/*`). Every per-model result is
+  appended to `orchestration/state/worker-model-availability-audit.jsonl`.
+
+The probe is registered as a daily scheduled task at deployment time only
+(nothing is registered by the change); full details, the downgrade
+`-Transport scan` mode, exit codes and the deployment command are in
+`docs/workflow/free-model-availability-probe.md`. Tests:
+`pwsh tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
+
 ## Components
 
 ### 1. Infinite-Quota Eligibility Registry
