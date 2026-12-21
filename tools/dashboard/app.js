@@ -96,14 +96,23 @@
     }
   }
 
+  var ICON_PATHS = {
+    overview: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+    agents: 'M12 7a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM5 20c0-3 3-5 7-5s7 2 7 5',
+    workflows: 'M5 12a2 2 0 1 1 0 .01M12 12a2 2 0 1 1 0 .01M19 12a2 2 0 1 1 0 .01M7 12h3M14 12h3',
+    lifecycle: 'M4 6h16v12H4zM8 10h8M14 10l2 2-2 2',
+    board: 'M5 19V11M12 19V7M19 19V13M3 19h18',
+    model: 'M13 2L6 13h5l-1 9 7-11h-5l1-9z',
+    boundaries: 'M4 8l8-4 8 4-8 4-8-4zM4 13l8 4 8-4M4 18l8 4 8-4',
+    gaps: 'M12 3L2 20h20L12 3zM12 10v5M12 17h.01'
+  };
   function buildTabs() {
     var nav = document.getElementById('tabs');
     for (var i = 0; i < TABS.length; i++) {
       (function (tab) {
         var b = node('button', '', '');
         var ic = svgEl('svg', { width:'18', height:'18', viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', 'stroke-width':'1.6' });
-        var p = svgEl('path', { d:'M4 4h16v16H4z' });
-        ic.appendChild(p);
+        ic.appendChild(svgEl('path', { d: ICON_PATHS[tab.id] || 'M4 4h16v16H4z' }));
         b.appendChild(ic);
         b.appendChild(document.createTextNode(tab.label));
         b.setAttribute('data-tab', tab.id);
@@ -283,16 +292,17 @@
   function buildSteps(containerId, detailId, steps) {
     var container = document.getElementById(containerId);
     var detail = document.getElementById(detailId);
+    container.className = 'flow-steps';
     for (var i = 0; i < steps.length; i++) {
       (function (step, idx) {
-        if (idx > 0) { container.appendChild(node('span', 'arrow', '\u2192')); }
-        var el = node('div', 'step');
-        el.appendChild(node('div', 'num', step.label));
-        el.appendChild(node('div', 'label', step.title));
+        if (idx > 0) { container.appendChild(node('span', 'flow-connector', '\u2192')); }
+        var el = node('div', 'flow-step');
+        el.appendChild(node('span', 'num', step.label));
+        el.appendChild(node('span', 'label', step.title));
         el.onclick = function () {
-          var all = container.querySelectorAll('.step');
-          for (var k = 0; k < all.length; k++) { all[k].className = 'step'; }
-          el.className = 'step selected';
+          var all = container.querySelectorAll('.flow-step');
+          for (var k = 0; k < all.length; k++) { all[k].className = 'flow-step'; }
+          el.className = 'flow-step selected';
           showDetail(detail, step.label + ' — ' + step.title, [], [step.detail]);
         };
         container.appendChild(el);
@@ -332,6 +342,10 @@
         if (m < main.length-1) {
           var line = svgEl('line', { x1:x+w, y1:y+h/2, x2:x+w+gap, y2:y+h/2, stroke:'var(--muted)', 'stroke-width':'1.5' });
           svg.appendChild(line);
+          var transArr = ['deps satisfied','claim (conflict-checked)','start','impl-done','stages 1-6','complete'];
+          var tl = svgEl('text', { x:x+w+gap/2, y:y+h/2-6, 'text-anchor':'middle', 'font-size':'9', fill:'var(--muted)' });
+          tl.textContent = transArr[m] || '';
+          svg.appendChild(tl);
         }
         x += w + gap;
       }
@@ -344,6 +358,16 @@
         g2.appendChild(r2); g2.appendChild(t2);
         (function (s, r) { g2.addEventListener('click', function(){ r.setAttribute('stroke','var(--accent)'); r.setAttribute('stroke-width','3'); showDetail(detail, s.name, [['Entry', s.entry]], [s.rules]); }); })(side[s2], r2);
         svg.appendChild(g2);
+      }
+      if (main.length >= 4) {
+        var ip = 3, av = 4;
+        var ipx = 20 + ip*(150+30) + 75, ipy = 30+44;
+        var bx = 20 + 0*200 + 75, by = 180;
+        svg.appendChild(svgEl('line', { x1:ipx, y1:ipy, x2:bx, y2:by, stroke:'var(--bad)', 'stroke-width':'1.2', 'stroke-dasharray':'5 4' }));
+        var fx = 20 + 1*200 + 75, fy = 180;
+        var avx = 20 + av*(150+30) + 75, avy = 30+44;
+        svg.appendChild(svgEl('line', { x1:avx, y1:avy, x2:fx, y2:fy, stroke:'var(--bad)', 'stroke-width':'1.2', 'stroke-dasharray':'5 4' }));
+        svg.appendChild(svgEl('line', { x1:fx, y1:180+44, x2:20+75, y2:30+22, stroke:'var(--info)', 'stroke-width':'1.2', 'stroke-dasharray':'5 4' }));
       }
       diag.appendChild(svg);
     }
