@@ -179,7 +179,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "6BB9CB5A0F5ADC9A008F7337AEB41E1C8B4162EC8BBC74C5DEFC3A57B9E80745"
+      "sha256": "C9FDEFD3961F1783EBAC16C84B63E779BC3FBA2FF862A18BF740E86C0765C531"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -189,17 +189,17 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "3B2782667DAA6B896A93C2E5EB5A47B90B5D7CD4F82B761ACDD1B0CFD055D132"
+      "sha256": "7AD956255F281BCB8414A0EF444DA6D142FFDAB1CB3DC9E1A38137EF05EE740F"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "4FDC9CB528D8CEB89CB73347D98B01F2CCDF6B56BD7C742164CA6827C3B2C331"
+      "sha256": "9FE186F6CADF50FC82E2F5C01992062B35863C36008597048A4CCF4A9BADE59F"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
       "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "705BFB3F4426C54B2FE92A2BC0835BE347A857355751DCDCF517084351888ACA"
+      "sha256": "F7ECEDB5DBACADAEE8826ED1DAFE631809F3B820EF984D99ED2C3C48D106683F"
     },
     {
       "src": "tools/z-delegation-gate-tests.ps1",

@@ -34,8 +34,15 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   `opencode-go/hy4-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
   `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
-- **Rate limit / failure:** swap to the next `fallback_chain` entry and retry the
-  same brief; record the swap; escalate when the chain is exhausted.
+- **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
+  and retry the same brief; never retry the same model; record the swap (model,
+  reason, timestamp); escalate when the chain is exhausted.
+- **Local maintenance:** pass `-ExcludeLocalModels` to the selector to drop all
+  local-provider models (`basalt/*`, `llama-local/*`) from the chain. It is
+  read-only: no load/unload, no service restart, no process stop; the local
+  health probe is skipped while it is ON. Default OFF = chain unchanged. With
+  it ON, depth 1 is free rotation -> `opencode-go/hy4-flash`, depth 2 is
+  `opencode-go/hy4-flash`.
 - Depth is read from the active `experimental.subagent_depth` at runtime; with
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
