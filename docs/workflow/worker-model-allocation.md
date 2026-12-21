@@ -43,6 +43,17 @@ subagent's depth — never a fixed per-agent pin:
   `opencode-go/hy4-flash`, and escalation is
   `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
 
+## Local/remote orchestrator switch (#314)
+
+The orchestrator's own model can be flipped between the remote default and the
+local Basalt-Ada model with the `local-remote-toggle` skill
+(`modules/factory-skills/skills/local-remote-toggle/`). It edits only the
+top-level `model` and `agents.orchestrator.model` in the OpenCode config
+(backup, atomic write, read-back, fail-closed, idempotent) and never starts,
+stops or restarts any server. The worker dispatch chains in this document are
+unaffected: the switch governs the orchestrator, not per-dispatch worker model
+selection.
+
 ## DeepSeek peak-price gate (#304, enforced)
 
 DeepSeek prices API usage higher during its peak hours and the owner's rule is
