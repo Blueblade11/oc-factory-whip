@@ -32,6 +32,14 @@ subagent's depth — never a fixed per-agent pin:
   level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
 - `llama-local/qwen3.5-4b` is no longer in any dispatch chain (replaced by
   `basalt/qwen4-local`, #279).
+- **Local maintenance switch (#302):** pass `-ExcludeLocalModels` to the
+  selector to drop every local-provider model (`basalt/*`, `llama-local/*`) from
+  the chain for that dispatch. Default OFF = chain unchanged. The switch is
+  read-only: it never loads, unloads, restarts or stops any server, and the
+  advisory health probe is skipped entirely while it is ON. With it ON, depth 1
+  is free rotation -> `opencode-go/hy4-flash`, depth 2 is
+  `opencode-go/hy4-flash`, and escalation is
+  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
 
 ## Search delegation (T104 / #218, owner 2026-12-18)
 
@@ -75,24 +83,40 @@ For every delegated search, record for the verifier: the subagent's model
 artifact (findings or file written). A search claimed without a real subagent
 dispatch and session ID does not satisfy this rule.
 
-## Rate limits / failures — swap models, same brief
+## Rate limits / failures / timeouts — swap models, same brief
 
-When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted) or
-unavailable (model/provider error), the orchestrator **swaps to the next model
-in the chain** and retries the **same task brief** (re-dispatch with the next
+When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted),
+**times out** (no response within the dispatch timeout), or is unavailable
+(model/provider error), the orchestrator **swaps to the next model in the
+chain** and retries the **same task brief** (re-dispatch with the next
 `model`, or switch the session model via the OpenCode API):
 
 1. Attempt the current candidate with the selected model.
-2. On rate limit / unavailable / provider error: take the next entry from
-   `fallback_chain` and retry the same brief (do not start a different task,
-   do not lose the brief).
-3. Record each swap (task note / journal event) — failed or incomplete work is
-   never silently discarded.
-4. If the chain is exhausted: escalate (`tier: none` / owner) — never silently
+2. On rate limit / timeout / unavailable / provider error: take the next entry
+   from `fallback_chain` and retry the same brief (do not start a different
+   task, do not lose the brief).
+3. **Never retry the same model.** If the failed model is the last entry, do not
+   re-dispatch it: escalate instead.
+4. Record each swap (model, reason, timestamp) in the task note / journal
+   event — failed or incomplete work is never silently discarded. The
+   rate-limit checker persists cool-off state (`source`, `cool_off_until`,
+   `retry_after_ms`) and the selector's `-RecordPath` keeps the chain snapshot
+   for audit.
+5. If the chain is exhausted: escalate (`tier: none` / owner) — never silently
    drop the task, never pin a single model by hand.
 
 `-ExcludeModel` re-runs the selector without the rate-limited model(s); the
 model is excluded for that dispatch, not globally blacklisted.
+
+**Automatic rotation contract:** rotation is automatic in the *state tooling*,
+not in inference. The selector already omits cooling models, and
+`worker-rate-limit-check.ps1` persists the cool-off (rate limit) or timeout
+mark, so re-invoking the selector returns the next entry. There is no in-process
+retry loop: a retry is a new subagent dispatch, so the orchestrator is the only
+actor that can perform it. The contract is: on 429/quota, timeout or failure,
+mark the model (checker `-MarkRateLimited` / `-MarkTimeout` or selector
+`-ExcludeModel`), read the next `fallback_chain` entry, re-dispatch the same
+brief, and never re-dispatch the failed model in that rotation.
 
 ## Periodic rate-limit check and model cool-off (T097, owner 2026-12-18)
 
@@ -115,21 +139,30 @@ model:
   are ignored; corrupt cooldown state is ignored with a recorded reason
   (advisory, never blocks dispatch). Output includes `cooldown_state`
   (`path`, `active`).
-- **Retry with next model priority:** on a rate limit the same brief is retried
-  with the next model priority in the ordered chain (depth 1: free opencode-go
-  rotation -> `basalt/qwen4-local` -> `opencode-go/hy4-flash`; depth 2:
-  `basalt/qwen4-local` -> `opencode-go/hy4-flash`; escalation:
-  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` ->
-  `basalt/qwen4-local`). An immediate dispatch failure calls
-  `-MarkRateLimited <provider/model>`; the checker's output `next_selection`
+- **Timeout marks:** `-MarkTimeout <provider/model...>` records a dispatch
+  timeout with `source: timeout` and a default 5-minute cool-off
+  (`-MarkTimeoutMinutes`, clamped to `[1, CooldownMinutes]`). The model is then
+  skipped by the selector until expiry — never retried immediately. Existing
+  later expiries are preserved, exactly like rate-limit marks.
+- **Retry with next model priority:** on a rate limit, timeout or failure the
+  same brief is retried with the next model priority in the ordered chain
+  (depth 1: free opencode-go rotation -> `basalt/qwen4-local` ->
+  `opencode-go/hy4-flash`; depth 2: `basalt/qwen4-local` ->
+  `opencode-go/hy4-flash`; escalation: `opencode-go/deepseek-v4.1-flash` ->
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`) — never with the same model.
+  An immediate dispatch failure calls `-MarkRateLimited <provider/model>` or
+  `-MarkTimeout <provider/model>`; the checker's output `next_selection`
   previews the next-priority model/chain (selector invoked with
-  `-NoRotationAdvance -SkipLocalProbe`).
+  `-NoRotationAdvance -SkipLocalProbe`; add `-ExcludeLocalModels` to preview the
+  local-maintenance chain).
 - The checker performs no inference calls, never starts/stops servers, and does
   not modify sessions; it only writes cooldown state (atomic temp+rename).
 - Commands:
   `pwsh tools/worker-rate-limit-check.ps1` (periodic/manual check);
   `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
-  (immediate mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (33
+  (immediate mark);
+  `pwsh tools/worker-rate-limit-check.ps1 -MarkTimeout opencode-go/beam-contributor -SkipDetection`
+  (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (45
   assertions, PS 7 + PS 5.1).
 
 ## Components
@@ -149,9 +182,10 @@ Local worker = `basalt/qwen4-local` (Basalt-Ada, `http://127.0.0.1:8080`).
 The selector may perform a read-only advisory probe when `-ProbeBasalt` is set
 (or when a Basalt models fixture is supplied for tests) and reports reachability
 in `local_availability.basalt`; the dispatch attempt is the authority.
-Never start/stop/unload/restart anything. Deprecated llama.cpp probe params
-(`WorkerUrl`/`WorkerHealthFixturePath`/`SkipLocalProbe`) are accepted for
-backwards compatibility.
+Never start/stop/unload/restart anything. With `-ExcludeLocalModels` the probe
+is skipped entirely (no request reaches the local server). Deprecated llama.cpp
+probe params (`WorkerUrl`/`WorkerHealthFixturePath`/`SkipLocalProbe`) are
+accepted for backwards compatibility.
 
 ### 3. Cheaper-Model Audit
 Same cadence. Rank top 3 paid chat models by cost, capability, context, reliability.
@@ -165,13 +199,15 @@ model and the designated first paid fallback.)
 
 - `depth` — 1 or 2
 - `selected_model` — first candidate; pass it as the `subagent` tool's `model`
-- `fallback_chain` — ordered candidates to try on rate limit / failure
+- `fallback_chain` — ordered candidates to try on rate limit / timeout / failure
 - `tier` — `free-rotation` | `hy4-flash` | `local` | `none`
+- `exclude_local_models` — whether the maintenance switch was active
 - `rotation_index`, `rotation_count` — free-model cursor position (depth 1)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
 Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
-(skip rate-limited/failed models), `-CooldownStatePath <file>` (default
+(skip rate-limited/failed models), `-ExcludeLocalModels` (maintenance switch:
+drop local-provider models, read-only), `-CooldownStatePath <file>` (default
 `orchestration/state/worker-model-cooldown.json`, gitignored),
 `-NoRotationAdvance` (read-only preview; no cursor advance),
 `-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
@@ -209,5 +245,6 @@ pwsh tools/worker-model-select.ps1 -Depth 1      # level-1 subagent dispatch
 pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child (spawned by a level-1 worker)
 pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
+pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels  # local maintenance: no local-provider models
 pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
 ```

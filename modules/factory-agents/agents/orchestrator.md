@@ -93,10 +93,14 @@ For multi-step project work, run the harness
   depth 1 starts with the free-model rotation, then the first paid fallback,
   then the local fallback; depth 2 starts with the first paid fallback, then
   the local fallback. The selector skips models that are cooling down after a
-  rate limit. If a dispatch is rate-limited (429/quota) or the model/provider
-  fails, swap to the next entry in `fallback_chain` and retry the same brief
-  (record the swap); if the whole chain is exhausted, escalate — never
-  silently drop the task, never pin one model by hand. Full policy:
+  rate limit. If a dispatch is rate-limited (429/quota), times out, or the
+  model/provider fails, swap to the next entry in `fallback_chain` and retry
+  the same brief (record the swap: model, reason, timestamp); never retry the
+  same model — if it is the last entry, escalate. If the whole chain is
+  exhausted, escalate — never silently drop the task, never pin one model by
+  hand. During local-server maintenance pass `-ExcludeLocalModels` (read-only:
+  it drops local-provider models from the chain and skips the local health
+  probe; it never loads, unloads, restarts or stops a server). Full policy:
   `docs/workflow/worker-model-allocation.md`.
 - **Verify gate**: implementation agents never verify their own work. Route
   every completed task through the `verifier` role (stages 1–6 as declared);

@@ -281,6 +281,57 @@ $selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $n
 $sel = $selOut | ConvertFrom-Json
 Assert 'depth1 no free -> basalt first (in-place local)' ($sel.selected_model -eq 'basalt/qwen4-local' -and $sel.tier -eq 'qwen4-local')
 
+# --- #299 free-first rotation: rate limit / timeout -> next chain entry, never the same model ---
+$checkScript = Join-Path $PSScriptRoot 'worker-rate-limit-check.ps1'
+$rotRl = Join-Path $work 'rot-rl.json'
+Remove-Item -LiteralPath $rotRl -ErrorAction SilentlyContinue
+$selRl1 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotRl -CooldownStatePath $cdActive | ConvertFrom-Json)
+$selRl2 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotRl -CooldownStatePath $cdActive | ConvertFrom-Json)
+Assert 'rate-limit rotation selects next free model' ($selRl1.selected_model -eq 'opencode-go/free-b') "got=$($selRl1.selected_model)"
+Assert 'rate-limited model never retried (attempt 1)' (-not (@($selRl1.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'rate-limited model never retried (attempt 2)' (-not (@($selRl2.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'rotation never reselects the rate-limited model' ($selRl2.selected_model -ne 'opencode-go/free-a')
+
+# timeout mark (written by the checker; no inference) follows the same rotation contract
+$cdTimeout = Join-Path $work 'cooldown-timeout.json'
+$null = & $checkScript -Now $now2 -CooldownStatePath $cdTimeout -MarkTimeout 'opencode-go/free-a' -SkipDetection -NoNextSelection 2>&1
+$selT = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-timeout.json') -CooldownStatePath $cdTimeout | ConvertFrom-Json)
+Assert 'timeout rotation selects next free model' ($selT.selected_model -eq 'opencode-go/free-b') "got=$($selT.selected_model)"
+Assert 'timed-out model absent from chain' (-not (@($selT.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'timeout recorded in cooldown state' (@($selT.cooldown_state.active) -contains 'opencode-go/free-a')
+
+# all free models exhausted (+ local maintenance switch) -> hy4-flash, no local fallback
+$cdFreeAll = Join-Path $work 'cooldown-free-all.json'
+[System.IO.File]::WriteAllText($cdFreeAll, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/free-b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selAll = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-free-all.json') -CooldownStatePath $cdFreeAll -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'all free exhausted -> hy4-flash' ($selAll.selected_model -eq 'opencode-go/hy4-flash' -and $selAll.tier -eq 'hy4-flash') "got=$($selAll.selected_model)"
+Assert 'all free exhausted chain has no local fallback' ((@($selAll.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash')
+
+# --- #302 local-exclusion maintenance switch (default OFF = unchanged) ---
+$selDef = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-def.json') -CooldownStatePath $noCooldown | ConvertFrom-Json)
+Assert 'local exclusion default off (flag false)' ($selDef.exclude_local_models -eq $false)
+Assert 'local exclusion off keeps local fallback' (@($selDef.fallback_chain) -contains 'basalt/qwen4-local')
+$selOn = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-on.json') -CooldownStatePath $noCooldown -ExcludeLocalModels | ConvertFrom-Json)
+$localOn = @($selOn.fallback_chain | Where-Object { $_ -like 'basalt/*' -or $_ -like 'llama-local/*' })
+Assert 'local exclusion on: flag true' ($selOn.exclude_local_models -eq $true)
+Assert 'local exclusion on: no local model in chain' ($localOn.Count -eq 0) "got=$($localOn -join ',')"
+Assert 'local exclusion on: free rotation then hy4' ((@($selOn.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,opencode-go/hy4-flash')
+Assert 'local exclusion on: probe skipped' ($null -eq $selOn.local_availability.basalt.reachable -and (@($selOn.reasons) -join ' ') -match 'local models excluded')
+$selD2 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-d2.json') -CooldownStatePath $noCooldown -Depth 2 -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'local exclusion on depth2: hy4 only' ((@($selD2.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash')
+$selEsc = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-esc.json') -CooldownStatePath $noCooldown -Escalation -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'local exclusion on escalation: no local model' ((@($selEsc.fallback_chain) -join ',') -eq 'opencode-go/deepseek-v4.1-flash,opencode-go/hy4-flash')
+$selNoneOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-none.json') -CooldownStatePath $cdActive -ExcludeLocalModels 2>&1
+Assert 'local exclusion on with nothing remote left exits non-zero' ($LASTEXITCODE -ne 0)
+$selNone = $selNoneOut | ConvertFrom-Json
+Assert 'local exclusion on never falls back to local (tier none)' ($selNone.tier -eq 'none')
+
+# no server-control code path: both tools only read state/probe health
+function Get-CodeLines { param([string]$Path) @(Get-Content -LiteralPath $Path | Where-Object { $_ -notmatch '^\s*#' }) }
+$serverControl = '(/v1/(load|unload))|(Stop-Process)|(Start-Process)|(Stop-Service)|(Start-Service)|(Restart-Service)|(taskkill)'
+$codeHits = @(@(Get-CodeLines $selectScript) + @(Get-CodeLines $checkScript) | Select-String -Pattern $serverControl)
+Assert 'no server-control code path in selector/checker' ($codeHits.Count -eq 0) "hits=$($codeHits.Count)"
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

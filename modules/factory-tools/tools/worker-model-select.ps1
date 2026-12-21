@@ -22,9 +22,17 @@
 
     Prints JSON with an ordered candidate chain. `selected_model` is the first
     candidate (pass it as the subagent tool's `model`); on a rate limit
-    (429/quota) or model/provider failure the orchestrator swaps to the next
-    entry in `fallback_chain` and retries the same brief. `-ExcludeModel`
-    removes already rate-limited/failed models from the chain.
+    (429/quota), a dispatch timeout, or model/provider failure the orchestrator
+    swaps to the next entry in `fallback_chain` and retries the same brief. A
+    failed model is NEVER retried in the same rotation: mark it with
+    `-ExcludeModel`, or let worker-rate-limit-check.ps1 cool it off (the
+    selector omits cooling models). Record every swap (model, reason,
+    timestamp) in the task journal; `-RecordPath` keeps a selector audit trail.
+
+    `-ExcludeLocalModels` is a read-only maintenance switch (#302): it drops
+    every local-provider model from the chain for this dispatch (default OFF =
+    chain unchanged). It never loads, unloads, restarts or stops any inference
+    server; the advisory health probe is skipped entirely while it is ON.
 
     Free models are the eligible + fresh entries of the infinite-quota
     registry, cycled by a durable rotation cursor (default
@@ -52,6 +60,7 @@ param(
     [string]$CooldownStatePath = $null,   # default orchestration/state/worker-model-cooldown.json (rate-limit cool-off)
     [switch]$NoRotationAdvance,           # read-only preview: do not advance the rotation cursor
     [switch]$SkipLocalProbe,              # skip advisory local/Basalt probe
+    [switch]$ExcludeLocalModels,         # read-only maintenance switch: drop local-provider models from the chain
     [string[]]$ExcludeModel = @()
 )
 
@@ -159,7 +168,10 @@ function Emit-Result {
 
 # --- local Basalt/llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
 $localReachable = $null
-if ($SkipLocalProbe) {
+if ($ExcludeLocalModels) {
+    # maintenance switch: no local model can be dispatched, so do not touch the local server at all
+    $reasons.Add('local health probe skipped: local models excluded (-ExcludeLocalModels)')
+} elseif ($SkipLocalProbe) {
     $reasons.Add('local Basalt health probe skipped (-SkipLocalProbe)')
 } else {
     $localReachable = $false
@@ -246,9 +258,14 @@ if ($freeCandidates.Count -gt 0) {
 
 # --- build ordered candidate chain (model priority order; cooling models skipped) ---
 $chain = New-Object System.Collections.Generic.List[string]
+function Test-LocalModelId {
+    param([string]$ModelId)
+    return ($ModelId -like 'llama-local/*' -or $ModelId -like 'basalt/*')
+}
 function Add-ChainCandidate {
     param([string]$ModelId)
     if ($ExcludeModel -contains $ModelId) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
+    if ($ExcludeLocalModels -and (Test-LocalModelId $ModelId)) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
     if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
     $chain.Add($ModelId)
 }
@@ -299,6 +316,7 @@ if ($ordered.Count -eq 0) {
     $result = [ordered]@{
         depth = $Depth
         escalation = [bool]$Escalation
+        exclude_local_models = [bool]$ExcludeLocalModels
         selected_model = $null
         fallback_chain = @()
         tier = 'none'
@@ -340,6 +358,7 @@ else { $reasons.Add('local Basalt probe unreachable (fallback remains in chain; 
 $result = [ordered]@{
     depth = $Depth
     escalation = [bool]$Escalation
+    exclude_local_models = [bool]$ExcludeLocalModels
     selected_model = $selected
     fallback_chain = @($ordered)
     tier = Get-Tier $selected

@@ -24,9 +24,13 @@ models are selected **at dispatch time** - never a fixed per-agent pin - with
   `opencode-go/hy4-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
   `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
-On a rate limit (429/quota) or model/provider failure, swap to the next entry in
-`fallback_chain` and retry the same brief; record the swap; escalate when the
-chain is exhausted. Full policy: `docs/workflow/worker-model-allocation.md`.
+On a rate limit (429/quota), a dispatch timeout, or model/provider failure, swap
+to the next entry in `fallback_chain` and retry the same brief; never retry the
+same model, record the swap (model, reason, timestamp), and escalate when the
+chain is exhausted. During local-server maintenance pass `-ExcludeLocalModels`
+to the selector: it drops local-provider models from the chain and skips the
+local health probe (read-only — it never loads, unloads, restarts or stops any
+server). Full policy: `docs/workflow/worker-model-allocation.md`.
 
 While Basalt-Ada maintenance is active, the live config's global `policies`
 entry denies the `basalt` provider for every session (`provider.use` deny);
