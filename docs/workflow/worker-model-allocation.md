@@ -135,16 +135,18 @@ dispatch and session ID does not satisfy this rule.
 
 When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted),
 **times out** (no response within the dispatch timeout), or is unavailable
-(model/provider error), the orchestrator **swaps to the next model in the
-chain** and retries the **same task brief** (re-dispatch with the next
-`model`, or switch the session model via the OpenCode API):
+(model/provider error), the orchestrator **swaps the model inside the same
+subagent session**: it continues the existing child via the `subagent` tool
+with its recorded `sessionID` and the next `fallback_chain` entry as `model`,
+sending the **same task brief**. A fresh worker is spawned only when the
+session cannot be resumed (different parent session, child gone/compacted):
 
 1. Attempt the current candidate with the selected model.
 2. On rate limit / timeout / unavailable / provider error: take the next entry
-   from `fallback_chain` and retry the same brief (do not start a different
-   task, do not lose the brief).
+   from `fallback_chain` and resume the same child session with it as `model`
+   (do not start a different task, do not lose the brief).
 3. **Never retry the same model.** If the failed model is the last entry, do not
-   re-dispatch it: escalate instead.
+   dispatch it again: escalate instead.
 4. Record each swap (model, reason, timestamp) in the task note / journal
    event — failed or incomplete work is never silently discarded. The
    rate-limit checker persists cool-off state (`source`, `cool_off_until`,
@@ -160,11 +162,14 @@ model is excluded for that dispatch, not globally blacklisted.
 not in inference. The selector already omits cooling models, and
 `worker-rate-limit-check.ps1` persists the cool-off (rate limit) or timeout
 mark, so re-invoking the selector returns the next entry. There is no in-process
-retry loop: a retry is a new subagent dispatch, so the orchestrator is the only
-actor that can perform it. The contract is: on 429/quota, timeout or failure,
-mark the model (checker `-MarkRateLimited` / `-MarkTimeout` or selector
-`-ExcludeModel`), read the next `fallback_chain` entry, re-dispatch the same
-brief, and never re-dispatch the failed model in that rotation.
+retry loop: the orchestrator performs the retry by resuming the same child
+session (the `subagent` tool with the recorded `sessionID` and the next
+`fallback_chain` entry as `model`). The contract is: on 429/quota, timeout or
+failure, mark the model (checker `-MarkRateLimited` / `-MarkTimeout` or selector
+`-ExcludeModel`), read the next `fallback_chain` entry, resume the same child
+session with that model and the same brief, and never retry the failed model in
+that rotation. Only if resumption is impossible (different parent session, child
+gone/compacted) is a fresh worker spawned, carrying the same brief.
 
 ## Periodic rate-limit check and model cool-off (T097, owner 2026-12-18)
 
@@ -193,11 +198,15 @@ model:
   skipped by the selector until expiry — never retried immediately. Existing
   later expiries are preserved, exactly like rate-limit marks.
 - **Retry with next model priority:** on a rate limit, timeout or failure the
-  same brief is retried with the next model priority in the ordered chain
-  (depth 1: free opencode-go rotation -> `basalt/qwen4-local` ->
-  `opencode-go/hy4-flash`; depth 2: `basalt/qwen4-local` ->
+  orchestrator swaps the model inside the same subagent session (resume via the
+  `subagent` tool with the recorded `sessionID` and the next model priority in
+  the ordered chain: depth 1: free opencode-go rotation -> `basalt/qwen4-local`
+  -> `opencode-go/hy4-flash`; depth 2: `basalt/qwen4-local` ->
   `opencode-go/hy4-flash`; escalation: `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`) — never with the same model.
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`) and sends the same brief —
+  never with the same model. A fresh worker is spawned only if the session
+  cannot be resumed (different parent, child gone/compacted), carrying the same
+  brief.
   An immediate dispatch failure calls `-MarkRateLimited <provider/model>` or
   `-MarkTimeout <provider/model>`; the checker's output `next_selection`
   previews the next-priority model/chain (selector invoked with
@@ -309,8 +318,9 @@ Exit 0 with `selected_model`; exit non-zero with `tier: none` and
 
 - Depth chain order is strict; swap forward only.
 - Free models rotate for depth 1; depth 2 never uses free models.
-- Rate-limited/unavailable model → swap to the next chain entry, same brief,
-  record the swap; escalate when the chain is exhausted.
+- Rate-limited/unavailable model → swap the model inside the same subagent
+  session (next chain entry), same brief, record the swap; spawn a fresh worker
+  only if resumption is impossible; escalate when the chain is exhausted.
 - Never pin a single static model per agent. Config model pins are defaults only
   for dispatches that did not pass an explicit `model`; the orchestrator always
   passes the dispatch-time selected model.

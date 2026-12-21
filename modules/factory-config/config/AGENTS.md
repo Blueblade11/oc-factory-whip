@@ -24,13 +24,16 @@ models are selected **at dispatch time** - never a fixed per-agent pin - with
   `opencode-go/hy4-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
   `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
-On a rate limit (429/quota), a dispatch timeout, or model/provider failure, swap
-to the next entry in `fallback_chain` and retry the same brief; never retry the
-same model, record the swap (model, reason, timestamp), and escalate when the
-chain is exhausted. During local-server maintenance pass `-ExcludeLocalModels`
-to the selector: it drops local-provider models from the chain and skips the
-local health probe (read-only - it never loads, unloads, restarts or stops any
-server). DeepSeek is hard-blocked from every chain during DeepSeek peak windows
+On a 429/quota or provider failure, **swap the model inside the same subagent
+session** — continue it via the `subagent` tool with its recorded `sessionID`
+and the next `fallback_chain` entry as `model` — instead of spawning a new
+worker. Spawn a fresh worker only when the session cannot be resumed (different
+parent, child gone/compacted); then send the same brief. Record the swap;
+escalate when the chain is exhausted. During local-server maintenance pass
+`-ExcludeLocalModels` to the selector: it drops local-provider models from the
+chain and skips the local health probe (read-only - it never loads, unloads,
+restarts or stops any server). DeepSeek is hard-blocked from every chain during
+DeepSeek peak windows
 (schedule: `tools/deepseek-gate/gate-config.json`; CN holidays exempt) - before
 any manual/direct DeepSeek pin run
 `tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>` and
