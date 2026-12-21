@@ -1,4 +1,4 @@
-﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -3438,6 +3438,103 @@ $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+
+# T234 (#326): canonical worktree evidence root + auto-collect to main checkout
+$main = New-TestProject 't234-collect-main'
+git -C $main init -q 2>$null; git -C $main config user.email test@test.local; git -C $main config user.name test
+Set-Content (Join-Path $main 'a.txt') 'x' -Encoding utf8; git -C $main add a.txt 2>$null; git -C $main commit -m init -q 2>$null
+Run-H $main @('init','-MaxParallel','2') | Out-Null
+Run-H $main @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+Run-H $main @('claim','-Id','T001','-Agent','impl') | Out-Null
+Run-H $main @('start','-Id','T001') | Out-Null
+$wt = Join-Path $script:TmpRoot 't234-collect-wt'
+git -C $main worktree add -b wt-t234 $wt HEAD 2>$null | Out-Null
+$evDir = Join-Path $wt '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir | Out-Null
+Set-Content (Join-Path $evDir 'summary.md') '# evidence from worktree' -Encoding utf8
+Set-Content (Join-Path $evDir 'data.csv') "name,value`na,1" -Encoding utf8
+# impl-done run from MAIN (orchestrator context) should collect from linked worktree
+Run-H $main @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+$mainEv = Join-Path $main '.harness\evidence\T001\summary.md'
+Assert-True 'T234 impl-done collects evidence from linked worktree to main' (Test-Path -LiteralPath $mainEv)
+$mainCsv = Join-Path $main '.harness\evidence\T001\data.csv'
+Assert-True 'T234 collected csv too' (Test-Path -LiteralPath $mainCsv)
+git -C $main worktree remove $wt --force 2>$null | Out-Null
+
+# T234b: impl-done run from INSIDE worktree collects to main
+$main2 = New-TestProject 't234-collect-main2'
+git -C $main2 init -q 2>$null; git -C $main2 config user.email test@test.local; git -C $main2 config user.name test
+Set-Content (Join-Path $main2 'a.txt') 'x' -Encoding utf8; git -C $main2 add a.txt 2>$null; git -C $main2 commit -m init -q 2>$null
+Run-H $main2 @('init','-MaxParallel','2') | Out-Null
+Run-H $main2 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+Run-H $main2 @('claim','-Id','T001','-Agent','impl') | Out-Null
+Run-H $main2 @('start','-Id','T001') | Out-Null
+$wt2 = Join-Path $script:TmpRoot 't234-collect-wt2'
+git -C $main2 worktree add -b wt-t234b $wt2 HEAD 2>$null | Out-Null
+Copy-Item -Recurse -LiteralPath (Join-Path $main2 '.harness') -Destination (Join-Path $wt2 '.harness')
+$evDir2 = Join-Path $wt2 '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir2 | Out-Null
+Set-Content (Join-Path $evDir2 'summary.md') '# from wt' -Encoding utf8
+Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+$mainEv2 = Join-Path $main2 '.harness\evidence\T001\summary.md'
+Assert-True 'T234 impl-done from worktree collects to main' (Test-Path -LiteralPath $mainEv2)
+git -C $main2 worktree remove $wt2 --force 2>$null | Out-Null
+
+# T234c: merge event collects evidence from linked worktree
+$main3 = New-TestProject 't234-merge-collect'
+git -C $main3 init -q 2>$null; git -C $main3 config user.email test@test.local; git -C $main3 config user.name test
+Set-Content (Join-Path $main3 'a.txt') 'x' -Encoding utf8; git -C $main3 add a.txt 2>$null; git -C $main3 commit -m init -q 2>$null
+Run-H $main3 @('init','-MaxParallel','2') | Out-Null
+Run-H $main3 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+$wt3 = Join-Path $script:TmpRoot 't234-collect-wt3'
+git -C $main3 worktree add -b wt-t234c $wt3 HEAD 2>$null | Out-Null
+$evDir3 = Join-Path $wt3 '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir3 | Out-Null
+Set-Content (Join-Path $evDir3 'note.txt') 'merged' -Encoding utf8
+Run-H $main3 @('event','-Type','merge','-Id','T001','-Detail','merged') | Out-Null
+$mainEv3 = Join-Path $main3 '.harness\evidence\T001\note.txt'
+Assert-True 'T234 merge event collects evidence from linked worktree' (Test-Path -LiteralPath $mainEv3)
+git -C $main3 worktree remove $wt3 --force 2>$null | Out-Null
+
+# T235 (#327): claims-check validates numeric claims against CSVs
+$p = New-TestProject 't235-claims-pass'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,6767`nerrors,12" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`nTotal requests: 6767. Errors: 12." -Encoding utf8
+$out = & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-String
+Assert-True 'T235 claims-check passes when numbers match CSV' ($out -like '*PASS*')
+Assert-True 'T235 claims-check writes json' (Test-Path -LiteralPath (Join-Path $ev 'claims-check.json'))
+Assert-True 'T235 claims-check writes md' (Test-Path -LiteralPath (Join-Path $ev 'claims-check.md'))
+
+# T235b: claims-check fails on hand-typed wrong number
+$p = New-TestProject 't235-claims-fail'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,13990`nerrors,12" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`nTotal requests: 6,767. Errors: 12." -Encoding utf8
+$threw = $false
+try { & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-Null } catch { $threw = $true }
+Assert-True 'T235 claims-check fails on unsupported number' $threw
+$report = Get-Content (Join-Path $ev 'claims-check.json') -Raw | ConvertFrom-Json
+Assert-True 'T235 claims-check reports FAIL' ($report.status -eq 'FAIL')
+Assert-True 'T235 claims-check flags 6767' (@($report.unsupported | Where-Object { $_.normalized -eq '6767' }).Count -ge 1)
+
+# T235c: claims-check ignores small integers (list markers / stage numbers)
+$p = New-TestProject 't235-claims-smallints'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,200" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`n1. Step one`n2. Step two`nStage 3 passed.`nTotal requests: 200." -Encoding utf8
+$out = & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-String
+Assert-True 'T235 claims-check ignores small integers' ($out -like '*PASS*')
 
 # T109 (#225, D-065): the fresh-board default maxParallel (5) is asserted by
 # T-01b, and the refused re-init by T-01d. What remains T109-specific is that an

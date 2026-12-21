@@ -1,4 +1,4 @@
-﻿# harness.ps1 — OpenCode project execution harness: task board engine.
+# harness.ps1 — OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -1585,6 +1585,119 @@ function Normalize-FileList {
     return @($List -split ',' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ } | Select-Object -Unique)
 }
 
+function Get-TaskEvidenceDir {
+    # Canonical evidence root for a task, resolved INSIDE the given harness dir
+    # (i.e. inside the worktree when running isolated). Agents MUST write evidence
+    # here (relative to the worktree root, e.g. .harness/evidence/<ID>), never to an
+    # absolute main-checkout path.
+    param([string]$HarnessDir, [string]$Id)
+    return (Join-Path $HarnessDir (Join-Path 'evidence' $Id))
+}
+
+function Resolve-MainCheckoutRoot {
+    # I85F (issue #326 / T234): resolve the primary (main) worktree root for the
+    # project repo. Worktree-isolated agents run inside a linked worktree; evidence
+    # they write under .harness/evidence/<ID> lives in that worktree. The lifecycle
+    # (impl-done / merge) auto-collects it to the primary checkout so the board's
+    # evidence is canonical in one place.
+    # Returns the primary worktree path, or $null when it cannot be determined, when
+    # git is unavailable, when not a repo, or when the project root IS the primary.
+    param([string]$ProjectRoot)
+    if (-not $ProjectRoot) { return $null }
+    $r = Invoke-GitProbe $ProjectRoot @('worktree', 'list', '--porcelain')
+    if ($r.Exit -ne 0 -or -not $r.Out) { return $null }
+    $primary = $null
+    foreach ($line in @($r.Out)) {
+        if ("$line" -match '^worktree\s+(.+)$') { $primary = $Matches[1].Trim(); break }
+    }
+    if (-not $primary) { return $null }
+    try { $primary = (Resolve-Path -LiteralPath $primary -ErrorAction Stop).Path } catch { return $null }
+    $proj = $ProjectRoot
+    try { $proj = (Resolve-Path -LiteralPath $ProjectRoot -ErrorAction Stop).Path } catch { }
+    if ($primary.TrimEnd('\','/') -ieq $proj.TrimEnd('\','/')) { return $null }
+    return $primary
+}
+
+function Get-LinkedWorktreeRoots {
+    # Returns linked (non-primary) worktree roots for the repo containing ProjectRoot.
+    param([string]$ProjectRoot)
+    $r = Invoke-GitProbe $ProjectRoot @('worktree', 'list', '--porcelain')
+    if ($r.Exit -ne 0 -or -not $r.Out) { return @() }
+    $roots = @()
+    $first = $true
+    foreach ($line in @($r.Out)) {
+        if ("$line" -match '^worktree\s+(.+)$') {
+            $wt = $Matches[1].Trim()
+            if ($first) { $first = $false; continue } # primary
+            try { $wt = (Resolve-Path -LiteralPath $wt -ErrorAction Stop).Path } catch { }
+            if ($wt) { $roots += $wt }
+        }
+    }
+    return @($roots)
+}
+
+function Copy-TaskEvidenceDir {
+    # Copy/refresh evidence files from $Src into $Dest (additive; never deletes dest files).
+    param([string]$Src, [string]$Dest)
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $copied = 0
+    Get-ChildItem -LiteralPath $Src -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($Src.Length).TrimStart('\','/')
+        $target = Join-Path $Dest $rel
+        $targetDir = Split-Path $target -Parent
+        if (-not (Test-Path -LiteralPath $targetDir -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        }
+        $doCopy = $true
+        if (Test-Path -LiteralPath $target -PathType Leaf) {
+            if ($_.Length -eq (Get-Item -LiteralPath $target).Length) {
+                $srcHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                $dstHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+                if ($srcHash -eq $dstHash) { $doCopy = $false }
+            }
+        }
+        if ($doCopy) { Copy-Item -LiteralPath $_.FullName -Destination $target -Force; $copied++ }
+    }
+    return $copied
+}
+
+function Collect-TaskEvidenceToMainCheckout {
+    # I85F (issue #326 / T234): auto-collect a task's evidence directory from a
+    # linked worktree into the primary (main) checkout. No-op when there is nothing
+    # to collect. Copies (does not move) so the worktree keeps its own copy.
+    # Two modes:
+    #  - running INSIDE a linked worktree: collect this worktree's evidence -> main.
+    #  - running in the PRIMARY checkout: scan linked worktrees for evidence/<ID> and
+    #    collect into this (primary) harness (covers impl-done/merge run from main).
+    # Returns a short status string, or $null when nothing to collect.
+    param([string]$ProjectRoot, [string]$HarnessDir, [string]$Id)
+    $mainRoot = Resolve-MainCheckoutRoot -ProjectRoot $ProjectRoot
+    if ($mainRoot) {
+        # We are in a linked worktree: collect local evidence to main.
+        $src = Get-TaskEvidenceDir -HarnessDir $HarnessDir -Id $Id
+        if (-not (Test-Path -LiteralPath $src -PathType Container)) { return $null }
+        $mainHarness = Join-Path $mainRoot '.harness'
+        if (-not (Test-Path -LiteralPath $mainHarness -PathType Container)) { return $null }
+        $dest = Join-Path $mainHarness (Join-Path 'evidence' $Id)
+        $copied = Copy-TaskEvidenceDir -Src $src -Dest $dest
+        return "collected evidence $Id -> $dest ($copied file(s) copied/refreshed)"
+    }
+
+    # We are in the primary checkout: pull from any linked worktree that has it.
+    $dest = Get-TaskEvidenceDir -HarnessDir $HarnessDir -Id $Id
+    $collectedFrom = @()
+    $total = 0
+    foreach ($wt in (Get-LinkedWorktreeRoots -ProjectRoot $ProjectRoot)) {
+        $wtHarness = Join-Path $wt '.harness'
+        $src = Join-Path $wtHarness (Join-Path 'evidence' $Id)
+        if (-not (Test-Path -LiteralPath $src -PathType Container)) { continue }
+        $total += (Copy-TaskEvidenceDir -Src $src -Dest $dest)
+        $collectedFrom += $wt
+    }
+    if ($collectedFrom.Count -eq 0) { return $null }
+    return "collected evidence $Id from worktree(s) -> $dest ($total file(s) copied/refreshed; sources=$($collectedFrom.Count))"
+}
+
 function Restore-TaskChanges {
     # I85E (C; issue #85 batch 4 work order 4 / issue #19): TASK-SCOPED restore of
     # the task's OWNED changes from its recorded integration identity (the
@@ -2247,7 +2360,13 @@ function Complete-Impl {
         lastRestore   = $null     # stamped by `restore`
     }
     Write-CheckpointManifest $manifest $harnessDir $Id
+    # I85F (issue #326 / T234): auto-collect task evidence from this worktree to the
+    # main checkout so evidence lands in a single canonical root.
+    $collectNote = $null
+    try { $collectNote = Collect-TaskEvidenceToMainCheckout -ProjectRoot $projectRoot -HarnessDir $harnessDir -Id $Id } catch { $collectNote = "evidence-collect warning: $($_.Exception.Message)" }
+    if ($collectNote) { $hd += " evidenceCollect='$collectNote'" }
     Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' $hd
+    if ($collectNote) { Write-Output $collectNote }
     Write-Output "$Id -> AwaitingVerification"
 }
 
@@ -2526,6 +2645,147 @@ function Resume-Task {
     Write-Output "$Id -> resumed"
 }
 
+function Get-NumericTokens {
+    # Extract normalized numeric tokens from arbitrary text (CSV cell values).
+    param([string]$Text)
+    if (-not $Text) { return @() }
+    $tokens = @()
+    foreach ($m in [regex]::Matches($Text, '(?<![A-Za-z])[-+]?\d[\d,]*(?:\.\d+)?%?(?![A-Za-z])')) {
+        $raw = $m.Value
+        $norm = $raw.Replace(',', '').TrimEnd('%')
+        if ($norm -match '^[-+]?\d+(\.\d+)?$') { $tokens += $norm }
+    }
+    return @($tokens | Select-Object -Unique)
+}
+
+function Get-NumericClaims {
+    # Extract claim-like numeric tokens from markdown prose. Skips small plain integers
+    # (1-99) which are usually list markers / stage numbers, but keeps comma-grouped,
+    # decimal, percentage, and >=100 integers.
+    param([string]$Text)
+    if (-not $Text) { return @() }
+    $found = @()
+    foreach ($m in [regex]::Matches($Text, '(?<![A-Za-z#/])[-+]?\d[\d,]*(?:\.\d+)?%?(?![A-Za-z])')) {
+        $raw = $m.Value
+        $norm = $raw.Replace(',', '').TrimEnd('%')
+        if ($norm -notmatch '^[-+]?\d+(\.\d+)?$') { continue }
+        $isDecimal = $norm.Contains('.')
+        $isPercent = $raw.EndsWith('%')
+        $hasComma = $raw.Contains(',')
+        $intVal = [int64]0
+        $isInt = [int64]::TryParse($norm, [ref]$intVal)
+        if (-not $isDecimal -and -not $isPercent -and -not $hasComma -and $isInt -and [Math]::Abs($intVal) -lt 100) { continue }
+        $found += [ordered]@{ raw = $raw; normalized = $norm }
+    }
+    $seen = @{}
+    $out = @()
+    foreach ($f in $found) {
+        $k = "$($f.raw)|$($f.normalized)"
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $out += $f
+    }
+    return @($out)
+}
+
+function Invoke-ClaimsCheck {
+    # I85F (issue #327 / T235): validate numeric claims in evidence markdown against
+    # CSV values. Renders a claims-check report (json + md) under the task evidence dir.
+    # Optional command: run before verification to catch hand-typed number drift.
+    # Exits non-zero when unsupported numeric claims are found, 0 when clean.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'claims-check requires -Id.' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $evidDir = Get-TaskEvidenceDir -HarnessDir $harnessDir -Id $Id
+    if ($Evidence) {
+        $evidDir = if ([System.IO.Path]::IsPathRooted($Evidence)) { $Evidence } else { Join-Path (Split-Path $harnessDir -Parent) $Evidence }
+    }
+    if (-not (Test-Path -LiteralPath $evidDir -PathType Container)) {
+        throw "claims-check: evidence dir not found for '$Id': $evidDir"
+    }
+
+    $csvNumbers = @{}
+    $csvFiles = @(Get-ChildItem -LiteralPath $evidDir -Recurse -File -Filter '*.csv' -ErrorAction SilentlyContinue)
+    foreach ($cf in $csvFiles) {
+        $rows = @()
+        try { $rows = @(Import-Csv -LiteralPath $cf.FullName -ErrorAction Stop) } catch { $rows = @() }
+        foreach ($row in $rows) {
+            foreach ($prop in $row.PSObject.Properties) {
+                foreach ($tok in (Get-NumericTokens -Text ([string]$prop.Value))) { $csvNumbers[$tok] = $true }
+            }
+        }
+    }
+
+    $mdFiles = @(Get-ChildItem -LiteralPath $evidDir -Recurse -File -Filter '*.md' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'claims-check*' })
+    $claims = @()
+    foreach ($mf in $mdFiles) {
+        $lineNo = 0
+        foreach ($line in @(Get-Content -LiteralPath $mf.FullName -ErrorAction SilentlyContinue)) {
+            $lineNo++
+            foreach ($found in (Get-NumericClaims -Text $line)) {
+                $supported = $csvNumbers.ContainsKey($found.normalized)
+                $claims += [ordered]@{
+                    file       = $mf.Name
+                    line       = $lineNo
+                    raw        = $found.raw
+                    normalized = $found.normalized
+                    supported  = $supported
+                }
+            }
+        }
+    }
+
+    $unsupported = @($claims | Where-Object { -not $_.supported })
+    $status = if ($unsupported.Count -eq 0) { 'PASS' } else { 'FAIL' }
+    $report = [ordered]@{
+        task             = $Id
+        status           = $status
+        evidenceDir      = $evidDir
+        csvFiles         = @($csvFiles | ForEach-Object { $_.Name })
+        csvNumberCount   = $csvNumbers.Count
+        mdFiles          = @($mdFiles | ForEach-Object { $_.Name })
+        totalClaims      = $claims.Count
+        supportedCount   = @($claims | Where-Object { $_.supported }).Count
+        unsupportedCount = $unsupported.Count
+        unsupported      = $unsupported
+        at               = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $jsonPath = Join-Path $evidDir 'claims-check.json'
+    $mdPath = Join-Path $evidDir 'claims-check.md'
+    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
+    $mdLines = @(
+        "# Claims check - $Id",
+        "",
+        "- Status: **$status**",
+        "- Evidence: $evidDir",
+        "- CSV files: $($csvFiles.Count) ($((@($csvFiles | ForEach-Object { $_.Name }) -join ', ')))",
+        "- CSV numeric tokens: $($csvNumbers.Count)",
+        "- Markdown files scanned: $($mdFiles.Count) ($((@($mdFiles | ForEach-Object { $_.Name }) -join ', ')))",
+        "- Numeric claims found: $($claims.Count)",
+        "- Supported: $($report.supportedCount)",
+        "- Unsupported: $($unsupported.Count)",
+        ""
+    )
+    if ($unsupported.Count -gt 0) {
+        $mdLines += @("## Unsupported claims", "", "| File | Line | Raw | Normalized |", "|---|---:|---:|---:|")
+        foreach ($u in $unsupported) { $mdLines += "| $($u.file) | $($u.line) | $($u.raw) | $($u.normalized) |" }
+        $mdLines += @("", "These numbers appear in evidence markdown but not in any CSV cell/token. Render the summary from CSVs or correct the claim.")
+    } else {
+        $mdLines += "All numeric claims in markdown are supported by CSV values."
+    }
+    ($mdLines -join "`n") | Set-Content -LiteralPath $mdPath -Encoding UTF8
+
+    Write-Output "claims-check ${Id}: $status (claims=$($claims.Count) unsupported=$($unsupported.Count) csvNumbers=$($csvNumbers.Count))"
+    Write-Output "  report: $mdPath"
+    if ($unsupported.Count -gt 0) {
+        foreach ($u in ($unsupported | Select-Object -First 20)) {
+            Write-Output "  UNSUPPORTED: $($u.file):$($u.line) $($u.raw) (normalized=$($u.normalized))"
+        }
+        throw "claims-check FAILED for '$Id': $($unsupported.Count) unsupported numeric claim(s) (see $mdPath)"
+    }
+}
+
 function Get-EngineVersionFromFile {
     param([string]$EngineDir)
     $p = Join-Path $EngineDir 'harness.ps1'
@@ -2617,6 +2877,7 @@ function Write-Event {
     if (-not $Type) { $Type = 'note' }
     Write-Journal $harnessDir 'event' $Id "type=$Type detail=$Detail"
     $linked = $false
+    $collectNote = $null
     if ($Type -eq 'merge' -and $Id) {
         $evAt = (Get-Date).ToUniversalTime().ToString('o')
         $linked = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
@@ -2629,8 +2890,14 @@ function Write-Event {
                 admissionRecord = $(if ($prev -and $prev.admissionRecord) { [string]$prev.admissionRecord } else { $null })
             }
         } -MutatorArgs @($evAt, $Detail)
+        # I85F (issue #326 / T234): auto-collect task evidence on merge lifecycle.
+        try {
+            $projectRoot = (Get-Item -LiteralPath $harnessDir).Parent.FullName
+            $collectNote = Collect-TaskEvidenceToMainCheckout -ProjectRoot $projectRoot -HarnessDir $harnessDir -Id $Id
+        } catch { $collectNote = "evidence-collect warning: $($_.Exception.Message)" }
     }
     $note = if ($linked) { '; checkpoint manifest merge record stamped' } else { '' }
+    if ($collectNote) { $note += "; $collectNote" }
     Write-Output "event journalled: type=$Type task=$Id$note"
 }
 
@@ -3121,6 +3388,7 @@ try {
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
         'verify'     { Record-Verify -ProjectPath $Project }
+        'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
         'complete'   { Complete-Task -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
         'reopen'     { Reopen-Task -ProjectPath $Project }
