@@ -1,0 +1,332 @@
+<#
+.SYNOPSIS
+    Automatic primary/fallback watchdog for the `orchestrator` agent (T228, issue #315).
+
+.DESCRIPTION
+    OpenCode v2 defines an agent `model` as a single value - there is no per-agent
+    fallback field, and an unavailable model fails with "Model unavailable".
+    The orchestrator now runs on the local `basalt/qwen4-local` (owner directive
+    2026-12-21); if Basalt-Ada is down, the orchestrator session fails. This
+    script probes Basalt-Ada reachability and rewrites exactly ONE field of the
+    OpenCode config:
+
+        agents.orchestrator.model = basalt/qwen4-local   when Basalt-Ada is reachable (primary)
+        agents.orchestrator.model = opencode-go/hy4-flash when Basalt-Ada is unreachable (fallback)
+
+    The probe is a FREE, no-inference GET of the Basalt-Ada models endpoint
+    (http://127.0.0.1:8080/v1/models) using the key in
+    C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt (read at runtime only; never
+    printed, copied or committed). Only an HTTP 2xx counts as reachable.
+
+    OpenCode watches its config files and hot-reloads them (no restart needed).
+    Nothing else is touched:
+      - no other agent, no top-level `model`, no provider blocks, no plugins;
+      - no Basalt-Ada process/config/endpoint interaction beyond the single GET
+        (no load/unload/restart);
+      - formatting of the config is preserved by a targeted in-place edit of the
+        `agents.orchestrator.model` string (brace-aware, string-aware), with a
+        post-edit structural guard that fails closed if anything besides that
+        one field would change;
+      - every write is preceded by a timestamped backup and performed
+        atomically (temp file + Move-Item in the same directory).
+
+    Safety rails:
+      - Idempotent: no change needed -> no write, no backup.
+      - Operator-change protection: if `agents.orchestrator.model` currently holds
+        a value that is neither the primary nor the fallback model (someone pinned
+        something else deliberately), the script REFUSES to write (exit 1) unless
+        -Force is given.
+      - Fail closed: corrupt config, missing agents/orchestrator block, probe
+        errors or structural-guard mismatch => no write, non-zero exit.
+      - -ProbeOnly: probe and report only - NEVER writes.
+
+.PARAMETER ConfigPath
+    OpenCode config file. Default: %USERPROFILE%\.config\opencode\opencode.json.
+    Point at a temp copy for offline testing.
+
+.PARAMETER AgentId
+    Agent whose `model` field is managed. Default: orchestrator.
+
+.PARAMETER PrimaryModel
+    Model used when Basalt-Ada is reachable. Default: basalt/qwen4-local.
+
+.PARAMETER FallbackModel
+    Model used when Basalt-Ada is unreachable. Default: opencode-go/hy4-flash.
+
+.PARAMETER ProbeUrl
+    Reachability probe URL. Default: http://127.0.0.1:8080/v1/models
+
+.PARAMETER KeyFile
+    Basalt-Ada API key file. Default: C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt.
+    Read at runtime only; never printed.
+
+.PARAMETER TimeoutSec
+    Probe timeout in seconds. Default: 10.
+
+.PARAMETER ProbeOnly
+    Probe and report only - NEVER writes. Exit 0 if reachable, 4 if not.
+
+.PARAMETER Force
+    Write even if the current agents.<id>.model is neither the primary nor the
+    fallback value (operator change present).
+
+.PARAMETER BackupDir
+    Backup location. Default: <config dir>\backups\orchestrator-fallback\<UTC stamp>\.
+
+.PARAMETER Quiet
+    Suppress progress output (suitable for scheduled-task runs).
+
+.EXAMPLE
+    # Diagnose (read-only, no writes):
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -ProbeOnly
+
+.EXAMPLE
+    # One-shot enforce (what the scheduled task runs):
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -Quiet
+
+.OUTPUTS
+    Exit codes: 0 = ok/no-op; 1 = error (no write); 2 = fallback applied this
+    run; 3 = recovery (primary) applied this run; 4 = -ProbeOnly found Basalt-Ada
+    unreachable (diagnostic).
+
+.NOTES
+    T228 (issue #315) - owner directive 2026-12-21.
+    Related: T058/D-019 (perry-fallback precedent), D-018 (external-model exception).
+    Never logs API keys or config contents containing secrets; this script reads
+    opencode.json and the Basalt-Ada key file only and performs one authenticated GET.
+#>
+[CmdletBinding()]
+param(
+    [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
+    [string]$AgentId = 'orchestrator',
+    [string]$PrimaryModel = 'basalt/qwen4-local',
+    [string]$FallbackModel = 'opencode-go/hy4-flash',
+    [string]$ProbeUrl = 'http://127.0.0.1:8080/v1/models',
+    [string]$KeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',
+    [int]$TimeoutSec = 10,
+    [string]$BackupDir,
+    [switch]$ProbeOnly,
+    [switch]$Force,
+    [switch]$Quiet
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-Info {
+    param([string]$Message)
+    if (-not $Quiet) { Write-Host "[orchestrator-fallback] $Message" }
+}
+
+function Read-BasaltKey {
+    # Returns the trimmed key string, or $null if the key file is missing/unreadable.
+    # Never prints or logs the key.
+    try {
+        if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { return $null }
+        $raw = [System.IO.File]::ReadAllText($KeyFile)
+        if ($null -eq $raw) { return $null }
+        $k = $raw.Trim()
+        if ([string]::IsNullOrWhiteSpace($k)) { return $null }
+        return $k
+    }
+    catch {
+        return $null
+    }
+}
+
+function Test-BasaltReachable {
+    # Returns @{ Reachable = bool; Detail = string }. Any HTTP 2xx counts as
+    # reachable; 4xx/5xx (incl. 401 bad key) and network errors are "unavailable".
+    # The key is read at runtime and never printed.
+    $result = [ordered]@{ Reachable = $false; Detail = '' }
+    $headers = @{}
+    $key = Read-BasaltKey
+    if ($null -ne $key) { $headers['Authorization'] = "Bearer $key" }
+    try {
+        $resp = Invoke-WebRequest -Uri $ProbeUrl -Method Get -UseBasicParsing `
+                    -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
+        $code = [int]$resp.StatusCode
+        $result.Reachable = ($code -ge 200 -and $code -lt 300)
+        $result.Detail = "HTTP $code"
+    }
+    catch {
+        $ex = $_.Exception
+        $resp = $null
+        if ($ex -is [System.Net.WebException]) { $resp = $ex.Response }
+        else {
+            $prop = $ex.PSObject.Properties['Response']
+            if ($prop) { $resp = $prop.Value }
+        }
+        if ($resp) {
+            try { $code = [int]$resp.StatusCode } catch { $code = 0 }
+            $result.Detail = "HTTP $code (non-2xx => unavailable)"
+        }
+        else {
+            $result.Detail = "network error: $($ex.Message)"
+        }
+    }
+    return $result
+}
+
+function Find-MatchingBrace {
+    param([string]$Text, [int]$OpenIndex)
+    $depth = 0; $inStr = $false; $esc = $false
+    for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($c -eq '\') { $esc = $true }
+            elseif ($c -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($c -eq '"') { $inStr = $true; continue }
+        if ($c -eq '{') { $depth++ }
+        elseif ($c -eq '}') {
+            $depth--
+            if ($depth -eq 0) { return $i }
+        }
+    }
+    return -1
+}
+
+function Find-AgentBlock {
+    param([string]$Text, [string]$AgentId)
+    $am = [regex]::Match($Text, '"agents"\s*:\s*\{')
+    if (-not $am.Success) { return $null }
+    $agentsOpen = $Text.IndexOf('{', $am.Index + $am.Length - 1)
+    $agentsClose = Find-MatchingBrace $Text $agentsOpen
+    if ($agentsClose -lt 0) { return $null }
+    $inner = $Text.Substring($agentsOpen + 1, $agentsClose - $agentsOpen - 1)
+    $km = [regex]::Match($inner, ('"' + [regex]::Escape($AgentId) + '"\s*:\s*\{'))
+    if (-not $km.Success) { return $null }
+    $open = $agentsOpen + 1 + $km.Index + $km.Length - 1
+    $close = Find-MatchingBrace $Text $open
+    if ($close -lt 0) { return $null }
+    return @{ Open = $open; Close = $close }
+}
+
+# ---------------------------------------------------------------- main ----
+
+if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+    Write-Host "[orchestrator-fallback] ERROR: config not found: $ConfigPath"
+    exit 1
+}
+
+$probe = Test-BasaltReachable
+Write-Info ("probe {0} => {1} ({2})" -f $ProbeUrl, $(if ($probe.Reachable) { 'REACHABLE' } else { 'UNAVAILABLE' }), $probe.Detail)
+
+if ($ProbeOnly) {
+    exit $(if ($probe.Reachable) { 0 } else { 4 })
+}
+
+$desired = $(if ($probe.Reachable) { $PrimaryModel } else { $FallbackModel })
+
+# Read + parse (fail closed on corrupt JSON; never write a corrupt file).
+$bytes = [System.IO.File]::ReadAllBytes($ConfigPath)
+$hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+$originalText = [System.Text.Encoding]::UTF8.GetString($bytes)
+if ($hasBom) { $originalText = $originalText.Substring(1) }
+try { $parsed = $originalText | ConvertFrom-Json }
+catch {
+    Write-Host "[orchestrator-fallback] ERROR: config is not valid JSON - refusing to write: $($_.Exception.Message)"
+    exit 1
+}
+
+# Current value of agents.<AgentId>.model ($null when absent).
+$current = $null
+$agentsProp = $parsed.PSObject.Properties['agents']
+if ($agentsProp) {
+    $agentProp = $agentsProp.Value.PSObject.Properties[$AgentId]
+    if ($agentProp) {
+        $modelProp = $agentProp.Value.PSObject.Properties['model']
+        if ($modelProp) { $current = [string]$modelProp.Value }
+    }
+}
+
+if ($current -eq $desired) {
+    Write-Info ("no change needed (agents.{0}.model = {1}); desired = {2}" -f $AgentId, $current, $desired)
+    exit 0
+}
+
+if ($null -ne $current -and $current -ne $PrimaryModel -and $current -ne $FallbackModel) {
+    if (-not $Force) {
+        Write-Host "[orchestrator-fallback] ERROR: agents.$AgentId.model is currently '$current' - neither the primary ('$PrimaryModel') nor the fallback ('$FallbackModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
+        exit 1
+    }
+    Write-Info "FORCE: overwriting operator value '$current' with '$desired'."
+}
+
+# Locate the agent block; targeted edit of the model string only.
+$block = Find-AgentBlock $originalText $AgentId
+if (-not $block) {
+    Write-Host "[orchestrator-fallback] ERROR: could not locate agents.$AgentId object in $ConfigPath - refusing to write (add the agent block first)."
+    exit 1
+}
+$blockText = $originalText.Substring($block.Open, $block.Close - $block.Open + 1)
+$modelRx = '"model"\s*:\s*"(?:[^"\\]|\\.)*"'
+$mm = [regex]::Match($blockText, $modelRx)
+$newValue = $desired.Replace('\', '\\').Replace('"', '\"')
+if ($mm.Success) {
+    $newBlock = $blockText.Substring(0, $mm.Index) + '"model": "' + $newValue + '"' + $blockText.Substring($mm.Index + $mm.Length)
+}
+else {
+    # No model key yet: insert one right after the block's opening brace.
+    $newBlock = '{ "model": "' + $newValue + '",' + $blockText.Substring(1)
+}
+$newText = $originalText.Substring(0, $block.Open) + $newBlock + $originalText.Substring($block.Close + 1)
+
+# Post-edit validation + structural guard: parse, remove agents.<id>.model from
+# BOTH versions, require byte-identical JSON. Fails closed on any mismatch.
+try { $newParsed = $newText | ConvertFrom-Json }
+catch {
+    Write-Host "[orchestrator-fallback] ERROR: edited config failed JSON validation - refusing to write."
+    exit 1
+}
+try {
+    $guardA = $originalText | ConvertFrom-Json
+    $guardB = $newParsed
+    $ap = $guardA.PSObject.Properties['agents']
+    if ($ap -and $ap.Value.PSObject.Properties[$AgentId]) {
+        $ap.Value.PSObject.Properties[$AgentId].Value.PSObject.Properties.Remove('model')
+    }
+    $bp = $guardB.PSObject.Properties['agents']
+    if ($bp -and $bp.Value.PSObject.Properties[$AgentId]) {
+        $bp.Value.PSObject.Properties[$AgentId].Value.PSObject.Properties.Remove('model')
+    }
+    $jsonA = $guardA | ConvertTo-Json -Depth 100
+    $jsonB = $guardB | ConvertTo-Json -Depth 100
+    if ($jsonA -cne $jsonB) {
+        Write-Host "[orchestrator-fallback] ERROR: structural guard mismatch - something besides agents.$AgentId.model would change. Refusing to write."
+        exit 1
+    }
+}
+catch {
+    Write-Host "[orchestrator-fallback] ERROR: structural guard could not run ($($_.Exception.Message)). Refusing to write."
+    exit 1
+}
+
+# Backup (only when a write is actually about to happen).
+if (-not $BackupDir) {
+    $BackupDir = Join-Path (Split-Path -Parent $ConfigPath) 'backups\orchestrator-fallback'
+}
+$stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff')
+$backupPath = Join-Path $BackupDir $stamp
+New-Item -ItemType Directory -Force -Path $backupPath | Out-Null
+$backupFile = Join-Path $backupPath 'opencode.json'
+Copy-Item -LiteralPath $ConfigPath -Destination $backupFile
+
+# Atomic write (temp file in the same directory, then move over the target).
+$tmp = "$ConfigPath.orchestrator-fallback-$pid.tmp"
+$enc = New-Object System.Text.UTF8Encoding($hasBom)
+try {
+    [System.IO.File]::WriteAllText($tmp, $newText, $enc)
+    Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force
+}
+catch {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    Write-Host "[orchestrator-fallback] ERROR: atomic write failed: $($_.Exception.Message)"
+    exit 1
+}
+
+$action = $(if ($desired -eq $FallbackModel) { 'FALLBACK-APPLIED' } else { 'RECOVERY-APPLIED' })
+Write-Info "$action agents.$AgentId.model: '$current' -> '$desired' (backup: $backupFile)"
+exit $(if ($desired -eq $FallbackModel) { 2 } else { 3 })
