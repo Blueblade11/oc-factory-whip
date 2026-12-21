@@ -162,6 +162,10 @@ if (`$args.Count -ge 2 -and `$args[0] -eq 'issue' -and `$args[1] -eq 'create') {
     Write-Output '$CreateUrl'
     exit 0
 }
+if (`$args.Count -ge 2 -and `$args[0] -eq 'issue' -and `$args[1] -eq 'comment') {
+    Write-Output 'commented'
+    exit 0
+}
 exit 1
 "@
     $path = Join-Path $Dir 'gh.ps1'
@@ -170,7 +174,7 @@ exit 1
 }
 
 function New-HarnessStub {
-    param([string]$Dir)
+    param([string]$Dir, [int]$ExitCode = 0)
     New-Dir $Dir
     $logPath = Join-Path $Dir 'harness-calls.log'
     $code = @"
@@ -178,12 +182,22 @@ function New-HarnessStub {
 Add-Content -LiteralPath '$logPath' -Value `$line
 `$id = ''
 for (`$i = 0; `$i -lt `$args.Count; `$i++) { if (`$args[`$i] -eq '-Id') { `$id = `$args[`$i + 1] } }
+if ($ExitCode -ne 0) { Write-Error 'stub harness add failure'; exit $ExitCode }
 Write-Output "`$id -> Pending"
 exit 0
 "@
     $path = Join-Path $Dir 'harness.ps1'
     Write-Text $path $code
     return $path
+}
+
+function Test-NoSecrets {
+    # Asserts a text contains none of the planted secret shapes.
+    param([string]$Text)
+    foreach ($needle in @('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345', 'ses_abc123def456', 'req_xyz789user', 'user_abc123def456', 'SomeUser', 'api-key')) {
+        if ($Text -match [regex]::Escape($needle)) { return $false }
+    }
+    return $true
 }
 
 function New-BoardFixture {
@@ -346,7 +360,9 @@ try {
     T 'H6 ack lines are compact (URL + board id + status only)' ($acks.Count -eq 4 -and @($acks | Where-Object { $_ -notmatch '^ACK \S+ board=T\d{3} status=filed$' }).Count -eq 0) ($acks -join ' | ')
     T 'H7 ack carries no evidence or intake key' (@($acks | Where-Object { $_ -match 'stage=|blockReason|intake-' }).Count -eq 0)
     T 'H8 every created title carries a proposal key' (@($creates | Where-Object { $t = @($_.args); $title = $t[$t.IndexOf('--title') + 1]; $title -notmatch '^\[intake-[a-z0-9-]+\] ' }).Count -eq 0)
-    T 'H9 every created body cross-links a board id' (@($creates | Where-Object { $t = @($_.args); $body = $t[$t.IndexOf('--body') + 1]; $body -notmatch 'Board task:\*\* `T\d{3}`' }).Count -eq 0)
+    T 'H9 created issue bodies carry no premature board link' (@($creates | Where-Object { $t = @($_.args); $body = $t[$t.IndexOf('--body') + 1]; $body -match 'Board task:' }).Count -eq 0)
+    $comments = @($ghCalls | Where-Object { (@($_.args) -join ' ') -match '^issue comment' })
+    T 'H9b cross-link comment posted per filed issue with the real board id' ($comments.Count -eq 4 -and @($comments | Where-Object { $t = @($_.args); $body = $t[$t.IndexOf('--body') + 1]; $body -notmatch 'Board task: `T\d{3}`' }).Count -eq 0) "$($comments.Count)"
     T 'H10 every board task references its issue URL' (@($hCalls | Where-Object { (@($_.args) -join ' ') -notmatch 'https://github.com/Blueblade11/oc-factory-whip/issues/900' }).Count -eq 0)
     T 'H11 board ids are sequential from the next free id' ((@($hCalls | ForEach-Object { $a = @($_.args); $a[$a.IndexOf('-Id') + 1] }) -join ',') -eq 'T004,T005,T006,T007')
     T 'H12 board task descriptions are single-line' (@($hCalls | Where-Object { $a = @($_.args); $d = $a[$a.IndexOf('-Desc') + 1]; $d -match "`n" }).Count -eq 0)
@@ -473,6 +489,66 @@ try {
     T 'P1 missing -OutDir exits 2' ($r.Code -eq 2) $r.Out
     $r = Invoke-Intake -Registry $sP.Registry -OutDir $sP.Out -Extra @('-IssuesJson', $sP.Issues, '-Limit', '0')
     T 'P2 non-positive -Limit exits 2' ($r.Code -eq 2) $r.Out
+    # ========================================================================
+    Write-Host 'Q. -Apply: failing harness add emits no stale board id/link'
+    $sQ = New-Scenario 'apply-board-fail'
+    $ghQ = New-GhStub -Dir $sQ.StubDir
+    $boardQ = New-BoardFixture (Join-Path $sQ.Dir 'board') @()
+    $harnessQ = New-HarnessStub -Dir (Join-Path $sQ.Dir 'harness-stub') -ExitCode 1
+    $boardBeforeQ = Get-TreeSnapshot $boardQ
+    $r = Invoke-Intake -Registry $sQ.Registry -OutDir $sQ.Out -Extra @('-Gh', $ghQ, '-Apply', '-ApprovedBy', 'tester', '-BoardProject', $boardQ, '-Harness', $harnessQ)
+    $acksQ = @(Get-Content -LiteralPath (Join-Path $sQ.Out 'ack.txt') | Where-Object { $_ })
+    $receiptQ = Get-Content -LiteralPath (Join-Path $sQ.Out 'apply-receipt.json') -Raw | ConvertFrom-Json
+    $ghCallsQ = Read-CallLog (Join-Path $sQ.StubDir 'gh-calls.log')
+    $createsQ = @($ghCallsQ | Where-Object { (@($_.args) -join ' ') -match '^issue create' })
+    $firstQ = @($receiptQ.results)[0]
+    T 'Q1 exit 1' ($r.Code -eq 1) $r.Out
+    T 'Q2 failed add ack says uncreated, never a board id' ($acksQ[0] -match '^ACK \S+ board=uncreated status=failed-board-add$') $acksQ[0]
+    T 'Q3 remaining proposals are not attempted' (@($acksQ | Where-Object { $_ -match 'status=not-attempted$' }).Count -eq 3)
+    T 'Q4 receipt has no boardId and labels the board uncreated' ($null -eq $firstQ.boardId -and $firstQ.boardStatus -eq 'uncreated')
+    T 'Q5 receipt records the failure detail' ($firstQ.failure -match 'harness add failed')
+    T 'Q6 no cross-link comment after a failed add' (@($ghCallsQ | Where-Object { (@($_.args) -join ' ') -match '^issue comment' }).Count -eq 0)
+    T 'Q7 the created issue body carries no board link' ($createsQ.Count -eq 1 -and @($createsQ | Where-Object { $t = @($_.args); $body = $t[$t.IndexOf('--body') + 1]; $body -match 'Board task:' }).Count -eq 0)
+    T 'Q8 board tree unchanged (no direct board write)' ($boardBeforeQ -eq (Get-TreeSnapshot $boardQ))
+
+    # ========================================================================
+    Write-Host 'R. -Apply requires a non-blank approval'
+    $sR = New-Scenario 'blank-approval'
+    $ghR = New-GhStub -Dir $sR.StubDir
+    $boardR = New-BoardFixture (Join-Path $sR.Dir 'board') @()
+    $harnessR = New-HarnessStub -Dir (Join-Path $sR.Dir 'harness-stub')
+    $r = Invoke-Intake -Registry $sR.Registry -OutDir $sR.Out -Extra @('-Gh', $ghR, '-Apply', '-ApprovedBy', ' ', '-BoardProject', $boardR, '-Harness', $harnessR)
+    T 'R1 whitespace-only approval exits 2' ($r.Code -eq 2) $r.Out
+    T 'R2 zero writes (no OutDir)' (-not (Test-Path -LiteralPath $sR.Out))
+    T 'R3 no gh call' (-not (Test-Path (Join-Path $sR.StubDir 'gh-calls.log')))
+    T 'R4 no harness call' (-not (Test-Path (Join-Path (Join-Path $sR.Dir 'harness-stub') 'harness-calls.log')))
+
+    # ========================================================================
+    Write-Host 'S. manual candidate free text is fully redacted (proposals + issue body)'
+    $sS = New-Scenario 'manual-redaction'
+    $secrets = 'token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345 ses_abc123def456 req_xyz789user user_abc123def456 path=C:\Users\SomeUser\AppData\Local\Basalt-Ada\api-key.txt'
+    $candS = Join-Path $sS.Dir 'candidate.json'
+    Write-Json $candS ([ordered]@{ title = 'Redaction check'; body = "Please fix: $secrets"; evidence = "evidence: $secrets" })
+    $outS = Join-Path $sS.Dir 'out-dry'
+    $r = Invoke-Intake -Registry $sS.Registry -OutDir $outS -Extra @('-IssuesJson', $sS.Issues, '-Candidates', $candS)
+    $rawS = Get-Content -LiteralPath (Join-Path $outS 'proposals.json') -Raw
+    $reportS = Read-Proposals $outS
+    $manualS = @(Get-ProposalList $reportS | Where-Object { $_.signal -eq 'manual' })[0]
+    T 'S1 exit 0' ($r.Code -eq 0) $r.Out
+    T 'S2 no secret shape survives in proposals.json' (Test-NoSecrets $rawS)
+    T 'S3 manual action and body are redacted' ($manualS.action -match '<redacted>' -and $manualS.body -match '<redacted>')
+    $ghS = New-GhStub -Dir $sS.StubDir
+    $boardS = New-BoardFixture (Join-Path $sS.Dir 'board') @()
+    $harnessS = New-HarnessStub -Dir (Join-Path $sS.Dir 'harness-stub')
+    $outS2 = Join-Path $sS.Dir 'out-apply'
+    $r = Invoke-Intake -Registry $sS.Registry -OutDir $outS2 -Extra @('-Gh', $ghS, '-Apply', '-ApprovedBy', 'tester', '-BoardProject', $boardS, '-Harness', $harnessS, '-Candidates', $candS)
+    $callsS = Read-CallLog (Join-Path $sS.StubDir 'gh-calls.log')
+    $createsS = @($callsS | Where-Object { (@($_.args) -join ' ') -match '^issue create' })
+    $allBodies = (@($createsS | ForEach-Object { $t = @($_.args); $t[$t.IndexOf('--body') + 1] }) -join "`n")
+    $manualCreate = @($createsS | Where-Object { $t = @($_.args); $t[$t.IndexOf('--title') + 1] -match 'Redaction check' })
+    T 'S4 apply filed every proposal' ($createsS.Count -eq 5) "$($createsS.Count)"
+    T 'S5 no secret shape survives in any captured issue body' (Test-NoSecrets $allBodies)
+    T 'S6 captured manual issue body is redacted' ($manualCreate.Count -eq 1 -and (@($manualCreate | ForEach-Object { $t = @($_.args); $t[$t.IndexOf('--body') + 1] }) -join ' ') -match '<redacted>')
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

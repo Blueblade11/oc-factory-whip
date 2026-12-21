@@ -342,7 +342,9 @@ function New-IntakeProposal {
         $Key = "intake-$token-$slug-$hash-$suffix"
     }
     $evidence = Protect-IntakeText -Text $EvidenceText -MaxLength $MaxExcerpt
-    $title = "[$Key] $Summary"
+    $summary = Protect-IntakeText -Text $Summary -MaxLength 160
+    $action = Protect-IntakeText -Text $Action
+    $title = "[$Key] $summary"
     $proposal = [ordered]@{
         key            = $Key
         signal         = $Signal
@@ -352,8 +354,8 @@ function New-IntakeProposal {
         source         = $SourcePath
         sourceRelative = $SourceRelative
         evidence       = $evidence
-        summary        = $Summary
-        action         = $Action
+        summary        = $summary
+        action         = $action
         title          = $title
         body           = ''
         dedupe         = [ordered]@{ state = 'not-checked'; issue = $null; url = $null }
@@ -387,7 +389,10 @@ function New-IntakeIssueBody {
     $lines += ''
     $lines += '---'
     $lines += '_Proposed by `project-issue-intake.ps1` from harness state (rule-based signal). Filed only after orchestrator approval._'
-    return ($lines -join "`n")
+    # Defence in depth (F1): every field is already redacted at proposal creation,
+    # but the assembled body is the last thing that can reach GitHub - redact it
+    # again so no free-text path can leak a secret.
+    return (Protect-IntakeText -Text ($lines -join "`n"))
 }
 
 function Read-IntakeProject {
@@ -577,6 +582,24 @@ function Read-IntakeCandidateFiles {
     return [pscustomobject]@{ Proposals = @($proposals); Errors = @($errors) }
 }
 
+# ---------------------------------------------------------------- external calls
+
+function Invoke-IntakeNativeCapture {
+    # Runs an external command and captures stdout+stderr without letting
+    # Windows PowerShell 5.1 turn native stderr into a terminating error; the
+    # caller always decides from the exit code.
+    param([string]$Command, [string[]]$Arguments = @())
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $out = & $Command @Arguments 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $prev }
+    return [pscustomobject]@{ ExitCode = $code; Output = (($out | Out-String).Trim()) }
+}
+
 # ---------------------------------------------------------------- dedupe
 
 function Read-IntakeIssuesJson {
@@ -607,13 +630,10 @@ function Find-IntakeDuplicate {
 function Get-IntakeGhIssues {
     param([string]$Gh, [string]$Repo, [int]$Limit, [string]$Key)
     $ghArgs = @('issue', 'list', '--repo', $Repo, '--state', 'all', '--limit', [string]$Limit, '--search', $Key, '--json', 'number,title,state,url,body')
-    $global:LASTEXITCODE = 0
-    $out = & $Gh @ghArgs 2>&1
-    $code = $LASTEXITCODE
-    $text = ($out | Out-String).Trim()
-    if ($code -ne 0) { throw "gh issue list failed for '$Key' (exit $code): $text" }
-    if (-not $text) { return @() }
-    try { $data = $text | ConvertFrom-Json }
+    $run = Invoke-IntakeNativeCapture -Command $Gh -Arguments $ghArgs
+    if ($run.ExitCode -ne 0) { throw "gh issue list failed for '$Key' (exit $($run.ExitCode)): $($run.Output)" }
+    if (-not $run.Output) { return @() }
+    try { $data = $run.Output | ConvertFrom-Json }
     catch { throw "gh issue list returned malformed JSON for '${Key}': $($_.Exception.Message)" }
     if ($null -eq $data) { return @() }
     return @($data)
@@ -684,17 +704,14 @@ function Write-IntakeOutputs {
 function Invoke-IntakeGhCreate {
     param([string]$Gh, [string]$Repo, [string]$Title, [string]$Body)
     $ghArgs = @('issue', 'create', '--repo', $Repo, '--title', $Title, '--body', $Body)
-    $global:LASTEXITCODE = 0
-    $out = & $Gh @ghArgs 2>&1
-    $code = $LASTEXITCODE
-    $text = ($out | Out-String).Trim()
-    if ($code -ne 0) { throw "gh issue create failed (exit $code): $text" }
+    $run = Invoke-IntakeNativeCapture -Command $Gh -Arguments $ghArgs
+    if ($run.ExitCode -ne 0) { throw "gh issue create failed (exit $($run.ExitCode)): $($run.Output)" }
     $url = ''
-    foreach ($line in @($text -split "`r?`n")) {
+    foreach ($line in @($run.Output -split "`r?`n")) {
         $m = [regex]::Match($line.Trim(), '^https?://\S+$')
         if ($m.Success) { $url = $m.Value }
     }
-    if (-not $url) { throw "gh issue create returned no issue URL: $text" }
+    if (-not $url) { throw "gh issue create returned no issue URL: $($run.Output)" }
     return $url
 }
 
@@ -704,14 +721,21 @@ function Invoke-IntakeHarnessAdd {
     $hArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HarnessPath, 'add',
                '-Project', $BoardProject, '-Id', $BoardId, '-Title', $Title, '-Desc', $Desc,
                '-Agent', 'orchestrator', '-Priority', '2')
-    $out = & $hostExe @hArgs 2>&1
-    $code = $LASTEXITCODE
-    $text = ($out | Out-String).Trim()
-    if ($code -ne 0) { throw "harness add failed (exit $code): $text" }
-    $m = [regex]::Match($text, '(?m)^(T\d+)\s*->')
-    if (-not $m.Success) { throw "harness add returned no task id: $text" }
+    $run = Invoke-IntakeNativeCapture -Command $hostExe -Arguments $hArgs
+    if ($run.ExitCode -ne 0) { throw "harness add failed (exit $($run.ExitCode)): $($run.Output)" }
+    $m = [regex]::Match($run.Output, '(?m)^(T\d+)\s*->')
+    if (-not $m.Success) { throw "harness add returned no task id: $($run.Output)" }
     if ($m.Groups[1].Value -ne $BoardId) { throw "harness add allocated '$($m.Groups[1].Value)' but '$BoardId' was requested" }
     return $m.Groups[1].Value
+}
+
+function Invoke-IntakeGhComment {
+    # Cross-link comment (issue -> board id). Only ever called AFTER the board
+    # task really exists, so an issue never carries a link to a phantom task.
+    param([string]$Gh, [string]$Url, [string]$Body)
+    $ghArgs = @('issue', 'comment', $Url, '--body', $Body)
+    $run = Invoke-IntakeNativeCapture -Command $Gh -Arguments $ghArgs
+    if ($run.ExitCode -ne 0) { throw "gh issue comment failed (exit $($run.ExitCode)): $($run.Output)" }
 }
 
 function Invoke-IntakeApply {
@@ -726,7 +750,10 @@ function Invoke-IntakeApply {
     foreach ($pr in @($Proposals)) {
         $url = $null
         $boardId = $null
+        $boardStatus = 'not-attempted'
+        $linkStatus = 'not-attempted'
         $status = ''
+        $failure = $null
         if ($stopped) { $status = 'not-attempted' }
         elseif ([string]$pr.dedupe.state -eq 'duplicate') {
             $status = 'duplicate'
@@ -736,42 +763,67 @@ function Invoke-IntakeApply {
             $status = 'refused-board-is-source'
         }
         else {
-            $boardId = $nextId
-            $nextId = Get-IntakeBoardIdAfter $boardId
-            $body = New-IntakeIssueBody -Proposal $pr -BoardId $boardId
-            try { $url = Invoke-IntakeGhCreate -Gh $Gh -Repo $Repo -Title ([string]$pr.title) -Body $body }
+            $candidateId = $nextId
+            $nextId = Get-IntakeBoardIdAfter $candidateId
+            try {
+                # The issue is created WITHOUT a board cross-link: a link is only
+                # ever written after the board task really exists (F3).
+                $url = Invoke-IntakeGhCreate -Gh $Gh -Repo $Repo -Title ([string]$pr.title) -Body (New-IntakeIssueBody -Proposal $pr)
+            }
             catch {
                 $status = 'failed-issue-create'
+                $boardStatus = 'uncreated'
                 $failures++
                 $stopped = $true
+                $failure = Protect-IntakeText -Text $_.Exception.Message
                 Write-IntakeError "apply: $($_.Exception.Message)"
             }
             if (-not $status) {
                 $taskText = 'project-level'
                 if ($pr.task) { $taskText = "task $($pr.task)" }
                 $desc = "Intake $($pr.key) from project '$($pr.projectName)' ($taskText): $url. Source: $($pr.sourceRelative). Filed by project-issue-intake (#350)."
-                try { $null = Invoke-IntakeHarnessAdd -HarnessPath $Harness -BoardProject $BoardProject -BoardId $boardId -Title ([string]$pr.title) -Desc $desc; $status = 'filed' }
+                try {
+                    $null = Invoke-IntakeHarnessAdd -HarnessPath $Harness -BoardProject $BoardProject -BoardId $candidateId -Title ([string]$pr.title) -Desc $desc
+                    $boardId = $candidateId
+                    $boardStatus = 'created'
+                    $status = 'filed'
+                }
                 catch {
                     $status = 'failed-board-add'
+                    $boardStatus = 'uncreated'
                     $failures++
                     $stopped = $true
+                    $failure = Protect-IntakeText -Text $_.Exception.Message
                     Write-IntakeError "apply: $($_.Exception.Message)"
+                }
+            }
+            if ($status -eq 'filed') {
+                $linkBody = "Board task: ``$boardId`` (intake ``$($pr.key)``)."
+                try { Invoke-IntakeGhComment -Gh $Gh -Url $url -Body $linkBody; $linkStatus = 'linked' }
+                catch {
+                    $linkStatus = 'failed'
+                    $failure = Protect-IntakeText -Text $_.Exception.Message
+                    Write-IntakeWarn "issue $url and board task $boardId exist, but the cross-link comment failed: $($_.Exception.Message)"
                 }
             }
         }
         $results += [ordered]@{
-            key      = $pr.key
-            signal   = $pr.signal
-            project  = $pr.project
-            task     = $pr.task
-            status   = $status
-            issueUrl = $url
-            boardId  = $boardId
+            key         = $pr.key
+            signal      = $pr.signal
+            project     = $pr.project
+            task        = $pr.task
+            status      = $status
+            issueUrl    = $url
+            boardId     = $boardId
+            boardStatus = $boardStatus
+            linkStatus  = $linkStatus
+            failure     = $failure
         }
         $ackUrl = '-'
         if ($url) { $ackUrl = $url }
         $ackBoard = '-'
         if ($boardId) { $ackBoard = $boardId }
+        elseif ($boardStatus -eq 'uncreated') { $ackBoard = 'uncreated' }
         $ack += ("ACK {0} board={1} status={2}" -f $ackUrl, $ackBoard, $status)
     }
     return [pscustomobject]@{ Results = @($results); Ack = @($ack); Failures = $failures }
@@ -809,7 +861,8 @@ if (-not $EngineVersion) { Write-IntakeError 'cannot resolve the factory engine 
 if ($EngineVersion -notmatch '^\d+(\.\d+){1,2}$') { Write-IntakeError "invalid -EngineVersion '$EngineVersion'"; exit 2 }
 
 if ($Apply) {
-    if (-not $ApprovedBy) { Write-IntakeError '-Apply requires explicit approval: pass -ApprovedBy <orchestrator|human>' ; exit 2 }
+    $ApprovedBy = ([string]$ApprovedBy).Trim()
+    if (-not $ApprovedBy) { Write-IntakeError '-Apply requires explicit approval: pass a non-empty -ApprovedBy <orchestrator|human>' ; exit 2 }
     if (-not $BoardProject) { $BoardProject = $layoutRoot }
     $BoardProject = [System.IO.Path]::GetFullPath($BoardProject)
     try { $null = Read-IntakeBoard -BoardProject $BoardProject }

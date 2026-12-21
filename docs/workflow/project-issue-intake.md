@@ -27,6 +27,10 @@ pwsh modules/factory-tools/tools/project-issue-intake.ps1 `
     -OutDir .harness/evidence/intake
 ```
 
+Run from this factory repo (or pass an absolute factory-side path): a relative
+`-OutDir` is resolved against the current directory and is refused when it
+lands inside a registered project.
+
 Apply (only after orchestrator/owner approval):
 
 ```powershell
