@@ -476,6 +476,8 @@
     clear(banner);
     clear(countsEl);
     clear(body);
+    var chart = document.getElementById('board-chart');
+    if (chart) { clear(chart); }
 
     if (!boardData) {
       banner.appendChild(node('div', 'banner info', 'Loading board…'));
@@ -492,6 +494,34 @@
       if (counts.hasOwnProperty(k)) { keys.push(k); }
     }
     keys.sort();
+    if (chart) {
+      if (boardData.error || keys.length === 0) {
+        chart.appendChild(node('div', 'muted', 'board unavailable — no chart data'));
+      } else {
+        var max = 1;
+        for (var mx = 0; mx < keys.length; mx++) { if (counts[keys[mx]] > max) max = counts[keys[mx]]; }
+        var svg = svgEl('svg', { viewBox:'0 0 840 220', width:'100%', height:'180' });
+        var colorMap = { 'Completed':'var(--good)', 'Blocked':'var(--bad)', 'Ready':'var(--info)', 'InProgress':'var(--warn)', 'AwaitingVerification':'var(--purple)', 'Failed':'var(--bad)' };
+        for (var ci2 = 0; ci2 < keys.length; ci2++) {
+          var st = keys[ci2];
+          var cnt = counts[st];
+          var barH = 24 + 160 * cnt / max;
+          var x = 30 + ci2 * 110;
+          var barW = 60;
+          var baseY = 185;
+          var fill = colorMap[st] || 'var(--muted)';
+          svg.appendChild(svgEl('rect', { x:x, y:baseY-barH, width:barW, height:barH, fill:fill, rx:4 }));
+          var vt = svgEl('text', { x:x+barW/2, y:baseY-barH-6, 'text-anchor':'middle', 'font-size':'12', fill:'var(--text)' });
+          vt.textContent = cnt;
+          svg.appendChild(vt);
+          var lab = st.length > 12 ? st.slice(0,12) + '…' : st;
+          var lt = svgEl('text', { x:x+barW/2, y:baseY+14, 'text-anchor':'middle', 'font-size':'10', fill:'var(--muted)' });
+          lt.textContent = lab;
+          svg.appendChild(lt);
+        }
+        chart.appendChild(svg);
+      }
+    }
     for (var ci = 0; ci < keys.length; ci++) {
       var box = node('div', 'count');
       box.appendChild(node('div', 'n', counts[keys[ci]]));
@@ -534,7 +564,11 @@
       var row = node('tr', 'task-row');
       row.appendChild(node('td', 'code', id));
       row.appendChild(node('td', null, title));
-      row.appendChild(node('td', null, task.status));
+      var st = String(task.status || '');
+      var pill = node('span', 'status-pill status-' + st.toLowerCase().replace(/[^a-z0-9]+/g, '-'), st);
+      var std = node('td');
+      std.appendChild(pill);
+      row.appendChild(std);
       row.appendChild(node('td', null, task.priority));
       row.appendChild(node('td', 'code', task.agent || '—'));
       row.appendChild(node('td', null, task.attempts));

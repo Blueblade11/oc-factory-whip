@@ -10,6 +10,13 @@
 }
 .theme-toggle { margin:8px 0; padding:6px 10px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); border-radius:6px; cursor:pointer; font-size:12px; }
 .nav .tab-icon { width:18px; height:18px; flex:0 0 18px; display:inline-block; }
+.status-pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid transparent; }
+.status-completed { background:rgba(47,133,90,.14); color:var(--good); border-color:var(--good); }
+.status-blocked { background:rgba(197,48,48,.14); color:var(--bad); border-color:var(--bad); }
+.status-ready { background:rgba(43,108,176,.14); color:var(--info); border-color:var(--info); }
+.status-in-progress { background:rgba(183,121,31,.14); color:var(--warn); border-color:var(--warn); }
+.status-awaitingverification { background:rgba(107,70,193,.14); color:var(--purple); border-color:var(--purple); }
+.status-failed { background:rgba(197,48,48,.14); color:var(--bad); border-color:var(--bad); }
 /* Architecture dashboard - dark theme values merged into [data-theme="dark"] override above. */
 
 * { box-sizing: border-box; }
