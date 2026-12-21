@@ -68,9 +68,15 @@ if ($null -eq $cfg -or $cfg -isnot [pscustomobject]) {
 $listenHost = $cfg.listenHost
 $listenPort = $cfg.listenPort
 if (-not $listenHost) { $listenHost = '127.0.0.1' }
-if ($null -eq $listenPort -or $listenPort -isnot [int] -or $listenPort -lt 1 -or $listenPort -gt 65535) {
+# ConvertFrom-Json yields Int32 on Windows PowerShell 5.1 but Int64 on pwsh 7,
+# so type-check via TryParse instead of -is [int] (issue #293).
+$listenPortInt = 0
+if ($null -eq $listenPort -or
+    -not [int]::TryParse([string]$listenPort, [ref]$listenPortInt) -or
+    $listenPortInt -lt 1 -or $listenPortInt -gt 65535) {
     Fail "config listenPort must be an integer 1-65535 (got: $listenPort)"
 }
+$listenPort = $listenPortInt
 $HealthUrl = "http://${listenHost}:$listenPort/_gate/health"
 
 # --- refuse to double-start ---------------------------------------------------
