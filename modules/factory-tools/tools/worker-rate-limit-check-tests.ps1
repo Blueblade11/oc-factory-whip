@@ -142,6 +142,40 @@ $out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'openco
 $r8 = $out | ConvertFrom-Json
 Assert 'next priority after cooling free+hy4 is basalt/qwen4-local' ($r8.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8.next_selection.tier -eq 'qwen4-local')
 
+# --- T08 (#299): timeout marks follow the same cool-off/rotation contract ---
+$cd9 = Join-Path $stateDir 'cooldown9.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cd9 -MarkTimeout 'opencode-go/free-a' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot9.json') 2>&1
+Assert 'timeout mark checker exits 0' ($LASTEXITCODE -eq 0)
+$r9 = $out | ConvertFrom-Json
+$st9 = Get-Content -LiteralPath $cd9 -Raw | ConvertFrom-Json
+Assert 'timeout mark source timeout' ($st9.models.'opencode-go/free-a'.source -eq 'timeout')
+Assert 'timeout mark status timeout' ($st9.models.'opencode-go/free-a'.last_status -eq 'timeout')
+Assert 'timeout mark default 5 min (13:05Z)' ((IsoStr $st9.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T13:05:00Z')
+Assert 'timeout mark has no retry_after_ms' ($null -eq $st9.models.'opencode-go/free-a'.retry_after_ms)
+Assert 'timeout mark listed as cooled this check' (@($r9.cooled_this_check | ForEach-Object { $_.model }) -contains 'opencode-go/free-a')
+Assert 'next_selection rotates off timed-out model' ($r9.next_selection.selected_model -eq 'opencode-go/free-b')
+Assert 'next_selection chain excludes timed-out model' ((@($r9.next_selection.fallback_chain) -join ',') -notmatch 'free-a')
+
+# timeout cool-off never exceeds the cooldown cap
+$cd10 = Join-Path $stateDir 'cooldown10.json'
+$null = & $checkScript -Now $now -CooldownStatePath $cd10 -MarkTimeout 'opencode-go/free-b' -MarkTimeoutMinutes 999 -SkipDetection -NoNextSelection 2>&1
+$st10 = Get-Content -LiteralPath $cd10 -Raw | ConvertFrom-Json
+Assert 'timeout minutes clamped to 1h cap (14:00Z)' ((IsoStr $st10.models.'opencode-go/free-b'.cool_off_until) -eq '2026-12-17T14:00:00Z')
+
+# a timeout mark preserves an existing later rate-limit expiry
+$cd11 = Join-Path $stateDir 'cooldown11.json'
+[System.IO.File]::WriteAllText($cd11, '{ "schema_version":"1.0","models": { "opencode-go/free-b": { "rate_limited_at":"2026-12-17T12:45:00Z","cool_off_until":"2026-12-17T13:30:00Z","source":"test","retry_after_ms":0 } } }')
+$null = & $checkScript -Now $now -CooldownStatePath $cd11 -MarkTimeout 'opencode-go/free-b' -SkipDetection -NoNextSelection 2>&1
+$st11 = Get-Content -LiteralPath $cd11 -Raw | ConvertFrom-Json
+Assert 'timeout mark preserves existing later expiry (13:30Z)' ((IsoStr $st11.models.'opencode-go/free-b'.cool_off_until) -eq '2026-12-17T13:30:00Z')
+
+# maintenance preview: -ExcludeLocalModels propagates to next_selection
+$cd12 = Join-Path $stateDir 'cooldown12.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cd12 -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot12.json') -ExcludeLocalModels 2>&1
+$r12 = $out | ConvertFrom-Json
+Assert 'next_selection local-excluded chain has no local model' ($null -ne $r12.next_selection -and (@($r12.next_selection.fallback_chain | Where-Object { $_ -like 'basalt/*' -or $_ -like 'llama-local/*' }).Count -eq 0))
+Assert 'next_selection local-excluded still has hy4-flash' (@($r12.next_selection.fallback_chain) -contains 'opencode-go/hy4-flash')
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
