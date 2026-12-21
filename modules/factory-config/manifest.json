@@ -11,7 +11,7 @@
     {
       "src": "config/AGENTS.md",
       "dest": "AGENTS.md",
-      "sha256": "872423883557E54B52880143DB35AC4F98F1AC9FA3E589A2CBB967F7C96F25BF"
+      "sha256": "7B59AE72CD95F414B3C87A4DA195EDE8EA80210271A8B0F0E17BBCE842B61387"
     },
     {
       "src": "profiles/legacy-basalt.json",
@@ -26,7 +26,7 @@
     {
       "src": "template/opencode.json.template",
       "dest": "orchestration/factory/template/opencode.json.template",
-      "sha256": "0D90FB9E29DCE9C6DD67D6B13872C48C65147E2A87679679E8A7515F71CB26B0"
+      "sha256": "8168A096782578C2A7661840A75B21472710515CFB5883E1632EC200B4590433"
     }
   ]
 }

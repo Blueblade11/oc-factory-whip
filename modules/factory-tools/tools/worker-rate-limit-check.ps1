@@ -16,16 +16,21 @@
     the orchestrator retries the SAME brief with the next model priority from
     the selector chain (depth 1: free opencode-go rotation -> basalt/qwen4-local
     -> opencode-go/hy4-flash; depth 2: basalt/qwen4-local -> opencode-go/hy4-flash;
-    escalation: deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local).
+    escalation: deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local). A model
+    that was rate-limited or timed out is NEVER retried in the same rotation: it
+    stays cooled off here and is skipped by the selector until expiry.
 
     -MarkRateLimited <model...> marks models immediately (e.g. on a dispatch
-    failure) for the same cool-off cap. -SkipDetection disables the session
-    scan (manual marking / tests).
+    failure) for the same cool-off cap. -MarkTimeout <model...> marks dispatch
+    timeouts (source 'timeout', default 5 minutes, -MarkTimeoutMinutes, clamped
+    to [1, CooldownMinutes]). -SkipDetection disables the session scan (manual
+    marking / tests).
 
     Outputs a JSON summary (checked_at, sessions_scanned, detected models,
     cooled models, active cooldowns, and next_selection — a selector preview
     invoked with -NoRotationAdvance -SkipLocalProbe showing the next-priority
-    model/chain after cooldown).
+    model/chain after cooldown; pass -ExcludeLocalModels to preview the
+    local-maintenance chain).
 
     Scheduled every 10 minutes as Windows task "OpenCode Worker Rate-Limit
     Check". Never modifies OpenCode sessions, inference servers or live config;
@@ -44,9 +49,12 @@ param(
     [string]$MessagesFixtureDir = $null,
     [string[]]$MarkRateLimited = @(),
     [double]$MarkRetryAfterMs = 0,
+    [string[]]$MarkTimeout = @(),
+    [int]$MarkTimeoutMinutes = 5,
     [string]$RegistryDir = $null,
     [string]$RotationStatePath = $null,
     [string]$SelectScript = $null,
+    [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,
     [switch]$NoNextSelection,
     [string]$RecordPath = $null
@@ -87,6 +95,8 @@ $checkedAt = Iso $utc
 if ($CooldownMinutes -lt 1) { $CooldownMinutes = 1 }
 if ($CooldownMinutes -gt 60) { $CooldownMinutes = 60 }
 $maxCoolSeconds = $CooldownMinutes * 60
+if ($MarkTimeoutMinutes -lt 1) { $MarkTimeoutMinutes = 1 }
+if ($MarkTimeoutMinutes -gt $CooldownMinutes) { $MarkTimeoutMinutes = $CooldownMinutes }
 if ($LookbackMinutes -lt 1) { $LookbackMinutes = 1 }
 $lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
 if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
@@ -138,9 +148,10 @@ function Get-CoolSeconds {
 }
 
 function Add-Cooldown {
-    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null)
+    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null, [int]$DurationSeconds = 0)
     if (-not $ModelId) { return }
     $dur = Get-CoolSeconds $RetryAfterMs
+    if ($DurationSeconds -gt 0) { $dur = [Math]::Min($DurationSeconds, $maxCoolSeconds) }
     $until = $utc.AddSeconds($dur)
     $rateAt = $utc
     if ($models.ContainsKey($ModelId)) {
@@ -167,6 +178,13 @@ foreach ($m in $MarkRateLimited) {
     $mid = ([string]$m).Trim()
     if (-not $mid) { continue }
     Add-Cooldown -ModelId $mid -RetryAfterMs $MarkRetryAfterMs -Source 'manual' -Status 429
+}
+
+# --- manual timeout marks (dispatch timeout: rotate, never retry the same model) ---
+foreach ($m in $MarkTimeout) {
+    $mid = ([string]$m).Trim()
+    if (-not $mid) { continue }
+    Add-Cooldown -ModelId $mid -RetryAfterMs 0 -Source 'timeout' -Status 'timeout' -DurationSeconds ($MarkTimeoutMinutes * 60)
 }
 
 # --- OpenCode API access (or fixtures for hermetic tests) ---
@@ -360,6 +378,7 @@ if (-not $NoNextSelection) {
         if ($Now) { $selParams['Now'] = $Now }
         if ($RegistryDir) { $selParams['RegistryDir'] = $RegistryDir }
         if ($RotationStatePath) { $selParams['RotationStatePath'] = $RotationStatePath }
+        if ($ExcludeLocalModels) { $selParams['ExcludeLocalModels'] = $true }
         try {
             $selRaw = & $SelectScript @selParams 2>&1 | Out-String
             $selObj = $selRaw | ConvertFrom-Json

@@ -22,9 +22,25 @@
 
     Prints JSON with an ordered candidate chain. `selected_model` is the first
     candidate (pass it as the subagent tool's `model`); on a rate limit
-    (429/quota) or model/provider failure the orchestrator swaps to the next
-    entry in `fallback_chain` and retries the same brief. `-ExcludeModel`
-    removes already rate-limited/failed models from the chain.
+    (429/quota), a dispatch timeout, or model/provider failure the orchestrator
+    swaps to the next entry in `fallback_chain` and retries the same brief. A
+    failed model is NEVER retried in the same rotation: mark it with
+    `-ExcludeModel`, or let worker-rate-limit-check.ps1 cool it off (the
+    selector omits cooling models). Record every swap (model, reason,
+    timestamp) in the task journal; `-RecordPath` keeps a selector audit trail.
+
+    `-ExcludeLocalModels` is a read-only maintenance switch (#302): it drops
+    every local-provider model from the chain for this dispatch (default OFF =
+    chain unchanged). It never loads, unloads, restarts or stops any inference
+    server; the advisory health probe is skipped entirely while it is ON.
+
+    DeepSeek peak-price gate (#304): the selector evaluates the DeepSeek UTC
+    schedule from tools/deepseek-gate/gate-config.json (single source of truth;
+    CN holidays exempt, windows start-inclusive/end-exclusive) and OMITS every
+    DeepSeek model from ALL emitted chains (rotation, depth 1/2, escalation)
+    during peak windows. Off-peak/holidays DeepSeek stays allowed. Fail closed:
+    a corrupt/missing gate config or holiday calendar blocks DeepSeek (it is
+    never silently allowed). The decision is reported in `deepseek_gate`.
 
     Free models are the eligible + fresh entries of the infinite-quota
     registry, cycled by a durable rotation cursor (default
@@ -52,6 +68,8 @@ param(
     [string]$CooldownStatePath = $null,   # default orchestration/state/worker-model-cooldown.json (rate-limit cool-off)
     [switch]$NoRotationAdvance,           # read-only preview: do not advance the rotation cursor
     [switch]$SkipLocalProbe,              # skip advisory local/Basalt probe
+    [switch]$ExcludeLocalModels,         # read-only maintenance switch: drop local-provider models from the chain
+    [string]$GateConfigPath = '',        # DeepSeek peak-price gate config (default: gate-config.json in the repo/adapter layout)
     [string[]]$ExcludeModel = @()
 )
 
@@ -95,6 +113,52 @@ if (-not [System.IO.Path]::IsPathRooted($RegistryDir)) {
 
 $utc = Get-UtcNow
 $checkedAt = Iso $utc
+
+# --- DeepSeek peak-price gate (#304): hard-block DeepSeek in ALL chains during peak ---
+# Single source of truth: tools/deepseek-gate/gate-config.json + its holidaysPath
+# (CN holiday exemption, start-inclusive/end-exclusive UTC windows). The gate is
+# invoked through its CLI contract (JSON + exit code); it is NOT dot-sourced here
+# because a dot-sourced param block would overwrite this script's parameters.
+# Fail closed: if the schedule cannot be evaluated, DeepSeek is blocked, never
+# silently allowed.
+function Test-DeepSeekModelId {
+    # Keep in sync with deepseek-peak-gate.ps1 (provider/model segment names DeepSeek).
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
+    return ($ModelId -match '(^|[/])deepseek([/.\-]|$)')
+}
+$deepseekGateScript = Join-Path $PSScriptRoot 'model-schedule\deepseek-peak-gate.ps1'
+$deepseekAllowed = $false
+$deepseekDecision = $null
+try {
+    if (-not (Test-Path -LiteralPath $deepseekGateScript -PathType Leaf)) {
+        throw "DeepSeek peak gate not found: $deepseekGateScript"
+    }
+    $gateArgs = @{ AsOfUtc = $checkedAt }
+    if (-not [string]::IsNullOrEmpty($GateConfigPath)) { $gateArgs['GateConfigPath'] = $GateConfigPath }
+    $gateRaw = & $deepseekGateScript @gateArgs 2>&1
+    $gateExit = $LASTEXITCODE
+    $deepseekDecision = (($gateRaw | Out-String).Trim() | ConvertFrom-Json)
+    if ($gateExit -eq 0) { $deepseekAllowed = [bool]$deepseekDecision.allowed }
+    elseif ($gateExit -eq 3) { $deepseekAllowed = $false }
+    else { throw "DeepSeek peak gate exited with unexpected code $gateExit" }
+}
+catch {
+    $deepseekAllowed = $false
+    $deepseekDecision = [pscustomobject]@{
+        allowed          = $false
+        reason_code      = 'gate_error'
+        reason           = "DeepSeek peak gate unavailable (fail-closed: DeepSeek blocked): $($_.Exception.Message)"
+        gate_config_path = $GateConfigPath
+    }
+}
+$deepseekGateInfo = [ordered]@{
+    allowed          = $deepseekAllowed
+    reason_code      = $deepseekDecision.reason_code
+    reason           = $deepseekDecision.reason
+    gate_config_path = $deepseekDecision.gate_config_path
+    evaluated_at     = $checkedAt
+}
 
 # load registries (fail closed on corrupt)
 $infReg = $null
@@ -159,7 +223,10 @@ function Emit-Result {
 
 # --- local Basalt/llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
 $localReachable = $null
-if ($SkipLocalProbe) {
+if ($ExcludeLocalModels) {
+    # maintenance switch: no local model can be dispatched, so do not touch the local server at all
+    $reasons.Add('local health probe skipped: local models excluded (-ExcludeLocalModels)')
+} elseif ($SkipLocalProbe) {
     $reasons.Add('local Basalt health probe skipped (-SkipLocalProbe)')
 } else {
     $localReachable = $false
@@ -211,6 +278,10 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
         if ($cooling.ContainsKey($id)) { $reasons.Add("$id cooling off until $(Iso $cooling[$id]) (rate limited); omitted from rotation"); continue }
+        if (-not $deepseekAllowed -and (Test-DeepSeekModelId $id)) {
+            $reasons.Add("$id omitted from rotation: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
+            continue
+        }
         if (-not ($freeCandidates -contains $id)) { $freeCandidates.Add($id) }
         if (-not $freeEvidence) { $freeEvidence = $ts }
     }
@@ -246,14 +317,25 @@ if ($freeCandidates.Count -gt 0) {
 
 # --- build ordered candidate chain (model priority order; cooling models skipped) ---
 $chain = New-Object System.Collections.Generic.List[string]
+function Test-LocalModelId {
+    param([string]$ModelId)
+    return ($ModelId -like 'llama-local/*' -or $ModelId -like 'basalt/*')
+}
 function Add-ChainCandidate {
     param([string]$ModelId)
     if ($ExcludeModel -contains $ModelId) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
+    if ($ExcludeLocalModels -and (Test-LocalModelId $ModelId)) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
     if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
+    if (-not $deepseekAllowed -and (Test-DeepSeekModelId $ModelId)) {
+        $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
+        return
+    }
     $chain.Add($ModelId)
 }
 if ($Escalation) {
-    $reasons.Add('escalation: hard-engineering chain (deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local)')
+    $escalationChainText = 'deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local'
+    if (-not $deepseekAllowed) { $escalationChainText = "deepseek-v4.1-flash OMITTED by the DeepSeek peak-price gate ($($deepseekDecision.reason_code)) -> hy4-flash -> basalt/qwen4-local" }
+    $reasons.Add("escalation: hard-engineering chain ($escalationChainText)")
     Add-ChainCandidate 'opencode-go/deepseek-v4.1-flash'
     Add-ChainCandidate 'opencode-go/hy4-flash'
     Add-ChainCandidate 'basalt/qwen4-local'
@@ -299,6 +381,7 @@ if ($ordered.Count -eq 0) {
     $result = [ordered]@{
         depth = $Depth
         escalation = [bool]$Escalation
+        exclude_local_models = [bool]$ExcludeLocalModels
         selected_model = $null
         fallback_chain = @()
         tier = 'none'
@@ -308,6 +391,7 @@ if ($ordered.Count -eq 0) {
         registry_evidence_timestamps = $evidence
         local_availability = $localSnapshot
         cooldown_state = $cooldownState
+        deepseek_gate = $deepseekGateInfo
         checked_at = $checkedAt
     }
     Emit-Result $result
@@ -340,6 +424,7 @@ else { $reasons.Add('local Basalt probe unreachable (fallback remains in chain; 
 $result = [ordered]@{
     depth = $Depth
     escalation = [bool]$Escalation
+    exclude_local_models = [bool]$ExcludeLocalModels
     selected_model = $selected
     fallback_chain = @($ordered)
     tier = Get-Tier $selected
@@ -349,6 +434,7 @@ $result = [ordered]@{
     registry_evidence_timestamps = $evidence
     local_availability = $localSnapshot
     cooldown_state = $cooldownState
+    deepseek_gate = $deepseekGateInfo
     checked_at = $checkedAt
 }
 Emit-Result $result
