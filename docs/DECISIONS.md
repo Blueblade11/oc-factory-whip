@@ -282,7 +282,7 @@ orchestration/harness/SKILLS.md) plus functional tooling defaults
 D-011's record of the EARLIER rename (`opencode-harness` -> `oc-harness-whip`)
 is unchanged; this entry only records forward.
 
-## D-014 - 2026-12-21 - Compaction cost routing (T220 / #305): model knob exists, no safe config change proven
+## D-208 - 2026-12-21 - Compaction cost routing (T220 / #305): model knob exists, no safe config change proven
 
 **Context:** T219 raised `compaction.buffer` 30% -> 45%. The 2026-12-21 usage-reduction audit (`D:\usage-reduction-investigation\findings-2026-12-21.md`) identified paid auto-compaction (full-conversation summary request on `hy4-flash`) as the main cost spike driver. T220 asked whether auto-compaction can be routed to a free/large-context model and whether lowering `keep.tokens` below 15000 is safe.
 
@@ -290,4 +290,5 @@ is unchanged; this entry only records forward.
 
 **Decision:** (1) Do **not** set `agents.compaction.model` now - mechanism is supported, but not proven safe from static evidence (free-model 429/failure behavior during background compaction undocumented; summary quality not live-verified; global behavior change across all sessions). Candidate for a future proven-safe trial: `opencode-go/subq-savant-1.4-free` (524288 context, free) with one-key config change + backup + read-back + live compaction verification + rollback. (2) Keep `keep.tokens` at 15000 - lowering risks context loss and does not address the full-conversation compaction-request root cause; no conservative lower value proven safe.
 
-**Consequences:** Live config unchanged (`auto=true, background=true, buffer="45%", keep.tokens=15000`). No model identifiers added to `agents/**` or `modules/factory-core/**`; no G7 paths touched; no server/process control. Detailed note: `docs/workflow/compaction-cost-routing.md`. Harness DECISIONS line for Oscar to confirm/append: `[2026-12-21] D-207 (proposed): #305/T220 compaction routing - agents.compaction.model supported (v2.6.6) but NOT applied (429/quality risk unproven); keep.tokens stays 15000 (does not reduce compaction request size); live config untouched.`
+**Consequences:** Live config unchanged (`auto=true, background=true, buffer="45%", keep.tokens=15000`). No model identifiers added to `agents/**` or `modules/factory-core/**`; no G7 paths touched; no server/process control. Detailed note: `docs/workflow/compaction-cost-routing.md`. Oscar records this as D-208 in the canonical `.harness/DECISIONS.md`.
+
