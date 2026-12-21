@@ -3439,6 +3439,103 @@ Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
 
+
+# T234 (#326): canonical worktree evidence root + auto-collect to main checkout
+$main = New-TestProject 't234-collect-main'
+git -C $main init -q 2>$null; git -C $main config user.email test@test.local; git -C $main config user.name test
+Set-Content (Join-Path $main 'a.txt') 'x' -Encoding utf8; git -C $main add a.txt 2>$null; git -C $main commit -m init -q 2>$null
+Run-H $main @('init','-MaxParallel','2') | Out-Null
+Run-H $main @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+Run-H $main @('claim','-Id','T001','-Agent','impl') | Out-Null
+Run-H $main @('start','-Id','T001') | Out-Null
+$wt = Join-Path $script:TmpRoot 't234-collect-wt'
+$null = Invoke-GitIn -Repo $main -GitArgs @('worktree', 'add', '-b', 'wt-t234', $wt, 'HEAD')
+$evDir = Join-Path $wt '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir | Out-Null
+Set-Content (Join-Path $evDir 'summary.md') '# evidence from worktree' -Encoding utf8
+Set-Content (Join-Path $evDir 'data.csv') "name,value`na,1" -Encoding utf8
+# impl-done run from MAIN (orchestrator context) should collect from linked worktree
+Run-H $main @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+$mainEv = Join-Path $main '.harness\evidence\T001\summary.md'
+Assert-True 'T234 impl-done collects evidence from linked worktree to main' (Test-Path -LiteralPath $mainEv)
+$mainCsv = Join-Path $main '.harness\evidence\T001\data.csv'
+Assert-True 'T234 collected csv too' (Test-Path -LiteralPath $mainCsv)
+$null = Invoke-GitIn -Repo $main -GitArgs @('worktree', 'remove', $wt, '--force')
+
+# T234b: impl-done run from INSIDE worktree collects to main
+$main2 = New-TestProject 't234-collect-main2'
+git -C $main2 init -q 2>$null; git -C $main2 config user.email test@test.local; git -C $main2 config user.name test
+Set-Content (Join-Path $main2 'a.txt') 'x' -Encoding utf8; git -C $main2 add a.txt 2>$null; git -C $main2 commit -m init -q 2>$null
+Run-H $main2 @('init','-MaxParallel','2') | Out-Null
+Run-H $main2 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+Run-H $main2 @('claim','-Id','T001','-Agent','impl') | Out-Null
+Run-H $main2 @('start','-Id','T001') | Out-Null
+$wt2 = Join-Path $script:TmpRoot 't234-collect-wt2'
+$null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'add', '-b', 'wt-t234b', $wt2, 'HEAD')
+Copy-Item -Recurse -LiteralPath (Join-Path $main2 '.harness') -Destination (Join-Path $wt2 '.harness')
+$evDir2 = Join-Path $wt2 '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir2 | Out-Null
+Set-Content (Join-Path $evDir2 'summary.md') '# from wt' -Encoding utf8
+Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+$mainEv2 = Join-Path $main2 '.harness\evidence\T001\summary.md'
+Assert-True 'T234 impl-done from worktree collects to main' (Test-Path -LiteralPath $mainEv2)
+$null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'remove', $wt2, '--force')
+
+# T234c: merge event collects evidence from linked worktree
+$main3 = New-TestProject 't234-merge-collect'
+git -C $main3 init -q 2>$null; git -C $main3 config user.email test@test.local; git -C $main3 config user.name test
+Set-Content (Join-Path $main3 'a.txt') 'x' -Encoding utf8; git -C $main3 add a.txt 2>$null; git -C $main3 commit -m init -q 2>$null
+Run-H $main3 @('init','-MaxParallel','2') | Out-Null
+Run-H $main3 @('add','-Id','T001','-Title','t','-Files','a.txt') | Out-Null
+$wt3 = Join-Path $script:TmpRoot 't234-collect-wt3'
+$null = Invoke-GitIn -Repo $main3 -GitArgs @('worktree', 'add', '-b', 'wt-t234c', $wt3, 'HEAD')
+$evDir3 = Join-Path $wt3 '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $evDir3 | Out-Null
+Set-Content (Join-Path $evDir3 'note.txt') 'merged' -Encoding utf8
+Run-H $main3 @('event','-Type','merge','-Id','T001','-Detail','merged') | Out-Null
+$mainEv3 = Join-Path $main3 '.harness\evidence\T001\note.txt'
+Assert-True 'T234 merge event collects evidence from linked worktree' (Test-Path -LiteralPath $mainEv3)
+$null = Invoke-GitIn -Repo $main3 -GitArgs @('worktree', 'remove', $wt3, '--force')
+
+# T235 (#327): claims-check validates numeric claims against CSVs
+$p = New-TestProject 't235-claims-pass'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,6767`nerrors,12" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`nTotal requests: 6767. Errors: 12." -Encoding utf8
+$out = & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-String
+Assert-True 'T235 claims-check passes when numbers match CSV' ($out -like '*PASS*')
+Assert-True 'T235 claims-check writes json' (Test-Path -LiteralPath (Join-Path $ev 'claims-check.json'))
+Assert-True 'T235 claims-check writes md' (Test-Path -LiteralPath (Join-Path $ev 'claims-check.md'))
+
+# T235b: claims-check fails on hand-typed wrong number
+$p = New-TestProject 't235-claims-fail'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,13990`nerrors,12" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`nTotal requests: 6,767. Errors: 12." -Encoding utf8
+$threw = $false
+try { & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-Null } catch { $threw = $true }
+Assert-True 'T235 claims-check fails on unsupported number' $threw
+$report = Get-Content (Join-Path $ev 'claims-check.json') -Raw | ConvertFrom-Json
+Assert-True 'T235 claims-check reports FAIL' ($report.status -eq 'FAIL')
+Assert-True 'T235 claims-check flags 6767' (@($report.unsupported | Where-Object { $_.normalized -eq '6767' }).Count -ge 1)
+
+# T235c: claims-check ignores small integers (list markers / stage numbers)
+$p = New-TestProject 't235-claims-smallints'
+Run-H $p @('init') | Out-Null
+Run-H $p @('add','-Id','T001','-Title','t') | Out-Null
+$ev = Join-Path $p '.harness\evidence\T001'
+New-Item -ItemType Directory -Force -Path $ev | Out-Null
+Set-Content (Join-Path $ev 'data.csv') "metric,value`nrequests,200" -Encoding utf8
+Set-Content (Join-Path $ev 'summary.md') "# Summary`n`n1. Step one`n2. Step two`nStage 3 passed.`nTotal requests: 200." -Encoding utf8
+$out = & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-String
+Assert-True 'T235 claims-check ignores small integers' ($out -like '*PASS*')
+
 # T109 (#225, D-065): the fresh-board default maxParallel (5) is asserted by
 # T-01b, and the refused re-init by T-01d. What remains T109-specific is that an
 # EXPLICIT maxParallel survives both a refused re-init and a -Force re-init -
@@ -3527,6 +3624,78 @@ Assert-True 'T236z rebuild keeps null taskKind for normal task' ($null -eq $t1b.
 $env:AGENT_BUDGET_STATE_PATH = $budgetState
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
 
+# ---------------------------------------------------------------- T300 / #325 decision-model gate (opt-in, default OFF, hermetic)
+# Evidence: issue #325 + docs/workflow/decision-model-gating.md.
+# Scope: tools/decision-gate.ps1 (no harness dispatch-path changes; no network).
+$dg = Join-Path $PSScriptRoot '..\..\..\tools\decision-gate.ps1'
+if (-not (Test-Path -LiteralPath $dg)) { $dg = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'tools\decision-gate.ps1' }
+
+# T300a: default OFF => no-op, no network, stable typed result (no -Enabled, no env flag).
+$dgOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'Needs escalation?' -Kind yes_no -Json 2>&1 | Out-String
+$dgRes = $null; $dgParseOk = $false
+try { $dgRes = $dgOut | ConvertFrom-Json; $dgParseOk = $true } catch { }
+Assert-True 'T300a default-off returns JSON' $dgParseOk
+Assert-True 'T300a gate_enabled=false' ($null -ne $dgRes -and $dgRes.gate_enabled -eq $false)
+Assert-True 'T300a decision null' ($null -ne $dgRes -and $null -eq $dgRes.decision)
+Assert-True 'T300a fallback disabled' ($null -ne $dgRes -and $dgRes.fallback_reason -eq 'disabled')
+Assert-True 'T300a no status code' ($null -ne $dgRes -and [int]$dgRes.status_code -eq 0)
+
+# T300b: default OFF even with bogus endpoint/key would not matter (no call) - env flag absent.
+$env:HARNESS_DECISION_GATE = $null
+$dgOut2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -Endpoint 'http://example.invalid/nope' -Json 2>&1 | Out-String
+$dgRes2 = $null; try { $dgRes2 = $dgOut2 | ConvertFrom-Json } catch { }
+Assert-True 'T300b default-off ignores endpoint (no network)' ($null -ne $dgRes2 -and $dgRes2.gate_enabled -eq $false -and $dgRes2.fallback_reason -eq 'disabled')
+
+# T300c: enabled + fixture parses typed yes_no decision.
+$fxYes = Join-Path $script:TmpRoot 't300-yes.json'
+'{"id":"dec-1","decision":"yes","confidence":0.91,"usage":{"input_tokens":12,"output_tokens":0}}' | Set-Content -LiteralPath $fxYes -Encoding UTF8
+$dgOut3 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Hard engineering?' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -KeyEnv 'T300_NONEXISTENT_KEY' -Json 2>&1 | Out-String
+$dgRes3 = $null; try { $dgRes3 = $dgOut3 | ConvertFrom-Json } catch { }
+Assert-True 'T300c parses yes_no true' ($null -ne $dgRes3 -and $dgRes3.gate_enabled -eq $true -and $dgRes3.decision -eq $true)
+Assert-True 'T300c confidence parsed' ($null -ne $dgRes3 -and [double]$dgRes3.confidence -eq 0.91)
+Assert-True 'T300c no fallback' ($null -ne $dgRes3 -and $dgRes3.fallback_used -eq $false)
+Assert-True 'T300c raw id' ($null -ne $dgRes3 -and $dgRes3.raw_id -eq 'dec-1')
+
+# T300d: typed choice/score parsing.
+$fxChoice = Join-Path $script:TmpRoot 't300-choice.json'
+'{"result":{"answer":"depth-2","confidence":0.7}}' | Set-Content -LiteralPath $fxChoice -Encoding UTF8
+$dgRes4 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Route?' -Kind choice -Options 'depth-1','depth-2' -FixtureResponsePath $fxChoice -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300d choice parsed' ($dgRes4.decision -eq 'depth-2' -and $dgRes4.kind -eq 'choice')
+$fxScore = Join-Path $script:TmpRoot 't300-score.json'
+'{"decision":"0.42","confidence":"0.8"}' | Set-Content -LiteralPath $fxScore -Encoding UTF8
+$dgRes5 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Score?' -Kind score -FixtureResponsePath $fxScore -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300e score normalized to number' ([double]$dgRes5.decision -eq 0.42 -and [double]$dgRes5.confidence -eq 0.8)
+
+# T300f-h: 401/403/429 safe fallbacks.
+foreach ($code in @(401,403,429)) {
+    $r = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureStatusCode $code -FixtureResponsePath $fxYes -Json 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-True "T300f http_$code fallback_used" ($r.fallback_used -eq $true -and $r.fallback_reason -eq "http_$code")
+    Assert-True "T300f http_$code decision null" ($null -eq $r.decision)
+    Assert-True "T300f http_$code status preserved" ([int]$r.status_code -eq $code)
+}
+
+# T300i: missing key on enabled path => safe fallback (fail-open), no secret leak.
+$env:T300_NONEXISTENT_KEY = $null
+$dgResNoKey = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -KeyEnv 'T300_NONEXISTENT_KEY' -KeyFileEnv 'T300_NONEXISTENT_KEY_FILE' -Json 2>&1 | Out-String) | ConvertFrom-Json
+Assert-True 'T300i missing key fallback' ($dgResNoKey.fallback_used -eq $true -and $dgResNoKey.fallback_reason -like 'missing_api_key*')
+Assert-True 'T300i missing key no decision' ($null -eq $dgResNoKey.decision)
+
+# T300j: usage log records redacted/minimal fields (no key).
+$usageLog = Join-Path $script:TmpRoot 't300-usage.jsonl'
+$null = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -UsageLogPath $usageLog -Json 2>&1 | Out-String
+$usageLines = @(Get-Content -LiteralPath $usageLog)
+Assert-True 'T300j usage log written' ($usageLines.Count -ge 1)
+$usageRec = $usageLines[-1] | ConvertFrom-Json
+Assert-True 'T300j usage has status/model' ([int]$usageRec.status_code -eq 200 -and $usageRec.model -eq 'jev-1.16')
+Assert-True 'T300j usage has no key fields' (-not ($usageLines[-1] -match 'Bearer|api[_-]?key|sk-'))
+
+# T300k: env flag enables (explicit opt-in path) with fixture - proves default-off is the only gate.
+$env:HARNESS_DECISION_GATE = '1'
+$dgResEnv = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$env:HARNESS_DECISION_GATE = $null
+Assert-True 'T300k env flag opt-in works' ($dgResEnv.gate_enabled -eq $true -and $dgResEnv.decision -eq $true)
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+
