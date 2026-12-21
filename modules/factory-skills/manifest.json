@@ -39,6 +39,21 @@
       "sha256": "A55BEEEE88DD8E12D9EC5D199DC8D746B9356D4C1E5840E23196E5D8E08B5CFA"
     },
     {
+      "src": "skills/local-remote-toggle/SKILL.md",
+      "dest": "skills/local-remote-toggle/SKILL.md",
+      "sha256": "EAFC91C3339CAA5E08EE318DB9E81C3243AD08C4AE9038B9E628B075440F72E3"
+    },
+    {
+      "src": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
+      "dest": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
+      "sha256": "7DADFF8DAB62EDB1F956643F63B218C4B3D721F642825D371C6D59D42855B824"
+    },
+    {
+      "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
+      "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
+      "sha256": "4E5624B767395CA8C802E0A9BE0DCBC44C3D4C24BBF0C8E8E30BDEE959D6A499"
+    },
+    {
       "src": "skills/secret-safe-diagnostics/SKILL.md",
       "dest": "skills/secret-safe-diagnostics/SKILL.md",
       "sha256": "3270E99EDE466D1ACF498BBD283959F89CF4664AC1D74B7347656F1789E56095"
