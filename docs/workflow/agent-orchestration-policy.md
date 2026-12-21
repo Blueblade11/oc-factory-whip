@@ -33,7 +33,9 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
   `opencode-go/hy4-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
+  the DeepSeek entry is hard-blocked by the dispatch gate (#304), so the chain
+  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
 - **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
   and retry the same brief; never retry the same model; record the swap (model,
   reason, timestamp); escalate when the chain is exhausted.

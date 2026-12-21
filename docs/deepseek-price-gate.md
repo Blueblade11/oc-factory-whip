@@ -15,6 +15,21 @@ in [`docs/model-time-routing.md`](model-time-routing.md). That routing uses the
 managed OpenCode Go endpoint (`opencode-go/*`), which this gate does **not**
 touch — the gate governs only direct `api.deepseek.com` traffic.
 
+## Dispatch-layer enforcement (#304)
+
+The proxy is not the only gate. Every dispatched worker model comes from
+`tools/worker-model-select.ps1`, which evaluates the same schedule
+(`gate-config.json` + `holidays-cn.json`) through
+`tools/model-schedule/deepseek-peak-gate.ps1` and omits DeepSeek from every
+chain during peak - including the `opencode-go/*` paths (`plan`/Perry,
+`time-routed`, escalation) that this proxy cannot see. Off-peak and covered CN
+holidays keep DeepSeek allowed; a corrupt/missing schedule fails closed
+(DeepSeek blocked, never silently allowed). For a manual/direct pin outside the
+selector, run
+`pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>`
+first: exit 0 = allowed, exit 3 = blocked. Rule and details:
+[`docs/workflow/worker-model-allocation.md`](workflow/worker-model-allocation.md).
+
 ## Purpose
 
 DeepSeek prices API usage lower off-peak. The owner (Blueblade11) confirmed
@@ -244,7 +259,8 @@ normalizes every input with explicit `timezone.utc` arithmetic.
   refuses to double-start; restart after a crash is manual.
 - **Only OpenCode's `deepseek` provider is routed.** `set-gate.ps1` repoints
   that one provider; direct `api.deepseek.com` calls by any other tool are
-  NOT gated.
+  NOT gated by this proxy. (The dispatch-layer gate above governs the
+  `opencode-go/*` DeepSeek paths instead.)
 - **Holiday coverage ends 2027.** Without a calendar update the gate treats
   2028+ dates as non-holidays (peak applies normally) — safe direction, but
   holiday exemption silently stops working after 2027-12-31.

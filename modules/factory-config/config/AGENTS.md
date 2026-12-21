@@ -29,8 +29,13 @@ to the next entry in `fallback_chain` and retry the same brief; never retry the
 same model, record the swap (model, reason, timestamp), and escalate when the
 chain is exhausted. During local-server maintenance pass `-ExcludeLocalModels`
 to the selector: it drops local-provider models from the chain and skips the
-local health probe (read-only — it never loads, unloads, restarts or stops any
-server). Full policy: `docs/workflow/worker-model-allocation.md`.
+local health probe (read-only - it never loads, unloads, restarts or stops any
+server). DeepSeek is hard-blocked from every chain during DeepSeek peak windows
+(schedule: `tools/deepseek-gate/gate-config.json`; CN holidays exempt) - before
+any manual/direct DeepSeek pin run
+`tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>` and
+dispatch only on exit 0 (exit 3 = blocked). Full policy:
+`docs/workflow/worker-model-allocation.md`.
 
 While Basalt-Ada maintenance is active, the live config's global `policies`
 entry denies the `basalt` provider for every session (`provider.use` deny);
