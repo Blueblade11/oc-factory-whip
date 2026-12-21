@@ -29,9 +29,10 @@ var ARCH_DATA = {
     {
       id: 'agent-defs',
       name: 'Agent definitions',
-      path: 'modules/factory-agents/agents/{orchestrator,implementer,verifier,documenter}.md',
+      path: 'modules/factory-agents/agents/*.md',
       role: 'Custom agents with YAML frontmatter (description, mode, model, steps) plus a role prompt.',
       facts: [
+        'Module layout: documenter, implementer, orchestrator, qwen35-worker, verifier and vice definitions',
         'No per-agent permission or tool overrides (audit §2.2)',
         'Built-in agents also used: explore, general, build',
         'plan (Perry) is the one fixed model exception',
@@ -41,14 +42,14 @@ var ARCH_DATA = {
     {
       id: 'harness-engine',
       name: 'Harness engine',
-      path: 'modules/factory-core/engine/harness.ps1 (+ harness-tests.ps1, templates/)',
+      path: 'modules/factory-core/engine/harness.ps1 (+ harness-tests.ps1, templates/, README.md)',
       role: 'Deterministic task board: task graph, 9-status lifecycle, conflict control, verification gating, journal, reports.',
       facts: [
+        'Harness protocol README: modules/factory-core/engine/README.md (task model, verification stages)',
         'State on disk: <project>/.harness/tasks.json + journal.jsonl (append-only)',
         'Command set via harness.ps1 help; 396/396 self-tests',
         'maxParallel default 5 (engine-enforced)',
-        'complete refused unless the task is Verified (stages 1–6)',
-        'orchestration/harness/harness.ps1 is a compatibility shim to the module source'
+        'complete refused unless the task is Verified (stages 1–6)'
       ]
     },
     {

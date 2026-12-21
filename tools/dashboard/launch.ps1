@@ -193,56 +193,66 @@ $ServerScriptBlock = {
     }
 
     function Get-AgentsJson {
-        param($AgentDir)
-        $agents = @()
-        if (-not (Test-Path -LiteralPath $AgentDir)) {
-            return '[]'
-        }
-        try {
-            $files = @(Get-ChildItem -LiteralPath $AgentDir -Filter '*.md' -File)
-        }
-        catch {
-            return '[]'
-        }
-        foreach ($f in $files) {
-            $name = $f.BaseName
-            $description = ''
-            $model = ''
-            $mode = ''
-            try {
-                $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8
-                $inFront = $false
-                foreach ($line in $lines) {
-                    if ($line -match '^---\s*$') {
-                        if (-not $inFront) { $inFront = $true; continue }
-                        break
-                    }
-                    if (-not $inFront) { continue }
-                    if ($line -match '^(name|description|model|mode)\s*:\s*(.*)$') {
-                        $key = $Matches[1]
-                        $val = $Matches[2].Trim()
-                        $val = $val.Trim('"').Trim("'")
-                        switch ($key) {
-                            'name'        { $name = $val }
-                            'description' { $description = $val }
-                            'model'       { $model = $val }
-                            'mode'        { $mode = $val }
+        param($Root)
+        # Current module layout first; legacy top-level agents/ only as fallback.
+        $candidates = @(
+            @{ Rel = 'modules/factory-agents/agents'; Abs = (Join-Path $Root 'modules\factory-agents\agents') }
+            @{ Rel = 'agents'; Abs = (Join-Path $Root 'agents') }
+        )
+        foreach ($candidate in $candidates) {
+            $files = @()
+            if (Test-Path -LiteralPath $candidate.Abs) {
+                try {
+                    $files = @(Get-ChildItem -LiteralPath $candidate.Abs -Filter '*.md' -File)
+                }
+                catch {
+                    $files = @()
+                }
+            }
+            if ($files.Count -eq 0) { continue }
+            $agents = @()
+            foreach ($f in $files) {
+                $name = $f.BaseName
+                $description = ''
+                $model = ''
+                $mode = ''
+                try {
+                    $lines = Get-Content -LiteralPath $f.FullName -Encoding UTF8
+                    $inFront = $false
+                    foreach ($line in $lines) {
+                        if ($line -match '^---\s*$') {
+                            if (-not $inFront) { $inFront = $true; continue }
+                            break
+                        }
+                        if (-not $inFront) { continue }
+                        if ($line -match '^(name|description|model|mode)\s*:\s*(.*)$') {
+                            $key = $Matches[1]
+                            $val = $Matches[2].Trim()
+                            $val = $val.Trim('"').Trim("'")
+                            switch ($key) {
+                                'name'        { $name = $val }
+                                'description' { $description = $val }
+                                'model'       { $model = $val }
+                                'mode'        { $mode = $val }
+                            }
                         }
                     }
                 }
+                catch {
+                    # keep whatever was parsed; a bad file must not fail the endpoint
+                }
+                $agents += [ordered]@{
+                    name        = $name
+                    description = $description
+                    model       = $model
+                    mode        = $mode
+                    file        = $f.Name
+                    source      = $candidate.Rel
+                }
             }
-            catch {
-                # keep whatever was parsed; a bad file must not fail the endpoint
-            }
-            $agents += [ordered]@{
-                name        = $name
-                description = $description
-                model       = $model
-                mode        = $mode
-                file        = $f.Name
-            }
+            return ($agents | ConvertTo-Json -Compress -Depth 4)
         }
-        return ($agents | ConvertTo-Json -Compress -Depth 4)
+        return '[]'
     }
 
     function Get-RepoJson {
@@ -301,7 +311,7 @@ $ServerScriptBlock = {
             return
         }
         if ($path -eq '/api/agents') {
-            Write-Response $Ctx 200 'application/json; charset=utf-8' (Get-AgentsJson (Join-Path $RepoRoot 'agents'))
+            Write-Response $Ctx 200 'application/json; charset=utf-8' (Get-AgentsJson $RepoRoot)
             return
         }
         if ($path -eq '/api/repo') {
@@ -337,6 +347,8 @@ $ServerScriptBlock = {
             try {
                 if ($ctx.Request.Url.AbsolutePath -eq '/__shutdown') {
                     Write-Response $ctx 200 'application/json; charset=utf-8' '{"ok":true}'
+                    # Signal the parent so its wait loop exits and finally cleans up.
+                    New-Item -ItemType File -Path $StopMarker -Force | Out-Null
                     break
                 }
                 Handle-Context $ctx
@@ -455,9 +467,9 @@ if (-not $NoBrowser) {
         Write-Warning ('Could not open browser automatically: ' + $_.Exception.Message)
     }
 }
-Write-Host 'Press Ctrl+C to stop the dashboard.'
+Write-Host 'Press Ctrl+C to stop the dashboard (or request /__shutdown to stop gracefully).'
 try {
-    while ($true) {
+    while (-not (Test-Path -LiteralPath $stopMarker)) {
         Start-Sleep -Seconds 1
     }
 }

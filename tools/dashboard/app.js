@@ -178,7 +178,7 @@
       }
       if (live.length === 0) {
         banner.className = 'banner info';
-        banner.textContent = 'No agents/*.md at repo root — showing embedded fallback roster (agents live under modules/factory-agents/agents/).';
+        banner.textContent = 'No agent definitions in modules/factory-agents/agents/ or agents/ — showing embedded fallback roster.';
         draw(fallbackAgents);
         return;
       }
@@ -352,7 +352,7 @@
         return out.join(', ') || '(none)';
       }
       lines.push('Top level: ' + names(arr(data.entries)));
-      lines.push('agents/: ' + names(arr(data.agents)));
+      lines.push('agents/ (legacy top-level): ' + names(arr(data.agents)));
       lines.push('tools/: ' + names(arr(data.tools)));
       showDetail(panel, 'Live repo snapshot', [['HEAD', data.head || 'unavailable']], lines);
     });

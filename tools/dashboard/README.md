@@ -52,8 +52,8 @@ All are served from `http://127.0.0.1:<port>/` and are **read-only**:
 | `/` | `index.html` (`text/html; charset=utf-8`) |
 | `/app.js`, `/style.css`, `/architecture-data.js` | Local static assets |
 | `/api/tasks` | Compact board: `{ updatedAt, counts: {status: n}, tasks: [{id,title,status,priority,agent,deps,attempts}] }` |
-| `/api/agents` | Array parsed from `<RepoRoot>/agents/*.md` frontmatter (`name`, `description`, `model`, `mode`); `[]` when absent |
-| `/api/repo` | Top-level / `agents/` / `tools/` entries (`name`, `isDirectory`) plus git HEAD short-SHA when available |
+| `/api/agents` | Array parsed from `<RepoRoot>/modules/factory-agents/agents/*.md` frontmatter (`name`, `description`, `model`, `mode`, plus `source`), falling back to legacy `<RepoRoot>/agents/*.md` only when the module directory is absent or empty; `[]` when both are absent |
+| `/api/repo` | Top-level / legacy top-level `agents/` / `tools/` entries (`name`, `isDirectory`) plus git HEAD short-SHA when available |
 
 If `.harness/tasks.json` is missing or corrupt, `/api/tasks` returns
 `{"error":"..."}` with HTTP 200 and a valid shape; the server keeps running and
