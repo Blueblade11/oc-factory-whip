@@ -124,7 +124,7 @@
     {
       "src": "adapters/reasoning-language/benchmark/README.md",
       "dest": "factory/adapters/reasoning-language/benchmark/README.md",
-      "sha256": "778FC8A7005F8637D0021DB2B5F4D8E274F45288695AA249D34E02B00DBB2465"
+      "sha256": "5D1B8FFFAD4AC199ADEDB416CA5CB6D88585BA8AED29FA98FE8BEACB5CDCB1A1"
     },
     {
       "src": "adapters/reasoning-language/benchmark/results/full1/calls.jsonl",
@@ -167,16 +167,41 @@
       "sha256": "6E6EE770A297B8FEDC140511BEFE083B0B9BED579F56BA5FB2624CEC274E2EEF"
     },
     {
+      "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/calls.jsonl",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/exp001b-pilot/calls.jsonl",
+      "sha256": "5D71AD30DC7F9D9B65402F607DC9EAD091EA69C34775C9A3724BC93F6067C337"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/meta.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/exp001b-pilot/meta.json",
+      "sha256": "B3A658F0E1475BDF1B602576737767E91EEE3F0EA5CC44BD759C71393910E7F9"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/props.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/exp001b-pilot/props.json",
+      "sha256": "3BFAC2926BCF9F6C187B68BDF59740854BD8469CCECEFBC1D9322246C94A058E"
+    },
+    {
+      "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/summary.md",
+      "dest": "factory/adapters/reasoning-language/benchmark/results/exp001b-pilot/summary.md",
+      "sha256": "0DE8514B845765D21AD75EE44A85402F20692F587F1A42B54F999F068F3185DB"
+    },
+    {
       "src": "adapters/reasoning-language/benchmark/runner.py",
       "dest": "factory/adapters/reasoning-language/benchmark/runner.py",
-      "sha256": "9BC3D6C04282CEFF0CE97F1E81D183FA6414BABCEB2E59705666719E8B720ECF"
+      "sha256": "0BE98F712B097623EBAF3776EA77D0D19DB47557E134BE4742F64E5F55EFDA11"
     },
     {
       "src": "adapters/reasoning-language/benchmark/summarize.py",
       "dest": "factory/adapters/reasoning-language/benchmark/summarize.py",
       "sha256": "71DF7E592867A6CD3E2C6877CF92EB8AAD75CA2049BEB912F15135BAFC3ADE8A"
     },
-    {
+        {
+      "src": "adapters/reasoning-language/benchmark/tasks-edge.json",
+      "dest": "factory/adapters/reasoning-language/benchmark/tasks-edge.json",
+      "sha256": "E8B63AE12A0FC2109477F4D8B77E22678877AF361A91DF96CDD436DECFC400A6"
+    },
+{
       "src": "adapters/reasoning-language/benchmark/tasks.json",
       "dest": "factory/adapters/reasoning-language/benchmark/tasks.json",
       "sha256": "74562B1B8B87A5208EAF8DB01884B7E5D7C9CA606735C94B48F21BF285EEB0F4"
