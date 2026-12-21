@@ -1,16 +1,23 @@
 # EXP-004 — Reasoning-language benchmark harness
 
 Measures whether reasoning in English vs Chinese vs adaptive (mixed) changes
-token efficiency / speed / quality on `swift-qwen4` (Basalt-Ada) while keeping
+token efficiency / speed / quality on the resident Basalt-Ada model while keeping
 user-facing responses English. Design: `docs/experiments/EXP-001-design.md` §2;
 hypotheses: `docs/research/MULTILINGUAL-REASONING.md` §3. Python 3.12 stdlib
 only (`urllib` SSE streaming).
 
+> **D-211 subject change (2026-12-21):** the runner was retargeted from the legacy
+> `swift-qwen4` profile (no longer exists) to the current resident Basalt-Ada model
+> `qwen4-local`. EXP-001 / full1 results were measured on `swift-qwen4`; EXP-001b
+> calibration uses `qwen4-local`. Cross-run comparisons are confounded by model change.
+
 ## Prerequisites
 
 - Basalt-Ada server running at `http://127.0.0.1:8080` with model
-  `swift-qwen4` resident (read-only inference; the harness never calls
-  `/v1/load` and never changes server config).
+  `qwen4-local` resident (read-only inference; the harness never calls
+  `/v1/load` or `/v1/unload` and never changes server config). The runner
+  probes `/v1/models` read-only and **refuses to run** if the requested model
+  is not resident (it never forces a swap).
 - API key at `%LOCALAPPDATA%\Basalt-Ada\api-key.txt` (read at runtime; never
   printed or logged).
 - `pytest` installed for the executable checks (optional: the runner falls
@@ -20,17 +27,22 @@ only (`urllib` SSE streaming).
 
 ```powershell
 # smoke: first task x 3 modes x 1 trial (3 calls)
-python tools/reasoning-language/benchmark/runner.py --run-id smoke1 --smoke
+python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py --run-id smoke1 --smoke
 
 # full run: 16 tasks x 3 modes x 3 trials = 144 calls (resumable)
-python tools/reasoning-language/benchmark/runner.py --run-id exp004-full
+python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py --run-id exp004-full
 
 # subset
-python tools/reasoning-language/benchmark/runner.py --run-id exp004-sub `
+python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py --run-id exp004-sub `
     --tasks codegen-01,multi-step-01 --modes english,chinese --trials 3
 
+# EXP-001b edge calibration (english only, 3 trials, resumable)
+python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py `
+    --run-id exp001b-pilot --tasks-file modules/factory-adapters/adapters/reasoning-language/benchmark/tasks-edge.json `
+    --modes english --trials 3 --model qwen4-local
+
 # summarize any run
-python tools/reasoning-language/benchmark/summarize.py --run-id smoke1
+python modules/factory-adapters/adapters/reasoning-language/benchmark/summarize.py --run-id smoke1
 ```
 
 Outputs land in `results/<run-id>/`:
@@ -93,7 +105,9 @@ Check types:
 
 - **Rubric checks are weak evidence** (keyword coverage ≠ correctness);
   planning/architecture/analysis/coordination results need human spot-review.
-- **Single model** (`swift-qwen4`), single server; no cross-model claims.
+- **Single model per run** (default `qwen4-local` after D-211; EXP-001/full1
+  used legacy `swift-qwen4`). No cross-model claims; cross-run comparisons are
+  confounded by model change.
 - **Temperature from server defaults** (recorded in `props.json`); runs are
   not bit-reproducible across server config changes.
 - **n is small** (3 trials/task): medians and spread only, no significance
