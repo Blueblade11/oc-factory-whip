@@ -44,7 +44,7 @@
     {
       "src": "adapters/deepseek-gate/README.md",
       "dest": "factory/adapters/deepseek-gate/README.md",
-      "sha256": "9EA93F8EA903D1BD6E1D8E4B81511D0877739AF1F45014EB7C7669B37FAD1E8F"
+      "sha256": "4A848BE6889D225076711E6F2A62A19911C45D7AB3ED6CE6EDDB4A140C175290"
     },
     {
       "src": "adapters/deepseek-gate/set-gate.ps1",
@@ -54,7 +54,7 @@
     {
       "src": "adapters/deepseek-gate/start-proxy.ps1",
       "dest": "factory/adapters/deepseek-gate/start-proxy.ps1",
-      "sha256": "46E2040575C5BDCBA8957DCEAB4B607CDE8AFE4616068EF3D122F35AF467E539"
+      "sha256": "E155E9CD2FE110D777D75ED55E26920868B92059166AD4E1CC61FCF95E80CC28"
     },
     {
       "src": "adapters/deepseek-gate/stop-proxy.ps1",
@@ -70,6 +70,16 @@
       "src": "adapters/deepseek-gate/usage-audit.py",
       "dest": "factory/adapters/deepseek-gate/usage-audit.py",
       "sha256": "90ECDED29CD2DD04BF118C0EEC6BAB8FBA40B709BAA261582FB0435A1F6E4467"
+    },
+    {
+      "src": "adapters/deepseek-gate/watchdog-tests.ps1",
+      "dest": "factory/adapters/deepseek-gate/watchdog-tests.ps1",
+      "sha256": "1E7C0C9E49B72BDED5D75EC745039BD1B2DC2A359F93E7FD8ED103617A75F4A7"
+    },
+    {
+      "src": "adapters/deepseek-gate/watchdog.ps1",
+      "dest": "factory/adapters/deepseek-gate/watchdog.ps1",
+      "sha256": "AAFD46B15246FA96442B87F165EA63DADBB74D7F486FF564EE72AE00D32478F9"
     },
     {
       "src": "adapters/llama-swap/basalt-hold.ps1",
