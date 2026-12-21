@@ -130,3 +130,13 @@ Root-cause context (already recorded): the largest early spike was auto-compacti
 - Prior compaction decisions: `docs/workflow/compaction-cost-routing.md` (T220 / D-208), `docs/DECISIONS.md` D-208
 - Worker dispatch/cost context: `docs/workflow/worker-model-allocation.md`
 - Related issues: #305 (T221-T223), #299/#300/#301/#303 (free-tier/dispatch defaults, separate scope)
+
+## 4. Billing boundary - local DB vs gateway console export (T240 / #332)
+
+Standing note for audits involving `opencode-go` (gateway-billed) traffic:
+
+- **Local OpenCode DB rows carry no dollar values for `opencode-go` traffic.** The local session DB (`opencode.db`, `session_message.data.cost` / token fields) records request/token accounting but is not an authoritative billing ledger for gateway-routed `opencode-go` usage.
+- **The OpenCode console usage export is the authoritative billing source** for gateway-billed traffic: `GET https://opencode.ai/console/api/v2/usage/export?range=7d|30d|90d` (declared period required).
+- **Do not reconcile the two naively.** Local DB and gateway export differ in scope, clock, model attribution, and pricing units. Use local token rows for usage-shape investigation; use the gateway export for billed dollars. Any mapping is best-effort context only.
+- **Tooling:** `python tools/console-usage-export.py --range 30d --token-env OPENCODE_CONSOLE_TOKEN --out <out-dir>` fetches the export (token read at runtime; never logged/committed) and can map gateway records to local token usage where possible (`--db <opencode.db snapshot>`). For offline/hermetic review, pass `--input <export.json>`.
+- **Audit template:** see `docs/workflow/usage-audit-template.md` for the standing report skeleton and billing-boundary checklist.

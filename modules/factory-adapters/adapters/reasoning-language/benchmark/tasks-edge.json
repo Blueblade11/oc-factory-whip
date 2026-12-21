@@ -1,0 +1,339 @@
+{
+  "version": 1,
+  "name": "exp001b-capability-edge",
+  "tasks": [
+    {
+      "id": "codegen-e01",
+      "category": "codegen",
+      "prompt": "Write a Python 3 module that defines a class LRUCache with:\n- __init__(self, capacity: int) where capacity >= 1\n- get(self, key) -> value or -1 if missing\n- put(self, key, value) -> None, inserting or updating the key; when inserting a new key and the cache is at capacity, evict the least recently used key.\nBoth get and put must count as a use (make the key most recently used). Aim for O(1) average time per operation. Respond with only the Python code, no explanation.",
+      "max_tokens": 3072,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import LRUCache\n\ndef test_basic_put_get():\n    c = LRUCache(2)\n    c.put(1, 1)\n    c.put(2, 2)\n    assert c.get(1) == 1\n    c.put(3, 3)          # evicts key 2\n    assert c.get(2) == -1\n    c.put(4, 4)          # evicts key 1\n    assert c.get(1) == -1\n    assert c.get(3) == 3\n    assert c.get(4) == 4\n\ndef test_update_existing():\n    c = LRUCache(2)\n    c.put(1, 10)\n    c.put(1, 20)         # update, not duplicate\n    assert c.get(1) == 20\n    c.put(2, 2)\n    c.put(3, 3)          # capacity 2: key 1 was just used by get, so evict key 2\n    assert c.get(2) == -1\n    assert c.get(1) == 20\n\ndef test_get_refreshes_recency():\n    c = LRUCache(2)\n    c.put('a', 1)\n    c.put('b', 2)\n    assert c.get('a') == 1  # 'a' now most recent, 'b' is LRU\n    c.put('c', 3)           # should evict 'b'\n    assert c.get('b') == -1\n    assert c.get('a') == 1\n    assert c.get('c') == 3\n\ndef test_capacity_one():\n    c = LRUCache(1)\n    c.put(1, 1)\n    assert c.get(1) == 1\n    c.put(2, 2)\n    assert c.get(1) == -1\n    assert c.get(2) == 2\n"
+        }
+      }
+    },
+    {
+      "id": "codegen-e02",
+      "category": "codegen",
+      "prompt": "Write a Python 3 module that defines a function merge_intervals(intervals) where intervals is a list of [start, end] pairs (integers, start <= end). Return a new list of non-overlapping intervals covering the same input, sorted by start, merging any intervals that overlap or touch (e.g. [1,3] and [3,5] merge to [1,5]). Return [] for empty input. Do not mutate the input. Respond with only the Python code, no explanation.",
+      "max_tokens": 3072,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import merge_intervals\n\ndef test_example():\n    assert merge_intervals([[1,3],[2,6],[8,10],[15,18]]) == [[1,6],[8,10],[15,18]]\n\ndef test_touching():\n    assert merge_intervals([[1,4],[4,5]]) == [[1,5]]\n\ndef test_unsorted_input():\n    assert merge_intervals([[5,7],[1,2],[2,4]]) == [[1,4],[5,7]]\n\ndef test_nested():\n    assert merge_intervals([[1,10],[2,3],[4,8],[9,10]]) == [[1,10]]\n\ndef test_empty_and_single():\n    assert merge_intervals([]) == []\n    assert merge_intervals([[7,7]]) == [[7,7]]\n\ndef test_no_mutation():\n    inp = [[3,4],[1,2]]\n    orig = [list(x) for x in inp]\n    merge_intervals(inp)\n    assert inp == orig\n"
+        }
+      }
+    },
+    {
+      "id": "codegen-e03",
+      "category": "codegen",
+      "prompt": "Write a Python 3 module that defines a function eval_rpn(tokens) that evaluates a Reverse Polish Notation expression given as a list of strings (tokens). Supported operators: '+', '-', '*', '/' where division truncates toward zero (e.g. 1/(-2) == 0, (-7)/2 == -3). Operands are integers (possibly negative, given as strings like '-11'). Return the integer result. Assume the input is a valid non-empty RPN expression. Respond with only the Python code, no explanation.",
+      "max_tokens": 3072,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import eval_rpn\n\ndef test_basic():\n    assert eval_rpn([\"2\",\"1\",\"+\",\"3\",\"*\"]) == 9\n    assert eval_rpn([\"4\",\"13\",\"5\",\"/\",\"+\"]) == 6\n\ndef test_negative_and_trunc_toward_zero():\n    assert eval_rpn([\"4\",\"-2\",\"/\"]) == -2\n    assert eval_rpn([\"-7\",\"2\",\"/\"]) == -3\n    assert eval_rpn([\"7\",\"-2\",\"/\"]) == -3\n    assert eval_rpn([\"1\",\"-2\",\"/\"]) == 0\n\ndef test_single_and_complex():\n    assert eval_rpn([\"42\"]) == 42\n    assert eval_rpn([\"10\",\"6\",\"9\",\"3\",\"+\",\"-11\",\"*\",\"/\",\"*\",\"17\",\"+\",\"5\",\"+\"]) == 22\n"
+        }
+      }
+    },
+    {
+      "id": "debugging-e01",
+      "category": "debugging",
+      "prompt": "The Python module below is supposed to return the index of target in a sorted (ascending) list nums, or -1 if not found, using binary search. It contains a bug that can cause an infinite loop or wrong result in some cases. Fix it. Respond with only the corrected Python code, no explanation.\n\n```python\ndef binary_search(nums, target):\n    lo, hi = 0, len(nums) - 1\n    while lo < hi:\n        mid = (lo + hi) // 2\n        if nums[mid] == target:\n            return mid\n        elif nums[mid] < target:\n            lo = mid\n        else:\n            hi = mid - 1\n    if nums and nums[lo] == target:\n        return lo\n    return -1\n```",
+      "max_tokens": 1536,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import binary_search\n\ndef test_found():\n    assert binary_search([1,3,5,7,9], 5) == 2\n    assert binary_search([1,3,5,7,9], 1) == 0\n    assert binary_search([1,3,5,7,9], 9) == 4\n\ndef test_not_found():\n    assert binary_search([1,3,5,7,9], 4) == -1\n    assert binary_search([1,3,5,7,9], 0) == -1\n    assert binary_search([1,3,5,7,9], 10) == -1\n\ndef test_edges():\n    assert binary_search([], 1) == -1\n    assert binary_search([2], 2) == 0\n    assert binary_search([2], 3) == -1\n    assert binary_search([1,2], 2) == 1\n    assert binary_search([1,2], 1) == 0\n"
+        }
+      }
+    },
+    {
+      "id": "debugging-e02",
+      "category": "debugging",
+      "prompt": "The Python module below is supposed to group a list of words into anagram groups (words that are anagrams of each other). It should return a list of groups, where each group is a sorted list of words, and the outer list is sorted by the first element of each group. It contains bugs. Fix it. Respond with only the corrected Python code, no explanation.\n\n```python\ndef group_anagrams(words):\n    buckets = {}\n    for w in words:\n        key = w.sort()\n        buckets.setdefault(key, []).append(w)\n    result = []\n    for g in buckets.values():\n        result.append(g.sort())\n    return result.sort()\n```",
+      "max_tokens": 1536,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import group_anagrams\n\ndef normalize(groups):\n    return sorted([sorted(g) for g in groups])\n\ndef test_basic():\n    words = [\"eat\",\"tea\",\"tan\",\"ate\",\"nat\",\"bat\"]\n    assert normalize(group_anagrams(words)) == normalize([[\"bat\"],[\"nat\",\"tan\"],[\"ate\",\"eat\",\"tea\"]])\n\ndef test_single_and_empty():\n    assert group_anagrams([]) == []\n    assert normalize(group_anagrams([\"abc\"])) == [[\"abc\"]]\n\ndef test_no_false_grouping():\n    assert normalize(group_anagrams([\"abc\",\"def\",\"ghi\"])) == [[\"abc\"],[\"def\"],[\"ghi\"]]\n\ndef test_duplicates():\n    # duplicates are preserved as separate entries in their group\n    out = normalize(group_anagrams([\"aab\",\"aba\",\"baa\"]))\n    assert out == [[\"aab\",\"aba\",\"baa\"]]\n"
+        }
+      }
+    },
+    {
+      "id": "debugging-e03",
+      "category": "debugging",
+      "prompt": "The Python module below is supposed to parse a simple 'key: value' config string (lines separated by newlines) into a dict. Keys and values should be stripped of surrounding whitespace. Lines that are empty or start with '#' should be ignored. Values may contain ':' (only the first ':' splits). It contains bugs. Fix it. Respond with only the corrected Python code, no explanation.\n\n```python\ndef parse_config(text):\n    result = {}\n    for line in text.split('\\n'):\n        if line.startswith('#'):\n            continue\n        parts = line.split(':')\n        key = parts[0].strip()\n        value = parts[1].strip()\n        result[key] = value\n    return result\n```",
+      "max_tokens": 1536,
+      "check": {
+        "type": "pytest_file",
+        "target": "solution.py",
+        "files": {
+          "test_solution.py": "from solution import parse_config\n\ndef test_basic():\n    text = \"host: localhost\\nport: 8080\\nname: app\"\n    assert parse_config(text) == {\"host\": \"localhost\", \"port\": \"8080\", \"name\": \"app\"}\n\ndef test_comments_and_blanks():\n    text = \"# comment\\n\\nhost: localhost\\n  # indented comment\\nport: 80\\n\"\n    assert parse_config(text) == {\"host\": \"localhost\", \"port\": \"80\"}\n\ndef test_value_contains_colon():\n    text = \"url: http://example.com:8080/path\\ntime: 12:30:00\"\n    assert parse_config(text) == {\"url\": \"http://example.com:8080/path\", \"time\": \"12:30:00\"}\n\ndef test_whitespace_stripping():\n    text = \"  key  :   value with spaces  \"\n    assert parse_config(text) == {\"key\": \"value with spaces\"}\n"
+        }
+      }
+    },
+    {
+      "id": "code-analysis-e01",
+      "category": "code-analysis",
+      "prompt": "Explain what the following Python code prints and why. Then identify the defect and state the minimal fix.\n\n```python\ndef make_adders():\n    adders = []\n    for i in range(4):\n        def add(x):\n            return x + i\n        adders.append(add)\n    return adders\n\nfuncs = make_adders()\nprint([f(10) for f in funcs])\n```\n\nName the Python concept responsible and give the corrected code for the loop body (one small change is enough).",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "13",
+          "late",
+          "closure"
+        ]
+      }
+    },
+    {
+      "id": "code-analysis-e02",
+      "category": "code-analysis",
+      "prompt": "Explain what the following Python code prints and why. Identify the two distinct defects (one is a mutation/aliasing issue, one is a logic issue) and state the effect of each.\n\n```python\ndef normalize(records, defaults=[]):\n    for r in records:\n        r = {**defaults[0], **r} if defaults else r\n        r['name'] = r.get('name', '').strip().lower()\n        defaults.append(r)\n    return defaults\n\na = normalize([{'name': ' Alice '}])\nb = normalize([{'name': 'Bob'}])\nprint(len(a), len(b))\nprint(a[0]['name'])\n```",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "mutable",
+          "default",
+          "alias"
+        ]
+      }
+    },
+    {
+      "id": "code-analysis-e03",
+      "category": "code-analysis",
+      "prompt": "A developer expects the function below to return `True` for `is_valid('()[]{}')` and `False` for `is_valid('(]')` and `is_valid('([)]')`. It passes those cases but fails on `is_valid('((()')` (returns True). Explain why it fails on that input, identify the missing check, and give the corrected return statement.\n\n```python\ndef is_valid(s):\n    pairs = {')': '(', ']': '[', '}': '{'}\n    stack = []\n    for ch in s:\n        if ch in pairs:\n            if not stack or stack[-1] != pairs[ch]:\n                return False\n            stack.pop()\n        else:\n            stack.append(ch)\n    return True\n```",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "empty",
+          "stack",
+          "return"
+        ]
+      }
+    },
+    {
+      "id": "planning-e01",
+      "category": "planning",
+      "prompt": "Produce a concise, ordered implementation plan for adding idempotency keys to a payment-create HTTP endpoint (POST /payments). Requirements: clients send an Idempotency-Key header; the server must return the original response for a replay of the same key with the same payload, reject a replay of the same key with a different payload, and handle concurrent requests with the same key safely. Cover: storage/schema, request handling flow, concurrency control, error responses, tests, and rollout/observability. Keep it concrete and actionable.",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "idempotency",
+          "concurren",
+          "conflict",
+          "test"
+        ]
+      }
+    },
+    {
+      "id": "planning-e02",
+      "category": "planning",
+      "prompt": "Produce a concise, ordered plan to migrate a monolith's user session storage from in-process memory to Redis without logging users out. Constraints: multiple app instances behind a load balancer, rolling deploys, Redis may be temporarily unavailable. Cover: data format/compatibility, dual-read/dual-write or other safe cutover strategy, failure handling/fallback, verification, and rollback. Keep it concrete.",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "redis",
+          "fallback",
+          "rollback",
+          "dual"
+        ]
+      }
+    },
+    {
+      "id": "planning-e03",
+      "category": "planning",
+      "prompt": "Produce a concise, ordered implementation plan for adding a background job that deletes expired user accounts (GDPR-style retention) in a PostgreSQL-backed service. Requirements: accounts expire 30 days after a deletion request; deletion must cascade to related rows (sessions, audit refs) and external blob storage; the job must be resumable, idempotent, and safe to run concurrently with itself. Cover: schema/state model, batching, transaction boundaries, external-storage cleanup ordering, observability, and tests.",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "idempotent",
+          "batch",
+          "transaction",
+          "test"
+        ]
+      }
+    },
+    {
+      "id": "architecture-e01",
+      "category": "architecture",
+      "prompt": "Design a notification delivery system that supports email and push channels. Requirements: at-least-once delivery, per-user rate limits, template rendering, and a dead-letter path for permanently failed messages. Compare a synchronous request-path design vs an async queue-based design; choose one and justify. Name the main components, the data model for a notification record, and how you prevent duplicate user-visible sends on retries.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "queue",
+          "idempoten",
+          "dead",
+          "retry"
+        ]
+      }
+    },
+    {
+      "id": "architecture-e02",
+      "category": "architecture",
+      "prompt": "You are designing a multi-tenant SaaS API where each tenant's data must be isolated. Compare three isolation strategies: shared tables with a tenant_id column, schema-per-tenant, and database-per-tenant. For each give one main benefit and one main risk. Then recommend one for an early-stage product expecting 50 tenants growing to 2000, with occasional large tenants, and justify the recommendation including migration/operational concerns.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "tenant",
+          "schema",
+          "isolat",
+          "migrat"
+        ]
+      }
+    },
+    {
+      "id": "architecture-e03",
+      "category": "architecture",
+      "prompt": "Design a read/write path for a real-time leaderboard (top 100 players globally, plus a player's own rank) for a game with 1M active players and frequent score updates. Compare a naive SQL ORDER BY approach vs a Redis sorted-set approach. Specify the write path, read path for top-100, read path for a single player's rank, and how you handle score ties and eventual consistency. State one failure mode and its mitigation.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "sorted",
+          "rank",
+          "tie",
+          "redis"
+        ]
+      }
+    },
+    {
+      "id": "multi-step-e01",
+      "category": "multi-step",
+      "prompt": "A store sells apples in packs of 6 and packs of 4. You need exactly 26 apples. What is the minimum total number of packs you must buy? Show the reasoning briefly, then give the final answer as a single integer (the number of packs) on the last line by itself.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "exact",
+        "expected": "5"
+      }
+    },
+    {
+      "id": "multi-step-e02",
+      "category": "multi-step",
+      "prompt": "A function f is applied to a list of integers in order: it keeps a running sum and counts how many times the running sum becomes exactly zero. For the list [3, -3, 2, -2, 5, -5, 1], how many times does the running sum become exactly zero? Give the final answer as a single integer on the last line by itself.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "exact",
+        "expected": "3"
+      }
+    },
+    {
+      "id": "multi-step-e03",
+      "category": "multi-step",
+      "prompt": "You have a 3-liter jug and a 5-liter jug, unlimited water, and no markings. What is the minimum number of pour/fill/empty actions needed to measure exactly 4 liters in one of the jugs? Count each fill, each empty, and each pour as one action. Give the final answer as a single integer on the last line by itself.",
+      "max_tokens": 2048,
+      "check": {
+        "type": "exact",
+        "expected": "6"
+      }
+    },
+    {
+      "id": "tool-selection-e01",
+      "category": "tool-selection",
+      "prompt": "You have these tools:\n- read_file: {\"path\": string} - read a file from the repository.\n- grep_search: {\"pattern\": string, \"path\": string} - regex search under a directory.\n- run_tests: {\"command\": string} - run a shell command to execute tests.\n- edit_file: {\"path\": string, \"old\": string, \"new\": string} - apply a targeted edit.\n\nUser request: \"The tests in tests/test_auth.py are failing because login() raises on an empty password, but the test expects False. Fix the bug in src/auth.py.\"\n\nYou have not seen src/auth.py yet. Which SINGLE tool call should you make FIRST? Respond with ONLY a JSON object of the form {\"tool\": \"<name>\", \"arguments\": { ... }}. No explanation.",
+      "max_tokens": 512,
+      "check": {
+        "type": "exact",
+        "mode": "json",
+        "expected": {
+          "tool": "read_file",
+          "arguments": {
+            "path": "src/auth.py"
+          }
+        }
+      }
+    },
+    {
+      "id": "tool-selection-e02",
+      "category": "tool-selection",
+      "prompt": "You have these tools:\n- list_dir: {\"path\": string} - list directory contents.\n- read_file: {\"path\": string} - read a file.\n- grep_search: {\"pattern\": string, \"path\": string} - regex search under a directory.\n- create_file: {\"path\": string, \"content\": string} - create a new file.\n\nUser request: \"Find where the constant DEFAULT_TIMEOUT is defined in the src/ directory.\"\n\nWhich SINGLE tool call should you make FIRST? Respond with ONLY a JSON object of the form {\"tool\": \"<name>\", \"arguments\": { ... }}. No explanation.",
+      "max_tokens": 512,
+      "check": {
+        "type": "exact",
+        "mode": "json",
+        "expected": {
+          "tool": "grep_search",
+          "arguments": {
+            "pattern": "DEFAULT_TIMEOUT",
+            "path": "src/"
+          }
+        }
+      }
+    },
+    {
+      "id": "tool-selection-e03",
+      "category": "tool-selection",
+      "prompt": "You have these tools:\n- read_file: {\"path\": string} - read a file.\n- grep_search: {\"pattern\": string, \"path\": string} - regex search under a directory.\n- run_tests: {\"command\": string} - run a shell command to execute tests.\n- git_diff: {\"staged\": boolean} - show git diff.\n\nUser request: \"Before I commit, show me what I've already staged.\"\n\nWhich SINGLE tool call should you make? Respond with ONLY a JSON object of the form {\"tool\": \"<name>\", \"arguments\": { ... }}. No explanation.",
+      "max_tokens": 512,
+      "check": {
+        "type": "exact",
+        "mode": "json",
+        "expected": {
+          "tool": "git_diff",
+          "arguments": {
+            "staged": true
+          }
+        }
+      }
+    },
+    {
+      "id": "coordination-e01",
+      "category": "coordination",
+      "prompt": "Design a dispatch plan for four sub-agents to add a 'forgot password' feature to an existing web app: (A) DB/migration agent, (B) backend API agent, (C) frontend agent, (D) test/verification agent. Specify: which tasks can run in parallel, which depend on others (and what the dependency is), what each agent must hand off, and one concrete verification gate before merge. Keep it concise and structured.",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "parallel",
+          "depend",
+          "handoff",
+          "verif"
+        ]
+      }
+    },
+    {
+      "id": "coordination-e02",
+      "category": "coordination",
+      "prompt": "A code agent has just finished implementing a feature branch. You have three other agents available: reviewer, test-runner, and docs agent. The reviewer finds a blocking bug. Specify the exact dispatch/handback sequence from code-complete to merge-ready, including what happens after the blocking bug is found, who fixes it, and what must be re-run. Keep it concise and structured.",
+      "max_tokens": 1536,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "review",
+          "re-run",
+          "fix",
+          "merge"
+        ]
+      }
+    },
+    {
+      "id": "coordination-e03",
+      "category": "coordination",
+      "prompt": "Two sub-agents are dispatched in parallel: one edits `src/config.py` to add a new setting, the other edits `src/config.py` to refactor existing defaults. Explain why this dispatch is unsafe, propose a safe alternative dispatch plan, and state the one rule that would have prevented the conflict. Keep it concrete.",
+      "max_tokens": 1024,
+      "check": {
+        "type": "rubric",
+        "required": [
+          "conflict",
+          "serial",
+          "same file"
+        ]
+      }
+    }
+  ]
+}
