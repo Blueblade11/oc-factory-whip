@@ -806,6 +806,29 @@ Coding subagents run in their own git worktree + branch via the global
   checkpoint manifest). See "Reversible integration checkpoints".
 - **Briefs:** repo-root-relative paths only; isolated agents cannot see the
   orchestrator's uncommitted changes (worktrees start from the default branch).
+- **Evidence (I85F, #326/T234):** write evidence to the canonical worktree-relative
+  root .harness/evidence/<TASK_ID>/ (resolved inside the worktree). Never write
+  evidence to an absolute main-checkout path - the isolation guard refuses it and it
+  creates divergent roots. The impl-done / merge-event lifecycle auto-collects the
+  task evidence dir into the main checkout (from the worktree on impl-done, or from
+  linked worktrees when impl-done/merge runs in the main checkout).
+
+## Evidence claims-check (I85F, issue #327 / T235)
+
+Numeric findings in evidence summaries must be **rendered from the analysis
+script/CSVs**, never hand-typed. Hand-typed summaries drift from the data (root
+cause: T230 passed stages 1-5 but failed stage 6 on 5 wrong hand-typed numbers).
+
+- **Generate, don't type:** the script that produces the CSVs should also render
+  summary.md (or the numeric findings block) from those CSVs. If a summary is
+  written manually, treat every number as untrusted until checked.
+- **Optional claims-check (before verification):** run
+  harness.ps1 claims-check -Project <p> -Id <TASK_ID> (or -Evidence <path>).
+  It scans markdown in the task evidence dir for numeric claims and cross-checks
+  them against numeric tokens present in the CSVs, writing claims-check.json and
+  claims-check.md to the evidence dir. Exit is non-zero when unsupported numeric
+  claims are found. This is an optional, operator/verifier-invoked guard (not a
+  hard verify gate) so existing workflows remain backward compatible.
 
 ## Agent model guarantee
 

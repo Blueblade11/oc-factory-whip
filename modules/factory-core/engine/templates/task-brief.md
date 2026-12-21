@@ -65,6 +65,9 @@ path, branch and base to this brief automatically.
 
 - Use repo-root-relative paths (resolved inside your worktree); never absolute paths
   into the main checkout — edits and git commands targeting it are refused.
+- Evidence goes in the canonical worktree-relative root .harness/evidence/<TASK_ID>/
+  (resolved inside your worktree). Do NOT write evidence to an absolute main-checkout
+  path; the impl-done/merge lifecycle auto-collects it into the main checkout.
 - Commit your work on your branch when done (stage only your files); the orchestrator
   reviews, merges and cleans up. Never merge into the main checkout yourself.
 - Your worktree starts from the repo's default branch, NOT from the orchestrator's
