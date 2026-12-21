@@ -54,6 +54,11 @@
       "sha256": "4E5624B767395CA8C802E0A9BE0DCBC44C3D4C24BBF0C8E8E30BDEE959D6A499"
     },
     {
+      "src": "skills/project-intake-triage/SKILL.md",
+      "dest": "skills/project-intake-triage/SKILL.md",
+      "sha256": "078E5C8E3F70CE1A4D5101F9CFA585D81E68B61DED0016A0911957B1CAA0CF7B"
+    },
+    {
       "src": "skills/secret-safe-diagnostics/SKILL.md",
       "dest": "skills/secret-safe-diagnostics/SKILL.md",
       "sha256": "3270E99EDE466D1ACF498BBD283959F89CF4664AC1D74B7347656F1789E56095"
