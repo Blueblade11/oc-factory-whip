@@ -1,0 +1,40 @@
+{
+  "run_id": "exp001b-pilot",
+  "started_utc": "2026-12-21T13:20:37Z",
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "git_commit": "e122135d416dcff296ff9ec32f753fc5cd8231e2",
+  "model": "qwen4-local",
+  "modes": [
+    "english"
+  ],
+  "trials": 3,
+  "task_ids": [
+    "codegen-e01",
+    "codegen-e02",
+    "codegen-e03",
+    "debugging-e01",
+    "debugging-e02",
+    "debugging-e03",
+    "code-analysis-e01",
+    "code-analysis-e02",
+    "code-analysis-e03",
+    "planning-e01",
+    "planning-e02",
+    "planning-e03",
+    "architecture-e01",
+    "architecture-e02",
+    "architecture-e03",
+    "multi-step-e01",
+    "multi-step-e02",
+    "multi-step-e03",
+    "tool-selection-e01",
+    "tool-selection-e02",
+    "tool-selection-e03",
+    "coordination-e01",
+    "coordination-e02",
+    "coordination-e03"
+  ],
+  "tasks_file": "D:\\oc-factory-whip.worktrees\\general-5ar8ab\\modules\\factory-adapters\\adapters\\reasoning-language\\benchmark\\tasks-edge.json",
+  "smoke": false,
+  "d211_subject_change": "retargeted from legacy swift-qwen4 to qwen4-local (D-211)"
+}

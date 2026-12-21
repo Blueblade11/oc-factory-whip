@@ -39,7 +39,8 @@ from strategies import render  # noqa: E402
 
 API_URL = "http://127.0.0.1:8080/v1/chat/completions"
 PROPS_URL = "http://127.0.0.1:8080/props"
-MODEL = "swift-qwen4"
+MODELS_URL = "http://127.0.0.1:8080/v1/models"
+DEFAULT_MODEL = "qwen4-local"  # D-211: retargeted from legacy swift-qwen4 (no longer resident)
 DEFAULT_MAX_TOKENS = 8192
 MAX_RETRIES = 2  # connection errors only, backoff 2s then 4s
 HTTP_TIMEOUT_S = 900
@@ -79,10 +80,30 @@ def fetch_props(api_key: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def chat_call(messages: list[dict], api_key: str, max_tokens: int) -> dict:
+def fetch_resident_models(api_key: str) -> list[str]:
+    """Read-only probe of /v1/models. Never calls /v1/load or /v1/unload."""
+    req = urllib.request.Request(MODELS_URL, headers=auth_headers(api_key))
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return [m.get("id", "") for m in (data.get("data") or [])]
+
+
+def require_resident_model(api_key: str, model: str) -> list[str]:
+    """Pause/fail if the requested model is not resident. Never swaps models."""
+    resident = fetch_resident_models(api_key)
+    if model not in resident:
+        raise RuntimeError(
+            f"resident model mismatch: requested {model!r} but /v1/models reports "
+            f"{resident!r}. Pausing (no /v1/load or /v1/unload will be attempted). "
+            "Start/swap to the requested model out-of-band, then rerun (resumable)."
+        )
+    return resident
+
+
+def chat_call(messages: list[dict], api_key: str, max_tokens: int, model: str) -> dict:
     """One streaming chat call. Returns parsed record (raises on transport error)."""
     payload = {
-        "model": MODEL,
+        "model": model,
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -146,7 +167,7 @@ def chat_call(messages: list[dict], api_key: str, max_tokens: int) -> dict:
     }
 
 
-def call_with_retry(messages: list[dict], api_key: str, max_tokens: int) -> tuple[dict, int]:
+def call_with_retry(messages: list[dict], api_key: str, max_tokens: int, model: str) -> tuple[dict, int]:
     """chat_call with up to MAX_RETRIES retries on connection errors.
 
     On final failure raises an exception with a `.retries` attribute.
@@ -154,7 +175,7 @@ def call_with_retry(messages: list[dict], api_key: str, max_tokens: int) -> tupl
     retries = 0
     while True:
         try:
-            return chat_call(messages, api_key, max_tokens), retries
+            return chat_call(messages, api_key, max_tokens, model), retries
         except urllib.error.HTTPError as exc:
             if exc.code < 500:
                 raise
@@ -171,7 +192,19 @@ def call_with_retry(messages: list[dict], api_key: str, max_tokens: int) -> tupl
 
 def extract_python(text: str) -> str:
     m = FENCE_RE.search(text)
-    return m.group(1) if m else text
+    if m:
+        return m.group(1)
+    # Handle unclosed fence (e.g. cap-hit truncation): strip opening fence line.
+    stripped = text.lstrip()
+    if stripped.startswith("```"):
+        first_nl = stripped.find("\n")
+        if first_nl != -1:
+            body = stripped[first_nl + 1:]
+            # drop a trailing closing fence if present but malformed
+            if body.rstrip().endswith("```"):
+                body = body.rstrip()[:-3]
+            return body
+    return text
 
 
 def run_check(check: dict, content: str | None) -> tuple[bool, str]:
@@ -233,6 +266,15 @@ def _check_pytest_file(check: dict, content: str) -> tuple[bool, str]:
         return False, "tests failed: " + (proc.stdout or proc.stderr).strip()[-300:]
 
 
+def _normalize_text_answer(s: str) -> str:
+    s = s.strip()
+    # strip simple markdown emphasis/code wrappers
+    m = re.fullmatch(r'[*`_]{1,3}\s*(.*?)\s*[*`_]{1,3}', s)
+    if m:
+        s = m.group(1).strip()
+    return s
+
+
 def _check_exact(check: dict, content: str) -> tuple[bool, str]:
     if check.get("mode") == "json":
         idx = content.find("{")
@@ -248,9 +290,14 @@ def _check_exact(check: dict, content: str) -> tuple[bool, str]:
         return False, f"JSON mismatch: got {json.dumps(obj, sort_keys=True)[:200]}"
     expected = str(check["expected"]).strip()
     got = content.strip()
-    if got == expected:
+    if _normalize_text_answer(got) == expected:
         return True, "exact match"
-    return False, f"expected {expected!r}, got {got[:200]!r}"
+    # Accept last non-empty line match (models sometimes include reasoning before
+    # a clearly-marked final answer line; prompt requests "last line by itself").
+    lines = [ln.strip() for ln in got.splitlines() if ln.strip()]
+    if lines and _normalize_text_answer(lines[-1]) == expected:
+        return True, "exact match (last line)"
+    return False, f"expected {expected!r}, got {got[:200]!r}" 
 
 
 def _check_rubric(check: dict, content: str) -> tuple[bool, str]:
@@ -271,9 +318,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks", default=None, help="comma-separated task ids")
     parser.add_argument("--smoke", action="store_true",
                         help="first task only x 3 modes x 1 trial")
+    parser.add_argument("--model", default=DEFAULT_MODEL,
+                        help=f"model id to call (default: {DEFAULT_MODEL}; D-211 retarget)")
+    parser.add_argument("--tasks-file", default=None,
+                        help="task JSON file (default: tasks.json next to runner)")
     args = parser.parse_args(argv)
 
-    all_tasks = json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))["tasks"]
+    tasks_path = pathlib.Path(args.tasks_file) if args.tasks_file else (HERE / "tasks.json")
+    if not tasks_path.is_absolute():
+        tasks_path = (HERE / tasks_path).resolve() if not (pathlib.Path.cwd() / tasks_path).exists() else (pathlib.Path.cwd() / tasks_path).resolve()
+    # Prefer explicit path as-given relative to cwd when it exists, else relative to runner.
+    if args.tasks_file:
+        cand = pathlib.Path(args.tasks_file)
+        tasks_path = cand.resolve() if cand.exists() else (HERE / cand).resolve()
+    else:
+        tasks_path = HERE / "tasks.json"
+    all_tasks = json.loads(tasks_path.read_text(encoding="utf-8"))["tasks"]
     if args.tasks:
         wanted = {t.strip() for t in args.tasks.split(",") if t.strip()}
         all_tasks = [t for t in all_tasks if t["id"] in wanted]
@@ -290,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     calls_path = run_dir / "calls.jsonl"
 
     api_key = load_api_key()
+
+    # D-211: read-only residency check. NEVER swap/load/unload models.
+    resident = require_resident_model(api_key, args.model)
+    print(f"resident model check OK: {args.model!r} present (resident count={len(resident)})")
 
     # Record server sampling defaults once (never logged, never printed).
     props_path = run_dir / "props.json"
@@ -313,11 +377,13 @@ def main(argv: list[str] | None = None) -> int:
             "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "python": sys.version,
             "git_commit": git_commit,
-            "model": MODEL,
+            "model": args.model,
             "modes": modes,
             "trials": trials,
             "task_ids": [t["id"] for t in tasks],
+            "tasks_file": str(tasks_path),
             "smoke": bool(args.smoke),
+            "d211_subject_change": "retargeted from legacy swift-qwen4 to qwen4-local (D-211)",
         }, indent=2), encoding="utf-8")
 
     # Resume: skip completed (mode, task, trial) pairs.
@@ -358,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     try:
                         call, retries = call_with_retry(
-                            messages, api_key, max_tokens)
+                            messages, api_key, max_tokens, args.model)
                         usage = call["usage"] or {}
                         success, detail = run_check(task["check"], call["content"])
                         record.update({
