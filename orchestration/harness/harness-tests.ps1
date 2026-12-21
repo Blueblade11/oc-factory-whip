@@ -3416,6 +3416,34 @@ Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
 
+# ---------------------------------------------------------------- board compaction (context debloat)
+# compact archives old Completed records to tasks-archive.json and leaves
+# schema-valid stubs (dependency-safe: status Completed stays) on the board.
+$p = New-TestProject 'proj-compact'
+Run-H $p @('init')
+for ($i = 1; $i -le 4; $i++) { Run-H $p @('add', '-Title', "t$i", '-Files', "f$i.txt") }
+foreach ($id in @('T001', 'T002', 'T003')) {
+    Run-H $p @('claim', '-Id', $id, '-Agent', 'implementer')
+    Run-H $p @('start', '-Id', $id)
+    Run-H $p @('impl-done', '-Id', $id, '-Files', 'x.txt', '-Tests', 'ok')
+    for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', $id, '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+    Run-H $p @('complete', '-Id', $id, '-Note', 'done')
+}
+Run-H $p @('compact', '-Keep', '1')
+$stC = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$archivedNow = @($stC.tasks | Where-Object { $_.archived })
+Assert-True 'C1 compact stubs older completed records' ($archivedNow.Count -eq 2)
+Assert-True 'C2 compact keeps the newest completed record full' (-not ($stC.tasks | Where-Object { $_.id -eq 'T003' }).archived)
+$archFile = Get-Content (Join-Path $p '.harness\tasks-archive.json') -Raw | ConvertFrom-Json
+Assert-True 'C3 archive holds the full records' (@($archFile).Count -eq 2 -and @($archFile | Where-Object { $_.id -eq 'T001' -and $_.description -ne $null }).Count -eq 1)
+$stC2 = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+$stub = $stC2.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'C4 stub keeps status Completed for dependency resolution' ($stub.status -eq 'Completed')
+$outC = & $script:Harness compact -Project $p -Keep 1 2>&1 | Out-String
+Assert-True 'C5 compact re-run is a no-op (idempotent)' ($outC -like '*Nothing to compact*')
+Run-H $p @('list') | Out-Null
+Assert-True 'C6 compacted board still validates (list succeeds)' $true
+
 # restore suite default state
 $env:AGENT_BUDGET_STATE_PATH = $budgetState
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState

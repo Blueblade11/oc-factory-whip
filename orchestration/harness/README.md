@@ -4,15 +4,18 @@ Reusable autonomous-execution harness: one orchestrator (the session's primary
 agent, typically `orchestrator`) coordinates specialised subagents
 (`implementer`, `verifier`, `documenter`, plus built-in `explore`/`general`)
 over a deterministic task-board engine. **Subagent models are selected at
-dispatch time** (owner directive 2026-12-18, current harness; supersedes the
-2026-12-16 Basalt baseline while Basalt-Ada maintenance is active): depth 1 =
-free `opencode-go` models in rotation → `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b` (local llama.cpp); depth 2 = `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`; rate-limited/failed models swap to the next chain
-entry (see "Dispatch rules" and "Agent → model guarantee"). Sole exception: the
-read-only `plan` (Perry) agent is pinned to `opencode-go/kimi-k3.1-pro` (owner
-directive 2026-12-17). `basalt/qwen4-q5-legacy` (display name
-`Qwen4 35B-A3B UD-Q5_K_XL`) remains a selectable legacy/rollback profile.
+dispatch time** (owner routing policy 2026-12-19, T140/#261; supersedes the
+2026-12-18 chain order): depth 1 = free `opencode-go` models in rotation →
+`llama-local/qwen3.5-4b` (local llama.cpp default worker) → `opencode-go/hy4-flash`
+(paid flash fallback); depth 2 = `llama-local/qwen3.5-4b` → `opencode-go/hy4-flash`;
+`-Escalation` (hard engineering only, never automatic) = `opencode-go/deepseek-v4.1-flash`
+→ `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`; rate-limited/failed models
+swap to the next chain entry (see "Dispatch rules" and "Agent → model guarantee").
+Sole exception: the read-only `plan` (Perry) agent is pinned to
+`opencode-go/deepseek-v4.1-flash` (owner directive 2026-12-18; supersedes the
+2026-12-17 `opencode-go/kimi-k3.1-pro` pin). `basalt/qwen4-iq3-legacy` (display name
+`Qwen4 35B-A3B IQ3_XXS (bartowski legacy)`) remains a selectable legacy/rollback profile
+(the `qwen4-q5-legacy` profile was retired 2026-12-19).
 
 Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
 Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
@@ -38,6 +41,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
   TEST_RESULTS.md   test-run log                              (agent-authored, preserved)
   CHANGELOG.md      meaningful changes                        (agent-authored, preserved)
   tasks.json        task graph — THE source of truth           (engine-managed)
+  tasks-archive.json  full records of compacted tasks         (engine `compact`)
   journal.jsonl     append-only audit trail of every mutation  (engine-managed)
   evidence\<TASK>\  verification evidence (verifier writes)    (verifier)
   evidence\checkpoints\<id>\  per-task checkpoint manifest     (engine, at impl-done — I85E)
@@ -192,14 +196,21 @@ plain-text question, a silent stall, or a buried mention in a status report.
   `templates/task-brief.md` reporting format).
 - Planning role = orchestrator + `explore` (+ Perry/`plan` for read-only planning);
   no separate custom planning agent is needed.
-- **Dispatch model selection (owner 2026-12-18, current harness):** select the
+- **Dispatch model selection (owner routing policy 2026-12-19, T140/#261; current harness):** select the
   subagent model at dispatch time with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <N>`
   (`N`=1 for a subagent dispatched by the orchestrator/top level; `N`=2 for a
   child spawned by a level-1 worker) and pass `selected_model` as the `subagent`
   tool's `model`. Depth 1 chain: free `opencode-go` models in rotation
   (`beam-contributor`, `subq-savant-1.4-free`, `iceman-contributor-free`) →
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. Depth 2 chain:
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. On a rate limit
+  `llama-local/qwen3.5-4b` (local default worker) → `opencode-go/hy4-flash`
+  (paid flash fallback). Depth 2 chain: `llama-local/qwen3.5-4b` →
+  `opencode-go/hy4-flash`. Escalation (hard engineering only, never automatic):
+  pass `-Escalation` to select `opencode-go/deepseek-v4.1-flash` →
+  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`. Primary objective: the
+  cheapest, least capable model that reliably completes the task — never default
+  to stronger models out of caution, keep briefs narrow and context limited, and
+  never let the same worker be sole verifier of risky changes. `opencode-go/hy4-flash`
+  is the orchestrator (Oscar) model and the paid fallback. On a rate limit
   (429/quota) or model/provider failure, swap to the next entry in
   `fallback_chain` and retry the same brief; record every swap; if the chain is
   exhausted escalate — never silently drop work. **Rate-limit cool-off
@@ -819,32 +830,37 @@ Coding subagents run in their own git worktree + branch via the global
 
 ## Agent → model guarantee
 
-**Current dispatch model policy (owner directive 2026-12-18; supersedes the
-2026-12-16 Basalt baseline and the 2026-12-17 static tier order while Basalt-Ada
-is under maintenance/blocked):** every subagent model is chosen **at dispatch
+**Current dispatch model policy (owner routing policy 2026-12-19, T140/#261;
+supersedes the 2026-12-18 chain order and 2026-12-17 static tier order while
+Basalt-Ada is under maintenance/blocked):** every subagent model is chosen **at dispatch
 time** with `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>` — never a fixed model
 pin:
 
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models **in rotation** (`opencode-go/beam-contributor`,
   `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`)
-  → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
+  → `llama-local/qwen3.5-4b` (local default worker) → `opencode-go/hy4-flash`
+  (paid flash fallback).
 - **Depth 2** (child spawned by a level-1 worker):
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`.
+  `llama-local/qwen3.5-4b` → `opencode-go/hy4-flash`.
+- **Escalation** (`-Escalation`; hard engineering only, orchestrator-requested,
+  never automatic): `opencode-go/deepseek-v4.1-flash` → `opencode-go/hy4-flash`
+  → `llama-local/qwen3.5-4b`.
 
 On a rate limit (429/quota) or model/provider failure, swap to the next entry
 in the returned `fallback_chain` and retry the same brief (record the swap); if
 the chain is exhausted, escalate. `opencode.json` agent model pins are defaults
 only for dispatches that pass no explicit `model`; the orchestrator passes the
 selected model explicitly to each `subagent` call. The read-only `plan` (Perry)
-agent remains the documented exception, pinned to `opencode-go/kimi-k3.1-pro`
-(`tools/perry-fallback.ps1`, T058/D-019; owner directive 2026-12-17). While
+agent remains the documented exception, pinned to `opencode-go/deepseek-v4.1-flash`
+(`tools/perry-fallback.ps1`, T058/D-019; owner directive 2026-12-18, superseding
+the 2026-12-17 `opencode-go/kimi-k3.1-pro` pin). While
 Basalt-Ada maintenance is active the global `policies` entry
 `{"action":"provider.use","resource":"basalt","effect":"deny"}` blocks every
 session from calling Basalt-Ada; removing the block after maintenance is a
 separate owner-directed step. Historical: the 2026-12-16 baseline pinned every
 agent to `basalt/qwen4-local`; the 2026-12-13 Q4 swap-in had standardised agents
-on `basalt/swift-qwen4`; `basalt/qwen4-q5-legacy` remains a selectable
+on `basalt/swift-qwen4`; `basalt/qwen4-iq3-legacy` remains a selectable
 legacy/rollback profile when Basalt-Ada is available. Full policy:
 `docs/workflow/worker-model-allocation.md`.
 

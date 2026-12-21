@@ -60,6 +60,7 @@ param(
     [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
     [int]$MaxParallel = 3,
     [int]$Count = 0,
+    [int]$Keep = 20,        # compact: how many recent Completed records stay on the board
     [string]$Status,
     [int]$Stage = 0,
     [string]$Result,        # pass | fail | skip
@@ -574,7 +575,7 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^commit='(.*)' branch='(.*)' files=(\d+) applied=(\d+) force=(True|False)(?: reason='(.*)')?$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'restore' journal event for '$id': $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'compact') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -584,6 +585,9 @@ function Repair-StateFromJournal {
                 # and 'receipt-gate' records a refused completion claim).
                 # A second 'init' is also a no-op (base state comes from the
                 # first init event; re-init preserves existing tasks).
+                # 'compact' is a size optimisation over tasks.json: a rebuild
+                # deliberately restores the FULL records (the archive file is
+                # not consulted), so the board never loses data on recovery.
                 break
             }
             default {
@@ -1213,6 +1217,8 @@ $script:OperationRiskTable = [ordered]@{
                                        # the authoritative store); validation precedes any write; read
                                        # mode (no -Op) never journals
     'checkpoint'    = 'ordinary write'
+    'compact'       = 'ordinary write'   # guard: Compress-Board — archive old Completed records,
+                                        # stub the board (deps keep resolving); archive written before state
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission — board read-only; persists the admission
                                         # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
     'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) — board read-only; fail-closed
@@ -3189,6 +3195,65 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
+function Compress-Board {
+    # Archive older Completed task records out of tasks.json into
+    # .harness\tasks-archive.json, leaving a dependency-safe stub
+    # (id + status Completed + title) so Pending/Ready tasks depending on them
+    # still promote and the rendered report keeps one row per task.
+    # Journal-derived recovery recognises the 'compact' event but does NOT
+    # re-apply it (full records come back from replay), so compaction is a size
+    # optimisation, never data loss.
+    param([string]$ProjectPath, [int]$KeepRecent = 20)
+    if ($KeepRecent -lt 0) { throw '-Keep must be >= 0 (number of recent Completed records to keep)' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $done = @($State.tasks | Where-Object { $_.status -eq 'Completed' -and -not $_.archived })
+    if ($done.Count -le $KeepRecent) {
+        Write-Output "Nothing to compact: $($done.Count) completed task(s) on the board, keeping $KeepRecent."
+        return
+    }
+    $victims = @($done[0..($done.Count - $KeepRecent - 1)])
+    $victimIds = @{}
+    foreach ($v in $victims) { $victimIds[[string]$v.id] = $true }
+
+    # Merge into the archive by id (idempotent: a re-run never duplicates records).
+    $archivePath = Join-Path $harnessDir 'tasks-archive.json'
+    $archive = @()
+    if (Test-Path $archivePath) {
+        try { $archive = @(Get-Content $archivePath -Raw -Encoding UTF8 | ConvertFrom-Json) }
+        catch { throw "tasks-archive.json is unreadable; refusing to compact ($($_.Exception.Message)). Restore or remove it first." }
+    }
+    $known = @{}
+    foreach ($a in $archive) { $known[[string]$a.id] = $true }
+    foreach ($v in $victims) {
+        if (-not $known.ContainsKey([string]$v.id)) { $archive += $v; $known[[string]$v.id] = $true }
+    }
+    # Archive first, then the board: a crash in between leaves the archive a
+    # superset, and the next compact run is idempotent.
+    $tmp = "$archivePath.tmp-$PID"
+    Set-Content -Path $tmp -Value ($archive | ConvertTo-Json -Depth 25) -Encoding utf8
+    Move-Item -Path $tmp -Destination $archivePath -Force
+
+    foreach ($t in $State.tasks) {
+        if (-not $victimIds.ContainsKey([string]$t.id)) { continue }
+        # Schema-valid stub: required fields stay present (deps/files/verify/
+        # verification/deliverables as empty arrays) so the board validates and
+        # dependent tasks still see status Completed. Full record is archived.
+        $stub = [ordered]@{
+            id = $t.id; status = 'Completed'; title = $t.title
+            attempts = $t.attempts; priority = $t.priority; maxAttempts = $t.maxAttempts
+            deps = @(); files = @(); verify = @(); verification = @(); deliverables = @()
+            archived = $true
+        }
+        if ($t.updatedAt) { $stub['updatedAt'] = $t.updatedAt }
+        foreach ($k in @($t.Keys)) { $t.Remove($k) }
+        foreach ($k in $stub.Keys) { $t[$k] = $stub[$k] }
+    }
+    Write-State -State $State -HarnessDir $harnessDir
+    Write-Journal $harnessDir 'compact' '' "archived $($victims.Count) completed task record(s) to tasks-archive.json (kept $KeepRecent recent)"
+    Write-Output "Compacted: archived $($victims.Count) completed task(s) to tasks-archive.json; the board keeps $KeepRecent recent completed record(s) plus stubs."
+}
+
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -3263,6 +3328,7 @@ try {
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project }
+        'compact'    { Compress-Board -ProjectPath $Project -KeepRecent $Keep }
         default {
             $unknownCommand = $true
             @"
@@ -3355,6 +3421,10 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         atomic swap + *.prev rollback; -Check = report only)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
+  compact   -Project <path> [-Keep N]                   archive older Completed records to
+                                                       .harness\tasks-archive.json; the board keeps
+                                                       N recent ones (default 20) plus dependency-safe
+                                                       stubs. Journal recovery restores full records.
   sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
