@@ -52,6 +52,26 @@
       "sha256": "842BA87819469EA22CC9A358F652CB10112840BFB143118BC7F117303706E741"
     },
     {
+      "src": "tools/context-budget-compact-tests.ps1",
+      "dest": "tools/context-budget-compact-tests.ps1",
+      "sha256": "1790A7BC08E8FA9CA989D1B4CC5EF1E0D3D149AE3B5E6A205C165319DE9CB1C1"
+    },
+    {
+      "src": "tools/context-budget-compact.ps1",
+      "dest": "tools/context-budget-compact.ps1",
+      "sha256": "90B19E43F2792DDDBB64E81773001258575B4593F4056E21D99E8865D785796D"
+    },
+    {
+      "src": "tools/context-budget-lint-tests.ps1",
+      "dest": "tools/context-budget-lint-tests.ps1",
+      "sha256": "9DC7A704A56BCF125C5176B01317CFE643B0DD7663B36D5E09F7722230DB34EE"
+    },
+    {
+      "src": "tools/context-budget-lint.ps1",
+      "dest": "tools/context-budget-lint.ps1",
+      "sha256": "F0E66E7807A235A37D2ED683DB67B8DE31A32F550FE620D43365C7FD39B5F9E7"
+    },
+    {
       "src": "tools/demo-central-engine.ps1",
       "dest": "tools/demo-central-engine.ps1",
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
@@ -114,7 +134,7 @@
     {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
-      "sha256": "A41A4F8F1B69644CFEA776BDA1E342E090D3B58E95A0252978EFBDB66245FC1B"
+      "sha256": "273792215282E8D71E8DFAD74B60BDCB8D304E8FD0C54BF79AFECFE95A5257BF"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",

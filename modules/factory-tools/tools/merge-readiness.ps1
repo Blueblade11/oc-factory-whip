@@ -14,9 +14,12 @@
 .DESCRIPTION
     The admission gate runs FIRST (local evidence fails fast, no network call):
     missing/unreadable/non-ACCEPT record = FAIL (missing evidence is rejection,
-    never a skip). One GraphQL query then fetches everything for the GitHub-side
-    gates. Exits 0 when all checked gates pass, 1 on any FAIL. Read-only: never
-    merges, never mutates.
+    never a skip). The context-budget gate (T312, issue #355) then runs the
+    read-only context-budget linter against the repo: non-blocking when clean,
+    it only FAILs readiness when the linter FAILs (over-budget context files or
+    duplicate decision ids). One GraphQL query then fetches everything for the
+    GitHub-side gates. Exits 0 when all checked gates pass, 1 on any FAIL.
+    Read-only: never merges, never mutates.
 
 .EXAMPLE
     pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
@@ -35,7 +38,10 @@ param(
     # I85C (issue #85 batch 2): required admission-record gate parameters
     [string]$Project,          # project root whose .harness\evidence\admission\ holds the record
     [string]$AdmissionTask,    # owning board task id (record dir <task>-<ref>)
-    [string]$AdmissionRef      # diff reference the admission record was produced for
+    [string]$AdmissionRef,     # diff reference the admission record was produced for
+    # T312 (issue #355): context-budget gate (runs the read-only linter)
+    [string]$ContextBudgetRoot, # repo root to lint (default: -Project, else discovered from this script)
+    [switch]$SkipContextBudget # tolerate an unavailable repo path / older install
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +80,50 @@ if ($Project -and $AdmissionTask -and $AdmissionRef) {
 }
 Gate 'Admission record' $admOk $admDetail
 if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) — do NOT merge"; exit 1 }
+
+# --- Context budget gate (T312, issue #355) -------------------------------------------
+# Runs the read-only context-budget linter against the repo. Non-blocking when
+# clean: only a linter FAIL (over-budget context files or duplicate decision
+# ids) fails readiness. The linter's machine-level global instruction-file
+# target is skipped here: a PR is gated on repo content, not on the reviewing
+# machine's configuration. -SkipContextBudget tolerates an unavailable repo
+# path (or an older install without the linter).
+function Resolve-ContextBudgetRoot { param([string]$StartDir)
+    if (-not $StartDir) { return $null }
+    $candidate = [System.IO.Path]::GetFullPath($StartDir)
+    while ($candidate) {
+        if (Test-Path -LiteralPath (Join-Path $candidate '.git')) { return $candidate }
+        $parent = Split-Path -Parent $candidate
+        if (-not $parent -or $parent -eq $candidate) { break }
+        $candidate = $parent
+    }
+    return $null
+}
+if ($SkipContextBudget) {
+    Write-Host 'SKIP  context budget - -SkipContextBudget given'
+}
+else {
+    $lint = Join-Path $PSScriptRoot 'context-budget-lint.ps1'
+    $cbRoot = $ContextBudgetRoot
+    if (-not $cbRoot) { $cbRoot = $Project }
+    if (-not $cbRoot) { $cbRoot = Resolve-ContextBudgetRoot -StartDir $PSScriptRoot }
+    if (-not (Test-Path -LiteralPath $lint)) {
+        Gate 'Context budget' $false "linter not found: $lint (pass -SkipContextBudget to tolerate)"
+    }
+    elseif (-not $cbRoot -or -not (Test-Path -LiteralPath $cbRoot -PathType Container)) {
+        Gate 'Context budget' $false "repo path unavailable: '$cbRoot' (pass -SkipContextBudget to tolerate)"
+    }
+    else {
+        $cbOut = & $lint -Root $cbRoot -SkipGlobalAgents 2>&1 | Out-String
+        $cbCode = $LASTEXITCODE
+        if ($cbCode -eq 0) { Gate 'Context budget' $true "clean (root $cbRoot)" }
+        else {
+            Gate 'Context budget' $false "lint exit $cbCode - run context-budget-lint.ps1 -Root '$cbRoot' (compact .harness/DECISIONS.md with context-budget-compact.ps1 -Apply); pass -SkipContextBudget to tolerate"
+            Write-Host $cbOut
+        }
+    }
+}
+if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 
 $query = @'
 query($owner:String!,$name:String!,$num:Int!){
