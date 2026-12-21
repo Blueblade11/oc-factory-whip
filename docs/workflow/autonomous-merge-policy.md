@@ -23,9 +23,17 @@ repository whose owner is `Blueblade11`. When the mechanical gates pass, Oscar
 auto-approves and merges via the PR merge API only — no ledger, no owner prompt.
 
 - **Unchanged and still mandatory:** G1 board, G2 tests (both editions), G3 diff
-  scope, G4 independent verifier report, G5 dependency/base currency, G6
-  merge-via-API-only (never direct push, never `--admin`/bypass flags), G8 audit,
-  and the persisted `merge-admission` record (`ACCEPT`, flags triaged).
+  scope, G4 independent verifier report, G5 dependency/base currency, **G6
+  branch-protection verification exactly as specified below, plus the
+  merge-via-API-only route** (never direct push, never `--admin`/bypass flags),
+  G8 audit, and the persisted `merge-admission` record (`ACCEPT`, flags
+  triaged). This waiver removes ONLY the per-merge human-auth ledger; it does
+  not retire, relax, or reinterpret G6. If `main` protection cannot be verified,
+  G6 fails closed: no merge until the owner restores protection or grants a
+  fresh, explicitly recorded one-off G6 exception for a specific PR.
+- **Policy-change PRs:** a PR that modifies this policy or the CI workflow stays
+  subject to hard rule 6 — explicit human review/merge is required, and this
+  waiver must NEVER be used to merge its own enabling PR.
 - **G7 exception retained:** PRs whose diff touches any human-approval-required
   path (`.github/**`, `tools/bootstrap.ps1`, `tools/backup.ps1`,
   `tools/restore.ps1`, `tools/doctor.ps1`, `config/opencode.json.template`,
@@ -35,12 +43,15 @@ auto-approves and merges via the PR merge API only — no ledger, no owner promp
   `Blueblade11/oc-factory-whip`). Third-party/upstream repos remain under the
   existing identity and human-approval rules; never file or merge under
   `OscarOcHarness` there.
-- **Rationale/context:** `main` protection currently returns 404 (absent), so
-  G6 was previously satisfied by a one-off target-bound ledger per merge. That
-  one-off exception is superseded by this standing directive for non-G7 PRs.
-  The waiver removes the approval-latency failure mode (expired ledgers, stale
-  bases) observed on the wave-1 merges; it does not relax any test, verifier,
-  admission, or API-only requirement.
+- **Rationale/context:** `main` protection was previously unverifiable (404),
+  so G6 was satisfied only by explicit, owner-approved one-off exceptions. This
+  standing directive removes the per-merge human-auth ledger requirement for
+  non-G7 merges; it does NOT supersede G6 protection verification. Until
+  protection is restored and read back, G6 remains unsatisfied and merges fail
+  closed unless the owner grants a fresh one-off G6 exception for a specific
+  PR. The waiver removes the approval-latency failure mode (expired ledgers,
+  stale bases) observed on wave-1; it relaxes no test, verifier, admission,
+  protection, or API-only requirement.
 
 ## Absolute hard rules (never, under any circumstance)
 
