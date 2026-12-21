@@ -109,11 +109,45 @@
   }
 
   /* ---- overview ---------------------------------------------------------- */
+  function svgEl(tag, attrs) {
+    var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) { for (var k in attrs) { if (Object.prototype.hasOwnProperty.call(attrs,k)) el.setAttribute(k, attrs[k]); } }
+    return el;
+  }
   function buildOverview() {
+    var map = document.getElementById('component-map');
+    if (map) {
+      var svg = svgEl('svg', { viewBox:'0 0 900 340', width:'100%', height:'auto' });
+      var defs = svgEl('defs'); var marker = svgEl('marker', { id:'arrow', viewBox:'0 0 10 10', refX:'9', refY:'5', markerWidth:'6', markerHeight:'6', orient:'auto' });
+      marker.appendChild(svgEl('path', { d:'M0,0 L10,5 L0,10 z', fill:'var(--accent)' }));
+      defs.appendChild(marker); svg.appendChild(defs);
+      var positions = { 'opencode-config':[40,40], 'global-instructions':[40,160], 'agent-defs':[260,100], 'harness-engine':[480,100], 'worktree-plugin':[700,40], 'basalt-ada':[260,260], 'llama-swap':[480,260], 'github':[700,160] };
+      var edges = [['global-instructions','agent-defs'],['opencode-config','agent-defs'],['agent-defs','harness-engine'],['harness-engine','worktree-plugin'],['agent-defs','basalt-ada'],['basalt-ada','llama-swap'],['harness-engine','github']];
+      for (var e=0; e<edges.length; e++) {
+        var a = positions[edges[e][0]], b = positions[edges[e][1]];
+        if (!a||!b) continue;
+        svg.appendChild(svgEl('line', { x1:a[0]+90, y1:a[1]+25, x2:b[0], y2:b[1]+25, stroke:'var(--muted)', 'stroke-width':'1.5', 'marker-end':'url(#arrow)' }));
+      }
+      var comps = arr(D.components);
+      for (var i=0;i<comps.length;i++){
+        (function(c){
+          var p = positions[c.id]; if(!p) return;
+          var g = svgEl('g', { class:'node' });
+          var r = svgEl('rect', { x:p[0], y:p[1], width:180, height:50, rx:8, fill:'var(--panel)', stroke:'var(--border)', 'stroke-width':'1.5' });
+          var t = svgEl('text', { x:p[0]+90, y:p[1]+30, 'text-anchor':'middle', 'font-size':'12' });
+          t.textContent = c.name;
+          g.appendChild(r); g.appendChild(t);
+          g.addEventListener('click', function(){ r.setAttribute('stroke','var(--accent)'); r.setAttribute('stroke-width','3'); });
+          svg.appendChild(g);
+        })(comps[i]);
+      }
+      map.appendChild(svg);
+    }
     var grid = document.getElementById('component-grid');
     var detail = document.getElementById('component-detail');
-    var comps = arr(D.components);
-    for (var i = 0; i < comps.length; i++) {
+    var comps2 = arr(D.components);
+    for (var i = 0; i < comps2.length; i++) {
+      (function (c) {
       (function (c) {
         var card = node('div', 'card');
         card.appendChild(node('h3', null, c.name));
@@ -128,10 +162,10 @@
             [['Path', c.path], ['Role', c.role]], c.facts);
         };
         grid.appendChild(card);
-      })(comps[i]);
+      })(comps2[i]);
     }
   }
-
+  
   /* ---- agents ------------------------------------------------------------ */
   var fallbackAgents = arr(D.agents);
 
