@@ -112,6 +112,6 @@ own URL in a browser.
 
 - `launch.ps1` — PowerShell HTTP launcher (PS 5.1 + pwsh 7)
 - `index.html` — dashboard shell
-- `style.css` — dark theme
+- `style.css` - light default theme with dark override via data-theme
 - `architecture-data.js` — static structured architecture model (`ARCH_DATA`)
 - `app.js` — vanilla JS rendering and API integration
