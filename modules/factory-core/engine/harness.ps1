@@ -58,6 +58,8 @@ param(
     [switch]$HealthFailOpen,       # dispatch anyway when the probe says unreachable
     [string]$Files,         # comma-separated project-relative paths
     [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
+    [string]$CorrectiveOf,  # corrective link to another task ID (NO hard dep edge; records relationship only)
+    [string]$TaskKind,      # task kind preset (e.g. doc-only) - presets verify stages at add time
     [int]$MaxParallel = 5,
     [int]$Count = 0,
     [string]$Status,
@@ -231,10 +233,12 @@ function New-RebuiltTask {
     #   agent=.. priority=.. desc='..' outcome='..' accept='..'
     #   [ receiptOps=[..] ]   (T032/#84: optional trailing group - expected tool
     #                          operations; absent on pre-2.1.6 tasks)
+    #   [ correctiveOf=ID ]   (T236/#328: corrective link, NO hard dep edge)
+    #   [ taskKind=KIND ]     (T236/#328: task kind preset, e.g. doc-only)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -265,6 +269,11 @@ function New-RebuiltTask {
     if ($full.Groups.Count -ge 11 -and $full.Groups[10].Value) {
         $receiptOps = @($full.Groups[10].Value -split ',')
     }
+    # T236 (#328): corrective link and task kind (optional trailing groups).
+    $correctiveOf = $null
+    $taskKind = $null
+    if ($full.Groups.Count -ge 12 -and $full.Groups[11].Value) { $correctiveOf = $full.Groups[11].Value }
+    if ($full.Groups.Count -ge 13 -and $full.Groups[12].Value) { $taskKind = $full.Groups[12].Value }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -287,6 +296,8 @@ function New-RebuiltTask {
         paused       = $false
         notes        = $null
         receiptOps   = $receiptOps   # T032 (issue #84)
+        correctiveOf = $correctiveOf # T236 (#328): corrective link (no hard dep edge)
+        taskKind     = $taskKind     # T236 (#328): task kind preset (e.g. doc-only)
         createdAt    = $At
         updatedAt    = $At
     }
@@ -883,7 +894,13 @@ function Add-Task {
         if ($t.id -match '^T(\d+)$') { $nextNum = [Math]::Max($nextNum, [int]$Matches[1] + 1) }
     }
     $taskId = $Id
-    if (-not $taskId) { $taskId = 'T{0:d3}' -f $nextNum }
+    if (-not $taskId) {
+        # Auto-allocate: pick next unused ID (collision-proof even with gaps/manual IDs).
+        do {
+            $taskId = 'T{0:d3}' -f $nextNum
+            $nextNum++
+        } while ($State.tasks | Where-Object { $_.id -eq $taskId })
+    }
     if ($State.tasks | Where-Object { $_.id -eq $taskId }) { throw "Task id already exists: $taskId" }
 
     $depList = @()
@@ -891,8 +908,35 @@ function Add-Task {
     foreach ($d in $depList) {
         if (-not ($State.tasks | Where-Object { $_.id -eq $d })) { throw "Dependency not found: $d" }
     }
-    $verifyStages = @(1, 2, 3, 4, 5, 6)
-    if ($Verify) { $verifyStages = @($Verify -split ',' | ForEach-Object { [int]$_.Trim() }) }
+    # CorrectiveOf: records a corrective relationship WITHOUT a hard dep edge.
+    # A corrective must never gate on the task it corrects (reopening the parent
+    # would wedge the corrective - the T232/T230 failure mode).
+    $correctiveOfId = $null
+    if ($CorrectiveOf) {
+        $correctiveOfId = $CorrectiveOf.Trim()
+        if ($correctiveOfId -eq $taskId) { throw "CorrectiveOf cannot reference the task itself: $taskId" }
+        if (-not ($State.tasks | Where-Object { $_.id -eq $correctiveOfId })) { throw "CorrectiveOf target not found: $correctiveOfId" }
+        if ($depList -contains $correctiveOfId) {
+            throw "CorrectiveOf '$correctiveOfId' must not also be listed in -Deps (a corrective must not gate on the task it corrects)"
+        }
+    }
+    # Task kind presets declared verify stages at add time (explicit -Verify wins).
+    $taskKindValue = $null
+    if ($TaskKind) { $taskKindValue = $TaskKind.Trim().ToLowerInvariant() }
+    $verifyStages = $null
+    if ($Verify) {
+        $verifyStages = @($Verify -split ',' | ForEach-Object { [int]$_.Trim() })
+    }
+    elseif ($taskKindValue) {
+        switch ($taskKindValue) {
+            'doc-only' { $verifyStages = @(1, 6) }
+            'docs'     { $verifyStages = @(1, 6); $taskKindValue = 'doc-only' }
+            'doc'      { $verifyStages = @(1, 6); $taskKindValue = 'doc-only' }
+            'code'     { $verifyStages = @(1, 2, 3, 4, 5, 6) }
+            default    { throw "Unknown -TaskKind '$TaskKind'. Supported: doc-only (or docs/doc), code" }
+        }
+    }
+    if (-not $verifyStages) { $verifyStages = @(1, 2, 3, 4, 5, 6) }
     $fileList = @()
     if ($Files) { $fileList = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     # T032 (issue #84): expected tool operations — the receipt-gate contract.
@@ -922,6 +966,8 @@ function Add-Task {
         paused       = [bool]$Paused
         notes        = $null
         receiptOps   = $receiptOpsList   # T032 (issue #84): empty = gate dormant
+        correctiveOf = $correctiveOfId    # T236: corrective link (no hard dep edge)
+        taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -933,6 +979,8 @@ function Add-Task {
     # only when non-empty — pre-2.1.6 detail formats stay byte-identical).
     $addDetail = "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')] agent=$($task.agent) priority=$($task.priority) desc='$($task.description)' outcome='$($task.outcome)' accept='$($task.accept)'"
     if ($receiptOpsList.Count) { $addDetail += " receiptOps=[$($receiptOpsList -join ',')]" }
+    if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
+    if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null

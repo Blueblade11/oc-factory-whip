@@ -78,6 +78,25 @@ Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
 default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
 
+### Corrective-task conventions (T236, issue #328)
+
+- **Corrective link (no hard dep edge):** `add -CorrectiveOf <ID>` records a
+  corrective relationship on the task (`correctiveOf`) WITHOUT adding a `Deps`
+  edge. A corrective must never gate on the task it corrects — reopening the
+  corrected task would otherwise wedge the corrective (the T232/T230 failure
+  mode). The target must exist; `-CorrectiveOf` cannot reference the task
+  itself and cannot be combined with the same ID in `-Deps`.
+- **Auto task-ID allocation:** when `-Id` is omitted, `add` auto-allocates the
+  next unused `TNNN` id (collision-proof, including gaps/manual IDs). Prefer
+  omitting `-Id` for normal dispatch; explicit IDs are still accepted but must
+  be unique.
+- **Task kind presets verify stages:** `-TaskKind doc-only` (aliases `docs`,
+  `doc`) presets declared verify stages to `1,6` at add time, so intentional
+  skips are declared once (by omitting inapplicable stages) rather than
+  per-stage. `-TaskKind code` maps to the full default `1,2,3,4,5,6`. An
+  explicit `-Verify` value always wins over a kind preset. The kind is stored on
+  the task (`taskKind`) and recorded in the journal for replay/rebuild.
+
 ## Structured context (optional)
 
 Opt-in convention (GSD-derived): when a project/task needs structured
