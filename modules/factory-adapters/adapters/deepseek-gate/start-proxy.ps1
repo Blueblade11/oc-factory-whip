@@ -22,13 +22,15 @@ Works on Windows PowerShell 5.1 and pwsh 7. UTF-8 BOM encoding (5.1 safety).
 #>
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'gate-config.json'),
+    [string]$ConfigPath,
     [string]$PythonExe
 )
 
 $ErrorActionPreference = 'Stop'
 
 $GateDir = $PSScriptRoot
+if (-not $GateDir) { $GateDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $GateDir 'gate-config.json' }
 $ProxyPy = Join-Path $GateDir 'proxy.py'
 $LogDir = Join-Path $GateDir 'logs'
 $PidFile = Join-Path $LogDir 'proxy.pid'
@@ -44,6 +46,40 @@ function Get-CommandLine([int]$ProcessId) {
     }
     catch {
         return $null
+    }
+}
+
+function Test-HealthOk([string]$Url) {
+    # Prefer curl.exe (available on Windows 10+) to avoid .NET HttpWebRequest
+    # hangs observed in PS5.1. Fall back to .NET with no proxy.
+    try {
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curl) {
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $text = (& $curl.Source -s --max-time 2 --noproxy '*' $Url 2>$null | Out-String).Trim()
+            $ErrorActionPreference = $prevEAP
+            if ($LASTEXITCODE -eq 0 -and $text -match '"status"\s*:\s*"ok"') { return $true }
+            return $false
+        }
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'GET'
+        $req.Timeout = 2000
+        $req.ReadWriteTimeout = 2000
+        $req.Proxy = $null
+        $resp = $req.GetResponse()
+        try {
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+            $body = $sr.ReadToEnd()
+            $sr.Close()
+        }
+        finally {
+            $resp.Close()
+        }
+        return ($body -match '"status"\s*:\s*"ok"')
+    }
+    catch {
+        return $false
     }
 }
 
@@ -125,11 +161,7 @@ $healthy = $false
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 400
     if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { break }
-    try {
-        $resp = Invoke-RestMethod -Uri $HealthUrl -TimeoutSec 2 -ErrorAction Stop
-        if ($resp.status -eq 'ok') { $healthy = $true; break }
-    }
-    catch { }
+    if (Test-HealthOk $HealthUrl) { $healthy = $true; break }
 }
 
 if (-not $healthy) {
