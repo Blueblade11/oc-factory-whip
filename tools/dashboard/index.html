@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>oc-factory-whip — Architecture Dashboard</title>
   <link rel="stylesheet" href="style.css">
+  <script>(function(){try{var t=localStorage.getItem('dashboard-theme');if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','light');}})();</script>
 </head>
 <body>
   <div class="app">
@@ -13,6 +14,7 @@
         <h1>oc-factory-whip</h1>
         <div class="repo">architecture dashboard</div>
         <div class="head" id="head-sha">head: —</div>
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle theme">Light</button>
       </div>
       <nav class="nav" id="tabs" aria-label="Dashboard sections"></nav>
       <footer>

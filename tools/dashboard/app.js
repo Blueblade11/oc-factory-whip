@@ -523,8 +523,24 @@
   }
 
   /* ---- boot -------------------------------------------------------------- */
+  function applyThemeLabel() {
+    var t = document.documentElement.getAttribute('data-theme') || 'light';
+    var b = document.getElementById('theme-toggle');
+    if (b) b.textContent = (t === 'dark' ? 'Dark' : 'Light');
+  }
   function init() {
     document.title = D.title || document.title;
+    var tb = document.getElementById('theme-toggle');
+    if (tb) {
+      applyThemeLabel();
+      tb.addEventListener('click', function () {
+        var cur = document.documentElement.getAttribute('data-theme') || 'light';
+        var next = (cur === 'dark' ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('dashboard-theme', next); } catch (e) {}
+        applyThemeLabel();
+      });
+    }
     buildTabs();
     selectTab('overview');
     buildOverview();
