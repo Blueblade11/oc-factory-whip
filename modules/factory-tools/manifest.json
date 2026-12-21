@@ -157,6 +157,16 @@
       "sha256": "2E0805BDD209D74C16C5B0892A67E4BE6225C2238FE406FAEB281FDE6453F0EE"
     },
     {
+      "src": "tools/project-issue-intake-tests.ps1",
+      "dest": "tools/project-issue-intake-tests.ps1",
+      "sha256": "5FCA56D4C981878F1E0C68493EF403644F8D6C327294B938875AD5DBEF920184"
+    },
+    {
+      "src": "tools/project-issue-intake.ps1",
+      "dest": "tools/project-issue-intake.ps1",
+      "sha256": "E536AA90DD67563CB0D5B2DE85FDE000A09C16F99593111C6B2EE1C433476AF1"
+    },
+    {
       "src": "tools/qwen35-worker/benchmark.ps1",
       "dest": "tools/qwen35-worker/benchmark.ps1",
       "sha256": "210D9144520D27546319027D8831CB5DEB596DE70C51DAAF3112061284D470F4"
