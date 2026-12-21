@@ -123,9 +123,9 @@ Run: `exp001b-pilot` (2026-12-21), model `qwen4-local`, mode `english`, 3 trials
 
 - Total calls: 52/72 successful (0.72).
 - Tasks at 100% (ceiling): 15 — codegen-e02, codegen-e03, debugging-e01, debugging-e02, debugging-e03, code-analysis-e01, code-analysis-e02, code-analysis-e03, architecture-e02, tool-selection-e01, tool-selection-e03, coordination-e02, multi-step-e01, multi-step-e02, multi-step-e03
-- Tasks at 67% (edge): 0 — (none)
-- Tasks at 33% (edge): 1 — coordination-e01
-- Tasks at 0% (below edge / confounded): 8 — codegen-e01, planning-e01, planning-e02, planning-e03, architecture-e01, architecture-e03, tool-selection-e02, coordination-e03
+- Tasks at 67% (edge): 1 — coordination-e01
+- Tasks at 33% (edge): 5 — architecture-e01, architecture-e03, coordination-e03, planning-e02, tool-selection-e02
+- Tasks at 0% (below edge / confounded): 3 — codegen-e01, planning-e01, planning-e03
 - Cap-hit calls: 27/72 (concentrated in long-form rubric tasks).
 
 ### Post-run check correction (documented)
@@ -138,7 +138,7 @@ Target: select 12-16 tasks whose English-mode success lands in the ~50-75% regim
 
 ### Observed distribution
 
-The pilot shows a **bimodal** distribution on qwen4-local: many tasks are ceiling (100%) and several are 0%, with a thin middle. Only 5 tasks land in the 33-67% edge band (`coordination-e01` 67%, `planning-e02` 33%, `architecture-e01` 33%, `architecture-e03` 33%, `tool-selection-e02` 33%, `coordination-e03` 33%) — 6 tasks total. This is fewer than the 12-16 target.
+The pilot shows a **bimodal** distribution on qwen4-local: many tasks are ceiling (100%) and several are 0%, with a thin middle. Only 6 tasks land in the 33-67% edge band (`coordination-e01` 67%, `planning-e02` 33%, `architecture-e01` 33%, `architecture-e03` 33%, `tool-selection-e02` 33%, `coordination-e03` 33%). This is fewer than the 12-16 target.
 
 ### Honest selection (12 tasks selected for edge/diagnostic set)
 
