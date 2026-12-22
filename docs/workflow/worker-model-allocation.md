@@ -260,6 +260,147 @@ model:
   (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (74
   assertions, PS 7 + PS 5.1).
 
+Canonical decision context: `.harness/DECISIONS.md`; investigation #398; companion T331/#399 (PR #404), T332/#400 (PR #405), T333/#402 (PR #407).
+
+## Transport-failure retry / re-queue (T332 / #400, owner recommendation Q2)
+
+`tools/worker-dispatch-retry.ps1` closes the gap where a connection-level
+dispatch failure left `Ready` / `AwaitingVerification` tasks stalled for hours
+(#398 T330): nothing re-probed or re-queued them after the 09:57–10:03Z
+`ECONNREFUSED` burst. It is invoked by the orchestrator dispatch loop and/or
+the 10-minute scheduled check (with `-ScanSessions` or OpenCode session fixtures),
+and never replaces the 429 cool-off path.
+
+### Classification (authoritative signal first)
+
+| Class | Signals | Action |
+|---|---|---|
+| `provider.rate-limit` | HTTP 429, `provider.rate-limit`, rate limit / quota / too many requests | **Existing cooldown path only** (`worker-rate-limit-check.ps1` / `worker-model-cooldown.json`). No provider circuit, no double-cooling, no retry queue. |
+| `client.abort` | `AbortError`, abort/cancel, `ECONNABORTED`, `ERR_CANCELED`, user cancellation | No circuit, no re-queue. |
+| `provider.transport` | `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNRESET`, `EPIPE`, `EHOSTUNREACH`, `ENETUNREACH`, `fetch failed`, `socket hang up`, `getaddrinfo`, HTTP 5xx | Health/circuit failure record + provider-excluding re-select + bounded re-queue + audit/evidence. |
+| `unknown` | anything else | No mutation; escalate if persistent. |
+
+### Recovery path on `provider.transport`
+
+1. **Health/circuit state:** atomically records additive fields under
+   `providers.<provider>` in `orchestration/state/worker-model-health.json`
+   (shared with the companion pre-dispatch health probe / circuit breaker,
+   #399). Fields: `consecutive_transport_failures`,
+   `last_transport_failure_at`, `last_failure_model`, `last_error`,
+   `circuit_open`, `circuit_state`, `circuit_open_until`, `source`.
+   Two consecutive connection-level failures within 5 minutes open the
+   provider circuit (`circuit_open: true`, `circuit_state: open`); a successful
+   health probe half-opens/closes it. HTTP 429 **never** opens a provider
+   circuit.
+2. **Re-selection:** invokes `tools/worker-model-select.ps1` twice as read-only
+   previews (`-NoRotationAdvance -SkipLocalProbe`, no Basalt probe): first to
+   enumerate the chain, then with `-ExcludeModel` covering every candidate of
+   the failed provider plus the failed model. The resulting `selected_model` /
+   `fallback_chain` contains no candidate of the failed provider; an empty
+   chain (`tier: none`) or an unexcludable failed provider is flagged
+   `escalated: true` (`escalation_reason: no-healthy-candidate |
+   failed-provider-not-excluded`) in the decision, queue entry and journal
+   audit line so Oscar/owner escalation is explicit rather than silent.
+3. **Bounded retry queue:** writes `<harnessDir>/dispatch-retry-queue.json`
+   with exponential backoff **30 s / 2 m / 5 m / 10 m / 15 m** (capped at
+   15 min) and a default cap of **5 retries** (`-MaxRetries`). On exhaustion
+   the queue entry becomes `exhausted` / `escalated: true` and the orchestrator
+   escalates to the owner. Due entries (`next_retry_at <= now`) are reported in
+   `due_retries` for the dispatch loop to consume.
+4. **Guards (no duplicate dispatch):** reads `<harnessDir>/tasks.json` and only
+   re-queues `Ready` or `AwaitingVerification` tasks; `Assigned`,
+   `InProgress`, `Verified`, `Completed`, `Blocked`, `Failed` and active
+   OpenCode sessions are suppressed. A repeated failure while a `queued` entry
+   exists for that task ID is idempotent (`already-queued`, same `retry_key`,
+   no second queue entry or audit line). `state.lock` is acquired **before**
+   reading `tasks.json` and the retry queue, so the entire read-modify-write of
+   the queue, health state and journal is serialized across concurrent dispatch
+   loop / scheduled-check invocations; `-DryRun` / `-Diagnose` never lock or
+   write.
+5. **Audit & evidence:** appends a harness-compatible journal-only `event` line
+   (`cmd=event`, `type=dispatch-retry`, `retry_key`, `attempt`,
+   `backoff_seconds`, `next_retry_at`, `selected_model`, `evidence`) to
+   `<harnessDir>/journal.jsonl` — no `tasks.json` mutation, so
+   journal-derived rebuild stays valid — and writes one JSON evidence file under
+   `<harnessDir>/evidence/dispatch-retry/`. Credentials (Bearer tokens,
+   key=value secrets and URL userinfo `https://user:pass@host`) are
+   sanitized/redacted in all outputs.
+
+**Hard safety rules:** never kill/restart OpenCode sessions or inference
+processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
+`-MarkRateLimited` for 429 (that belongs to `worker-rate-limit-check.ps1`).
+
+### Read-only diagnostic / rehearsal
+
+`-DryRun` (or `-Diagnose`) performs the full classification, harness guard,
+provider-excluding selection preview and planned backoff computation with
+**zero file writes**. `-ScanJournal` also classifies transport error lines in
+`<harnessDir>/journal.jsonl` (unparseable timestamps fall back to the check
+time); `-ScanSessions` enables the live OpenCode
+`/api/session` + `/api/session/{id}/message` scan (fixtures always scan).
+
+```powershell
+pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness -DryRun `
+  -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider llama-local
+pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness `
+  -SessionsFixturePath <sessions.json> -ActiveFixturePath <active.json> -MessagesFixtureDir <dir>
+pwsh tools/worker-dispatch-retry-tests.ps1   # 58 assertions, PS 7 + PS 5.1
+```
+
+See `.harness/WORKFLOW.md` for the operational dispatch-loop checklist.
+
+## Proactive worker-outage alarm and orchestrator wake-up (T333, #402)
+
+The 10-minute periodic check (`tools/worker-rate-limit-check.ps1`,
+`OpenCode Worker Rate-Limit Check`) now appends an **outage-alert stage**
+(`tools/worker-outage-alert.ps1`) after the cooldown check so a dead worker pool
+raises a signal even when no orchestrator turn is active. The stage emits
+`worker_outage_alert` at the top of the checker's JSON output.
+
+- **Triggers** (any one):
+  1. >=2 consecutive `provider.transport` failures (`ECONNREFUSED`,
+     `ENOTFOUND`, `EAI_AGAIN`, connection-level 5xx) across **distinct
+     dispatches** (session messages or `-TransportEventsPath`);
+  2. a local worker in the active chain failing its health probe for >=2
+     consecutive checks (defaults `-HealthStatePath` to the companion
+     `orchestration/state/worker-model-health.json` in both the checker shim
+     and the alert stage when present, read-only; no script dependency);
+  3. selector chain empty (`tier=none`).
+  - HTTP 429 / `provider.rate-limit` is **never** an outage trigger: rate limits
+    remain model-level cooldowns in `worker-model-cooldown.json`.
+- **State + evidence:** `orchestration/state/worker-outage-alert.json`
+  (gitignored) and `.harness/evidence/worker-outage/<UTC>-<trigger|update|clear>.json`
+  (written only on alert trigger, signature change, or clear — no per-check spam).
+- **Deduplicated issue:** one open GitHub issue in `Blueblade11/oc-factory-whip`
+  labelled `worker-outage`, with UTC timestamps, affected providers, last
+  healthy probe, evidence path, and a link to #398. Repeat checks with the same
+  trigger/provider signature reuse the issue without commenting; a changed
+  signature posts one update comment. After **2 consecutive healthy checks** the
+  alert clears automatically and the issue is closed with a comment.
+- **Orchestrator wake-up (dispatch loop helper):** dot-source the alert script
+  and call `Get-WorkerOutageAlert` at the top of the dispatch loop:
+
+  ```powershell
+  . tools/worker-outage-alert.ps1
+  $outage = Get-WorkerOutageAlert   # or Get-WorkerOutageAlert -AsJson
+  if ($outage) {
+      # re-probe providers, re-run worker-model-select.ps1, and re-queue
+      # stalled Ready tasks through companion retry tooling; do not wait for
+      # owner escalation
+  }
+  ```
+
+- **Dry-run / tests:** `-OutageAlertDryRun` (or `-DryRun` on the alert script)
+  performs the full trigger/dedupe/clear rehearsal with **zero live GitHub
+  writes**, refuses default state/evidence paths, and writes state/evidence
+  only to explicitly supplied `-AlertStatePath` / `-AlertEvidenceDir`.
+  `-NoOutageAlert` restores pure checker output. Tests:
+  `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1,
+  fake `gh` guard).
+- **Safety:** never kills processes, never loads/unloads or changes model
+  residency, never logs credentials; no circular dependency on companion health
+  probe / retry / llama-swap watchdog scripts (read-only state inputs only).
+
 ## Daily free-model availability probe (T229, owner 2026-12-21)
 
 The free rotation is only as good as its registry freshness: entries older than
@@ -289,6 +430,65 @@ The probe is registered as a daily scheduled task at deployment time only
 `-Transport scan` mode, exit codes and the deployment command are in
 `docs/workflow/free-model-availability-probe.md`. Tests:
 `pwsh tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
+
+## Pre-dispatch provider health probe + circuit breaker (T331, #399)
+
+Dispatch-time liveness is checked **before** a worker is sent to a dead local
+endpoint, so blind dispatches and blind resumes no longer burn minutes on
+`ECONNREFUSED`. `tools/provider-health-probe.ps1` runs two parallel HTTP GETs
+with a shared 1 s cancellation deadline (clamped 1–2 s, worst-case cold probe
+<=2 s; cache hit does no network I/O, ~0 ms in-process):
+
+| Key | Endpoint | Healthy condition | Positive / negative cache TTL |
+|---|---|---|---|
+| `local_llama` | `GET http://127.0.0.1:8090/health` | HTTP 2xx | 30 s / 60 s |
+| `opencode_go` | `GET https://opencode.ai/inference/go/openai/v1/models` (public catalog, no credentials) | HTTP 2xx | 30 s / 60 s |
+
+- **Cache / circuit state:** `orchestration/state/worker-model-health.json`
+  (gitignored, atomic temp-file + rename). The file holds cached `providers`
+  entries and `circuits`; probe writes preserve existing `circuits` verbatim.
+  No token, API key, header or credential is ever read, logged or persisted.
+  `-HealthForce` bypasses the cache; `-HealthNoWrite` is read-only;
+  `-HealthFixturePath` supplies deterministic fixtures for tests (no network).
+- **Safety:** Basalt-Ada on `:8080` is never probed, never reloaded, and no
+  inference server process is started, stopped, loaded or unloaded.
+  `tools/dispatch-gate.ps1` remains host-load-only (orthogonal).
+- **Local candidate gate:** any `llama-local/*` candidate is removed from
+  `fallback_chain` when `local_llama` is not healthy (2xx), with an explicit
+  `reasons` entry naming the candidate, probe reason and HTTP status.
+  `-SkipLocalProbe` (and `-ExcludeLocalModels` / legacy fixture mode) keeps the
+  existing compatibility behavior: no live probe, candidate not health-gated.
+  `-LocalFallbackModel` selects the local candidate slot (default
+  `basalt/qwen4-local`; tests can pass `llama-local/qwen3.5-4b`).
+- **Circuit breaker:** a provider circuit opens after **>=2 consecutive
+  `provider.transport` failures within 5 minutes** (`ECONNREFUSED`,
+  `ENOTFOUND`, `EAI_AGAIN`, `provider.transport`, or HTTP 5xx). Callers record
+  failures via `-RecordTransportFailure <provider/model|provider>
+  -TransportFailureReason <reason> -TransportFailureStatus <status>`, or by
+  writing `circuits.<provider>.failures` into the shared health state. While a
+  circuit is `open`, every model of that provider is omitted from
+  `fallback_chain` with an explicit reason. **The only exit from `open` is a
+  successful health probe:** `open` -> `half-open` (candidates allowed again),
+  then a second successful probe -> `closed` (failure history cleared); an
+  unsuccessful probe while `half-open` returns to `open`.
+- **HTTP 429 is never a circuit event:** rate limits are model-level and owned
+  by `orchestration/state/worker-model-cooldown.json` (see the cooldown section
+  above). A 429 records a model-level reason and leaves the circuit closed.
+- **No healthy candidate:** the selector exits non-zero with `tier: none`,
+  `selected_model: null`, `healthy_candidates: []` so dispatch escalates
+  immediately instead of failing blind.
+- **Output:** `provider_health` (per-provider `healthy`, `http_status`,
+  `reason`, `cache`, `checked_at`, `expires_at`, `circuit`,
+  `consecutive_transport_failures`; `basalt.probed=false` because :8080 is out
+  of scope) and `healthy_candidates` (the ordered models that passed all
+  health/circuit gates, equal to `fallback_chain`).
+- **Options:** `-ProviderHealthStatePath <file>`,
+  `-ProviderHealthFixturePath <file>`, `-LocalFallbackModel <provider/model>`,
+  `-RecordTransportFailure <target>`, `-TransportFailureReason <reason>`,
+  `-TransportFailureStatus <int>`. Existing `-SkipLocalProbe` and
+  `-NoRotationAdvance` remain compatible.
+- **Tests:** `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions,
+  fixture-based, PS 7 + PS 5.1).
 
 ## Components
 
@@ -331,6 +531,8 @@ model and the designated first paid fallback.)
   `reason`, `gate_config_path`, `evaluated_at`); `allowed=false` means DeepSeek
   was omitted from every chain (peak or fail-closed)
 - `rotation_index`, `rotation_count` - free-model cursor position (depth 1)
+- `provider_health`, `healthy_candidates` - pre-dispatch provider liveness /
+  circuit state and the ordered healthy model chain (T331, #399)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
 Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
@@ -339,6 +541,12 @@ drop local-provider models, read-only), `-GateConfigPath <file>` (DeepSeek gate
 config; default resolves `gate-config.json` from the repo/adapter layout),
 `-CooldownStatePath <file>` (default
 `orchestration/state/worker-model-cooldown.json`, gitignored),
+`-ProviderHealthStatePath <file>` (default
+`orchestration/state/worker-model-health.json`, gitignored),
+`-ProviderHealthFixturePath <file>` (deterministic health fixture),
+`-LocalFallbackModel <provider/model>` (local candidate slot),
+`-RecordTransportFailure <target>` / `-TransportFailureReason <reason>` /
+`-TransportFailureStatus <int>` (circuit breaker transport failure input),
 `-NoRotationAdvance` (read-only preview; no cursor advance),
 `-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
 reachability probe), `-RotationStatePath <file>`, `-RecordPath <file>` (append
@@ -377,6 +585,7 @@ pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child (spawned by a l
 pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels  # local maintenance: no local-provider models
+pwsh tools/provider-health-probe.ps1             # cached parallel provider liveness probe
 pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1  # peak gate, PS 7 + PS 5.1
 ```

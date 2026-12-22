@@ -1,4 +1,4 @@
-# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -4174,6 +4174,447 @@ $r238x2 = Invoke-HFile -Proj $pT238x2 -Cmd @('list')
 Assert-True 'T238g3 manifest id mismatch refuses the rebuild (fail closed)' (
     $r238x2.Exit -ne 0 -and $r238x2.Err -match "carries manifest id 'T002'")
 
+# ---------------------------------------------------------------- T-242 / #334: safe lightweight doc-fix path
+function New-T242Fixture {
+    param([string]$Name)
+    $proj = New-TestProject $Name
+    Run-H $proj @('init')
+    Run-H $proj @('add', '-Id', 'T001', '-Title', 'doc fix task', '-Verify', '1,6', '-Files', 'docs/x.md')
+    Run-H $proj @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Run-H $proj @('start', '-Id', 'T001')
+    return $proj
+}
+
+# (a) allowlist acceptance: prose-only paths succeed.
+$pT242a = New-T242Fixture 'proj-t242-allow'
+$beforeAgent242 = ((Get-Content (Join-Path $pT242a '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }).assignedAgent
+$out242a = & $script:Harness doc-fix -Project $pT242a -Id T001 -Files '.harness/DECISIONS.md' -Reason 'fix 5 numbers' 2>&1 | Out-String
+$t242a = (Get-Content (Join-Path $pT242a '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242a doc-fix succeeds on allowlisted prose path' ($out242a -match 'AwaitingVerification' -and $t242a.status -eq 'AwaitingVerification')
+Assert-True 'T-242a2 assignedAgent preserved (no implementer-claim mutation)' ($t242a.assignedAgent -eq $beforeAgent242 -and $t242a.assignedAgent -eq 'implementer')
+
+# allow multiple allowlisted paths
+$pT242a2 = New-T242Fixture 'proj-t242-allow2'
+Run-H $pT242a2 @('doc-fix', '-Id', 'T001', '-Files', 'docs/sub/note.md,.harness/evidence/T001/x.md', '-Reason', 'prose')
+$t242a2 = (Get-Content (Join-Path $pT242a2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242a3 multiple allowlisted prose paths accepted' ($t242a2.status -eq 'AwaitingVerification' -and $t242a2.handoff.files -match 'docs/sub/note.md')
+
+# (b) denylist refusal.
+$pT242b = New-T242Fixture 'proj-t242-deny'
+$badPaths242 = @(
+    'src/main.ps1',
+    'modules/factory-core/manifest.json',
+    'tools/harness.ps1',
+    'agents/foo.md',
+    '.github/workflows/x.yml',
+    'config/opencode.json',
+    '.harness/tasks.json',
+    '.harness/journal.jsonl',
+    'harness.ps1',
+    'README.md'
+)
+$watch242b = @((Join-Path $pT242b '.harness\tasks.json'), (Join-Path $pT242b '.harness\journal.jsonl'))
+$denyFile242 = Join-Path $pT242b 'src\code.ps1'
+New-Item -ItemType Directory -Force -Path (Split-Path $denyFile242) | Out-Null
+Set-Content -LiteralPath $denyFile242 -Value 'x' -Encoding utf8
+$watch242b += $denyFile242
+foreach ($bp in $badPaths242) {
+    Assert-RefusedSideEffectFree "T-242b denylist refused: $bp" $watch242b {
+        Invoke-HInProcess -Proj $pT242b -Cmd @('doc-fix', '-Id', 'T001', '-Files', $bp, '-Reason', 'r')
+    } -Throws
+}
+# zero writes to the denylisted file itself
+$denyHashBefore = (Get-FileHash -LiteralPath $denyFile242 -Algorithm SHA256).Hash
+Invoke-HInProcess -Proj $pT242b -Cmd @('doc-fix', '-Id', 'T001', '-Files', 'src/code.ps1', '-Reason', 'r') | Out-Null
+$denyHashAfter = (Get-FileHash -LiteralPath $denyFile242 -Algorithm SHA256).Hash
+Assert-True 'T-242f zero writes to denylisted file' ($denyHashBefore -eq $denyHashAfter)
+
+# (c) journal event correctness.
+$pT242c = New-T242Fixture 'proj-t242-journal'
+& $script:Harness doc-fix -Project $pT242c -Id T001 -Files '.harness/DECISIONS.md' -Reason 'fix 5 numbers' | Out-Null
+$ev242c = @(Get-Content (Join-Path $pT242c '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'doc-fix' })
+Assert-True 'T-242c doc-fix journal event recorded' ($ev242c.Count -eq 1 -and $ev242c[0].task -eq 'T001')
+Assert-True 'T-242c2 event detail carries files + reason + directEdit + claim/verifier note' (
+    $ev242c[0].detail -match "files='.harness/DECISIONS.md'" -and
+    $ev242c[0].detail -match "reason='fix 5 numbers'" -and
+    $ev242c[0].detail -match 'directEdit=true' -and
+    $ev242c[0].detail -match 'verifierIndependence=')
+
+# (d) no implementer-claim mutation: assignedAgent + files scope unchanged.
+$pT242d = New-T242Fixture 'proj-t242-claim'
+$taskBefore242 = (Get-Content (Join-Path $pT242d '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+$filesBefore242 = $taskBefore242.files
+& $script:Harness doc-fix -Project $pT242d -Id T001 -Files '.harness/DECISIONS.md' -Reason 'r' | Out-Null
+$taskAfter242 = (Get-Content (Join-Path $pT242d '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242d assignedAgent unchanged by doc-fix' ($taskAfter242.assignedAgent -eq $taskBefore242.assignedAgent)
+Assert-True 'T-242d2 declared file scope unchanged by doc-fix' (($taskAfter242.files -join ',') -eq ($filesBefore242 -join ','))
+
+# (e) corrupt-state fail-closed: malformed doc-fix detail refuses rebuild.
+$pT242x = New-T242Fixture 'proj-t242-bad-replay'
+$badEvt242 = [ordered]@{
+    at = '2026-01-01T00:00:00.0000000Z'; cmd = 'doc-fix'; task = 'T001'
+    detail = "files='.harness/DECISIONS.md' reason='x'"
+}
+Add-Content (Join-Path $pT242x '.harness\journal.jsonl') -Value ($badEvt242 | ConvertTo-Json -Compress) -Encoding utf8
+Set-Content (Join-Path $pT242x '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+$r242x = Invoke-HFile -Proj $pT242x -Cmd @('list')
+Assert-True 'T-242e corrupt-state fail-closed on malformed doc-fix detail' (
+    $r242x.Exit -ne 0 -and $r242x.Err -match "Recovery refused: unparseable 'doc-fix'")
+
+# (F1 regression) doc-fix on unclaimed Ready task must not dead-end at verify.
+$pT242f1 = New-TestProject 'proj-t242-f1-ready'
+Run-H $pT242f1 @('init')
+Run-H $pT242f1 @('add', '-Id', 'T001', '-Title', 'ready doc fix', '-Verify', '1,6', '-Files', 'docs/x.md')
+$out242f1 = & $script:Harness doc-fix -Project $pT242f1 -Id T001 -Files 'docs/x.md' -Reason 'fix prose numbers' 2>&1 | Out-String
+$t242f1 = (Get-Content (Join-Path $pT242f1 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f1 doc-fix allowed on unclaimed Ready task' ($out242f1 -match 'AwaitingVerification' -and $t242f1.status -eq 'AwaitingVerification')
+Assert-True 'T-242f1b deterministic direct-edit identity recorded (no implementer claim fabricated)' ($t242f1.assignedAgent -eq 'orchestrator-doc-fix')
+$out242f1v = & $script:Harness verify -Project $pT242f1 -Id T001 -Stage 1 -Result pass -By 'independent-verifier' -Note 'ok' 2>&1 | Out-String
+$out242f1v2 = & $script:Harness verify -Project $pT242f1 -Id T001 -Stage 6 -Result pass -By 'independent-verifier' -Note 'ok' 2>&1 | Out-String
+$t242f1 = (Get-Content (Join-Path $pT242f1 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f1c independent verifier can verify after doc-fix (no dead-end)' ($t242f1.status -eq 'Verified' -and $out242f1v2 -match 'Verified')
+# self-verification still refused
+$pT242f1s = New-TestProject 'proj-t242-f1-self'
+Run-H $pT242f1s @('init')
+Run-H $pT242f1s @('add', '-Id', 'T001', '-Title', 'ready doc fix', '-Verify', '1,6', '-Files', 'docs/x.md')
+Run-H $pT242f1s @('doc-fix', '-Id', 'T001', '-Files', 'docs/x.md', '-Reason', 'r')
+$r242f1s = Invoke-HInProcess -Proj $pT242f1s -Cmd @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'orchestrator-doc-fix', '-Note', 'x')
+Assert-True 'T-242f1d self-verification refused for doc-fix identity' ($r242f1s.Threw -and $r242f1s.Err -match 'same-agent verification refused')
+
+# (F2 regression) carried/stale verdicts must not survive doc-fix.
+$pT242f2 = New-TestProject 'proj-t242-f2-carried'
+Run-H $pT242f2 @('init')
+Run-H $pT242f2 @('add', '-Id', 'T001', '-Title', 'carried', '-Verify', '1,6', '-Files', 'docs/x.md')
+Run-H $pT242f2 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT242f2 @('start', '-Id', 'T001')
+Run-H $pT242f2 @('impl-done', '-Id', 'T001', '-Files', 'docs/x.md', '-Tests', 'ok')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl ok', '-By', 'external-verifier')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '6', '-Result', 'fail', '-Note', 'review fail', '-By', 'external-verifier')
+Run-H $pT242f2 @('reopen', '-Id', 'T001', '-KeepStages')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2 setup: carried stage 1 present' (@($t242f2.verification | Where-Object { [int]$_.stage -eq 1 -and $_.carried -eq $true }).Count -eq 1)
+Run-H $pT242f2 @('doc-fix', '-Id', 'T001', '-Files', 'docs/x.md', '-Reason', 'prose fix')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2b doc-fix invalidates carried/stale verification records' (@($t242f2.verification).Count -eq 0 -and $t242f2.status -eq 'AwaitingVerification')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '6', '-Result', 'pass', '-Note', 'review ok', '-By', 'external-verifier')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2c only stage 6 cannot reach Verified after doc-fix reset' ($t242f2.status -eq 'AwaitingVerification')
+$gated242f2 = Invoke-HInProcess -Proj $pT242f2 -Cmd @('complete', '-Id', 'T001')
+Assert-True 'T-242f2d complete refused until all declared stages re-pass' ($gated242f2.Threw)
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl rechecked', '-By', 'external-verifier')
+Assert-Ok 'T-242f2e complete after full re-verification' $pT242f2 @('complete', '-Id', 'T001') 'T001 -> Completed'
+
+# (F3/F4 low-risk) reject Pending, reject quote/control chars.
+$pT242f3 = New-TestProject 'proj-t242-f3'
+Run-H $pT242f3 @('init')
+Run-H $pT242f3 @('add', '-Id', 'T001', '-Title', 'dep', '-Verify', '1,6', '-Files', 'docs/a.md')
+Run-H $pT242f3 @('add', '-Id', 'T002', '-Title', 'blocked by dep', '-Verify', '1,6', '-Files', 'docs/b.md', '-Deps', 'T001')
+$r242f3 = Invoke-HInProcess -Proj $pT242f3 -Cmd @('doc-fix', '-Id', 'T002', '-Files', 'docs/b.md', '-Reason', 'r')
+Assert-True 'T-242f3 Pending/dep-blocked task refused' ($r242f3.Threw -and $r242f3.Err -match 'status Pending')
+$r242f4 = Invoke-HInProcess -Proj $pT242f3 -Cmd @('doc-fix', '-Id', 'T001', '-Files', "docs/bad'name.md", '-Reason', 'r')
+Assert-True 'T-242f4 quote in file path refused (journal-safe)' ($r242f4.Threw -and $r242f4.Err -match 'quote/control')
+
+# (P008 rebuild regression) doc-fix identity + verification reset must survive journal rebuild.
+# Exact failing shape: unclaimed Ready task with carried stage-1 verdict -> doc-fix -> corrupt tasks.json -> rebuild.
+$pT242r = New-TestProject 'proj-t242-rebuild'
+Run-H $pT242r @('init')
+Run-H $pT242r @('add', '-Id', 'T001', '-Title', 'rebuild doc-fix', '-Verify', '1,6', '-Files', 'docs/x.md')
+Run-H $pT242r @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT242r @('start', '-Id', 'T001')
+Run-H $pT242r @('impl-done', '-Id', 'T001', '-Files', 'docs/x.md', '-Tests', 'ok')
+Run-H $pT242r @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl ok', '-By', 'external-verifier')
+Run-H $pT242r @('verify', '-Id', 'T001', '-Stage', '6', '-Result', 'fail', '-Note', 'review fail', '-By', 'external-verifier')
+Run-H $pT242r @('reopen', '-Id', 'T001', '-KeepStages')
+# Simulate unclaimed Ready task (no assignedAgent) while carried stage 1 remains.
+$st242r = Get-Content (Join-Path $pT242r '.harness\tasks.json') -Raw | ConvertFrom-Json
+($st242r.tasks | Where-Object { $_.id -eq 'T001' }).assignedAgent = $null
+$st242r | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $pT242r '.harness\tasks.json') -Encoding utf8
+Run-H $pT242r @('doc-fix', '-Id', 'T001', '-Files', 'docs/x.md', '-Reason', 'prose fix')
+# corrupt tasks.json -> rebuild from journal
+Set-Content (Join-Path $pT242r '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT242r @('list')
+$t242r = (Get-Content (Join-Path $pT242r '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242r1 rebuild preserves deterministic doc-fix identity' ($t242r.assignedAgent -eq 'orchestrator-doc-fix')
+Assert-True 'T-242r2 rebuild clears carried/stale verification records after doc-fix' (@($t242r.verification).Count -eq 0)
+Assert-True 'T-242r3 rebuild preserves AwaitingVerification status' ($t242r.status -eq 'AwaitingVerification')
+# verifier F1/F2 probe sequence after rebuild: stage 6 alone must not verify/complete.
+$out242r6 = & $script:Harness verify -Project $pT242r -Id T001 -Stage 6 -Result pass -By 'independent-verifier' -Note 'ok' 2>&1 | Out-String
+$t242r = (Get-Content (Join-Path $pT242r '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242r4 single stage-6 verify cannot reach Verified after rebuilt doc-fix' ($t242r.status -eq 'AwaitingVerification' -and $out242r6 -notmatch '-> Verified')
+$gated242r = Invoke-HInProcess -Proj $pT242r -Cmd @('complete', '-Id', 'T001')
+Assert-True 'T-242r5 complete refused until all declared stages re-pass after rebuild' ($gated242r.Threw)
+$out242r1 = & $script:Harness verify -Project $pT242r -Id T001 -Stage 1 -Result pass -By 'independent-verifier' -Note 'impl rechecked' 2>&1 | Out-String
+$t242r = (Get-Content (Join-Path $pT242r '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242r6 full re-verification reaches Verified after rebuild' ($t242r.status -eq 'Verified' -and $out242r1 -match 'Verified')
+
+# ---------------------------------------------------------------- T239 issue linkage + derived issue comments (issue #331)
+# Opt-in, deterministic, hermetic. Engine must not call gh/network.
+
+$p239 = New-TestProject 'proj-239-issue-comments'
+Run-H $p239 @('init')
+Run-H $p239 @('add', '-Title', 'linked task', '-Issue', '331')   # T001
+$st239 = Get-Content (Join-Path $p239 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t239_1 = $st239.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+if ($t239_1 -and [int]$t239_1.issue -eq 331) {
+    $script:Pass++; Write-Host 'PASS  T-239a add -Issue stores issue number on task record'
+} else {
+    $script:Fail++; $script:Failures += 'T-239a'; Write-Host "FAIL  T-239a - issue=$($t239_1.issue)"
+}
+$j239 = @(Get-Content (Join-Path $p239 '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+$add239 = $j239 | Where-Object { $_.cmd -eq 'add' -and $_.task -eq 'T001' } | Select-Object -First 1
+if ($add239 -and $add239.detail -match 'issue=#331') {
+    $script:Pass++; Write-Host 'PASS  T-239b add journal detail includes issue=#331'
+} else {
+    $script:Fail++; $script:Failures += 'T-239b'; Write-Host "FAIL  T-239b - detail=$($add239.detail)"
+}
+
+# duplicate-issue refusal (open/non-terminal task already linked)
+Assert-RefusedWith 'T-239c duplicate open issue mapping refused' $p239 @('add', '-Title', 'dup', '-Issue', '331') 'duplicate mapping refused'
+
+# link-issue on existing task
+Run-H $p239 @('add', '-Title', 'unlinked task')   # T002
+$r239link = Invoke-HInProcess $p239 @('link-issue', '-Id', 'T002', '-Issue', '332')
+$st239b = Get-Content (Join-Path $p239 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t239_2 = $st239b.tasks | Where-Object { $_.id -eq 'T002' } | Select-Object -First 1
+$j239b = @(Get-Content (Join-Path $p239 '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+$linkEvt = $j239b | Where-Object { $_.cmd -eq 'link-issue' -and $_.task -eq 'T002' } | Select-Object -Last 1
+if ($r239link.Exit -eq 0 -and $t239_2 -and [int]$t239_2.issue -eq 332 -and $linkEvt -and $linkEvt.detail -match 'issue=#332') {
+    $script:Pass++; Write-Host 'PASS  T-239d link-issue sets issue and journals link-issue'
+} else {
+    $script:Fail++; $script:Failures += 'T-239d'; Write-Host "FAIL  T-239d - exit=$($r239link.Exit) issue=$($t239_2.issue) detail=$($linkEvt.detail)"
+}
+
+# link-issue duplicate refusal
+Assert-RefusedWith 'T-239e link-issue duplicate mapping refused' $p239 @('link-issue', '-Id', 'T002', '-Issue', '331') 'duplicate mapping refused'
+
+# issue-comments rendering: add + verify-fail (verify-fail cmd) + complete
+$p239c = New-TestProject 'proj-239-comments-render'
+Run-H $p239c @('init')
+Run-H $p239c @('add', '-Title', 'render me', '-Issue', '500', '-Verify', '1,6')   # T001
+# drive to a verify-fail
+Run-H $p239c @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p239c @('start', '-Id', 'T001')
+Run-H $p239c @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 't')
+Run-H $p239c @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'fail', '-Note', 'bad', '-Evidence', 'ev.txt', '-By', 'verifier-x')
+# complete path on a separate linked task
+Run-H $p239c @('add', '-Title', 'complete me', '-Issue', '501', '-Verify', '1')   # T002
+Run-H $p239c @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p239c @('start', '-Id', 'T002')
+Run-H $p239c @('impl-done', '-Id', 'T002', '-Files', 'b.txt', '-Tests', 't2')
+Run-H $p239c @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'verifier-y')
+Run-H $p239c @('complete', '-Id', 'T002', '-Note', 'done')
+
+$r239com = Invoke-HInProcess $p239c @('issue-comments')
+$out239 = $r239com.Out
+if ($r239com.Exit -eq 0 -and $out239.Contains('#500') -and $out239.Contains('T001') -and $out239.Contains('add') -and
+    $out239.Contains('verify-fail') -and $out239.Contains('stage=1') -and $out239.Contains('ev.txt') -and
+    $out239.Contains('#501') -and $out239.Contains('T002') -and $out239.Contains('complete')) {
+    $script:Pass++; Write-Host 'PASS  T-239f issue-comments renders add/verify-fail/complete with required fields'
+} else {
+    $script:Fail++; $script:Failures += 'T-239f'; Write-Host "FAIL  T-239f - exit=$($r239com.Exit) out=$out239"
+}
+
+# verify result=fail (verify cmd) case - synthetic journal line (engine normally emits verify-fail cmd)
+$p239v = New-TestProject 'proj-239-verify-result-fail'
+Run-H $p239v @('init')
+Run-H $p239v @('add', '-Title', 'synthetic fail', '-Issue', '777')   # T001
+$jPath239v = Join-Path $p239v '.harness\journal.jsonl'
+$synthetic = '{"at":"2026-01-01T00:00:00.0000000Z","cmd":"verify","task":"T001","detail":"stage=2 result=fail note=''boom'' evidence=''e.txt'' by=''verifier-z''"}'
+Add-Content -LiteralPath $jPath239v -Value $synthetic -Encoding utf8
+$r239v = Invoke-HInProcess $p239v @('issue-comments', '-Json')
+$out239v = $r239v.Out
+if ($r239v.Exit -eq 0 -and $out239v.Contains('"event"') -and $out239v.Contains('verify-fail') -and $out239v.Contains('#777') -and $out239v.Contains('T001') -and $out239v.Contains('e.txt')) {
+    $script:Pass++; Write-Host 'PASS  T-239g issue-comments renders verify cmd with result=fail'
+} else {
+    $script:Fail++; $script:Failures += 'T-239g'; Write-Host "FAIL  T-239g - exit=$($r239v.Exit) out=$out239v"
+}
+
+# -Since filtering and -Json validity
+$p239s = New-TestProject 'proj-239-since-json'
+Run-H $p239s @('init')
+Run-H $p239s @('add', '-Title', 'since me', '-Issue', '900')   # T001
+$jPath239s = Join-Path $p239s '.harness\journal.jsonl'
+Add-Content -LiteralPath $jPath239s -Value '{"at":"2020-01-01T00:00:00.0000000Z","cmd":"verify-fail","task":"T001","detail":"stage=1 result=fail note=''old'' evidence=''old.txt'' by=''v1'' kind=''transient''"}' -Encoding utf8
+Add-Content -LiteralPath $jPath239s -Value '{"at":"2026-06-01T00:00:00.0000000Z","cmd":"verify-fail","task":"T001","detail":"stage=1 result=fail note=''new'' evidence=''new.txt'' by=''v2'' kind=''transient''"}' -Encoding utf8
+$r239s = Invoke-HInProcess $p239s @('issue-comments', '-Since', '2026-01-01T00:00:00Z', '-Json')
+$parsed239s = $null
+try { $parsed239s = @($r239s.Out | ConvertFrom-Json) } catch { $parsed239s = $null }
+$hasOld = $false; $hasNew = $false
+foreach ($row in $parsed239s) { if ($row.detail -match 'old.txt') { $hasOld = $true }; if ($row.detail -match 'new.txt') { $hasNew = $true } }
+if ($r239s.Exit -eq 0 -and $null -ne $parsed239s -and $hasNew -and -not $hasOld) {
+    $script:Pass++; Write-Host 'PASS  T-239h issue-comments -Since filters and -Json is valid'
+} else {
+    $script:Fail++; $script:Failures += 'T-239h'; Write-Host "FAIL  T-239h - exit=$($r239s.Exit) hasOld=$hasOld hasNew=$hasNew out=$($r239s.Out)"
+}
+
+# zero legacy writes (read-only command must not mutate state/journal)
+$stHash239 = (Get-FileHash (Join-Path $p239s '.harness\tasks.json')).Hash
+$jrnHash239 = (Get-FileHash (Join-Path $p239s '.harness\journal.jsonl')).Hash
+$r239ro = Invoke-HInProcess $p239s @('issue-comments')
+if ($r239ro.Exit -eq 0 -and (Get-FileHash (Join-Path $p239s '.harness\tasks.json')).Hash -eq $stHash239 -and (Get-FileHash (Join-Path $p239s '.harness\journal.jsonl')).Hash -eq $jrnHash239) {
+    $script:Pass++; Write-Host 'PASS  T-239i issue-comments makes zero state/journal writes'
+} else {
+    $script:Fail++; $script:Failures += 'T-239i'; Write-Host "FAIL  T-239i - exit=$($r239ro.Exit)"
+}
+
+# corrupt-state fail-closed (read-only, no repair)
+$p239bad = New-TestProject 'proj-239-corrupt'
+Run-H $p239bad @('init')
+Run-H $p239bad @('add', '-Title', 'x', '-Issue', '1')
+Set-Content -LiteralPath (Join-Path $p239bad '.harness\tasks.json') -Value '{broken' -Encoding utf8
+$r239bad = Invoke-HInProcess $p239bad @('issue-comments')
+$backup239 = @(Get-ChildItem -LiteralPath (Join-Path $p239bad '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue)
+if ($r239bad.Exit -eq 2 -and $backup239.Count -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-239j corrupt state -> exit 2, read-only (no repair/backup)'
+} else {
+    $script:Fail++; $script:Failures += 'T-239j'; Write-Host "FAIL  T-239j - exit=$($r239bad.Exit) backups=$($backup239.Count) out=$($r239bad.Out) err=$($r239bad.Err)"
+}
+# ---------------------------------------------------------------- T241 / #333 digest verb
+# One compact authoritative status call: every status count ('claimed' = the
+# engine's Assigned), claimed-by ownership (agent/pid/slot/claimedAt) for each
+# active task, total + timestamp. Strictly read-only: no journal/state write of
+# any kind, and a corrupt/schema-invalid board is exit 2 (Read-State -ReadOnly) -
+# never repaired. `report` renders the SAME script-derived line into
+# PROJECT_STATE.md (no hand-typed counts).
+$pD = New-TestProject 'proj-t241-digest'
+Run-H $pD @('init')
+Run-H $pD @('add', '-Title', 'ready one', '-Files', 'a.txt')                       # T001 Ready
+Run-H $pD @('add', '-Title', 'claimed one', '-Files', 'b.txt')                     # T002 claimed
+Run-H $pD @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$PID")
+Run-H $pD @('add', '-Title', 'active one', '-Files', 'c.txt')                      # T003 InProgress
+Run-H $pD @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T003')
+Run-H $pD @('add', '-Title', 'verifying one', '-Files', 'd.txt')                   # T004 AwaitingVerification
+Run-H $pD @('claim', '-Id', 'T004', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T004')
+Run-H $pD @('impl-done', '-Id', 'T004', '-Files', 'd.txt', '-Tests', 'ok')
+Run-H $pD @('add', '-Title', 'failed one', '-Files', 'e.txt')                      # T005 Failed
+Run-H $pD @('claim', '-Id', 'T005', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T005')
+Run-H $pD @('fail', '-Id', 'T005', '-Reason', 'boom')
+Run-H $pD @('add', '-Title', 'blocked one', '-Files', 'f.txt')                     # T006 Blocked
+Run-H $pD @('block', '-Id', 'T006', '-Reason', 'hold')
+Run-H $pD @('add', '-Title', 'pending one', '-Deps', 'T001', '-Files', 'g.txt')    # T007 Pending
+Run-H $pD @('add', '-Title', 'completed one', '-Files', 'h.txt')                   # T008 Completed
+Run-H $pD @('claim', '-Id', 'T008', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T008')
+Run-H $pD @('impl-done', '-Id', 'T008', '-Files', 'h.txt', '-Tests', 'ok')
+for ($s = 1; $s -le 6; $s++) { Run-H $pD @('verify', '-Id', 'T008', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+Run-H $pD @('complete', '-Id', 'T008', '-Note', 'done')
+
+# a: the human line carries every count (zeroes included), total and timestamp.
+$rD = Invoke-HInProcess $pD @('digest')
+Assert-True 'T-241a digest line carries every count, total and timestamp' (
+    (-not $rD.Threw) -and $rD.Exit -eq 0 -and
+    $rD.Out -match '(?m)^digest: total=8 ' -and
+    $rD.Out -match ' pending=1 ' -and $rD.Out -match ' ready=1 ' -and
+    $rD.Out -match ' claimed=1 ' -and $rD.Out -match ' in-progress=1 ' -and
+    $rD.Out -match ' awaiting-verification=1 ' -and $rD.Out -match ' verified=0 ' -and
+    $rD.Out -match ' failed=1 ' -and $rD.Out -match ' blocked=1 ' -and
+    $rD.Out -match ' completed=1 ' -and
+    $rD.Out -match '\| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z')
+
+# b: claimed-by carries the owner for every active task (workerPid/slot/claimedAt where claimed).
+Assert-True 'T-241b claimed-by carries workerPid + agentSlot + claimedAt' (
+    $rD.Out -match "T002 Assigned agent=implementer pid=$PID slot=slot-\S+ claimedAt=\d{4}-\d{2}-\d{2}T\S+")
+Assert-True 'T-241b2 every active task (claimed/in-progress/awaiting-verification) is listed' (
+    @([regex]::Matches($rD.Out, 'T00[2-4] (Assigned|InProgress|AwaitingVerification)')).Count -eq 3)
+
+# c: -Json is the same record, machine-readable.
+$rC = Invoke-HInProcess $pD @('digest', '-Json')
+$jC = $null; $jsonOk = $false
+try { $jC = $rC.Out | ConvertFrom-Json; $jsonOk = $true } catch { }
+Assert-True 'T-241c -Json emits valid JSON' ($jsonOk -and (-not $rC.Threw) -and $rC.Exit -eq 0)
+$countsOk = $false; $fieldsOk = $false
+if ($jsonOk) {
+    $countsOk = ($jC.total -eq 8 -and $jC.counts.Pending -eq 1 -and $jC.counts.Ready -eq 1 -and
+        $jC.counts.Claimed -eq 1 -and $jC.counts.InProgress -eq 1 -and
+        $jC.counts.AwaitingVerification -eq 1 -and $jC.counts.Verified -eq 0 -and
+        $jC.counts.Failed -eq 1 -and $jC.counts.Blocked -eq 1 -and $jC.counts.Completed -eq 1)
+    $fieldsOk = (@($jC.active).Count -eq 3)
+    foreach ($a in @($jC.active)) {
+        foreach ($f in @('id', 'status', 'assignedAgent', 'workerPid', 'agentSlot', 'session', 'claimedAt')) {
+            if (-not $a.PSObject.Properties[$f]) { $fieldsOk = $false }
+        }
+    }
+    $tC = @($jC.active | Where-Object { $_.id -eq 'T002' })
+    # ConvertFrom-Json turns the ISO claimedAt string back into [datetime] on
+    # read - accept either shape, but the raw text must have been ISO (not a
+    # locale format like '12/22/2026 08:05:35').
+    $claimedAtOk = $false
+    if ($tC.Count -eq 1 -and $null -ne $tC[0].claimedAt) {
+        if ($tC[0].claimedAt -is [datetime]) { $claimedAtOk = $true }
+        elseif ([string]$tC[0].claimedAt -match '^\d{4}-\d{2}-\d{2}T') { $claimedAtOk = $true }
+    }
+    $fieldsOk = $fieldsOk -and $tC.Count -eq 1 -and $tC[0].workerPid -eq $PID -and $tC[0].agentSlot -and $claimedAtOk
+}
+Assert-True 'T-241c2 JSON counts match the board exactly' $countsOk
+Assert-True 'T-241c3 JSON active entries carry id/agent/pid/slot/session/claimedAt' $fieldsOk
+
+# e: report renders the SAME script-derived line (prefix before the volatile
+# timestamp must be identical to the digest verb's own line).
+$rRep = Invoke-HInProcess $pD @('report')
+$stateMd = ''
+if (Test-Path (Join-Path $pD '.harness\PROJECT_STATE.md')) { $stateMd = Get-Content (Join-Path $pD '.harness\PROJECT_STATE.md') -Raw }
+$digestPrefix = ($rD.Out.Trim() -split ' \| at ')[0]
+$rendered = @(($stateMd -split "\r?\n") | Where-Object { $_.StartsWith('digest: ') })
+Assert-True 'T-241e report renders the same digest line into PROJECT_STATE.md' (
+    $rRep.Exit -eq 0 -and $rendered.Count -eq 1 -and (($rendered[0] -split ' \| at ')[0]) -eq $digestPrefix)
+
+# d: zero writes - the whole .harness tree is byte-identical after digest runs
+# (no journal event, no state write, no report render).
+function Get-T241TreeFingerprint {
+    param([string]$Root)
+    return (@(Get-ChildItem -LiteralPath $Root -Recurse -File | Sort-Object FullName |
+        ForEach-Object { "$($_.FullName)=$((Get-FileHash -LiteralPath $_.FullName).Hash)" }) -join ';')
+}
+$fpD0 = Get-T241TreeFingerprint (Join-Path $pD '.harness')
+$null = Invoke-HInProcess $pD @('digest')
+$null = Invoke-HInProcess $pD @('digest', '-Json')
+$fpD1 = Get-T241TreeFingerprint (Join-Path $pD '.harness')
+Assert-True 'T-241d digest writes nothing (.harness tree byte-identical)' ($fpD0 -eq $fpD1)
+
+# f: corrupt tasks.json -> exit 2, state+journal untouched, no repair backup, no
+#    journal replay (a valid journal is present on purpose).
+$stPathD = Join-Path $pD '.harness\tasks.json'
+$jrnPathD = Join-Path $pD '.harness\journal.jsonl'
+Set-Content $stPathD -Value '{"version": 1, "tasks": [ OOPS not json' -Encoding UTF8
+$stHD = (Get-FileHash $stPathD).Hash
+$jrnHD = (Get-FileHash $jrnPathD).Hash
+$bkD0 = @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+$rF = Invoke-HFile $pD @('digest')
+$bkD1 = @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+Assert-True 'T-241f corrupt board -> exit 2, state+journal untouched, no repair backup' (
+    $rF.Exit -eq 2 -and $rF.Err -match 'digest' -and $rF.Err -match 'unparseable' -and $rF.Err -match 'refuses to repair' -and
+    (Get-FileHash $stPathD).Hash -eq $stHD -and (Get-FileHash $jrnPathD).Hash -eq $jrnHD -and
+    $bkD1 -eq $bkD0 -and $bkD1 -eq 0)
+
+# g: schema-invalid tasks.json (valid JSON, required fields missing) -> exit 2, never repaired.
+Set-Content $stPathD -Value '{"version": 1, "project": "x", "maxParallel": 5}' -Encoding UTF8
+$stHG = (Get-FileHash $stPathD).Hash
+$rG = Invoke-HFile $pD @('digest')
+Assert-True 'T-241g schema-invalid board -> exit 2, never repaired' (
+    $rG.Exit -eq 2 -and $rG.Err -match 'digest' -and $rG.Err -match 'schema violation' -and
+    (Get-FileHash $stPathD).Hash -eq $stHG -and
+    @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count -eq 0)
+
+# h: missing board -> exit 2 with a clear message.
+$pM = New-TestProject 'proj-t241-missing'
+$rM = Invoke-HFile $pM @('digest')
+Assert-True 'T-241h missing board -> exit 2 with a clear message' (
+    $rM.Exit -eq 2 -and $rM.Err -match 'digest' -and $rM.Err -match 'no board state')
+
+# i: empty board -> every bucket present at zero, no active entries.
+$pE = New-TestProject 'proj-t241-empty'
+Run-H $pE @('init')
+$rE = Invoke-HInProcess $pE @('digest', '-Json')
+$jE = $null; try { $jE = $rE.Out | ConvertFrom-Json } catch { }
+Assert-True 'T-241i empty board JSON: total=0, all 9 buckets present, no active' (
+    $null -ne $jE -and $jE.total -eq 0 -and @($jE.counts.PSObject.Properties).Count -eq 9 -and
+    @($jE.active).Count -eq 0 -and $jE.counts.Ready -eq 0)
+$rE2 = Invoke-HInProcess $pE @('digest')
+Assert-True 'T-241i2 empty board human line: total=0 + claimed-by none' (
+    $rE2.Out -match 'digest: total=0 ' -and $rE2.Out -match 'claimed-by: none')
 
 # ---- T328 / #392: state-index / migrate hardening (Phase 1 read-only index) ----
 $p328 = Join-Path $script:TmpRoot 'proj-t328'
@@ -4285,4 +4726,3 @@ if ($py328) {
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
-

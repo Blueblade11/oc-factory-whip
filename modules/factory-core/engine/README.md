@@ -78,6 +78,54 @@ Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
 default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
 
+### Lightweight doc-fix path (`doc-fix`, T242 / issue #334)
+
+For a prose-only change (e.g. a 5-number fix in evidence/docs) the orchestrator
+may edit the allowlisted file directly and record the edit with
+`doc-fix` instead of dispatching an implementer worktree. The task then goes
+straight to `AwaitingVerification` for an **independent** verifier; all real
+verification gating (stages, verifier identity, completion gate) stays intact.
+
+Command:
+```
+harness.ps1 doc-fix -Project <p> -Id <task> -Files <paths> -Reason <text>
+```
+
+Allowlist (fail-closed, project-relative, normalised to `/`):
+- `.harness/**/*.md` (includes `.harness/evidence/**/*.md`, `.harness/DECISIONS.md`, etc.)
+- `docs/**/*.md`
+
+Denylist (always refused, even if they look like markdown): any code or script
+(`.ps1`, `.js`, ...), `harness.ps1` / `harness-tests.ps1`, manifests
+(`manifest.json`), `agents/**`, `.github/**`, `config/**`, `modules/**`,
+`tools/**`, `orchestration/**`, board state files (`tasks.json`,
+`journal.jsonl`), and any path with traversal or an unknown extension.
+
+Conditions for use:
+- The change is prose-only and touches only allowlisted paths.
+- No code, configuration, manifest, agent definition or board state is changed.
+- The task is Ready/Assigned/InProgress/AwaitingVerification (not Pending/dep-blocked, and not Completed/Verified/Failed/Blocked). A live claimed worker is never stolen (worker-liveness check).
+- The edited files do not overlap an in-flight task's declared scope
+  (file-claim conflict control is preserved).
+
+When a full implementer dispatch is still mandatory:
+- Any non-prose change, or any file outside the allowlist.
+- Changes to code, scripts, manifests, agents, `.github`, `config`, or board state.
+- Anything requiring build/test/runtime verification beyond stages 1 and 6.
+- When file-claim conflicts cannot be resolved.
+
+The command writes a `doc-fix` journal event (with a claim/verifier-independence
+note: `directEdit=true`, `claim='none (orchestrator direct prose edit)'`,
+`verifierIndependence='independent verifier required; ...'`), records a deterministic
+direct-edit identity (`orchestrator-doc-fix`) only when `assignedAgent` is missing
+(no implementer claim fabricated), preserves an existing `assignedAgent` otherwise,
+releases any in-flight claim locks, and transitions the task to `AwaitingVerification`.
+It resets verification records (including carried verdicts, T237 deliverable semantics)
+so the edited deliverable requires full declared-stage re-verification.
+It never self-verifies: verification stages must still be recorded by an
+independent verifier via `verify`/`verify-batch` (same-agent verification is refused),
+and `complete` remains gated on all declared stages resolving with independent verifier identities.
+
 ### Batched verdicts (`verify-batch`, T238 / issue #330)
 
 `verify -Result` records ONE stage per call, so an interruption (AccessViolation,
@@ -390,6 +438,16 @@ in the issue body. `Category — Description` is the canonical recommended style
   actionable issues lacking task IDs: edit title/body (`gh issue edit`),
   record the board ID first, never renumber tasks, never duplicate issues,
   preserve history.
+- **Linkage + derived comments (T239/#331, opt-in)**: `add -Issue <int>` stores a
+  linked GitHub issue number on the task record (and `issue=#N` in the `add`
+  journal detail) and fails closed on a duplicate mapping against another
+  non-terminal task. `link-issue -Project <p> -Id <task> -Issue <int>` cross-links
+  an already-registered task (journal-first; same duplicate guard). `issue-comments
+  -Project <p> [-Id <task>] [-Since <ISO8601>] [-Json]` is a read-only, deterministic
+  renderer that derives comment bodies for `add`, `verify-fail` (from `verify-fail`
+  and `verify ... result=fail` events), and `complete` transitions for linked tasks
+  from the journal + task record — no network calls, no `gh` inside the engine.
+  Exit 0 with empty output/`[]` when none; exit 2 on corrupt state.
 
 ## Reliability features (2026-12-14 upgrade)
 
@@ -939,9 +997,9 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
-retitle, checkpoint, event, receipt, merge-admission, restore, stats, state-index, migrate, update, reap, report, sync`. Self-tests:
+retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 546 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 635 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

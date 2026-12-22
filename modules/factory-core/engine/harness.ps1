@@ -109,7 +109,10 @@ param(
                               #   (mechanical cross-check; requires -Evidence)
     # Issue #66 (D-013): GitHub issue -> board task-ID mapping validation (issue-map verb)
     [string]$Issues,
-    [switch]$All
+    [switch]$All,
+    # T239 (issue #331): GitHub issue linkage on tasks + derived issue comments
+    [int]$Issue = 0,
+    [string]$Since = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -238,10 +241,11 @@ function New-RebuiltTask {
     #                          operations; absent on pre-2.1.6 tasks)
     #   [ correctiveOf=ID ]   (T236/#328: corrective link, NO hard dep edge)
     #   [ taskKind=KIND ]     (T236/#328: task kind preset, e.g. doc-only)
+    #   [ issue=#N ]          (T239/#331: linked GitHub issue number)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -277,6 +281,9 @@ function New-RebuiltTask {
     $taskKind = $null
     if ($full.Groups.Count -ge 12 -and $full.Groups[11].Value) { $correctiveOf = $full.Groups[11].Value }
     if ($full.Groups.Count -ge 13 -and $full.Groups[12].Value) { $taskKind = $full.Groups[12].Value }
+    # T239 (#331): linked GitHub issue number (optional trailing group).
+    $issue = $null
+    if ($full.Groups.Count -ge 14 -and $full.Groups[13].Value) { $issue = [int]$full.Groups[13].Value }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -301,6 +308,7 @@ function New-RebuiltTask {
         receiptOps   = $receiptOps   # T032 (issue #84)
         correctiveOf = $correctiveOf # T236 (#328): corrective link (no hard dep edge)
         taskKind     = $taskKind     # T236 (#328): task kind preset (e.g. doc-only)
+        issue        = $issue        # T239 (#331): linked GitHub issue number (null = none)
         createdAt    = $At
         updatedAt    = $At
     }
@@ -460,6 +468,32 @@ function Repair-StateFromJournal {
             }
             'start' { $t['status'] = 'InProgress'; $t['updatedAt'] = $at }
             'impl-done' {
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['implDoneAt'] = $at
+                $t['status'] = 'AwaitingVerification'
+                $t['updatedAt'] = $at
+            }
+            'doc-fix' {
+                # T242 (issue #334): direct orchestrator prose edit. Strict detail
+                # validation (fail closed); state transition mirrors impl-done.
+                # P008: replay must reconstruct identity + verification reset so a
+                # journal rebuild matches the live doc-fix transition exactly.
+                if ($detail -notmatch 'directEdit=true') { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $m = [regex]::Match($detail, "^files='([^']*)' reason='([^']*)'")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $mi = [regex]::Match($detail, " identity='([^']+)'")
+                if ($mi.Success) {
+                    $t['assignedAgent'] = $mi.Groups[1].Value
+                } elseif ([string]::IsNullOrWhiteSpace([string]$t['assignedAgent'])) {
+                    # Backward compat for pre-identity doc-fix events: deterministic
+                    # direct-edit identity (no implementer claim fabricated).
+                    $t['assignedAgent'] = 'orchestrator-doc-fix'
+                }
+                # doc-fix always resets verification records on the live path
+                # (T237 deliverable changed / full re-verification required).
+                $t['verification'] = @()
                 $t['claimedAt'] = $null
                 $t['workerPid'] = $null
                 $t['workerPidStart'] = $null
@@ -630,6 +664,13 @@ function Repair-StateFromJournal {
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'retitle' journal event for '$id': $detail" }
                 $t['title'] = $m.Groups[2].Value -replace "''", "'"
                 if ($m.Groups[3].Success) { $t['description'] = $m.Groups[4].Value -replace "''", "'" }
+                $t['updatedAt'] = $at
+            }
+            'link-issue' {
+                # T239 (issue #331): cross-link a task to a GitHub issue.
+                $m = [regex]::Match($detail, '^issue=#(\d+)(?: old=#(\d+))?$')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'link-issue' journal event for '$id': $detail" }
+                $t['issue'] = [int]$m.Groups[1].Value
                 $t['updatedAt'] = $at
             }
             'reap' {
@@ -1018,6 +1059,20 @@ function Add-Task {
     $receiptOpsList = @()
     if ($ReceiptOps) { $null = Parse-ReceiptOps $ReceiptOps; $receiptOpsList = @($ReceiptOps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
+    # T239 (issue #331): optional GitHub issue linkage (opt-in). Validate and
+    # fail closed on duplicate mapping against other open/ready (non-terminal)
+    # tasks so one issue number never maps to two active tasks.
+    $issueNum = 0
+    if ($Issue -ne 0) {
+        if ($Issue -lt 0) { throw "Issue number must be a positive integer: $Issue" }
+        $issueNum = [int]$Issue
+        $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+        if ($dup.Count -gt 0) {
+            $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
+            throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
+        }
+    }
+
     $task = [ordered]@{
         id           = $taskId
         title        = $Title
@@ -1042,6 +1097,7 @@ function Add-Task {
         receiptOps   = $receiptOpsList   # T032 (issue #84): empty = gate dormant
         correctiveOf = $correctiveOfId    # T236: corrective link (no hard dep edge)
         taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
+        issue        = $(if ($issueNum -gt 0) { $issueNum } else { $null }) # T239 (#331): linked GitHub issue (null = none)
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -1055,6 +1111,7 @@ function Add-Task {
     if ($receiptOpsList.Count) { $addDetail += " receiptOps=[$($receiptOpsList -join ',')]" }
     if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
     if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
+    if ($issueNum -gt 0) { $addDetail += " issue=#$issueNum" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -1323,6 +1380,7 @@ $script:OperationRiskTable = [ordered]@{
     'claim'         = 'ordinary write'
     'start'         = 'ordinary write'
     'impl-done'     = 'ordinary write'
+    'doc-fix'       = 'ordinary write'   # T242/#334: orchestrator direct prose edit -> AwaitingVerification (no self-verify)
     'verify'        = 'ordinary write'
     'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
@@ -1331,6 +1389,7 @@ $script:OperationRiskTable = [ordered]@{
     'pause'         = 'ordinary write'
     'resume'        = 'ordinary write'
     'retitle'       = 'ordinary write'   # T308/#341: title/description update, journal-first
+    'link-issue'    = 'ordinary write'   # T239/#331: cross-link a task to a GitHub issue, journal-first
     'sync'          = 'ordinary write'
     'event'         = 'ordinary write'
     'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
@@ -2510,6 +2569,138 @@ function Complete-Impl {
     Write-Output "$Id -> AwaitingVerification"
 }
 
+function Normalize-DocFixPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path.Trim().Replace('\', '/')
+    while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+    while ($p.Contains('//')) { $p = $p -replace '//', '/' }
+    return $p.Trim('/')
+}
+
+function Test-DocFixDenied {
+    # Explicit denylist (fail-closed): code, scripts, manifests, G7/infra paths,
+    # agent/config/github trees, board state files and path traversal are never
+    # eligible for the lightweight prose-edit path.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (-not $p) { return $true }
+    if ($p -match '(^|/)\.\.(/|$)') { return $true }
+    $denyPrefixes = @('agents/', '.github/', 'config/', 'modules/', 'tools/', 'orchestration/', 'src/', 'tests/', '.git/')
+    foreach ($pref in $denyPrefixes) { if ($p.StartsWith($pref)) { return $true } }
+    $base = [System.IO.Path]::GetFileName($p)
+    if ($base -in @('tasks.json', 'journal.jsonl', 'manifest.json', 'harness.ps1', 'harness-tests.ps1')) { return $true }
+    if ($p -like '*harness.ps1*') { return $true }
+    $denyExts = @('.ps1', '.psm1', '.psd1', '.json', '.jsonl', '.yml', '.yaml', '.toml', '.cs', '.js', '.ts', '.py', '.sh', '.cmd', '.bat', '.exe', '.dll')
+    $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant()
+    if ($denyExts -contains $ext) { return $true }
+    return $false
+}
+
+function Test-DocFixAllowed {
+    # Explicit allowlist (fail-closed): only prose markdown under .harness/ or docs/.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (Test-DocFixDenied $p) { return $false }
+    if ($p -match '^\.harness/.+\.md$') { return $true }
+    if ($p -match '^docs/.+\.md$') { return $true }
+    return $false
+}
+
+function Doc-Fix-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
+    if (-not $Files) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
+    if (-not $Reason) { throw "doc-fix for '$Id' requires -Reason." }
+    $fileList = @(Normalize-FileList -List $Files)
+    if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires at least one file." }
+    foreach ($f in $fileList) {
+        if ($f -match "['`r`n]") { throw "doc-fix refused for '$Id': file path contains unsupported quote/control characters: $f" }
+        if (-not (Test-DocFixAllowed $f)) {
+            throw "doc-fix refused for '$Id': path is not in the prose-only allowlist (or is denylisted): $f"
+        }
+    }
+    if ($Reason -match "['`r`n]") { throw "doc-fix refused for '$Id': -Reason contains unsupported quote/control characters." }
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -in @('Completed', 'Verified', 'Failed', 'Blocked', 'Pending')) {
+        throw "Cannot doc-fix task '$Id' in status $($t.status); task must be Ready/Assigned/InProgress/AwaitingVerification with satisfied deps."
+    }
+    # I85B: do not steal a live worker's claim.
+    if ($t.status -in @('Assigned', 'InProgress')) {
+        Assert-WorkerDead $t 'doc-fix'
+    }
+    # File-claim conflict control is preserved: a direct prose edit must not
+    # overlap an in-flight task's declared scope.
+    $conflicts = @()
+    foreach ($other in (Get-InFlightTasks $State)) {
+        if ($other.id -eq $t.id) { continue }
+        foreach ($f in $fileList) {
+            foreach ($g in @($other.files)) {
+                if (Test-PathOverlap $f $g) { $conflicts += "$($other.id):$g" }
+            }
+        }
+    }
+    $conflicts = @($conflicts | Select-Object -Unique)
+    if ($conflicts.Count -gt 0) {
+        throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap before a direct prose edit."
+    }
+    # I85E (A): best-effort integration identity (nulls are acceptable; restore
+    # fails closed later). An explicit -Ref is a hard error when unresolvable.
+    $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
+    # T237 (issue #324 item D) semantics: a direct edit changes the deliverable.
+    # Invalidate carried-forward verdicts exactly as impl-done does; also reset
+    # any non-carried verification records because they were not issued against
+    # this doc-fix deliverable. Full declared-stage re-verification is required.
+    $newDeliverable = Get-DeliverableFingerprint -Branch $identity.branch -Commit $identity.commit -Files ($fileList -join ',')
+    $carried = @($t.verification | Where-Object { $_['carried'] })
+    if ($carried.Count -gt 0) {
+        $droppedStages = @($carried | Where-Object { [string]$_['deliverable'] -ne $newDeliverable } | ForEach-Object { [int]$_['stage'] } | Sort-Object -Unique)
+        if ($droppedStages.Count -gt 0) {
+            Write-Journal $harnessDir 'carried-invalidated' $Id "stages=[$($droppedStages -join ',')] reason='deliverable changed (doc-fix)' deliverable='$newDeliverable'"
+        }
+    }
+    $hadVerification = @($t.verification).Count -gt 0
+    $t.verification = @()
+    # Release any in-flight claim locks. Do not fabricate an implementer claim;
+    # record a deterministic direct-edit identity only when missing so an
+    # independent verifier can satisfy the T074 identity check.
+    $agentWasMissing = [string]::IsNullOrWhiteSpace([string]$t.assignedAgent)
+    if ($agentWasMissing) { $t.assignedAgent = 'orchestrator-doc-fix' }
+    if ($t.agentSlot) { Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot }
+    $t.agentSlot = $null
+    $t.claimedAt = $null
+    $t.workerPid = $null
+    $t.workerPidStart = $null
+    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.status = 'AwaitingVerification'
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.handoff = [ordered]@{
+        files       = ($fileList -join ',')
+        commands    = $Commands
+        tests       = '(prose-only doc fix; no build/tests run)'
+        failures    = $Failures
+        assumptions = $Reason
+        verifyNeeds = $VerifyNeeds
+        branch      = $identity.branch
+        commit      = $identity.commit
+        directEdit  = $true
+        deliverable = $newDeliverable
+        at          = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $filesStr = $fileList -join ','
+    $agentNote = if ($agentWasMissing) { "assignedAgent set to 'orchestrator-doc-fix' (no implementer dispatch)" } else { "assignedAgent preserved ($($t.assignedAgent))" }
+    $identityValue = [string]$t.assignedAgent
+    $detail = "files='$filesStr' reason='$Reason' directEdit=true identity='$identityValue' verificationReset=true claim='direct-edit (no implementer dispatch)' verifierIndependence='independent verifier required; $agentNote' resetVerification=$hadVerification"
+    # P008 (issue #5): journal-first ordering.
+    Write-Journal $harnessDir 'doc-fix' $Id $detail
+    Write-State $State $harnessDir
+    Write-Output "$Id -> AwaitingVerification (doc-fix direct prose edit recorded)"
+}
+
 function Assert-VerifierIndependence {
     # T074 (issue #158): central, fail-closed verifier-independence check.
     # Used by BOTH Record-Verify (before any mutation) and Complete-Task
@@ -3174,6 +3365,38 @@ function Retitle-Task {
     Write-Output "$Id retitled: '$oldTitle' -> '$Title'$descNote"
 }
 
+function Link-Issue {
+    # T239 (issue #331): cross-link an already-registered task to a GitHub issue.
+    # Journal-first like every other state mutation. Fails closed on duplicate
+    # mapping against other open/ready (non-terminal) tasks.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'Missing -Id' }
+    if ($Issue -le 0) { throw "Missing or invalid -Issue (positive integer required): $Issue" }
+    $issueNum = [int]$Issue
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    $old = $null
+    if ($null -ne $t.issue -and [int]$t.issue -gt 0) { $old = [int]$t.issue }
+    if ($old -eq $issueNum) {
+        Write-Output "$Id unchanged: issue already #$issueNum; no journal or state write."
+        return
+    }
+    $dup = @($State.tasks | Where-Object { $_.id -ne $Id -and $null -ne $_.issue -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+    if ($dup.Count -gt 0) {
+        $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
+        throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
+    }
+    $t.issue = $issueNum
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $detail = "issue=#$issueNum"
+    if ($null -ne $old) { $detail += " old=#$old" }
+    Write-Journal $harnessDir 'link-issue' $Id $detail
+    Write-State $State $harnessDir
+    $oldText = if ($null -ne $old) { " (was #$old)" } else { '' }
+    Write-Output "$Id linked to issue #$issueNum$oldText"
+}
+
 function Get-NumericTokens {
     # Extract normalized numeric tokens from arbitrary text (CSV cell values).
     param([string]$Text)
@@ -3468,6 +3691,287 @@ function Show-Stats {
         }
         else { Write-Output 'Journal: empty' }
     }
+}
+
+function Get-IssueCommentTransitions {
+    # T239 (issue #331): read-only derivation of GitHub issue comment bodies
+    # from journal transitions. NO network calls, NO gh, NO state writes.
+    # Emits one object per transition for tasks linked to a GitHub issue.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
+
+    # Board read is strictly read-only (corrupt state -> throw).
+    $State = Read-State $harnessDir -ReadOnly
+    $taskById = @{}
+    foreach ($t in @($State.tasks)) { $taskById[[string]$t.id] = $t }
+
+    $sinceAt = $null
+    if ($Since) {
+        $sinceParsed = [datetimeoffset]::MinValue
+        if (-not [datetimeoffset]::TryParse($Since, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$sinceParsed)) {
+            throw "Invalid -Since timestamp (expected ISO8601): $Since"
+        }
+        $sinceAt = $sinceParsed
+    }
+
+    $jrnPath = Get-JournalPath $harnessDir
+    $events = @()
+    if (Test-Path $jrnPath) {
+        $lines = @(Get-Content $jrnPath -Encoding UTF8)
+        foreach ($line in $lines) {
+            if (-not $line.Trim()) { continue }
+            $e = $null
+            try { $e = ($line | ConvertFrom-Json) } catch { throw "Journal is corrupted/unreadable: $($_.Exception.Message)" }
+            if ($null -eq $e) { continue }
+            $events += $e
+        }
+    }
+
+    $out = @()
+    foreach ($e in $events) {
+        $cmd = [string]$e.cmd
+        $taskId = [string]$e.task
+        $detail = [string]$e.detail
+        $at = [string]$e.at
+
+        $isVerifyFail = $false
+        $isComplete = $false
+        $isAdd = $false
+        if ($cmd -eq 'add') { $isAdd = $true }
+        elseif ($cmd -eq 'verify-fail') { $isVerifyFail = $true }
+        elseif ($cmd -eq 'verify') {
+            # Spec: include verify ... result=fail (in addition to verify-fail cmd events).
+            if ($detail -match '(?:^|\s)result=fail(?:\s|$)') { $isVerifyFail = $true } else { continue }
+        }
+        elseif ($cmd -eq 'complete') { $isComplete = $true }
+        else { continue }
+
+        if ($Id -and $taskId -ne $Id) { continue }
+
+        $task = $null
+        if ($taskById.ContainsKey($taskId)) { $task = $taskById[$taskId] }
+        $issueNum = $null
+        if ($task -and $null -ne $task.issue -and [int]$task.issue -gt 0) { $issueNum = [int]$task.issue }
+        if (-not $issueNum) { continue }
+
+        if ($null -ne $sinceAt) {
+            $eventAt = [datetimeoffset]::MinValue
+            $okAt = [datetimeoffset]::TryParse($at, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$eventAt)
+            if (-not $okAt) { throw "Journal event has invalid timestamp for task '$taskId': $at" }
+            if ($eventAt -lt $sinceAt) { continue }
+        }
+
+        $title = ''
+        if ($task -and $null -ne $task.title) { $title = [string]$task.title }
+        $status = ''
+        if ($task -and $null -ne $task.status) { $status = [string]$task.status }
+
+        $eventName = ''
+        $statusLine = ''
+        $extraLines = @()
+        if ($isAdd) {
+            $eventName = 'add'
+            $statusLine = 'Pending (registered)'
+            $extraLines += "- Status: $statusLine"
+        }
+        elseif ($isVerifyFail) {
+            $eventName = 'verify-fail'
+            $statusLine = 'Failed (verification)'
+            $extraLines += "- Status: $statusLine"
+            $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*?)' evidence='(.*?)' by='(.*?)'(?: tokens='(.*?)')?(?: kind='(transient|permanent|)?')?")
+            if ($m.Success) {
+                $stage = $m.Groups[1].Value; $result = $m.Groups[2].Value; $note = $m.Groups[3].Value; $evidence = $m.Groups[4].Value; $by = $m.Groups[5].Value; $kind = $m.Groups[7].Value
+                $extraLines += "- Verification: stage=$stage result=$result"
+                if ($kind) { $extraLines += "- FailureKind: $kind" }
+                if ($by) { $extraLines += "- By: $by" }
+                if ($note) { $extraLines += "- Note: $note" }
+                if ($evidence) { $extraLines += "- Evidence: $evidence" }
+            }
+        }
+        elseif ($isComplete) {
+            $eventName = 'complete'
+            $statusLine = 'Completed'
+            $extraLines += "- Status: $statusLine"
+            $mDeliv = [regex]::Match($detail, 'deliverables=\[(.*?)\]')
+            if ($mDeliv.Success -and $mDeliv.Groups[1].Value) { $extraLines += "- Deliverables: $($mDeliv.Groups[1].Value)" }
+            $mNote = [regex]::Match($detail, "note='(.*)'$")
+            if ($mNote.Success -and $mNote.Groups[1].Value) { $extraLines += "- Note: $($mNote.Groups[1].Value)" }
+        }
+
+        $marker = "<!-- harness:issue-comment task=$taskId event=$eventName at=$at issue=$issueNum -->"
+        $bodyLines = @()
+        $bodyLines += $marker
+        $bodyLines += "## harness: $taskId $eventName (issue #$issueNum)"
+        $bodyLines += ''
+        $bodyLines += "- Task: $taskId - $title"
+        $bodyLines += "- Issue: #$issueNum"
+        $bodyLines += "- Event: $eventName"
+        $bodyLines += "- At: $at"
+        foreach ($l in $extraLines) { $bodyLines += $l }
+        $bodyLines += "- Detail: $detail"
+        $body = ($bodyLines -join "`n")
+
+        $out += [pscustomobject]@{
+            issue  = $issueNum
+            task   = $taskId
+            title  = $title
+            event  = $eventName
+            at     = $at
+            status = $statusLine
+            detail = $detail
+            body   = $body
+        }
+    }
+    return @($out)
+}
+
+function Show-IssueComments {
+    # T239 (issue #331): read-only verb. Renders derived issue comments.
+    # Exit 0 with empty output (or empty JSON array) when none found.
+    # Exit 2 on corrupt/unreadable state or invalid args.
+    param([string]$ProjectPath)
+    $rows = $null
+    try {
+        $rows = @(Get-IssueCommentTransitions -ProjectPath $ProjectPath)
+    }
+    catch {
+        [Console]::Error.WriteLine("issue-comments: $($_.Exception.Message)")
+        exit 2
+    }
+    if ($Json) {
+        if ($rows.Count -eq 0) { Write-Output '[]'; return }
+        $rows | ConvertTo-Json -Depth 6
+        return
+    }
+    if ($rows.Count -eq 0) { return }
+    foreach ($r in $rows) {
+        Write-Output $r.body
+        Write-Output ''
+        Write-Output '---'
+    }
+}
+
+function ConvertTo-DigestText {
+    # T241: stable text for digest fields. ConvertFrom-Json turns ISO-8601 date
+    # strings into [datetime] on read, and [string] on that would emit a locale
+    # format - always re-emit ISO-8601 UTC so the digest is locale-independent
+    # and directly comparable with the journal.
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [datetime]) {
+        $d = $Value
+        if ($d.Kind -eq [System.DateTimeKind]::Unspecified) { $d = [datetime]::SpecifyKind($d, [System.DateTimeKind]::Utc) }
+        return $d.ToUniversalTime().ToString('o')
+    }
+    return [string]$Value
+}
+
+function Get-DigestRecord {
+    # T241 (issue #333): authoritative status digest derived from ONE board read.
+    # Pure formatter - the caller reads the state and nothing is written here.
+    # The record feeds both the human line and the -Json form, and `report`
+    # renders the very same line into PROJECT_STATE.md (no hand-typed counts).
+    # 'Claimed' is the operator-facing bucket for the engine's Assigned status
+    # (claim: Ready -> Assigned). Every bucket is always present (zero included)
+    # so a digest can never be silently truncated.
+    param($State, [string]$Timestamp)
+    if (-not $Timestamp) { $Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss') + 'Z' }
+    $tasks = @($State.tasks)
+    $statusMap = [ordered]@{
+        Pending              = 'Pending'
+        Ready                = 'Ready'
+        Claimed              = 'Assigned'
+        InProgress           = 'InProgress'
+        AwaitingVerification = 'AwaitingVerification'
+        Verified             = 'Verified'
+        Failed               = 'Failed'
+        Blocked              = 'Blocked'
+        Completed            = 'Completed'
+    }
+    $counts = [ordered]@{}
+    foreach ($k in $statusMap.Keys) { $counts[$k] = 0 }
+    foreach ($t in $tasks) {
+        $s = [string]$t['status']
+        foreach ($k in $statusMap.Keys) {
+            if ($statusMap[$k] -eq $s) { $counts[$k] = $counts[$k] + 1; break }
+        }
+    }
+    $active = @()
+    foreach ($t in $tasks) {
+        # Claimed/active = every unfinished owned state (same set the checkpoint
+        # verb treats as active); claimed-by fields are emitted only when present.
+        if ([string]$t['status'] -notin @('Assigned', 'InProgress', 'AwaitingVerification', 'Verified')) { continue }
+        $workerPid = $null
+        $n = 0
+        if ($null -ne $t['workerPid'] -and [int]::TryParse([string]$t['workerPid'], [ref]$n) -and $n -gt 0) { $workerPid = $n }
+        $session = $null
+        foreach ($sk in @('sessionID', 'sessionId', 'session')) {
+            if ($t[$sk]) { $session = [string]$t[$sk]; break }
+        }
+        $active += [ordered]@{
+            id            = [string]$t['id']
+            status        = [string]$t['status']
+            assignedAgent = if ($t['assignedAgent']) { [string]$t['assignedAgent'] } else { $null }
+            workerPid     = $workerPid
+            agentSlot     = if ($t['agentSlot']) { [string]$t['agentSlot'] } else { $null }
+            session       = ConvertTo-DigestText $session
+            claimedAt     = ConvertTo-DigestText $t['claimedAt']
+        }
+    }
+    return [ordered]@{
+        timestamp = $Timestamp
+        total     = $tasks.Count
+        counts    = $counts
+        active    = $active
+    }
+}
+
+function Format-DigestLine {
+    # T241: the one compact digest line, shared verbatim by `digest` and `report`.
+    param($Digest)
+    $slugs = @{
+        Pending = 'pending'; Ready = 'ready'; Claimed = 'claimed'
+        InProgress = 'in-progress'; AwaitingVerification = 'awaiting-verification'
+        Verified = 'verified'; Failed = 'failed'; Blocked = 'blocked'; Completed = 'completed'
+    }
+    $parts = @()
+    foreach ($k in $Digest.counts.Keys) { $parts += "$($slugs[$k])=$($Digest.counts[$k])" }
+    $line = "digest: total=$($Digest.total) " + ($parts -join ' ')
+    $owners = @()
+    foreach ($a in @($Digest.active)) {
+        $o = "$($a.id) $($a.status) agent=$(if ($a.assignedAgent) { $a.assignedAgent } else { '-' })"
+        $o += " pid=$(if ($null -ne $a.workerPid) { $a.workerPid } else { '-' })"
+        $o += " slot=$(if ($a.agentSlot) { $a.agentSlot } else { '-' })"
+        if ($a.session) { $o += " session=$($a.session)" }
+        $o += " claimedAt=$(if ($a.claimedAt) { $a.claimedAt } else { '-' })"
+        $owners += $o
+    }
+    $line += ' | claimed-by: ' + $(if ($owners.Count) { $owners -join '; ' } else { 'none' })
+    $line += " | at $($Digest.timestamp)"
+    return $line
+}
+
+function Show-Digest {
+    # T241 (issue #333): read-only one-call status digest. STRICTLY read-only
+    # like issue-map: Read-State -ReadOnly, so a corrupt/schema-invalid
+    # tasks.json is a clear error (exit 2) - never repaired, no journal replay,
+    # no backup write, no journal/state write of any kind. -Json emits the same
+    # record as structured JSON.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Get-StatePath $harnessDir))) {
+        [Console]::Error.WriteLine('digest: no board state found; run init first.')
+        exit 2
+    }
+    try { $State = Read-State $harnessDir -ReadOnly }
+    catch {
+        [Console]::Error.WriteLine("digest: $($_.Exception.Message)")
+        exit 2
+    }
+    $record = Get-DigestRecord $State
+    if ($Json) { $record | ConvertTo-Json -Depth 10; return }
+    Write-Output (Format-DigestLine $record)
 }
 
 function Show-IssueMap {
@@ -3816,6 +4320,9 @@ $script:ReportFileCaps = @{
 $script:ArchiveChunkCapBytes = 1048576
 $script:ReportPointerReserve = 512
 $script:ReportStampPattern = '_Generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC_'
+# T241: the digest line's own timestamp suffix is equally volatile - normalized
+# alongside the _Generated stamp so a repeat report stays a true no-op.
+$script:DigestStampPattern = ' \| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?Z?'
 
 function Get-TextSha256 {
     param([string]$Text)
@@ -3954,15 +4461,15 @@ function Select-ReportWindow {
 }
 
 function Write-RenderedMemoryFile {
-    # Writes only when the content changed. The _Generated stamp is volatile,
-    # so content identical modulo the stamp leaves the file untouched - a
-    # repeat report is a true no-op with the same live bytes.
+    # Writes only when the content changed. The _Generated stamp and the digest
+    # line's timestamp are volatile, so content identical modulo them leaves the
+    # file untouched - a repeat report is a true no-op with the same live bytes.
     param([string]$Path, [string]$Content)
     if (Test-Path -LiteralPath $Path) {
         $old = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
         if ($null -eq $old) { $old = '' }
-        $a = [regex]::Replace($old, $script:ReportStampPattern, '_Generated: <stamp>_')
-        $b = [regex]::Replace($Content, $script:ReportStampPattern, '_Generated: <stamp>_')
+        $a = [regex]::Replace([regex]::Replace($old, $script:ReportStampPattern, '_Generated: <stamp>_'), $script:DigestStampPattern, ' | at <stamp>')
+        $b = [regex]::Replace([regex]::Replace($Content, $script:ReportStampPattern, '_Generated: <stamp>_'), $script:DigestStampPattern, ' | at <stamp>')
         if ($a -eq $b) { return $false }
     }
     Set-Content -LiteralPath $Path -Value $Content -Encoding utf8
@@ -3978,6 +4485,9 @@ function Update-Report {
     $State = Read-State $harnessDir
     $tasks = @($State.tasks | ForEach-Object { [pscustomobject]@{ k = [string]$_.id; t = $_ } } | Sort-Object k | ForEach-Object { $_.t })
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+    # T241 (issue #333): PROJECT_STATE renders the SAME script-derived digest line
+    # as the `digest` verb - counts and claimed-by ownership are never hand-typed.
+    $digestLine = Format-DigestLine (Get-DigestRecord -State $State -Timestamp $now)
     $leaf = Split-Path $projectRoot -Leaf
     $done = @($tasks | Where-Object { $_.status -eq 'Completed' })
     $notDone = @($tasks | Where-Object { $_.status -ne 'Completed' })
@@ -4038,7 +4548,6 @@ function Update-Report {
     $brief = ''
     $briefPath = Join-Path $projectRoot '.harness\PROJECT.md'
     if (Test-Path $briefPath) { $brief = (Get-Content $briefPath -Raw -Encoding UTF8).Trim() }
-    $counts = $tasks | Group-Object status | ForEach-Object { "$($_.Name): $($_.Count)" }
     $active = @($tasks | Where-Object { $_.status -in @('Assigned', 'InProgress', 'AwaitingVerification') })
     $blockers = @($tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
     $statePre = [System.Text.StringBuilder]::new()
@@ -4048,7 +4557,9 @@ function Update-Report {
     if ($brief) { [void]$statePre.AppendLine($brief); [void]$statePre.AppendLine("") }
     [void]$statePre.AppendLine("## Status snapshot")
     [void]$statePre.AppendLine("")
-    [void]$statePre.AppendLine("_Generated: ${now}_  |  $(if ($counts) { $counts -join ' · ' } else { 'no tasks yet' })")
+    [void]$statePre.AppendLine("_Generated: ${now}_")
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine($digestLine)
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Active work")
     [void]$statePre.AppendLine("")
@@ -4182,6 +4693,7 @@ try {
         'claim'      { Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
+        'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
         'verify'     { Record-Verify -ProjectPath $Project }
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
@@ -4193,6 +4705,8 @@ try {
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
         'retitle'    { Retitle-Task -ProjectPath $Project -HasDesc $PSBoundParameters.ContainsKey('Desc') }
+        'link-issue' { Link-Issue -ProjectPath $Project }
+        'issue-comments' { Show-IssueComments -ProjectPath $Project }
         'global-pause' { 
             $gpPath = Get-GlobalPauseStatePath
             Enter-GlobalPauseLock -Path $gpPath
@@ -4243,6 +4757,7 @@ try {
                 Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
             }
         }
+        'digest'     { Show-Digest -ProjectPath $Project }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -4259,7 +4774,7 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>]   register a task
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
@@ -4270,6 +4785,14 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+  doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
+            [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
+            T242/#334: orchestrator direct prose edit on an allowlisted prose-only
+            path (allowlist: .harness/**/*.md, docs/**/*.md; denylist: code,
+            scripts, manifests, agents/, .github/, config/, board state files).
+            Records a 'doc-fix' journal event (claim/verifier-independence note)
+            and marks the task AwaitingVerification for an INDEPENDENT verifier;
+            no implementer dispatch, no self-verification; verification gating intact.
             (FR-10: structured handoff required - files changed + what was run;
             I85E: records the integration identity - -Ref branch (resolved repo-wide,
             hard error when unresolvable) or a best-effort repo probe - on the handoff,
@@ -4318,6 +4841,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         old/new values recorded, every other field
                                                         preserved; identical values are a no-op
                                                         (no journal or state write)
+  link-issue -Project <path> -Id .. -Issue <int>        T239/#331: cross-link an existing task to a
+                                                        GitHub issue (journal-first; duplicate
+                                                        open-task mapping refused)
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09;
@@ -4359,6 +4885,14 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
   migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
                                                        T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
+  issue-comments -Project <path> [-Id <task>] [-Since <ISO8601>] [-Json]
+                                                        T239/#331: read-only, deterministic issue
+                                                        comment bodies derived from journal transitions
+                                                        (add / verify-fail / complete); no gh/network;
+                                                        exit 0 empty when none, exit 2 on corrupt state
+  digest    -Project <path> [-Json]                     T241/#333: one compact authoritative status line - every status count
+            (claimed = Assigned) + claimed-by (agent/pid/slot/session/claimedAt) per active task + total + timestamp;
+            strictly read-only (corrupt board = exit 2, never repaired); `report` renders the same line into PROJECT_STATE.md
   issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
             title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
             board id; read-only; OPEN issues only unless -All)
@@ -4377,6 +4911,3 @@ Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
-
-
-
