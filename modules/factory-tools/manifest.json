@@ -227,6 +227,16 @@
       "sha256": "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
     },
     {
+      "src": "tools/scope-config-audit-tests.ps1",
+      "dest": "tools/scope-config-audit-tests.ps1",
+      "sha256": "832CC5EFF84D5BB44DC1F56EF9124CC24F7931A18E6CD104371398BAA4F54052"
+    },
+    {
+      "src": "tools/scope-config-audit.ps1",
+      "dest": "tools/scope-config-audit.ps1",
+      "sha256": "CA63BB6FC69B50014B73FA5C21104B6E7FC7D2CC533C04B7F1E54CA6D44B4899"
+    },
+    {
       "src": "tools/secret-redaction-tests.ps1",
       "dest": "tools/secret-redaction-tests.ps1",
       "sha256": "80153EC3F248EF2AD580916BDA1ECAB493FEA0A9B07C428A476EA95214865C7C"
