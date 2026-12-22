@@ -1335,6 +1335,7 @@ $script:OperationRiskTable = [ordered]@{
     'claim'         = 'ordinary write'
     'start'         = 'ordinary write'
     'impl-done'     = 'ordinary write'
+    'doc-fix'       = 'ordinary write'   # T242/#334: orchestrator direct prose edit -> AwaitingVerification (no self-verify)
     'verify'        = 'ordinary write'
     'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
@@ -2569,16 +2570,22 @@ function Doc-Fix-Task {
     $fileList = @(Normalize-FileList -List $Files)
     if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires at least one file." }
     foreach ($f in $fileList) {
+        if ($f -match "['`r`n]") { throw "doc-fix refused for '$Id': file path contains unsupported quote/control characters: $f" }
         if (-not (Test-DocFixAllowed $f)) {
             throw "doc-fix refused for '$Id': path is not in the prose-only allowlist (or is denylisted): $f"
         }
     }
+    if ($Reason -match "['`r`n]") { throw "doc-fix refused for '$Id': -Reason contains unsupported quote/control characters." }
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
-    if ($t.status -in @('Completed', 'Verified', 'Failed', 'Blocked')) {
-        throw "Cannot doc-fix task '$Id' in status $($t.status)."
+    if ($t.status -in @('Completed', 'Verified', 'Failed', 'Blocked', 'Pending')) {
+        throw "Cannot doc-fix task '$Id' in status $($t.status); task must be Ready/Assigned/InProgress/AwaitingVerification with satisfied deps."
+    }
+    # I85B: do not steal a live worker's claim.
+    if ($t.status -in @('Assigned', 'InProgress')) {
+        Assert-WorkerDead $t 'doc-fix'
     }
     # File-claim conflict control is preserved: a direct prose edit must not
     # overlap an in-flight task's declared scope.
@@ -2598,8 +2605,25 @@ function Doc-Fix-Task {
     # I85E (A): best-effort integration identity (nulls are acceptable; restore
     # fails closed later). An explicit -Ref is a hard error when unresolvable.
     $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
-    # Release any in-flight claim locks (no implementer claim is created or
-    # mutated: assignedAgent is preserved verbatim).
+    # T237 (issue #324 item D) semantics: a direct edit changes the deliverable.
+    # Invalidate carried-forward verdicts exactly as impl-done does; also reset
+    # any non-carried verification records because they were not issued against
+    # this doc-fix deliverable. Full declared-stage re-verification is required.
+    $newDeliverable = Get-DeliverableFingerprint -Branch $identity.branch -Commit $identity.commit -Files ($fileList -join ',')
+    $carried = @($t.verification | Where-Object { $_['carried'] })
+    if ($carried.Count -gt 0) {
+        $droppedStages = @($carried | Where-Object { [string]$_['deliverable'] -ne $newDeliverable } | ForEach-Object { [int]$_['stage'] } | Sort-Object -Unique)
+        if ($droppedStages.Count -gt 0) {
+            Write-Journal $harnessDir 'carried-invalidated' $Id "stages=[$($droppedStages -join ',')] reason='deliverable changed (doc-fix)' deliverable='$newDeliverable'"
+        }
+    }
+    $hadVerification = @($t.verification).Count -gt 0
+    $t.verification = @()
+    # Release any in-flight claim locks. Do not fabricate an implementer claim;
+    # record a deterministic direct-edit identity only when missing so an
+    # independent verifier can satisfy the T074 identity check.
+    $agentWasMissing = [string]::IsNullOrWhiteSpace([string]$t.assignedAgent)
+    if ($agentWasMissing) { $t.assignedAgent = 'orchestrator-doc-fix' }
     if ($t.agentSlot) { Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot }
     $t.agentSlot = $null
     $t.claimedAt = $null
@@ -2618,10 +2642,12 @@ function Doc-Fix-Task {
         branch      = $identity.branch
         commit      = $identity.commit
         directEdit  = $true
+        deliverable = $newDeliverable
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
     $filesStr = $fileList -join ','
-    $detail = "files='$filesStr' reason='$Reason' directEdit=true claim='none (orchestrator direct prose edit)' verifierIndependence='independent verifier required; assignedAgent unchanged'"
+    $agentNote = if ($agentWasMissing) { "assignedAgent set to 'orchestrator-doc-fix' (no implementer dispatch)" } else { "assignedAgent preserved ($($t.assignedAgent))" }
+    $detail = "files='$filesStr' reason='$Reason' directEdit=true claim='none (orchestrator direct prose edit)' verifierIndependence='independent verifier required; $agentNote' resetVerification=$hadVerification"
     # P008 (issue #5): journal-first ordering.
     Write-Journal $harnessDir 'doc-fix' $Id $detail
     Write-State $State $harnessDir

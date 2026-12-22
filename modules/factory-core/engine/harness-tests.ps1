@@ -4261,6 +4261,59 @@ $r242x = Invoke-HFile -Proj $pT242x -Cmd @('list')
 Assert-True 'T-242e corrupt-state fail-closed on malformed doc-fix detail' (
     $r242x.Exit -ne 0 -and $r242x.Err -match "Recovery refused: unparseable 'doc-fix'")
 
+# (F1 regression) doc-fix on unclaimed Ready task must not dead-end at verify.
+$pT242f1 = New-TestProject 'proj-t242-f1-ready'
+Run-H $pT242f1 @('init')
+Run-H $pT242f1 @('add', '-Id', 'T001', '-Title', 'ready doc fix', '-Verify', '1,6', '-Files', 'docs/x.md')
+$out242f1 = & $script:Harness doc-fix -Project $pT242f1 -Id T001 -Files 'docs/x.md' -Reason 'fix prose numbers' 2>&1 | Out-String
+$t242f1 = (Get-Content (Join-Path $pT242f1 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f1 doc-fix allowed on unclaimed Ready task' ($out242f1 -match 'AwaitingVerification' -and $t242f1.status -eq 'AwaitingVerification')
+Assert-True 'T-242f1b deterministic direct-edit identity recorded (no implementer claim fabricated)' ($t242f1.assignedAgent -eq 'orchestrator-doc-fix')
+$out242f1v = & $script:Harness verify -Project $pT242f1 -Id T001 -Stage 1 -Result pass -By 'independent-verifier' -Note 'ok' 2>&1 | Out-String
+$out242f1v2 = & $script:Harness verify -Project $pT242f1 -Id T001 -Stage 6 -Result pass -By 'independent-verifier' -Note 'ok' 2>&1 | Out-String
+$t242f1 = (Get-Content (Join-Path $pT242f1 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f1c independent verifier can verify after doc-fix (no dead-end)' ($t242f1.status -eq 'Verified' -and $out242f1v2 -match 'Verified')
+# self-verification still refused
+$pT242f1s = New-TestProject 'proj-t242-f1-self'
+Run-H $pT242f1s @('init')
+Run-H $pT242f1s @('add', '-Id', 'T001', '-Title', 'ready doc fix', '-Verify', '1,6', '-Files', 'docs/x.md')
+Run-H $pT242f1s @('doc-fix', '-Id', 'T001', '-Files', 'docs/x.md', '-Reason', 'r')
+$r242f1s = Invoke-HInProcess -Proj $pT242f1s -Cmd @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'orchestrator-doc-fix', '-Note', 'x')
+Assert-True 'T-242f1d self-verification refused for doc-fix identity' ($r242f1s.Threw -and $r242f1s.Err -match 'same-agent verification refused')
+
+# (F2 regression) carried/stale verdicts must not survive doc-fix.
+$pT242f2 = New-TestProject 'proj-t242-f2-carried'
+Run-H $pT242f2 @('init')
+Run-H $pT242f2 @('add', '-Id', 'T001', '-Title', 'carried', '-Verify', '1,6', '-Files', 'docs/x.md')
+Run-H $pT242f2 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pT242f2 @('start', '-Id', 'T001')
+Run-H $pT242f2 @('impl-done', '-Id', 'T001', '-Files', 'docs/x.md', '-Tests', 'ok')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl ok', '-By', 'external-verifier')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '6', '-Result', 'fail', '-Note', 'review fail', '-By', 'external-verifier')
+Run-H $pT242f2 @('reopen', '-Id', 'T001', '-KeepStages')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2 setup: carried stage 1 present' (@($t242f2.verification | Where-Object { [int]$_.stage -eq 1 -and $_.carried -eq $true }).Count -eq 1)
+Run-H $pT242f2 @('doc-fix', '-Id', 'T001', '-Files', 'docs/x.md', '-Reason', 'prose fix')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2b doc-fix invalidates carried/stale verification records' (@($t242f2.verification).Count -eq 0 -and $t242f2.status -eq 'AwaitingVerification')
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '6', '-Result', 'pass', '-Note', 'review ok', '-By', 'external-verifier')
+$t242f2 = (Get-Content (Join-Path $pT242f2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242f2c only stage 6 cannot reach Verified after doc-fix reset' ($t242f2.status -eq 'AwaitingVerification')
+$gated242f2 = Invoke-HInProcess -Proj $pT242f2 -Cmd @('complete', '-Id', 'T001')
+Assert-True 'T-242f2d complete refused until all declared stages re-pass' ($gated242f2.Threw)
+Run-H $pT242f2 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-Note', 'impl rechecked', '-By', 'external-verifier')
+Assert-Ok 'T-242f2e complete after full re-verification' $pT242f2 @('complete', '-Id', 'T001') 'T001 -> Completed'
+
+# (F3/F4 low-risk) reject Pending, reject quote/control chars.
+$pT242f3 = New-TestProject 'proj-t242-f3'
+Run-H $pT242f3 @('init')
+Run-H $pT242f3 @('add', '-Id', 'T001', '-Title', 'dep', '-Verify', '1,6', '-Files', 'docs/a.md')
+Run-H $pT242f3 @('add', '-Id', 'T002', '-Title', 'blocked by dep', '-Verify', '1,6', '-Files', 'docs/b.md', '-Deps', 'T001')
+$r242f3 = Invoke-HInProcess -Proj $pT242f3 -Cmd @('doc-fix', '-Id', 'T002', '-Files', 'docs/b.md', '-Reason', 'r')
+Assert-True 'T-242f3 Pending/dep-blocked task refused' ($r242f3.Threw -and $r242f3.Err -match 'status Pending')
+$r242f4 = Invoke-HInProcess -Proj $pT242f3 -Cmd @('doc-fix', '-Id', 'T001', '-Files', "docs/bad'name.md", '-Reason', 'r')
+Assert-True 'T-242f4 quote in file path refused (journal-safe)' ($r242f4.Threw -and $r242f4.Err -match 'quote/control')
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0

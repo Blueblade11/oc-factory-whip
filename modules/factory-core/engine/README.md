@@ -104,7 +104,7 @@ Denylist (always refused, even if they look like markdown): any code or script
 Conditions for use:
 - The change is prose-only and touches only allowlisted paths.
 - No code, configuration, manifest, agent definition or board state is changed.
-- The task is not Completed/Verified/Failed/Blocked.
+- The task is Ready/Assigned/InProgress/AwaitingVerification (not Pending/dep-blocked, and not Completed/Verified/Failed/Blocked). A live claimed worker is never stolen (worker-liveness check).
 - The edited files do not overlap an in-flight task's declared scope
   (file-claim conflict control is preserved).
 
@@ -116,12 +116,15 @@ When a full implementer dispatch is still mandatory:
 
 The command writes a `doc-fix` journal event (with a claim/verifier-independence
 note: `directEdit=true`, `claim='none (orchestrator direct prose edit)'`,
-`verifierIndependence='independent verifier required; assignedAgent unchanged'`),
-preserves `assignedAgent` (no implementer claim is created or mutated), releases
-any in-flight claim locks, and transitions the task to `AwaitingVerification`.
+`verifierIndependence='independent verifier required; ...'`), records a deterministic
+direct-edit identity (`orchestrator-doc-fix`) only when `assignedAgent` is missing
+(no implementer claim fabricated), preserves an existing `assignedAgent` otherwise,
+releases any in-flight claim locks, and transitions the task to `AwaitingVerification`.
+It resets verification records (including carried verdicts, T237 deliverable semantics)
+so the edited deliverable requires full declared-stage re-verification.
 It never self-verifies: verification stages must still be recorded by an
-independent verifier via `verify`/`verify-batch`, and `complete` remains gated
-on all declared stages resolving with independent verifier identities.
+independent verifier via `verify`/`verify-batch` (same-agent verification is refused),
+and `complete` remains gated on all declared stages resolving with independent verifier identities.
 
 ### Batched verdicts (`verify-batch`, T238 / issue #330)
 
