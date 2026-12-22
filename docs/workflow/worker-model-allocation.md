@@ -260,6 +260,95 @@ model:
   (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (74
   assertions, PS 7 + PS 5.1).
 
+Canonical decision context: `.harness/DECISIONS.md`; investigation #398; companion T331/#399 (PR #404), T332/#400 (PR #405), T333/#402 (PR #407).
+
+## Transport-failure retry / re-queue (T332 / #400, owner recommendation Q2)
+
+`tools/worker-dispatch-retry.ps1` closes the gap where a connection-level
+dispatch failure left `Ready` / `AwaitingVerification` tasks stalled for hours
+(#398 T330): nothing re-probed or re-queued them after the 09:57–10:03Z
+`ECONNREFUSED` burst. It is invoked by the orchestrator dispatch loop and/or
+the 10-minute scheduled check (with `-ScanSessions` or OpenCode session fixtures),
+and never replaces the 429 cool-off path.
+
+### Classification (authoritative signal first)
+
+| Class | Signals | Action |
+|---|---|---|
+| `provider.rate-limit` | HTTP 429, `provider.rate-limit`, rate limit / quota / too many requests | **Existing cooldown path only** (`worker-rate-limit-check.ps1` / `worker-model-cooldown.json`). No provider circuit, no double-cooling, no retry queue. |
+| `client.abort` | `AbortError`, abort/cancel, `ECONNABORTED`, `ERR_CANCELED`, user cancellation | No circuit, no re-queue. |
+| `provider.transport` | `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNRESET`, `EPIPE`, `EHOSTUNREACH`, `ENETUNREACH`, `fetch failed`, `socket hang up`, `getaddrinfo`, HTTP 5xx | Health/circuit failure record + provider-excluding re-select + bounded re-queue + audit/evidence. |
+| `unknown` | anything else | No mutation; escalate if persistent. |
+
+### Recovery path on `provider.transport`
+
+1. **Health/circuit state:** atomically records additive fields under
+   `providers.<provider>` in `orchestration/state/worker-model-health.json`
+   (shared with the companion pre-dispatch health probe / circuit breaker,
+   #399). Fields: `consecutive_transport_failures`,
+   `last_transport_failure_at`, `last_failure_model`, `last_error`,
+   `circuit_open`, `circuit_state`, `circuit_open_until`, `source`.
+   Two consecutive connection-level failures within 5 minutes open the
+   provider circuit (`circuit_open: true`, `circuit_state: open`); a successful
+   health probe half-opens/closes it. HTTP 429 **never** opens a provider
+   circuit.
+2. **Re-selection:** invokes `tools/worker-model-select.ps1` twice as read-only
+   previews (`-NoRotationAdvance -SkipLocalProbe`, no Basalt probe): first to
+   enumerate the chain, then with `-ExcludeModel` covering every candidate of
+   the failed provider plus the failed model. The resulting `selected_model` /
+   `fallback_chain` contains no candidate of the failed provider; an empty
+   chain (`tier: none`) or an unexcludable failed provider is flagged
+   `escalated: true` (`escalation_reason: no-healthy-candidate |
+   failed-provider-not-excluded`) in the decision, queue entry and journal
+   audit line so Oscar/owner escalation is explicit rather than silent.
+3. **Bounded retry queue:** writes `<harnessDir>/dispatch-retry-queue.json`
+   with exponential backoff **30 s / 2 m / 5 m / 10 m / 15 m** (capped at
+   15 min) and a default cap of **5 retries** (`-MaxRetries`). On exhaustion
+   the queue entry becomes `exhausted` / `escalated: true` and the orchestrator
+   escalates to the owner. Due entries (`next_retry_at <= now`) are reported in
+   `due_retries` for the dispatch loop to consume.
+4. **Guards (no duplicate dispatch):** reads `<harnessDir>/tasks.json` and only
+   re-queues `Ready` or `AwaitingVerification` tasks; `Assigned`,
+   `InProgress`, `Verified`, `Completed`, `Blocked`, `Failed` and active
+   OpenCode sessions are suppressed. A repeated failure while a `queued` entry
+   exists for that task ID is idempotent (`already-queued`, same `retry_key`,
+   no second queue entry or audit line). `state.lock` is acquired **before**
+   reading `tasks.json` and the retry queue, so the entire read-modify-write of
+   the queue, health state and journal is serialized across concurrent dispatch
+   loop / scheduled-check invocations; `-DryRun` / `-Diagnose` never lock or
+   write.
+5. **Audit & evidence:** appends a harness-compatible journal-only `event` line
+   (`cmd=event`, `type=dispatch-retry`, `retry_key`, `attempt`,
+   `backoff_seconds`, `next_retry_at`, `selected_model`, `evidence`) to
+   `<harnessDir>/journal.jsonl` — no `tasks.json` mutation, so
+   journal-derived rebuild stays valid — and writes one JSON evidence file under
+   `<harnessDir>/evidence/dispatch-retry/`. Credentials (Bearer tokens,
+   key=value secrets and URL userinfo `https://user:pass@host`) are
+   sanitized/redacted in all outputs.
+
+**Hard safety rules:** never kill/restart OpenCode sessions or inference
+processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
+`-MarkRateLimited` for 429 (that belongs to `worker-rate-limit-check.ps1`).
+
+### Read-only diagnostic / rehearsal
+
+`-DryRun` (or `-Diagnose`) performs the full classification, harness guard,
+provider-excluding selection preview and planned backoff computation with
+**zero file writes**. `-ScanJournal` also classifies transport error lines in
+`<harnessDir>/journal.jsonl` (unparseable timestamps fall back to the check
+time); `-ScanSessions` enables the live OpenCode
+`/api/session` + `/api/session/{id}/message` scan (fixtures always scan).
+
+```powershell
+pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness -DryRun `
+  -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider llama-local
+pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness `
+  -SessionsFixturePath <sessions.json> -ActiveFixturePath <active.json> -MessagesFixtureDir <dir>
+pwsh tools/worker-dispatch-retry-tests.ps1   # 58 assertions, PS 7 + PS 5.1
+```
+
+See `.harness/WORKFLOW.md` for the operational dispatch-loop checklist.
+
 ## Proactive worker-outage alarm and orchestrator wake-up (T333, #402)
 
 The 10-minute periodic check (`tools/worker-rate-limit-check.ps1`,
