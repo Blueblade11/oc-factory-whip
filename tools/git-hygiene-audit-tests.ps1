@@ -295,7 +295,8 @@ try {
     Assert 'E1 never suggests git branch -D' (@($allSuggested | Where-Object { $_ -cmatch 'branch\s+-D' }).Count -eq 0)
     Assert 'E2 never suggests git reset --hard' (@($allSuggested | Where-Object { $_ -match 'reset\s+--hard' }).Count -eq 0)
     Assert 'E3 never suggests git clean -fd' (@($allSuggested | Where-Object { $_ -match 'clean\s+-[a-z]*f' }).Count -eq 0)
-    Assert 'E4 every CLEANABLE item carries at least one suggested command' (@($validClasses | Where-Object { $_.classification -eq 'CLEANABLE' -and @($_.suggestedCommands).Count -eq 0 }).Count -eq 0)
+    Assert 'E5 never suggests git stash drop' (@($allSuggested | Where-Object { $_ -match 'stash\s+drop' }).Count -eq 0)
+Assert 'E4 every CLEANABLE item carries at least one suggested command' (@($validClasses | Where-Object { $_.classification -eq 'CLEANABLE' -and @($_.suggestedCommands).Count -eq 0 }).Count -eq 0)
 
     # ========================================================================
     Write-Host 'F. read-only: zero mutations'

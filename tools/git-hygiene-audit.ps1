@@ -560,7 +560,7 @@ try {
         Write-Verbose ("detail: stash {0} at {1} - {2}" -f $ref, $stashDate, $message)
         $stashItems += New-AuditItem -Kind 'stash' -Name $ref -Path $script:RepoRoot -Head $stashHead -Classification 'REVIEW' `
             -Reasons @("stash kept until reviewed (created $stashDate)", $message) `
-            -SuggestedCommands @(('git stash show -p {0}' -f $ref), ('git stash drop {0}   # only after review and owner approval' -f $ref))
+            -SuggestedCommands @(('git stash show -p {0}' -f $ref), ('git stash branch <new-branch> {0}   # preserve stash before any cleanup' -f $ref))
         $stashIndex++
     }
 
