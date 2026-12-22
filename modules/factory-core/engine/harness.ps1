@@ -4147,13 +4147,19 @@ function Invoke-StateIndex {
         if ($cmd) { $python = $cand; break }
     }
     if (-not $python) { throw "python not found on PATH (required for state-index)" }
-    $args = @($scriptPath, '--project', $ProjectPath)
+    $args = @($scriptPath, '--project', $ProjectPath, '--engine-version', $script:EngineVersion, '--state-schema-version', [string]$script:HarnessVersion)
     if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
     if ($Force) { $args += '--force' }
     if ($Keep) { $args += '--keep' }
     if ($Json) { $args += '--json' }
     & $python @args
-    if ($LASTEXITCODE -ne 0) { throw "state-index failed (exit $LASTEXITCODE)" }
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        # Propagate real Python exit code (2 = unreadable/missing input, 1 = validation failure).
+        # exit runs finally (releases harness lock) then terminates with the real code.
+        $global:LASTEXITCODE = $code
+        exit $code
+    }
 }
 
 # ---------------------------------------------------------------- dispatcher

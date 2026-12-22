@@ -11,12 +11,12 @@
     {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "319D880215B8B2B2618420EF01580BCBEA5475C2FF26ABACF23A380E67076308"
+      "sha256": "5695828CBBA67ACBA2A0DEFA0749FBFF73015CFF3FAF640C86FD03474316BC07"
     },
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "F799F00464A5249A00D6CE99901F5B0401D7B097FA39D5CA52F741802661C6FE"
+      "sha256": "EA527AD69B3543BF87241CB1FC3822E70BC9C78D719501DF4A872CBE0074F696"
     },
     {
       "src": "engine/README.md",
@@ -67,6 +67,11 @@
       "src": "engine/templates/TEST_RESULTS.md",
       "dest": "orchestration/harness/templates/TEST_RESULTS.md",
       "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
+    },
+    {
+      "src": "engine/state_index.py",
+      "dest": "orchestration/harness/state_index.py",
+      "sha256": "D49FAE25045EB7CF7BC4FE6DF6AAC56F3F0ED8267E14F765F951F1EB0F84F279"
     }
   ]
 }
