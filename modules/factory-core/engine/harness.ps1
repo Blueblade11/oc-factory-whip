@@ -112,7 +112,11 @@ param(
     [switch]$All,
     # T239 (issue #331): GitHub issue linkage on tasks + derived issue comments
     [int]$Issue = 0,
-    [string]$Since = ''
+    [string]$IssueRepo,      # T361 (#442): repository the linked issue belongs to (scope-guard validation)
+    [string]$Since = '',
+    # T361 (issue #442): canonical harness source (project root, .harness dir,
+    # tasks.json or 'owner/repo') for the task-scope isolation guard.
+    [string]$CanonicalSource
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1018,6 +1022,12 @@ function Add-Task {
     }
     if ($State.tasks | Where-Object { $_.id -eq $taskId }) { throw "Task id already exists: $taskId" }
 
+    # T361 (issue #442): task-scope isolation - a project-local harness copy
+    # must not create harness/factory tasks or canonical-repo issue links.
+    $scopeIssue = ''
+    if ($Issue -gt 0) { $scopeIssue = $(if ($IssueRepo) { "$IssueRepo#$Issue" } else { "#$Issue" }) }
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $taskId -IssueTarget $scopeIssue
+
     $depList = @()
     if ($Deps) { $depList = @($Deps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     foreach ($d in $depList) {
@@ -1281,6 +1291,277 @@ function Get-EnginePinViolation {
         return $null
     }
     return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') - refusing dispatch (fail-safe)"
+}
+
+# ---------------------------------------------------------------- T361 (issue #442): task-scope isolation guard
+# A session whose active project is a project-local copy of the harness must
+# never create, claim, start, verify or complete harness/factory tasks (Tnnn
+# ids owned by the canonical harness board) nor target the canonical repo's
+# issues/PRs. Project-local boards hold only that project's own tasks, scoped
+# to that project's own issue tracker.
+#
+# The decision is deterministic and hermetic: every environmental input is a
+# parameter (project path, git remote, engine-pin, factory manifest,
+# canonical-source marker, canonical board ids, target task/issue). No network,
+# no gh, no clock - identical inputs always produce the identical result. The
+# canonical source is detected by MARKER (git remote slug / canonical-source
+# config / explicit -CanonicalSource), never by a hardcoded machine path.
+
+$script:CanonicalHarnessSlug = 'Blueblade11/oc-factory-whip'
+
+function ConvertTo-GitRemoteSlug {
+    # 'owner/repo' from a git remote URL (https/ssh/scp-like) or from an
+    # already-normalised slug. $null when the value is not recognisable.
+    param([string]$Remote)
+    if (-not $Remote) { return $null }
+    $r = ($Remote.Trim() -replace '\\', '/')
+    if (-not $r) { return $null }
+    if ($r -match '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$') { return $r }
+    $r = $r -replace '^git@[^:]+:', ''
+    $r = $r -replace '^[A-Za-z][A-Za-z0-9+.-]*://[^/]+/', ''
+    $r = $r -replace '\.git$', ''
+    $r = $r.Trim('/')
+    if ($r -match '^(?<owner>[A-Za-z0-9][A-Za-z0-9-]*)/(?<repo>[A-Za-z0-9_.-]+)$') { return "$($Matches.owner)/$($Matches.repo)" }
+    return $null
+}
+
+function Get-ProjectGitRemoteSlug {
+    # Origin remote of the project checkout as 'owner/repo'; $null when git is
+    # unavailable, the path is not a repository, or there is no origin remote.
+    # Read-only, no network. The cheap .git existence check keeps non-repo
+    # projects (ordinary boards) from spawning git at all.
+    param([string]$ProjectRoot)
+    if (-not $ProjectRoot) { return $null }
+    if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot '.git'))) { return $null }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
+    try {
+        $out = & git -C $ProjectRoot remote get-url origin 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+        return (ConvertTo-GitRemoteSlug ([string](@($out)[0])))
+    }
+    catch { return $null }
+}
+
+function ConvertTo-ScopeFullPath {
+    # Absolute path with no trailing separator; $null on an invalid path.
+    param([string]$Path, [string]$Base)
+    if (-not $Path) { return $null }
+    try {
+        $p = $Path
+        if ($Base -and -not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $Base $p }
+        return ([System.IO.Path]::GetFullPath($p).TrimEnd('\', '/'))
+    }
+    catch { return $null }
+}
+
+function ConvertTo-CanonicalRoot {
+    # Accepts a project root, a .harness directory or a tasks.json path and
+    # returns the project root.
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    $p = $Path.TrimEnd('\', '/')
+    if ($p -match '[\\/]tasks\.json$') { $p = Split-Path -Parent $p }
+    if ((Split-Path -Leaf $p) -eq '.harness') { $p = Split-Path -Parent $p }
+    return $p
+}
+
+function Read-ScopeText {
+    # Raw text of an optional file; $null when absent.
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    return [string](Get-Content -LiteralPath $Path -Raw -ErrorAction Stop)
+}
+
+function ConvertTo-IssueTarget {
+    # Normalises a GitHub issue reference to an ordered @{ Repo; Number }.
+    # Accepted: '442', '#442', 'owner/repo#442',
+    #           'https://github.com/owner/repo/issues/442'.
+    param([string]$Target)
+    $res = [ordered]@{ Repo = ''; Number = 0 }
+    if (-not $Target) { return $res }
+    $t = $Target.Trim()
+    if ($t -match 'github\.com/(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/(?<num>\d+)') {
+        $res.Repo = [string]$Matches['repo']; $res.Number = [int]$Matches['num']; return $res
+    }
+    if ($t -match '^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<num>\d+)$') {
+        $res.Repo = [string]$Matches['repo']; $res.Number = [int]$Matches['num']; return $res
+    }
+    if ($t -match '^#?(?<num>\d+)$') { $res.Number = [int]$Matches['num'] }
+    return $res
+}
+
+function Get-TaskScopeDecision {
+    # T361 (issue #442): deterministic task-scope decision for one mutation.
+    #
+    # Classification of the project:
+    #   canonical     - it IS the canonical harness source: git remote is the
+    #                   canonical slug, .harness\canonical-source says
+    #                   'canonical'/'true'/'self', or -CanonicalSource resolves
+    #                   to this project path.
+    #   project-local - not canonical and harness-coupled: a .factory\factory.json
+    #                   layer exists, a .harness\canonical-source pointer exists,
+    #                   or .harness\engine-pin exists while a canonical source is
+    #                   resolvable. Its board must not carry canonical Tnnn ids.
+    #   ordinary      - a plain project board: never compared to the canonical
+    #                   board (its own T001 numbering is untouched).
+    #
+    # Refusals (project-local only, fail closed):
+    #   harness-task-id          target id exists on the canonical board
+    #   canonical-issue-target   issue target belongs to the canonical repo (or
+    #                            is a bare number linked to a canonical task)
+    #   cross-project-board      .factory\factory.json records another project path
+    #   canonical-board-unreadable  a canonical pointer exists but its board is not
+    #                            readable - scope cannot be decided
+    #
+    # Pure: injectable inputs, no network/gh/clock; canonical board id and issue
+    # sets are sorted, so identical inputs produce identical output.
+    param(
+        [string]$ProjectPath = '',
+        [string]$GitRemote,
+        [string]$EnginePin,
+        [string]$FactoryManifestJson,
+        [string]$CanonicalSourceMarker,
+        [string]$CanonicalSource,
+        [string]$TaskId,
+        [string]$IssueTarget,
+        [string[]]$CanonicalTaskIds,
+        [int[]]$CanonicalIssueNumbers,
+        [string]$CanonicalSlug = $script:CanonicalHarnessSlug
+    )
+    $bound = $PSBoundParameters
+    $projFull = ConvertTo-ScopeFullPath -Path $ProjectPath -Base (Get-Location).Path
+
+    # Injectable inputs: a bound value wins; otherwise read the project's files.
+    if (-not $bound.ContainsKey('GitRemote')) {
+        $GitRemote = $(if ($projFull) { Get-ProjectGitRemoteSlug -ProjectRoot $projFull } else { $null })
+    }
+    if (-not $bound.ContainsKey('EnginePin')) {
+        $EnginePin = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.harness\engine-pin') } else { $null })
+    }
+    if (-not $bound.ContainsKey('FactoryManifestJson')) {
+        $FactoryManifestJson = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.factory\factory.json') } else { $null })
+    }
+    if (-not $bound.ContainsKey('CanonicalSourceMarker')) {
+        $CanonicalSourceMarker = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.harness\canonical-source') } else { $null })
+    }
+
+    $slug = ConvertTo-GitRemoteSlug -Remote $CanonicalSlug
+    if (-not $slug) { $slug = $script:CanonicalHarnessSlug }
+
+    $marker = $null
+    if ($null -ne $CanonicalSourceMarker) { $marker = ([string]$CanonicalSourceMarker).Trim() }
+    $markerIsSelf = ($marker -in @('canonical', 'true', 'self'))
+    $canonRoot = $null
+
+    # Canonical source pointer: explicit -CanonicalSource wins over the marker.
+    $pointer = $null
+    if ($CanonicalSource) { $pointer = $CanonicalSource.Trim() }
+    elseif ($marker -and -not $markerIsSelf) { $pointer = $marker }
+    if ($pointer) {
+        $ptrSlug = ConvertTo-GitRemoteSlug -Remote $pointer
+        if ($ptrSlug) { $slug = $ptrSlug }
+        else { $canonRoot = ConvertTo-CanonicalRoot -Path (ConvertTo-ScopeFullPath -Path $pointer -Base $projFull) }
+    }
+
+    $remoteSlug = ConvertTo-GitRemoteSlug -Remote $GitRemote
+    $isCanonical = $markerIsSelf
+    if ($remoteSlug -and ($remoteSlug -eq $slug)) { $isCanonical = $true }
+    if ($projFull -and $canonRoot -and ((ConvertTo-ScopeFullPath -Path $canonRoot -Base '') -eq $projFull)) { $isCanonical = $true }
+
+    $hasFactory = -not [string]::IsNullOrWhiteSpace([string]$FactoryManifestJson)
+    $factoryProjectPath = $null
+    if ($hasFactory) {
+        try {
+            $factoryObj = ([string]$FactoryManifestJson) | ConvertFrom-Json
+            if ($factoryObj -and $factoryObj.PSObject.Properties['project'] -and $factoryObj.project.PSObject.Properties['path']) {
+                $factoryProjectPath = ConvertTo-ScopeFullPath -Path ([string]$factoryObj.project.path) -Base ''
+            }
+        }
+        catch { $factoryProjectPath = $null }
+    }
+    $hasPin = -not [string]::IsNullOrWhiteSpace([string]$EnginePin)
+    $hasMarker = [bool]$marker
+    $canonicalResolvable = ($null -ne $canonRoot) -or $bound.ContainsKey('CanonicalTaskIds')
+
+    $class = 'ordinary'
+    if ($isCanonical) { $class = 'canonical' }
+    elseif ($hasFactory -or $hasMarker -or ($hasPin -and $canonicalResolvable)) { $class = 'project-local' }
+
+    # Canonical board id + linked-issue sets (only needed for a project-local copy).
+    $boardIds = @()
+    $issueNums = @()
+    $boardKnown = $false
+    $boardError = $null
+    if ($class -eq 'project-local') {
+        if ($bound.ContainsKey('CanonicalTaskIds')) {
+            $boardKnown = $true
+            $boardIds = @($CanonicalTaskIds | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            if ($bound.ContainsKey('CanonicalIssueNumbers')) { $issueNums = @($CanonicalIssueNumbers | ForEach-Object { [int]$_ } | Sort-Object -Unique) }
+        }
+        elseif ($canonRoot) {
+            $boardPath = Join-Path $canonRoot '.harness\tasks.json'
+            if (-not (Test-Path -LiteralPath $boardPath)) { $boardError = "canonical board not found: $boardPath" }
+            else {
+                try {
+                    $board = (Get-Content -LiteralPath $boardPath -Raw -Encoding UTF8) | ConvertFrom-Json
+                    $boardKnown = $true
+                    $boardIds = @($board.tasks | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
+                    $issueNums = @($board.tasks | Where-Object { $null -ne $_ -and $null -ne $_.issue -and ([string]$_.issue) -match '^\d+$' } | ForEach-Object { [int]$_.issue } | Sort-Object -Unique)
+                }
+                catch { $boardError = "canonical board is unreadable: $boardPath ($($_.Exception.Message))" }
+            }
+        }
+    }
+
+    $task = ''
+    if ($TaskId) { $task = ([string]$TaskId).Trim() }
+    $code = 'ok'
+    $reason = ''
+
+    if ($class -eq 'project-local') {
+        $target = ConvertTo-IssueTarget -Target $IssueTarget
+        if ($boardError) {
+            $code = 'canonical-board-unreadable'
+            $reason = "T361 task-scope guard: refusing '$task' for '$projFull': $boardError. This project is a project-local harness copy and its canonical source is configured but unreadable, so task scope cannot be decided (fail closed). Fix or remove .harness\canonical-source / -CanonicalSource."
+        }
+        elseif ($task -and $boardKnown -and ($boardIds -ccontains $task)) {
+            $code = 'harness-task-id'
+            $reason = "T361 task-scope guard: refusing '$task' in project-local harness copy '$projFull': '$task' is a canonical harness board task ID. Sessions in projects using a copy of the harness must never create, claim, start, verify or complete harness/factory tasks, and project-local boards hold only this project's own tasks. Use a project-unique ID (e.g. '<PROJECT>-001') or work in the canonical harness source repository."
+        }
+        elseif ($target.Repo -and ($target.Repo -eq $slug)) {
+            $code = 'canonical-issue-target'
+            $reason = "T361 task-scope guard: refusing GitHub target '$IssueTarget' in project-local harness copy '$projFull': it belongs to the canonical harness repository ($slug). Harness issues/PRs are filed and commented on only from the canonical harness source repository; use this project's own issue tracker here."
+        }
+        elseif (($target.Number -gt 0) -and (-not $target.Repo) -and $boardKnown -and ($issueNums -ccontains $target.Number)) {
+            $code = 'canonical-issue-target'
+            $reason = "T361 task-scope guard: refusing bare issue number '#$($target.Number)' in project-local harness copy '$projFull': that number is linked to a canonical harness task and cannot be distinguished from $slug's tracker. Reference this project's own issue unambiguously ('owner/repo#N') or use a number the canonical board does not use."
+        }
+        if (($code -eq 'ok') -and $factoryProjectPath -and $projFull -and ($factoryProjectPath -ne $projFull)) {
+            $code = 'cross-project-board'
+            $reason = "T361 task-scope guard: refusing board mutation at '$projFull': the Factory layer (.factory\factory.json) records project path '$factoryProjectPath'. Board path and Factory layer disagree (moved or copied project), so this board path crosses projects. Reinstall the layer for this path (factory.ps1 install -Project '$projFull' -Force) or run against the recorded project."
+        }
+    }
+
+    return [pscustomobject]@{
+        Class         = $class
+        Allowed       = ($code -eq 'ok')
+        Code          = $code
+        Reason        = $reason
+        CanonicalSlug = $slug
+        CanonicalRoot = [string]$canonRoot
+        TaskId        = $task
+        IssueTarget   = [string]$IssueTarget
+    }
+}
+
+function Assert-TaskScope {
+    # T361 (issue #442): refuse harness/factory task work in a project-local
+    # harness copy. Called by mutation verbs BEFORE any state or journal write,
+    # so a refusal is side-effect free.
+    param([string]$ProjectPath, [string]$TaskId, [string]$IssueTarget)
+    $decision = Get-TaskScopeDecision -ProjectPath $ProjectPath -TaskId $TaskId -IssueTarget $IssueTarget -CanonicalSource $CanonicalSource
+    if (-not $decision.Allowed) { throw $decision.Reason }
 }
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause state (authoritative, shared)
@@ -2400,6 +2681,8 @@ function Claim-Task {
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
+    # T361 (issue #442): task-scope isolation guard (before any state/budget write).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     # T030 (issue #82): global pause gate.
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
@@ -2450,6 +2733,8 @@ function Claim-Task {
 function Start-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
     $State = Read-State $harnessDir
@@ -2730,6 +3015,8 @@ function Record-Verify {
     if ($Stage -lt 1 -or $Stage -gt 6) { throw '-Stage must be 1..6' }
     if ($Result -notin @('pass', 'fail', 'skip')) { throw '-Result must be pass|fail|skip' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -notin @('AwaitingVerification', 'InProgress')) {
@@ -3065,6 +3352,8 @@ function Record-VerifyBatch {
 function Complete-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Verified') {
@@ -3374,6 +3663,8 @@ function Link-Issue {
     if ($Issue -le 0) { throw "Missing or invalid -Issue (positive integer required): $Issue" }
     $issueNum = [int]$Issue
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard (issue target included).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id -IssueTarget $(if ($IssueRepo) { "$IssueRepo#$issueNum" } else { "#$issueNum" })
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     $old = $null
@@ -3626,6 +3917,9 @@ function Write-Event {
     # mutated here).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard (journal-only, but a
+    # canonical task id still must not be recorded from a project-local copy).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     if (-not $Type) { $Type = 'note' }
     Write-Journal $harnessDir 'event' $Id "type=$Type detail=$Detail"
     $linked = $false
@@ -4774,7 +5068,9 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>]   register a task
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>] [-IssueRepo <owner/repo>]
+                                                         register a task (-IssueRepo = repository
+                                                         the issue belongs to; scope-guard check)
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
@@ -4841,7 +5137,8 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         old/new values recorded, every other field
                                                         preserved; identical values are a no-op
                                                         (no journal or state write)
-  link-issue -Project <path> -Id .. -Issue <int>        T239/#331: cross-link an existing task to a
+  link-issue -Project <path> -Id .. -Issue <int> [-IssueRepo <owner/repo>]
+                                                        T239/#331: cross-link an existing task to a
                                                         GitHub issue (journal-first; duplicate
                                                         open-task mapping refused)
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
@@ -4905,6 +5202,14 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
+
+Task-scope isolation (T361/#442): a project-local harness copy (a project with a
+.factory layer or a .harness/canonical-source pointer) must never work on harness/
+factory tasks. add/claim/start/event/link-issue/verify/complete then refuse Tnnn ids
+that exist on the canonical harness board and Blueblade11/oc-factory-whip issue
+targets. -CanonicalSource <path|owner/repo> designates the canonical harness source
+(overriding .harness/canonical-source); ordinary projects are never compared and
+keep their own T001 numbering.
 "@ | Write-Output
         }
     }

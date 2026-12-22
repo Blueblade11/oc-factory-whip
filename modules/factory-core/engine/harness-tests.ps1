@@ -4730,6 +4730,88 @@ if ($py328) {
 } else {
   Assert-True 'T-328i python available for meta check (skipped if missing)' $true
 }
+
+# ---------------------------------------------------------------- T361 / #442: project-local harness-copy task-scope isolation
+# A session in a project using a copy of the harness must never work on harness/
+# factory tasks (Tnnn from the canonical board) or the canonical repo's issues.
+# Ordinary projects keep their own T001 numbering (never compared).
+$pT361c = New-TestProject 'proj-t361-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361c '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361c '.harness\canonical-source') -Value 'canonical' -Encoding utf8
+Run-H $pT361c @('init')
+Assert-Ok 'T361a canonical source allows a harness task id' $pT361c @('add', '-Id', 'T361', '-Title', 'harness task', '-Issue', '442') 'T361 -> Ready'
+Assert-Ok 'T361a2 canonical board also carries T001' $pT361c @('add', '-Id', 'T001', '-Title', 'first harness task') 'T001 -> Ready'
+
+$pT361copy = New-TestProject 'proj-t361-copy'
+Run-H $pT361copy @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361copy '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'copy'; path = $pT361copy }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361copy '.factory\factory.json') -Encoding utf8
+Set-Content -LiteralPath (Join-Path $pT361copy '.harness\engine-pin') -Value '>=2.0' -Encoding utf8
+Assert-RefusedWith 'T361b project-local copy refuses a canonical harness task id' $pT361copy @('add', '-Id', 'T361', '-Title', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-Ok 'T361b2 project-local copy keeps its own non-canonical id' $pT361copy @('add', '-Id', 'PROJ-001', '-Title', 'own task', '-CanonicalSource', $pT361c) 'PROJ-001 -> Ready'
+Assert-RefusedWith 'T361b3 project-local copy refuses a canonical issue number' $pT361copy @('add', '-Id', 'PROJ-002', '-Title', 'x', '-Issue', '442', '-CanonicalSource', $pT361c) 'linked to a canonical harness task'
+Assert-RefusedWith 'T361b4 project-local copy refuses an explicit canonical repo issue' $pT361copy @('add', '-Id', 'PROJ-003', '-Title', 'x', '-Issue', '7', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-CanonicalSource', $pT361c) 'belongs to the canonical harness repository'
+
+# A canonical id already on the copy board (board edited directly - add refused it) is refused by every mutation verb.
+Run-H $pT361copy @('add', '-Id', 'PROJ-004', '-Title', 'rename', '-CanonicalSource', $pT361c)
+$stT361 = Get-Content (Join-Path $pT361copy '.harness\tasks.json') -Raw | ConvertFrom-Json
+($stT361.tasks | Where-Object { $_.id -eq 'PROJ-004' }).id = 'T361'
+$stT361 | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $pT361copy '.harness\tasks.json') -Encoding utf8
+Assert-RefusedWith 'T361c claim refuses a canonical harness task id' $pT361copy @('claim', '-Id', 'T361', '-Agent', 'implementer', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c2 start refuses a canonical harness task id' $pT361copy @('start', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c3 event refuses a canonical harness task id' $pT361copy @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c4 verify refuses a canonical harness task id' $pT361copy @('verify', '-Id', 'T361', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c5 complete refuses a canonical harness task id' $pT361copy @('complete', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c6 link-issue refuses a canonical harness task id' $pT361copy @('link-issue', '-Id', 'T361', '-Issue', '999', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+
+$pT361o = New-TestProject 'proj-t361-ordinary'
+Run-H $pT361o @('init')
+Assert-Ok 'T361d ordinary project keeps its own T001 numbering' $pT361o @('add', '-Id', 'T001', '-Title', 'own first task') 'T001 -> Ready'
+Assert-Ok 'T361d2 ordinary project claims its own T001' $pT361o @('claim', '-Id', 'T001', '-Agent', 'implementer') 'T001 -> Assigned'
+
+# Determinism: identical inputs -> byte-identical refusal text, no wall-clock content.
+$msgT361 = @()
+$paramsT361 = @{ Command = 'add'; Project = $pT361copy; Id = 'T001'; Title = 'x'; CanonicalSource = $pT361c }
+foreach ($i in 1..2) {
+    try { $null = & $script:Harness @paramsT361 2>&1 }
+    catch { $msgT361 += "$($_.Exception.Message)" }
+}
+Assert-True 'T361e decision is deterministic (identical refusal twice)' (($msgT361.Count -eq 2) -and ($msgT361[0] -eq $msgT361[1]))
+Assert-True 'T361e2 refusal carries no timestamp' (($msgT361.Count -eq 2) -and ($msgT361[0] -notmatch '\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}'))
+
+# Canonical-source marker (no -CanonicalSource on the command line).
+$pT361m = New-TestProject 'proj-t361-marker'
+Run-H $pT361m @('init')
+Set-Content -LiteralPath (Join-Path $pT361m '.harness\canonical-source') -Value $pT361c -Encoding utf8
+Assert-RefusedWith 'T361f canonical-source marker pointer refuses a harness id' $pT361m @('add', '-Id', 'T361', '-Title', 'x') 'canonical harness board task ID'
+
+# git remote detection: the canonical slug identifies the canonical source.
+$pT361g = New-TestProject 'proj-t361-gitremote'
+git -C $pT361g init -q 2>$null
+git -C $pT361g remote add origin https://github.com/Blueblade11/oc-factory-whip.git 2>$null
+Run-H $pT361g @('init')
+Assert-Ok 'T361g git remote identifies the canonical source' $pT361g @('add', '-Id', 'T361', '-Title', 'remote canonical') 'T361 -> Ready'
+
+# Cross-project board path: the Factory layer records another project path.
+$pT361x = New-TestProject 'proj-t361-cross'
+Run-H $pT361x @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361x '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'cross'; path = $pT361c }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361x '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361h cross-project board path refused' $pT361x @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361c) 'Board path and Factory layer disagree'
+
+# Fail closed: a designated canonical source whose board is missing refuses (scope cannot be decided).
+$pT361u = New-TestProject 'proj-t361-unreadable'
+Run-H $pT361u @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361u '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'unreadable'; path = $pT361u }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361u '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361i unreadable canonical board fails closed' $pT361u @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', (Join-Path $script:TmpRoot 'no-such-canonical')) 'canonical board not found'
+
+# Conservative: an engine pin alone (no canonical pointer) never triggers the guard.
+$pT361p = New-TestProject 'proj-t361-pin-only'
+Run-H $pT361p @('init')
+Set-Content -LiteralPath (Join-Path $pT361p '.harness\engine-pin') -Value '>=1.0' -Encoding utf8
+Assert-Ok 'T361j engine pin alone keeps the board usable' $pT361p @('add', '-Id', 'T001', '-Title', 'pinned project') 'T001 -> Ready'
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
