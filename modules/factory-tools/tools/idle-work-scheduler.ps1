@@ -36,7 +36,7 @@ if (-not (Test-Path $tasksPath)) { Write-Host "ERROR: tasks.json not found: $tas
 
 try { $board = Get-Content $tasksPath -Raw | ConvertFrom-Json } catch { Write-Host "ERROR: invalid tasks.json: $_"; exit 2 }
 $tasks = @($board.tasks)
-if ($MaxParallel -le 0) { if ($board.maxParallel) { $MaxParallel = [int]$board.maxParallel } else { $MaxParallel = 3 } }
+if ($MaxParallel -le 0) { if ($board.maxParallel) { $MaxParallel = [int]$board.maxParallel } else { $MaxParallel = 20 } }
 
 # in-flight
 $inFlight = @($tasks | Where-Object { $_.status -in @('Assigned','InProgress') -and -not $_.paused })
