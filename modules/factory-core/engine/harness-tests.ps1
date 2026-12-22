@@ -1,4 +1,4 @@
-# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
