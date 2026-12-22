@@ -247,6 +247,16 @@
       "sha256": "8788BB33CBB7FBD8F0A749AA68340B1C4002ACA4F1DF7DCFD9A58062A8AABE7A"
     },
     {
+      "src": "tools/shadow-merge-queue-tests.ps1",
+      "dest": "tools/shadow-merge-queue-tests.ps1",
+      "sha256": "3950F0FE4DC4787D26E337F6CF2BE0A860ED466DC9FEABC7B19FCDA1DE16289F"
+    },
+    {
+      "src": "tools/shadow-merge-queue.ps1",
+      "dest": "tools/shadow-merge-queue.ps1",
+      "sha256": "BDBCBD4BEC01DFFA7E372B18179FD2CF355BC2FA9BEDF009C193D154B3F6EFEC"
+    },
+    {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
       "sha256": "C9FDEFD3961F1783EBAC16C84B63E779BC3FBA2FF862A18BF740E86C0765C531"

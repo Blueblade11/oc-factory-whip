@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "tool": "shadow-merge-queue",
+  "base_ref": "main",
+  "base_commit": "620587e6c52f75c04c1254fa23f4ecebb7200ac3",
+  "branches": [
+    {
+      "order": 1,
+      "name": "b1",
+      "tip": "3b40640af0d43e0e66119a7983ddae9f478ddd29",
+      "status": "merged",
+      "merge_commit": "d1d82d5c20ae25bc4cbb4b4942fa0bf9b0754f6e",
+      "conflicts": [],
+      "detail": ""
+    },
+    {
+      "order": 2,
+      "name": "c1",
+      "tip": "5829633a2ef1aeecb88a9ba9b8fc3698fccb5004",
+      "status": "merged",
+      "merge_commit": "9a9824055db65f8160cf1165ea192d7307edb9b6",
+      "conflicts": [],
+      "detail": ""
+    },
+    {
+      "order": 3,
+      "name": "c2",
+      "tip": "919972505118d33ab1486153b9fd5f3ba03c380e",
+      "status": "conflict",
+      "merge_commit": null,
+      "conflicts": [
+        "shared.txt"
+      ],
+      "detail": ""
+    },
+    {
+      "order": 4,
+      "name": "b3",
+      "tip": "e27374271c0af49d70ab277f2a7ff2c11ad304a2",
+      "status": "merged",
+      "merge_commit": "84f255c9bbb03a14757ca90b7ede4e9329880d9c",
+      "conflicts": [],
+      "detail": ""
+    }
+  ],
+  "merge_order": [
+    "b1",
+    "c1",
+    "b3"
+  ],
+  "conflicts": [
+    {
+      "branch": "c2",
+      "paths": [
+        "shared.txt"
+      ],
+      "detail": ""
+    }
+  ],
+  "check": {
+    "ran": true,
+    "command": "exit 1",
+    "exit_code": 1,
+    "status": "failed",
+    "output": []
+  },
+  "validation": {
+    "merged_tips_reachable": true,
+    "worktree_clean": true
+  },
+  "shadow_head": "84f255c9bbb03a14757ca90b7ede4e9329880d9c",
+  "recommendation": "do-not-merge",
+  "reason": "1 branch(es) did not pre-merge cleanly: c2; check command failed (exit 1)"
+}
