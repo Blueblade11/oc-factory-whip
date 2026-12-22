@@ -1,0 +1,1 @@
+{ "mcp": { "servers": { "foo": { "command": "x", "disabled": false } } } }
