@@ -77,6 +77,16 @@
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
     },
     {
+      "src": "tools/docs-linter-tests.ps1",
+      "dest": "tools/docs-linter-tests.ps1",
+      "sha256": "FE7D94078BE346AE9F4AE0E3BC68F3FF7A67AB14854A48878B95C7254BADCC39"
+    },
+    {
+      "src": "tools/docs-linter.ps1",
+      "dest": "tools/docs-linter.ps1",
+      "sha256": "8C2C13621864638316976AA3FA92AEB423EB3F17D193F468D0FB7A9CC16C9F4D"
+    },
+    {
       "src": "tools/doctor.ps1",
       "dest": "tools/doctor.ps1",
       "sha256": "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
@@ -154,7 +164,7 @@
     {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
-      "sha256": "273792215282E8D71E8DFAD74B60BDCB8D304E8FD0C54BF79AFECFE95A5257BF"
+      "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",

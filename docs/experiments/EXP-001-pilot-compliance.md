@@ -44,3 +44,10 @@ overall, complexity-scaled).
 - Console cp1252 cannot print CJK (traceback after both arms printed); runner.py
   already reconfigures stdout UTF-8 — pilot script did not; immaterial to data.
 - n=1 per arm: pilot informs treatment design only; no efficiency claims from it.
+
+## Canonical records
+- [`EXP-001-design.md`](EXP-001-design.md),
+  [`EXP-001-results.md`](EXP-001-results.md),
+  [`../research/MULTILINGUAL-REASONING.md`](../research/MULTILINGUAL-REASONING.md)
+- Decisions: `.harness/DECISIONS.md`, [`../DECISIONS.md`](../DECISIONS.md)
+- Issues/PRs: https://github.com/Blueblade11/oc-factory-whip/issues
