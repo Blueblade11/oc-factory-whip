@@ -89,7 +89,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "AEB4B0D753A8FC5EFBBDAA7998CC9F801F6D220081EA97869020C5111179472C"
+      "sha256": "4E46F8AA301561A879A0084AB1F6119FD3AB2D0A19C5DD0BE8B70EC36CB2B93E"
     },
     {
       "src": "tools/factory-project-tests.ps1",
@@ -169,7 +169,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "413985A7DDBBCFC6F9D7688D6F1E537A00EE060BEBDEB5FFEA2CF840501A1270"
+      "sha256": "B32AE95904AE9859E52B516901B52E4CBB9FCAF5AD8B4D1EA52163951527294D"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",

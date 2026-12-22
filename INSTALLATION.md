@@ -73,8 +73,8 @@ pwsh tools/bootstrap.ps1          # deploy for real
 destinations): `factory-core` → `orchestration/harness/`, `factory-agents` →
 `agents/`, `factory-tools` → `tools/`, `factory-config` → `AGENTS.md` +
 `orchestration/factory/`, `factory-skills` → `skills/`, `factory-commands` →
-`commands/` (plus the optional adapter module under `factory/` with
-`-IncludeOptional`). `AGENTS.md` is copied verbatim (no placeholder
+`commands/`, `factory-themes` → `themes/` (the optional adapter module under
+`factory/` is installed with `-IncludeOptional`). `AGENTS.md` is copied verbatim (no placeholder
 substitution; a fresh machine's global instructions file comes from this copy).
 It then renders `modules/factory-config/template/opencode.json.template` (the
 repo-root `config/opencode.json.template` is a compatibility copy) into the live

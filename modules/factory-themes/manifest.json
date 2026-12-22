@@ -1,0 +1,22 @@
+{
+  "name": "factory-themes",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "themes",
+  "install": {
+    "target": "global"
+  },
+  "requires": [],
+  "files": [
+    {
+      "src": "themes/ocean-breeze.json",
+      "dest": "themes/ocean-breeze.json",
+      "sha256": "099FEEDA4A98BEA7AEB30FF7054B46218C891066EC95AFCA2736B7C5227C82B0"
+    },
+    {
+      "src": "themes/blu-from-cyans.json",
+      "dest": "themes/blu-from-cyans.json",
+      "sha256": "7F3B525E089FB54981CD41D1BCDB44DDEC9099894C998C94892870B3098261DA"
+    }
+  ]
+}
