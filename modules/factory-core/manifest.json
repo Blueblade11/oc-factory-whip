@@ -11,17 +11,17 @@
     {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "319D880215B8B2B2618420EF01580BCBEA5475C2FF26ABACF23A380E67076308"
+      "sha256": "5EF19461071AD77253D844DD0EDD400470069582377CAB9699915D986CC6EC11"
     },
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "52A79869DA3EBC9FC87580F7CBC3B2F2D8DCF0CC47C2A60F775996C2EF3F0997"
+      "sha256": "765F39CEA8DCEE7F4B4A0B15D5B1E82038E86DA1D83E51E71ECE7F618002795A"
     },
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "E59E9A486B19AE93DF632D996166607F1A512BA8325146E36E837E933FE4E60B"
+      "sha256": "71E2199CAD9214961B7521B4248A8D682134253B596D917FB0E8336B985314AF"
     },
     {
       "src": "engine/SKILLS.md",

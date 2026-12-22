@@ -4174,6 +4174,93 @@ $r238x2 = Invoke-HFile -Proj $pT238x2 -Cmd @('list')
 Assert-True 'T238g3 manifest id mismatch refuses the rebuild (fail closed)' (
     $r238x2.Exit -ne 0 -and $r238x2.Err -match "carries manifest id 'T002'")
 
+# ---------------------------------------------------------------- T-242 / #334: safe lightweight doc-fix path
+function New-T242Fixture {
+    param([string]$Name)
+    $proj = New-TestProject $Name
+    Run-H $proj @('init')
+    Run-H $proj @('add', '-Id', 'T001', '-Title', 'doc fix task', '-Verify', '1,6', '-Files', 'docs/x.md')
+    Run-H $proj @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Run-H $proj @('start', '-Id', 'T001')
+    return $proj
+}
+
+# (a) allowlist acceptance: prose-only paths succeed.
+$pT242a = New-T242Fixture 'proj-t242-allow'
+$beforeAgent242 = ((Get-Content (Join-Path $pT242a '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }).assignedAgent
+$out242a = & $script:Harness doc-fix -Project $pT242a -Id T001 -Files '.harness/DECISIONS.md' -Reason 'fix 5 numbers' 2>&1 | Out-String
+$t242a = (Get-Content (Join-Path $pT242a '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242a doc-fix succeeds on allowlisted prose path' ($out242a -match 'AwaitingVerification' -and $t242a.status -eq 'AwaitingVerification')
+Assert-True 'T-242a2 assignedAgent preserved (no implementer-claim mutation)' ($t242a.assignedAgent -eq $beforeAgent242 -and $t242a.assignedAgent -eq 'implementer')
+
+# allow multiple allowlisted paths
+$pT242a2 = New-T242Fixture 'proj-t242-allow2'
+Run-H $pT242a2 @('doc-fix', '-Id', 'T001', '-Files', 'docs/sub/note.md,.harness/evidence/T001/x.md', '-Reason', 'prose')
+$t242a2 = (Get-Content (Join-Path $pT242a2 '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242a3 multiple allowlisted prose paths accepted' ($t242a2.status -eq 'AwaitingVerification' -and $t242a2.handoff.files -match 'docs/sub/note.md')
+
+# (b) denylist refusal.
+$pT242b = New-T242Fixture 'proj-t242-deny'
+$badPaths242 = @(
+    'src/main.ps1',
+    'modules/factory-core/manifest.json',
+    'tools/harness.ps1',
+    'agents/foo.md',
+    '.github/workflows/x.yml',
+    'config/opencode.json',
+    '.harness/tasks.json',
+    '.harness/journal.jsonl',
+    'harness.ps1',
+    'README.md'
+)
+$watch242b = @((Join-Path $pT242b '.harness\tasks.json'), (Join-Path $pT242b '.harness\journal.jsonl'))
+$denyFile242 = Join-Path $pT242b 'src\code.ps1'
+New-Item -ItemType Directory -Force -Path (Split-Path $denyFile242) | Out-Null
+Set-Content -LiteralPath $denyFile242 -Value 'x' -Encoding utf8
+$watch242b += $denyFile242
+foreach ($bp in $badPaths242) {
+    Assert-RefusedSideEffectFree "T-242b denylist refused: $bp" $watch242b {
+        Invoke-HInProcess -Proj $pT242b -Cmd @('doc-fix', '-Id', 'T001', '-Files', $bp, '-Reason', 'r')
+    } -Throws
+}
+# zero writes to the denylisted file itself
+$denyHashBefore = (Get-FileHash -LiteralPath $denyFile242 -Algorithm SHA256).Hash
+Invoke-HInProcess -Proj $pT242b -Cmd @('doc-fix', '-Id', 'T001', '-Files', 'src/code.ps1', '-Reason', 'r') | Out-Null
+$denyHashAfter = (Get-FileHash -LiteralPath $denyFile242 -Algorithm SHA256).Hash
+Assert-True 'T-242f zero writes to denylisted file' ($denyHashBefore -eq $denyHashAfter)
+
+# (c) journal event correctness.
+$pT242c = New-T242Fixture 'proj-t242-journal'
+& $script:Harness doc-fix -Project $pT242c -Id T001 -Files '.harness/DECISIONS.md' -Reason 'fix 5 numbers' | Out-Null
+$ev242c = @(Get-Content (Join-Path $pT242c '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'doc-fix' })
+Assert-True 'T-242c doc-fix journal event recorded' ($ev242c.Count -eq 1 -and $ev242c[0].task -eq 'T001')
+Assert-True 'T-242c2 event detail carries files + reason + directEdit + claim/verifier note' (
+    $ev242c[0].detail -match "files='.harness/DECISIONS.md'" -and
+    $ev242c[0].detail -match "reason='fix 5 numbers'" -and
+    $ev242c[0].detail -match 'directEdit=true' -and
+    $ev242c[0].detail -match 'verifierIndependence=')
+
+# (d) no implementer-claim mutation: assignedAgent + files scope unchanged.
+$pT242d = New-T242Fixture 'proj-t242-claim'
+$taskBefore242 = (Get-Content (Join-Path $pT242d '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+$filesBefore242 = $taskBefore242.files
+& $script:Harness doc-fix -Project $pT242d -Id T001 -Files '.harness/DECISIONS.md' -Reason 'r' | Out-Null
+$taskAfter242 = (Get-Content (Join-Path $pT242d '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-242d assignedAgent unchanged by doc-fix' ($taskAfter242.assignedAgent -eq $taskBefore242.assignedAgent)
+Assert-True 'T-242d2 declared file scope unchanged by doc-fix' (($taskAfter242.files -join ',') -eq ($filesBefore242 -join ','))
+
+# (e) corrupt-state fail-closed: malformed doc-fix detail refuses rebuild.
+$pT242x = New-T242Fixture 'proj-t242-bad-replay'
+$badEvt242 = [ordered]@{
+    at = '2026-01-01T00:00:00.0000000Z'; cmd = 'doc-fix'; task = 'T001'
+    detail = "files='.harness/DECISIONS.md' reason='x'"
+}
+Add-Content (Join-Path $pT242x '.harness\journal.jsonl') -Value ($badEvt242 | ConvertTo-Json -Compress) -Encoding utf8
+Set-Content (Join-Path $pT242x '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+$r242x = Invoke-HFile -Proj $pT242x -Cmd @('list')
+Assert-True 'T-242e corrupt-state fail-closed on malformed doc-fix detail' (
+    $r242x.Exit -ne 0 -and $r242x.Err -match "Recovery refused: unparseable 'doc-fix'")
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0

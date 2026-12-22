@@ -466,6 +466,19 @@ function Repair-StateFromJournal {
                 $t['status'] = 'AwaitingVerification'
                 $t['updatedAt'] = $at
             }
+            'doc-fix' {
+                # T242 (issue #334): direct orchestrator prose edit. Strict detail
+                # validation (fail closed); state transition mirrors impl-done.
+                if ($detail -notmatch 'directEdit=true') { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $m = [regex]::Match($detail, "^files='([^']*)' reason='([^']*)'")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['implDoneAt'] = $at
+                $t['status'] = 'AwaitingVerification'
+                $t['updatedAt'] = $at
+            }
             'verify' {
                 # Live journal format (FR-09/FR-10): ... by='..' [ tokens='..' ][; all declared stages resolved]
                 # I85D replay fix: the 'by' group must be LAZY - a greedy (.*) swallows a
@@ -2509,6 +2522,112 @@ function Complete-Impl {
     Write-Output "$Id -> AwaitingVerification"
 }
 
+function Normalize-DocFixPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path.Trim().Replace('\', '/')
+    while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+    while ($p.Contains('//')) { $p = $p -replace '//', '/' }
+    return $p.Trim('/')
+}
+
+function Test-DocFixDenied {
+    # Explicit denylist (fail-closed): code, scripts, manifests, G7/infra paths,
+    # agent/config/github trees, board state files and path traversal are never
+    # eligible for the lightweight prose-edit path.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (-not $p) { return $true }
+    if ($p -match '(^|/)\.\.(/|$)') { return $true }
+    $denyPrefixes = @('agents/', '.github/', 'config/', 'modules/', 'tools/', 'orchestration/', 'src/', 'tests/', '.git/')
+    foreach ($pref in $denyPrefixes) { if ($p.StartsWith($pref)) { return $true } }
+    $base = [System.IO.Path]::GetFileName($p)
+    if ($base -in @('tasks.json', 'journal.jsonl', 'manifest.json', 'harness.ps1', 'harness-tests.ps1')) { return $true }
+    if ($p -like '*harness.ps1*') { return $true }
+    $denyExts = @('.ps1', '.psm1', '.psd1', '.json', '.jsonl', '.yml', '.yaml', '.toml', '.cs', '.js', '.ts', '.py', '.sh', '.cmd', '.bat', '.exe', '.dll')
+    $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant()
+    if ($denyExts -contains $ext) { return $true }
+    return $false
+}
+
+function Test-DocFixAllowed {
+    # Explicit allowlist (fail-closed): only prose markdown under .harness/ or docs/.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (Test-DocFixDenied $p) { return $false }
+    if ($p -match '^\.harness/.+\.md$') { return $true }
+    if ($p -match '^docs/.+\.md$') { return $true }
+    return $false
+}
+
+function Doc-Fix-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
+    if (-not $Files) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
+    if (-not $Reason) { throw "doc-fix for '$Id' requires -Reason." }
+    $fileList = @(Normalize-FileList -List $Files)
+    if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires at least one file." }
+    foreach ($f in $fileList) {
+        if (-not (Test-DocFixAllowed $f)) {
+            throw "doc-fix refused for '$Id': path is not in the prose-only allowlist (or is denylisted): $f"
+        }
+    }
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -in @('Completed', 'Verified', 'Failed', 'Blocked')) {
+        throw "Cannot doc-fix task '$Id' in status $($t.status)."
+    }
+    # File-claim conflict control is preserved: a direct prose edit must not
+    # overlap an in-flight task's declared scope.
+    $conflicts = @()
+    foreach ($other in (Get-InFlightTasks $State)) {
+        if ($other.id -eq $t.id) { continue }
+        foreach ($f in $fileList) {
+            foreach ($g in @($other.files)) {
+                if (Test-PathOverlap $f $g) { $conflicts += "$($other.id):$g" }
+            }
+        }
+    }
+    $conflicts = @($conflicts | Select-Object -Unique)
+    if ($conflicts.Count -gt 0) {
+        throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap before a direct prose edit."
+    }
+    # I85E (A): best-effort integration identity (nulls are acceptable; restore
+    # fails closed later). An explicit -Ref is a hard error when unresolvable.
+    $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
+    # Release any in-flight claim locks (no implementer claim is created or
+    # mutated: assignedAgent is preserved verbatim).
+    if ($t.agentSlot) { Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot }
+    $t.agentSlot = $null
+    $t.claimedAt = $null
+    $t.workerPid = $null
+    $t.workerPidStart = $null
+    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.status = 'AwaitingVerification'
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.handoff = [ordered]@{
+        files       = ($fileList -join ',')
+        commands    = $Commands
+        tests       = '(prose-only doc fix; no build/tests run)'
+        failures    = $Failures
+        assumptions = $Reason
+        verifyNeeds = $VerifyNeeds
+        branch      = $identity.branch
+        commit      = $identity.commit
+        directEdit  = $true
+        at          = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $filesStr = $fileList -join ','
+    $detail = "files='$filesStr' reason='$Reason' directEdit=true claim='none (orchestrator direct prose edit)' verifierIndependence='independent verifier required; assignedAgent unchanged'"
+    # P008 (issue #5): journal-first ordering.
+    Write-Journal $harnessDir 'doc-fix' $Id $detail
+    Write-State $State $harnessDir
+    Write-Output "$Id -> AwaitingVerification (doc-fix direct prose edit recorded)"
+}
+
 function Assert-VerifierIndependence {
     # T074 (issue #158): central, fail-closed verifier-independence check.
     # Used by BOTH Record-Verify (before any mutation) and Complete-Task
@@ -4143,6 +4262,7 @@ try {
         'claim'      { Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
+        'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
         'verify'     { Record-Verify -ProjectPath $Project }
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
@@ -4223,6 +4343,14 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+  doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
+            [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
+            T242/#334: orchestrator direct prose edit on an allowlisted prose-only
+            path (allowlist: .harness/**/*.md, docs/**/*.md; denylist: code,
+            scripts, manifests, agents/, .github/, config/, board state files).
+            Records a 'doc-fix' journal event (claim/verifier-independence note)
+            and marks the task AwaitingVerification for an INDEPENDENT verifier;
+            no implementer dispatch, no self-verification; verification gating intact.
             (FR-10: structured handoff required - files changed + what was run;
             I85E: records the integration identity - -Ref branch (resolved repo-wide,
             hard error when unresolvable) or a best-effort repo probe - on the handoff,
