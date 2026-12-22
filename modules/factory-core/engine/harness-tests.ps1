@@ -172,8 +172,15 @@ Write-Host ''
 $p = New-TestProject 'proj-init'
 Assert-Ok 'T-01a init creates state' $p @('init')
 $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
-if ($st.version -eq 1 -and $st.maxParallel -eq 5) { $script:Pass++; Write-Host 'PASS  T-01b state shape (version, maxParallel)' }
-else { $script:Fail++; $script:Failures += 'T-01b'; Write-Host 'FAIL  T-01b state shape' }
+if ($st.version -eq 1 -and $st.maxParallel -eq 20) { $script:Pass++; Write-Host 'PASS  T-01b state shape (version, maxParallel)' }
+else { $script:Fail++; $script:Failures += 'T-01b'; Write-Host "FAIL  T-01b state shape (maxParallel=$($st.maxParallel))" }
+
+# Hermetic: fresh init with no -MaxParallel uses the engine default (20).
+$pDef = New-TestProject 'proj-init-default-maxparallel'
+Assert-Ok 'T-01g default init (maxParallel arg omitted)' $pDef @('init')
+$stDef = Get-Content (Join-Path $pDef '.harness\tasks.json') -Raw | ConvertFrom-Json
+if ([int]$stDef.maxParallel -eq 20) { $script:Pass++; Write-Host 'PASS  T-01g default maxParallel is 20 on init' }
+else { $script:Fail++; $script:Failures += 'T-01g'; Write-Host "FAIL  T-01g default maxParallel is 20 on init (got $($stDef.maxParallel))" }
 $missing = @('PROJECT.md', 'DECISIONS.md', 'TEST_RESULTS.md', 'CHANGELOG.md', 'evidence') |
     Where-Object { -not (Test-Path (Join-Path $p ".harness\$_")) }
 if (-not $missing) { $script:Pass++; Write-Host 'PASS  T-01c templates + evidence dir seeded' }
@@ -2015,7 +2022,7 @@ if ($t6.status -eq 'Failed' -and [int]$t6.attempts -eq 1 -and $t6.lastFailureKin
 $rootR = (Get-Item $pR).FullName
 if ($t5.status -eq 'Assigned' -and $t5.assignedAgent -eq 'implE' -and $t5.claimedAt -and [int]$t5.workerPid -eq $PID -and $null -eq $t5.workerPidStart -and
     $vR10 -and
-    $stR.version -eq 1 -and $stR.maxParallel -eq 5 -and $stR.project -eq $rootR -and $stR.createdAt) {
+    $stR.version -eq 1 -and $stR.maxParallel -eq 20 -and $stR.project -eq $rootR -and $stR.createdAt) {
     $script:Pass++; Write-Host 'PASS  T-85r9-r11 T005 claim metadata (workerPidStart non-recoverable by design), T006 verify-fail record, board identity'
 }
 else {
@@ -3536,8 +3543,8 @@ Set-Content (Join-Path $ev 'summary.md') "# Summary`n`n1. Step one`n2. Step two`
 $out = & $script:Harness claims-check -Project $p -Id T001 2>&1 | Out-String
 Assert-True 'T235 claims-check ignores small integers' ($out -like '*PASS*')
 
-# T109 (#225, D-065): the fresh-board default maxParallel (5) is asserted by
-# T-01b, and the refused re-init by T-01d. What remains T109-specific is that an
+# T109 (#225, D-065): the fresh-board default maxParallel (20) is asserted by
+# T-01b/T-01g, and the refused re-init by T-01d. What remains T109-specific is that an
 # EXPLICIT maxParallel survives both a refused re-init and a -Force re-init -
 # one composite assertion over the same fixture (issue #291).
 $p2 = New-TestProject 'proj-t109-preserve-maxparallel'
