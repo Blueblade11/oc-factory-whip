@@ -42,3 +42,4 @@ models/
 # === OS noise ===
 Thumbs.db
 desktop.ini
+tools/dispatch-baseline.json
