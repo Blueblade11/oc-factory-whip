@@ -3994,6 +3994,186 @@ foreach ($t in $beforeC.tasks) {
 }
 Assert-True 'T313c3 rebuilt board matches the pre-corruption board' ($mismatchC -eq 0)
 
+# ---------------------------------------------------------------- T238 / #330: crash-safe verify-batch
+# Scope: harness.ps1 verify-batch + Repair-StateFromJournal replay. ONE journalled
+# call records a whole manifest of stage verdicts (one journal event + one state
+# write) so an AccessViolation / restart can never leave a half-recorded batch. An
+# identical retry is a true no-op (content key found in the journal), malformed
+# input refuses with zero side effects, and a corrupt snapshot rebuilds the
+# batched verdicts losslessly from the single event.
+
+function New-T238Fixture {
+    param([string]$Name, [string]$VerifyStages = '1,2,3')
+    $proj = New-TestProject $Name
+    Run-H $proj @('init')
+    Run-H $proj @('add', '-Id', 'T001', '-Title', 'batch verify task', '-Verify', $VerifyStages, '-Files', 'src/a.ps1')
+    Run-H $proj @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Run-H $proj @('start', '-Id', 'T001')
+    Run-H $proj @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+    return $proj
+}
+function Get-T238Task {
+    param([string]$Proj, [string]$TaskId = 'T001')
+    return ((Get-Content (Join-Path $Proj '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq $TaskId })
+}
+function Get-T238JournalLines {
+    param([string]$Proj)
+    return @(Get-Content (Join-Path $Proj '.harness\journal.jsonl') | Where-Object { $_ })
+}
+function Get-T238BatchEvents {
+    param([string]$Proj)
+    return @(Get-T238JournalLines $Proj | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'verify-batch' })
+}
+function Get-T238Fingerprints {
+    param([string]$Proj)
+    return [pscustomobject]@{
+        Journal = Get-FileFingerprint (Join-Path $Proj '.harness\journal.jsonl')
+        State   = Get-FileFingerprint (Join-Path $Proj '.harness\tasks.json')
+    }
+}
+
+# (a) ONE journalled call records every verdict of the manifest.
+$pT238 = New-T238Fixture 'proj-t238'
+$man238 = Join-Path $pT238 'manifest-a.json'
+'{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass","note":"impl ok","evidence":"evidence/1.txt"},{"stage":2,"result":"pass","note":"lint ok"},{"stage":3,"result":"pass","note":"tests green"}]}' | Set-Content -LiteralPath $man238 -Encoding utf8
+$jBefore238 = @(Get-T238JournalLines $pT238).Count
+$out238 = & $script:Harness verify-batch -Project $pT238 -Manifest $man238 | Out-String
+$t238 = Get-T238Task $pT238
+$ev238 = @(Get-T238BatchEvents $pT238)
+Assert-True 'T238a one journalled call for the whole batch (single event)' (
+    $ev238.Count -eq 1 -and @(Get-T238JournalLines $pT238).Count -eq $jBefore238 + 1)
+Assert-True 'T238a2 event detail carries the batch key + full manifest' (
+    $ev238[0].task -eq 'T001' -and $ev238[0].detail -match '^batch=[0-9a-f]{64} manifest=\{')
+Assert-True 'T238a3 state has all three records' (@($t238.verification).Count -eq 3)
+Assert-True 'T238a4 records carry stage/result/note/evidence/by' (
+    @($t238.verification | Where-Object { $_.result -eq 'pass' -and $_.by -eq 'external-verifier' }).Count -eq 3 -and
+    @($t238.verification | Where-Object { [int]$_.stage -eq 1 -and $_.note -eq 'impl ok' -and $_.evidence -eq 'evidence/1.txt' }).Count -eq 1)
+Assert-True 'T238a5 all declared stages resolved -> Verified' ($t238.status -eq 'Verified')
+Assert-True 'T238a6 output reports the applied batch' ($out238 -match 'T001 -> Verified' -and $out238 -match 'batch=[0-9a-f]{64}')
+Assert-Ok 'T238a7 complete after a batched verification' $pT238 @('complete', '-Id', 'T001') 'T001 -> Completed'
+
+# (b) idempotent retry: the identical manifest is a true no-op.
+$fp238 = Get-T238Fingerprints $pT238
+$out238b = & $script:Harness verify-batch -Project $pT238 -Manifest $man238 | Out-String
+Assert-True 'T238b identical replay reports already applied' ($out238b -match 'already applied')
+Assert-True 'T238b2 identical replay is a true no-op (journal + state byte-identical)' (
+    (Get-T238Fingerprints $pT238).Journal -eq $fp238.Journal -and (Get-T238Fingerprints $pT238).State -eq $fp238.State)
+Assert-True 'T238b3 replay adds no duplicate verify-batch event' (@(Get-T238BatchEvents $pT238).Count -eq 1)
+# The key is a CONTENT key: the same verdicts written differently (key order,
+# entry order, whitespace) are still recognised as the same batch.
+$man238r = Join-Path $pT238 'manifest-a-reordered.json'
+'{
+  "stages": [
+    { "note": "tests green", "result": "pass", "stage": 3 },
+    { "result": "pass", "stage": 2, "note": "lint ok" },
+    { "stage": 1, "result": "pass", "note": "impl ok", "evidence": "evidence/1.txt" }
+  ],
+  "by": "external-verifier",
+  "id": "T001"
+}' | Set-Content -LiteralPath $man238r -Encoding utf8
+$out238r = & $script:Harness verify-batch -Project $pT238 -Manifest $man238r | Out-String
+Assert-True 'T238b4 reordered/whitespace manifest recognised as the same batch' (
+    $out238r -match 'already applied' -and (Get-T238Fingerprints $pT238).Journal -eq $fp238.Journal -and (Get-T238Fingerprints $pT238).State -eq $fp238.State)
+
+# (c) inline manifest string (not only a file path) + -Id cross-check.
+$pT238i = New-T238Fixture 'proj-t238-inline'
+$inline238 = '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"skip","note":"not applicable"}]}'
+$out238i = & $script:Harness verify-batch -Project $pT238i -Id T001 -Manifest $inline238 | Out-String
+$t238i = Get-T238Task $pT238i
+Assert-True 'T238c inline manifest accepted (matching -Id)' (
+    $out238i -match '1 batched verdict' -and @($t238i.verification).Count -eq 1 -and $t238i.verification[0].result -eq 'skip')
+Assert-RefusedSideEffectFree 'T238c2 -Id mismatch refused with no state/journal change' @((Join-Path $pT238i '.harness\tasks.json'), (Join-Path $pT238i '.harness\journal.jsonl')) {
+    Invoke-HInProcess -Proj $pT238i -Cmd @('verify-batch', '-Id', 'T002', '-Manifest', $inline238)
+} -Throws
+
+# (d) fail closed: malformed/unknown/unauthorised manifests refuse with ZERO
+# side effects (no journal event, no state write, no partial batch).
+$pT238r = New-T238Fixture 'proj-t238-refuse'
+$watch238 = @((Join-Path $pT238r '.harness\tasks.json'), (Join-Path $pT238r '.harness\journal.jsonl'))
+$bad238 = [ordered]@{
+    'T238d malformed JSON refused'             = '{not json'
+    'T238d2 unknown task refused'              = '{"id":"T999","by":"external-verifier","stages":[{"stage":1,"result":"pass"}]}'
+    'T238d3 undeclared stage refused'           = '{"id":"T001","by":"external-verifier","stages":[{"stage":5,"result":"pass"}]}'
+    'T238d4 missing verifier identity refused'  = '{"id":"T001","stages":[{"stage":1,"result":"pass"}]}'
+    'T238d5 same-agent verifier refused'        = '{"id":"T001","by":"implementer","stages":[{"stage":1,"result":"pass"}]}'
+    'T238d6 skip without justification refused' = '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"skip"}]}'
+    'T238d7 invalid result value refused'       = '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"maybe"}]}'
+    'T238d8 duplicate stage refused'            = '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass"},{"stage":1,"result":"fail"}]}'
+    'T238d9 unknown manifest field refused'     = '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass","extra":1}]}'
+    'T238d10 missing manifest file refused'     = (Join-Path $script:TmpRoot 'no-such-manifest.json')
+}
+foreach ($k in @($bad238.Keys)) {
+    $badJson = $bad238[$k]
+    Assert-RefusedSideEffectFree $k $watch238 {
+        Invoke-HInProcess -Proj $pT238r -Cmd @('verify-batch', '-Manifest', $badJson)
+    } -Throws
+}
+
+# (e) one fail among passes: every verdict is recorded, the task fails, the
+# batch consumes exactly one attempt, and completion stays gated.
+$pT238f = New-T238Fixture 'proj-t238-fail'
+$man238f = Join-Path $pT238f 'manifest-fail.json'
+'{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass","note":"impl ok"},{"stage":2,"result":"fail","note":"tests red","kind":"permanent"},{"stage":3,"result":"pass","note":"review ok"}]}' | Set-Content -LiteralPath $man238f -Encoding utf8
+$out238f = & $script:Harness verify-batch -Project $pT238f -Manifest $man238f | Out-String
+$t238f = Get-T238Task $pT238f
+Assert-True 'T238e fail among passes: every verdict recorded' (
+    @($t238f.verification).Count -eq 3 -and
+    @($t238f.verification | Where-Object { [int]$_.stage -eq 2 -and $_.result -eq 'fail' }).Count -eq 1 -and
+    @($t238f.verification | Where-Object { $_.result -eq 'pass' }).Count -eq 2)
+Assert-True 'T238e2 one batch = one attempt, failure kind recorded, task Failed' (
+    [int]$t238f.attempts -eq 1 -and $t238f.lastFailureKind -eq 'permanent' -and $t238f.failedAt -and $t238f.status -eq 'Failed')
+Assert-True 'T238e3 still exactly one journalled event' (@(Get-T238BatchEvents $pT238f).Count -eq 1 -and $out238f -match 'T001 -> Failed')
+$gated238f = Invoke-HInProcess -Proj $pT238f -Cmd @('complete', '-Id', 'T001')
+Assert-True 'T238e4 complete refused after a failed batch' ($gated238f.Threw)
+
+# (f) crash simulation: a corrupt state snapshot rebuilds the batched verdicts
+# from the single journal event, losslessly.
+$pT238c = New-T238Fixture 'proj-t238-crash'
+$man238c = Join-Path $pT238c 'manifest-crash.json'
+'{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass","note":"it''s ok | fine","evidence":"evidence/run 1.txt"},{"stage":2,"result":"pass","note":"lint ok"},{"stage":3,"result":"pass","note":"tests green"}]}' | Set-Content -LiteralPath $man238c -Encoding utf8
+& $script:Harness verify-batch -Project $pT238c -Manifest $man238c | Out-Null
+$jCount238c = @(Get-T238JournalLines $pT238c).Count
+Set-Content (Join-Path $pT238c '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT238c @('list')
+$t238c = Get-T238Task $pT238c
+Assert-True 'T238f corrupt snapshot rebuilds the batched verdicts from the journal' (@($t238c.verification).Count -eq 3)
+Assert-True 'T238f2 rebuild is lossless (stage/result/note/evidence/by; quotes and pipes intact)' (
+    @($t238c.verification | Where-Object { [int]$_.stage -eq 1 -and $_.result -eq 'pass' -and $_.note -eq "it's ok | fine" -and $_.evidence -eq 'evidence/run 1.txt' -and $_.by -eq 'external-verifier' }).Count -eq 1 -and
+    @($t238c.verification | Where-Object { [int]$_.stage -eq 2 -and $_.note -eq 'lint ok' }).Count -eq 1)
+Assert-True 'T238f3 rebuild preserves the Verified status' ($t238c.status -eq 'Verified')
+Assert-True 'T238f4 rebuild never appends to the journal' (@(Get-T238JournalLines $pT238c).Count -eq $jCount238c)
+$fp238c = Get-T238Fingerprints $pT238c
+$out238c = & $script:Harness verify-batch -Project $pT238c -Manifest $man238c | Out-String
+Assert-True 'T238f5 replay after rebuild is still a no-op' (
+    $out238c -match 'already applied' -and (Get-T238Fingerprints $pT238c).Journal -eq $fp238c.Journal -and (Get-T238Fingerprints $pT238c).State -eq $fp238c.State)
+
+# (g) replay fails closed on an unparseable/mismatched verify-batch detail:
+# the rebuild refuses and writes nothing (corrupt snapshot preserved).
+$pT238x = New-T238Fixture 'proj-t238-bad-replay'
+$badKey238 = 'deadbeef' * 8
+$badEvt238 = [ordered]@{
+    at = '2026-01-01T00:00:00.0000000Z'; cmd = 'verify-batch'; task = 'T001'
+    detail = "batch=$badKey238 manifest=not-json"
+}
+Add-Content (Join-Path $pT238x '.harness\journal.jsonl') -Value ($badEvt238 | ConvertTo-Json -Compress) -Encoding utf8
+Set-Content (Join-Path $pT238x '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+$r238x = Invoke-HFile -Proj $pT238x -Cmd @('list')
+Assert-True 'T238g unparseable verify-batch detail refuses the rebuild (fail closed)' (
+    $r238x.Exit -ne 0 -and $r238x.Err -match "Recovery refused: unparseable 'verify-batch'")
+Assert-True 'T238g2 refusal wrote nothing (corrupt snapshot preserved)' ((Get-Content (Join-Path $pT238x '.harness\tasks.json') -Raw) -match 'not-json')
+
+$pT238x2 = New-T238Fixture 'proj-t238-bad-replay-id'
+$mismatch238 = '{"id":"T002","verdicts":[{"stage":1,"result":"pass","note":"","evidence":"","by":"external-verifier","kind":null}]}'
+$badEvt238b = [ordered]@{
+    at = '2026-01-01T00:00:00.0000000Z'; cmd = 'verify-batch'; task = 'T001'
+    detail = "batch=$badKey238 manifest=$mismatch238"
+}
+Add-Content (Join-Path $pT238x2 '.harness\journal.jsonl') -Value ($badEvt238b | ConvertTo-Json -Compress) -Encoding utf8
+Set-Content (Join-Path $pT238x2 '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+$r238x2 = Invoke-HFile -Proj $pT238x2 -Cmd @('list')
+Assert-True 'T238g3 manifest id mismatch refuses the rebuild (fail closed)' (
+    $r238x2.Exit -ne 0 -and $r238x2.Err -match "carries manifest id 'T002'")
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
