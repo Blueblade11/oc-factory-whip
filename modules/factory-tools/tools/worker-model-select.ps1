@@ -46,6 +46,19 @@
     registry, cycled by a durable rotation cursor (default
     orchestration/state/worker-model-rotation.json, gitignored).
 
+    Pre-dispatch provider health + circuit breaker (T331, #399): the selector
+    dot-sources tools/provider-health-probe.ps1 and uses its cached parallel
+    liveness probes (local `http://127.0.0.1:8090/health` -> 2xx,
+    remote `https://opencode.ai/inference/go/openai/v1/models` -> 2xx). An
+    unreachable `llama-local/*` candidate is removed from the chain with an
+    explicit reason. A provider circuit opens after >=2 consecutive
+    `provider.transport` failures (ECONNREFUSED/ENOTFOUND/EAI_AGAIN/5xx) within
+    5 minutes and only leaves `open` via a successful health probe
+    (`open` -> `half-open` -> `closed`). HTTP 429 is NEVER a circuit failure
+    (model-level cooldown lives in worker-model-cooldown.json). Output adds
+    `provider_health` and `healthy_candidates`; Basalt-Ada :8080 is never
+    probed.
+
     Exits non-zero with tier 'none' when the chain is empty -> escalate.
 #>
 [CmdletBinding()]
@@ -70,6 +83,12 @@ param(
     [switch]$SkipLocalProbe,              # skip advisory local/Basalt probe
     [switch]$ExcludeLocalModels,         # read-only maintenance switch: drop local-provider models from the chain
     [string]$GateConfigPath = '',        # DeepSeek peak-price gate config (default: gate-config.json in the repo/adapter layout)
+    [string]$ProviderHealthStatePath = $null,       # default orchestration/state/worker-model-health.json (probe cache + circuit state)
+    [string]$ProviderHealthFixturePath = $null,     # deterministic health fixture (no live network)
+    [string]$LocalFallbackModel = 'basalt/qwen4-local', # local candidate slot (tests may pass llama-local/*)
+    [string]$RecordTransportFailure = '',           # record a provider.transport failure for <provider/model|provider>
+    [string]$TransportFailureReason = '',           # ECONNREFUSED / ENOTFOUND / EAI_AGAIN / provider.transport / 5xx
+    [int]$TransportFailureStatus = 0,               # HTTP status (5xx opens circuit; 429 never does)
     [string[]]$ExcludeModel = @()
 )
 
@@ -100,6 +119,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
     $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
 }
 if (-not $RotationStatePath) { $RotationStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-rotation.json' }
+if (-not $ProviderHealthStatePath) { $ProviderHealthStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-health.json' }
+elseif (-not [System.IO.Path]::IsPathRooted($ProviderHealthStatePath)) {
+    $cwdHealth = Join-Path (Get-Location).Path $ProviderHealthStatePath
+    if (Test-Path -LiteralPath $cwdHealth) { $ProviderHealthStatePath = $cwdHealth }
+    else { $ProviderHealthStatePath = Join-Path $repoRoot $ProviderHealthStatePath }
+}
 
 if (-not [System.IO.Path]::IsPathRooted($RegistryDir)) {
     $cwdCandidate = Join-Path (Get-Location).Path $RegistryDir
@@ -184,6 +209,228 @@ function ConvertTo-UtcOrNull {
         if ($Value -is [datetime]) { return ([datetime]$Value).ToUniversalTime() }
         return [DateTime]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal)
     } catch { return $null }
+}
+
+# --- T331 (#399): pre-dispatch provider health probe + circuit breaker ---
+$probeScriptPath = Join-Path $repoRoot 'tools\provider-health-probe.ps1'
+$providerHealth = [ordered]@{}
+$circuits = @{}
+$circuitsDirty = $false
+$probeProviderMap = [ordered]@{ local_llama = 'llama-local'; opencode_go = 'opencode-go' }
+
+function Get-ProviderKeyFromModel {
+    param([string]$ModelId)
+    if ($ModelId -match '^([^/]+)/') { return $Matches[1] }
+    return ''
+}
+function Test-CircuitTransportFailure {
+    param([string]$Reason, [int]$Status)
+    # HTTP 429 / quota is model-level (worker-model-cooldown.json), NEVER a circuit event.
+    if ($Status -eq 429 -or $Reason -match '429|rate.?limit|too many requests|quota') { return $false }
+    if ($Status -ge 500 -and $Status -lt 600) { return $true }
+    return ($Reason -match 'ECONNREFUSED|ENOTFOUND|EAI_AGAIN|provider\.transport|connection.?refused|name.?not.?resolved|temporary name resolution|\b5\d\d\b')
+}
+function ConvertTo-CircuitDictionary {
+    param([object]$Value)
+    $d = [ordered]@{}
+    if ($Value -is [System.Collections.IDictionary]) {
+        foreach ($k in $Value.Keys) { $d[$k] = $Value[$k] }
+    } elseif ($null -ne $Value) {
+        foreach ($p in $Value.PSObject.Properties) { $d[$p.Name] = $p.Value }
+    }
+    foreach ($k in @('state', 'consecutive_failures', 'failures', 'opened_at', 'half_open_at', 'reopened_at')) {
+        if (-not $d.Contains($k)) {
+            $d[$k] = switch ($k) {
+                'state' { 'closed' }
+                'consecutive_failures' { 0 }
+                'failures' { @() }
+                default { $null }
+            }
+        }
+    }
+    return $d
+}
+function Get-CircuitRecord {
+    param([string]$Provider)
+    if ($circuits.ContainsKey($Provider)) { return $circuits[$Provider] }
+    return (ConvertTo-CircuitDictionary $null)
+}
+function Set-CircuitRecord {
+    param([string]$Provider, [object]$Record)
+    $circuits[$Provider] = $Record
+    $script:circuitsDirty = $true
+}
+function Get-CircuitFailureWindow {
+    param([object]$Record, [DateTime]$NowUtc)
+    $events = New-Object System.Collections.Generic.List[object]
+    foreach ($ev in @($Record.failures)) {
+        if (-not $ev) { continue }
+        $at = ConvertTo-UtcOrNull $ev.at
+        if ($at -and $at -le $NowUtc.AddSeconds(1) -and ($NowUtc - $at).TotalSeconds -le 300) {
+            $events.Add($ev)
+        }
+    }
+    return ,$events
+}
+
+# load existing circuit state (same file as the health cache)
+$healthStateOnDisk = $null
+if (Test-Path -LiteralPath $ProviderHealthStatePath) {
+    try {
+        $hRaw = [System.IO.File]::ReadAllText($ProviderHealthStatePath)
+        if (-not [string]::IsNullOrWhiteSpace($hRaw)) { $healthStateOnDisk = $hRaw | ConvertFrom-Json }
+    } catch { $healthStateOnDisk = $null }
+}
+if ($healthStateOnDisk -and $healthStateOnDisk.circuits) {
+    foreach ($p in $healthStateOnDisk.circuits.PSObject.Properties) {
+        $circuits[[string]$p.Name] = (ConvertTo-CircuitDictionary $p.Value)
+    }
+}
+foreach ($prov in @($circuits.Keys)) {
+    $c = $circuits[$prov]
+    $events = Get-CircuitFailureWindow -Record $c -NowUtc $utc
+    $origCount = @($c.failures).Count
+    if ($events.Count -ne $origCount) {
+        $c.failures = $events.ToArray()
+        $c.consecutive_failures = $events.Count
+        $circuitsDirty = $true
+    }
+    $st = if ($c.state) { [string]$c.state } else { 'closed' }
+    if ($events.Count -ge 2 -and $st -ne 'open' -and $st -ne 'half-open') {
+        $c.state = 'open'
+        $c.opened_at = $checkedAt
+        $c.consecutive_failures = $events.Count
+        $circuitsDirty = $true
+        $lastReason = $events[$events.Count - 1].reason
+        $reasons.Add("$prov circuit OPEN after $($events.Count) consecutive provider.transport failures within 300s ($lastReason)")
+    }
+}
+
+if (-not $ProviderHealthFixturePath -and ($SkipLocalProbe -or $ExcludeLocalModels -or $WorkerHealthFixturePath -or $BasaltModelsFixturePath)) {
+    # no live probe; cached health (if any) is reported without network I/O
+    if ($healthStateOnDisk -and $healthStateOnDisk.providers) {
+        foreach ($p in $healthStateOnDisk.providers.PSObject.Properties) {
+            $providerHealth[[string]$p.Name] = $p.Value
+        }
+    }
+    $reasons.Add('provider health probe skipped; cached provider_health used')
+} elseif (Test-Path -LiteralPath $probeScriptPath -PathType Leaf) {
+    # dot-source defines Invoke-ProviderHealthProbe without invoking a probe;
+    # cached probes do zero network I/O, cold probes run both URLs in parallel.
+    . $probeScriptPath
+    $probeResult = Invoke-ProviderHealthProbe -StatePath $ProviderHealthStatePath -TimeoutSec 1 -Now $checkedAt -FixturePath $ProviderHealthFixturePath
+    $providerHealth = $probeResult.providers
+    foreach ($key in $probeProviderMap.Keys) {
+        if (-not $providerHealth.Contains($key)) { continue }
+        $entry = $providerHealth[$key]
+        $prov = $probeProviderMap[$key]
+        $c = Get-CircuitRecord $prov
+        $st = if ($c.state) { [string]$c.state } else { 'closed' }
+        if ($entry.healthy -eq $true) {
+            if ($st -eq 'open') {
+                $c.state = 'half-open'
+                $c.half_open_at = $checkedAt
+                Set-CircuitRecord $prov $c
+                $reasons.Add("$prov circuit half-open after successful health probe ($key returned 2xx)")
+            } elseif ($st -eq 'half-open') {
+                $c.state = 'closed'
+                $c.half_open_at = $null
+                $c.opened_at = $null
+                $c.consecutive_failures = 0
+                $c.failures = @()
+                Set-CircuitRecord $prov $c
+                $reasons.Add("$prov circuit closed after consecutive successful health probes")
+            }
+        } elseif ($entry.healthy -eq $false -and $st -eq 'half-open') {
+            $c.state = 'open'
+            $c.reopened_at = $checkedAt
+            Set-CircuitRecord $prov $c
+            $reasons.Add("$prov circuit re-opened after unsuccessful health probe ($($entry.reason))")
+        }
+    }
+} else {
+    $reasons.Add("provider health probe not found ($probeScriptPath); cached provider_health only")
+}
+
+if ($RecordTransportFailure) {
+    $targetProv = Get-ProviderKeyFromModel $RecordTransportFailure
+    if (-not $targetProv) { $targetProv = $RecordTransportFailure }
+    $reasonText = if ($TransportFailureReason) { $TransportFailureReason } else { 'provider.transport' }
+    if (Test-CircuitTransportFailure -Reason $reasonText -Status $TransportFailureStatus) {
+        $c = Get-CircuitRecord $targetProv
+        $events = Get-CircuitFailureWindow -Record $c -NowUtc $utc
+        $events.Add([ordered]@{
+            at      = $checkedAt
+            model   = $RecordTransportFailure
+            provider = $targetProv
+            reason  = $reasonText
+            status  = $TransportFailureStatus
+        })
+        $c.failures = $events.ToArray()
+        $c.consecutive_failures = $events.Count
+        if ($events.Count -ge 2 -and [string]$c.state -ne 'open') {
+            $c.state = 'open'
+            $c.opened_at = $checkedAt
+            $reasons.Add("$targetProv circuit OPEN after $($events.Count) consecutive provider.transport failures within 300s ($reasonText)")
+        } elseif ([string]$c.state -eq 'open') {
+            $reasons.Add("$targetProv circuit remains OPEN after additional provider.transport failure ($reasonText)")
+        }
+        Set-CircuitRecord $targetProv $c
+    } else {
+        $reasons.Add("$RecordTransportFailure failure classified as model-level (status=$TransportFailureStatus, reason=$reasonText); provider circuit NOT opened")
+    }
+}
+
+# enrich provider_health with circuit state (never include credentials)
+$providerHealthOut = [ordered]@{}
+foreach ($key in $probeProviderMap.Keys) {
+    $p = if ($providerHealth.Contains($key)) { $providerHealth[$key] } else { [ordered]@{ probed = $false; healthy = $null; reason = 'no health probe run' } }
+    $prov = $probeProviderMap[$key]
+    $c = Get-CircuitRecord $prov
+    $entry = [ordered]@{}
+    if ($p -is [System.Collections.IDictionary]) {
+        foreach ($pk in $p.Keys) { $entry[$pk] = $p[$pk] }
+    } else {
+        foreach ($prop in $p.PSObject.Properties) { $entry[$prop.Name] = $prop.Value }
+    }
+    foreach ($tsKey in @('checked_at', 'expires_at')) {
+        if ($entry.Contains($tsKey) -and $entry[$tsKey] -is [datetime]) { $entry[$tsKey] = Iso $entry[$tsKey] }
+    }
+    $entry['provider'] = $prov
+    $entry['circuit'] = $(if ($c.state) { [string]$c.state } else { 'closed' })
+    $entry['consecutive_transport_failures'] = [int]$c.consecutive_failures
+    $providerHealthOut[$key] = $entry
+}
+$basaltC = Get-CircuitRecord 'basalt'
+$providerHealthOut['basalt'] = [ordered]@{
+    provider                        = 'basalt'
+    probed                          = $false
+    healthy                         = $null
+    circuit                         = $(if ($basaltC.state) { [string]$basaltC.state } else { 'closed' })
+    consecutive_transport_failures  = [int]$basaltC.consecutive_failures
+    reason                          = 'Basalt-Ada :8080 is never probed by provider-health-probe (out of scope)'
+}
+$providerHealth = $providerHealthOut
+
+if ($circuitsDirty) {
+    try {
+        $curObj = [ordered]@{}
+        if ($null -ne $healthStateOnDisk) {
+            foreach ($prop in $healthStateOnDisk.PSObject.Properties) {
+                if ($prop.Name -notin @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider')) {
+                    $curObj[$prop.Name] = $prop.Value
+                }
+            }
+        }
+        $curObj['circuits'] = $circuits
+        $hDir = Split-Path -Parent $ProviderHealthStatePath
+        if ($hDir -and -not (Test-Path -LiteralPath $hDir)) { New-Item -ItemType Directory -Force -Path $hDir | Out-Null }
+        $hTmp = "$ProviderHealthStatePath.tmp-$PID"
+        [System.IO.File]::WriteAllText($hTmp, ($curObj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $hTmp -Destination $ProviderHealthStatePath -Force
+    } catch {
+        $reasons.Add("circuit state not persisted: $($_.Exception.Message)")
+    }
 }
 
 # --- rate-limit cooldown state (advisory; corrupt/unreadable is ignored without blocking dispatch) ---
@@ -330,27 +577,45 @@ function Add-ChainCandidate {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
         return
     }
+    $prov = Get-ProviderKeyFromModel $ModelId
+    $c = Get-CircuitRecord $prov
+    if ($c.state -eq 'open') {
+        $lastReason = if ($c.failures -and $c.failures.Count -gt 0) { $c.failures[$c.failures.Count - 1].reason } else { 'transport' }
+        $reasons.Add("$ModelId excluded: $prov circuit OPEN after $([int]$c.consecutive_failures) consecutive provider.transport failures within 300s ($lastReason); needs a successful health probe")
+        return
+    }
+    if ($ModelId -like 'llama-local/*') {
+        $h = if ($providerHealth.Contains('local_llama')) { $providerHealth['local_llama'] } else { $null }
+        if ($SkipLocalProbe -or $ExcludeLocalModels) {
+            $reasons.Add("$ModelId kept: local llama health probe skipped (-SkipLocalProbe / -ExcludeLocalModels)")
+        } elseif ($null -eq $h -or $h.healthy -ne $true) {
+            $hReason = if ($h -and $h.reason) { [string]$h.reason } else { 'no probe result' }
+            $hStatus = if ($h -and $null -ne $h.http_status) { [string]$h.http_status } else { 'none' }
+            $reasons.Add("$ModelId excluded: local llama health probe unhealthy (reason=$hReason; http_status=$hStatus); http://127.0.0.1:8090/health is not 2xx")
+            return
+        }
+    }
     $chain.Add($ModelId)
 }
 if ($Escalation) {
-    $escalationChainText = 'deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local'
-    if (-not $deepseekAllowed) { $escalationChainText = "deepseek-v4.1-flash OMITTED by the DeepSeek peak-price gate ($($deepseekDecision.reason_code)) -> hy4-flash -> basalt/qwen4-local" }
+    $escalationChainText = "deepseek-v4.1-flash -> hy4-flash -> $LocalFallbackModel"
+    if (-not $deepseekAllowed) { $escalationChainText = "deepseek-v4.1-flash OMITTED by the DeepSeek peak-price gate ($($deepseekDecision.reason_code)) -> hy4-flash -> $LocalFallbackModel" }
     $reasons.Add("escalation: hard-engineering chain ($escalationChainText)")
     Add-ChainCandidate 'opencode-go/deepseek-v4.1-flash'
     Add-ChainCandidate 'opencode-go/hy4-flash'
-    Add-ChainCandidate 'basalt/qwen4-local'
+    Add-ChainCandidate $LocalFallbackModel
 } elseif ($Depth -eq 1) {
-    foreach ($m in $freeOrdered) { $chain.Add($m) }
+    foreach ($m in $freeOrdered) { Add-ChainCandidate $m }
     if ($freeOrdered.Count -gt 0) {
         $reasons.Add("depth 1: free opencode-go models in rotation (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
     } else {
         $reasons.Add('depth 1: no eligible+fresh (non-cooling) free opencode-go model in the infinite-quota registry')
     }
-    Add-ChainCandidate 'basalt/qwen4-local'
+    Add-ChainCandidate $LocalFallbackModel
     Add-ChainCandidate 'opencode-go/hy4-flash'
 } else {
     $reasons.Add('depth 2: free-model rotation is not used at depth 2')
-    Add-ChainCandidate 'basalt/qwen4-local'
+    Add-ChainCandidate $LocalFallbackModel
     Add-ChainCandidate 'opencode-go/hy4-flash'
 }
 
@@ -390,6 +655,8 @@ if ($ordered.Count -eq 0) {
         reasons = @($reasons)
         registry_evidence_timestamps = $evidence
         local_availability = $localSnapshot
+        provider_health = $providerHealth
+        healthy_candidates = @()
         cooldown_state = $cooldownState
         deepseek_gate = $deepseekGateInfo
         checked_at = $checkedAt
@@ -433,6 +700,8 @@ $result = [ordered]@{
     reasons = @($reasons)
     registry_evidence_timestamps = $evidence
     local_availability = $localSnapshot
+    provider_health = $providerHealth
+    healthy_candidates = @($ordered.ToArray())
     cooldown_state = $cooldownState
     deepseek_gate = $deepseekGateInfo
     checked_at = $checkedAt
