@@ -939,7 +939,7 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
-retitle, checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
+retitle, checkpoint, event, receipt, merge-admission, restore, stats, state-index, migrate, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
 on failure; 546 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
