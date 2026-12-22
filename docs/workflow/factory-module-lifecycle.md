@@ -91,7 +91,7 @@ project registry, plus the anchor `-Project` when provided) has unpaused
 `Assigned` or `InProgress` work. Paused tasks do not block. An unreadable board
 or corrupt project registry also refuses (fail-safe). Non-state modules
 (`factory-tools`, `factory-agents`, `factory-config`, `factory-skills`,
-`factory-commands`, `factory-adapters`) may update at any boundary.
+`factory-commands`, `factory-adapters`, `factory-themes`) may update at any boundary.
 
 ## Uninstall (global module)
 

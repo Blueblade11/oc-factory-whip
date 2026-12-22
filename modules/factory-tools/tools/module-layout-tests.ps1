@@ -1,4 +1,4 @@
-# module-layout-tests.ps1 - tests for the Factory 7-module layout (T068, epic #151).
+# module-layout-tests.ps1 - tests for the Factory module layout (T068, epic #151).
 #
 # Hermetic where possible: manifest failure cases are built in TEMP fixture trees;
 # the clean-repo checks read the real modules/ tree. Also covers the compatibility
@@ -111,14 +111,14 @@ try {
     Write-Host 'A. clean repository module tree verifies'
     $repoVerify = Invoke-FactoryModuleVerify -ModulesRoot $repoModulesRoot -ExpectedModules $script:FactoryExpectedModules
     Assert 'A1 repo verify OK' ($repoVerify.Ok) ((@($repoVerify.Errors) -join '; '))
-    Assert 'A2 repo has the 7 canonical modules' (@($repoVerify.Modules).Count -eq 7)
+    Assert 'A2 repo has the 8 canonical modules' (@($repoVerify.Modules).Count -eq 8)
     Assert 'A3 repo file set is non-trivial' (@($repoVerify.Modules | ForEach-Object { $_.Files }).Count -ge 100)
     $coreModule = @($repoVerify.Modules | Where-Object { $_.Name -eq 'factory-core' })[0]
     $engineVersion = (Select-String -LiteralPath (Join-Path $repoModulesRoot 'factory-core\engine\harness.ps1') -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1).Matches[0].Groups[1].Value
     Assert 'A4 factory-core manifest version follows the engine version' ($coreModule.Version -eq $engineVersion) "manifest=$($coreModule.Version) engine=$engineVersion"
 
     # ========================================================================
-    Write-Host 'B. manifest list shows all 7 modules, kinds and DAG'
+    Write-Host 'B. manifest list shows all 8 modules, kinds and DAG'
     $listJson = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $modulesTool list -Json 2>&1 | Out-String
     $listCode = $LASTEXITCODE
     $listed = $null
@@ -126,13 +126,13 @@ try {
     Assert 'B1 list exits 0' ($listCode -eq 0)
     Assert 'B2 list JSON parses' ($null -ne $listed)
     $names = @($listed | ForEach-Object { $_.name })
-    Assert 'B3 list has all 7 names' (@($script:FactoryExpectedModules | Where-Object { $names -notcontains $_ }).Count -eq 0)
+    Assert 'B3 list has all 8 names' (@($script:FactoryExpectedModules | Where-Object { $names -notcontains $_ }).Count -eq 0)
     $kinds = @{}
     foreach ($m in @($listed)) { $kinds[$m.name] = $m.kind }
     $kindOk = ($kinds['factory-core'] -eq 'core') -and ($kinds['factory-agents'] -eq 'agents') -and
               ($kinds['factory-tools'] -eq 'tools') -and ($kinds['factory-config'] -eq 'config') -and
               ($kinds['factory-skills'] -eq 'skills') -and ($kinds['factory-commands'] -eq 'commands') -and
-              ($kinds['factory-adapters'] -eq 'adapter')
+              ($kinds['factory-adapters'] -eq 'adapter') -and ($kinds['factory-themes'] -eq 'themes')
     Assert 'B4 kinds match the module taxonomy' $kindOk
     $toolsEntry = @($listed | Where-Object { $_.name -eq 'factory-tools' })[0]
     $toolsReq = @($toolsEntry.requires) -join ','

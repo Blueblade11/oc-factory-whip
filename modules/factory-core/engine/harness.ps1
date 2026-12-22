@@ -65,6 +65,7 @@ param(
     [string]$Status,
     [int]$Stage = 0,
     [string]$Result,        # pass | fail | skip
+    [string]$Manifest,      # verify-batch: JSON manifest (file path or inline object) of stage verdicts
     [string]$Note,
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
@@ -500,6 +501,21 @@ function Repair-StateFromJournal {
                 $t['lastFailureKind'] = $kind
                 $t['status'] = 'Failed'
                 $t['updatedAt'] = $at
+            }
+            'verify-batch' {
+                # T238 (issue #330): ONE event carries the whole batch as
+                # `batch=<content key> manifest=<compact JSON>`. Replay is
+                # lossless and strict: the manifest is re-validated with the same
+                # fail-closed parser as the live verb, then every verdict is
+                # applied through the shared mutation (per-stage replacement +
+                # verify's status rules). An unparseable/malformed detail refuses
+                # the rebuild - never a partial batch.
+                if (-not $id) { throw "Recovery refused: 'verify-batch' journal event has no task id while tasks.json is corrupted ($CorruptReason). Refusing to guess state." }
+                $m = [regex]::Match($detail, '^batch=([0-9a-f]{64}) manifest=(\{.+\})$')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'verify-batch' journal event for '$id': $detail" }
+                $vb = ConvertFrom-VerifyBatchManifest -Json $m.Groups[2].Value -Context "Recovery: 'verify-batch' journal event for '$id'" -Journal
+                if ($vb.id -ne $id) { throw "Recovery refused: 'verify-batch' journal event for '$id' carries manifest id '$($vb.id)'. Refusing to guess state." }
+                [void](Apply-VerifyBatch -Task $t -Verdicts $vb.verdicts -At $at)
             }
             'complete' {
                 $m = [regex]::Match($detail, '^deliverables=\[(.*?)\]')
@@ -1308,6 +1324,7 @@ $script:OperationRiskTable = [ordered]@{
     'start'         = 'ordinary write'
     'impl-done'     = 'ordinary write'
     'verify'        = 'ordinary write'
+    'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
     'reopen'        = 'ordinary write'
     'unblock'       = 'ordinary write'
@@ -2573,6 +2590,284 @@ function Record-Verify {
         Write-Journal $harnessDir 'verify' $Id $detail
         Write-State $State $harnessDir
         Write-Output "${Id}: stage $Stage recorded ($Result); pending stages: $((($declared | Where-Object { $_ -notin @($resolved.stage) }) | Sort-Object) -join ',')"
+    }
+}
+
+function ConvertFrom-VerifyBatchManifest {
+    # T238 (issue #330): strict parsing/normalisation shared by the live
+    # verify-batch verb and its journal replay. The WHOLE manifest is validated
+    # before anything is mutated (fail closed): unknown/missing fields, wrong
+    # JSON types, out-of-range stage numbers, invalid result values, duplicate
+    # stages and unjustified skips are all refused.
+    #   live shape:    { id, [by], stages:   [ {stage, result, [note], [evidence], [by], [kind]} ] }
+    #   journal shape: { id, verdicts: [ {stage, result, note, evidence, by, kind} ] }
+    # Every returned verdict is normalised to the full record shape (strings for
+    # note/evidence/by, lower-case result, kind only on a fail verdict).
+    param([string]$Json, [string]$Context, [switch]$Journal)
+    $obj = $null
+    try { $obj = ($Json | ConvertFrom-Json) } catch { throw "$Context is not valid JSON: $($_.Exception.Message)" }
+    if ($null -eq $obj -or $obj -isnot [System.Management.Automation.PSCustomObject]) {
+        throw "$Context must be a single JSON object"
+    }
+    $allowedTop = if ($Journal) { @('id', 'verdicts') } else { @('id', 'by', 'stages') }
+    foreach ($prop in $obj.PSObject.Properties) {
+        if ($prop.Name -cnotin $allowedTop) { throw "$Context has unknown field '$($prop.Name)' (allowed: $($allowedTop -join ', '))" }
+    }
+    if (-not $obj.PSObject.Properties['id']) { throw "$Context is missing required field 'id'" }
+    if ($obj.id -isnot [string] -or -not $obj.id.Trim()) { throw "$Context field 'id' must be a non-empty string" }
+    $taskId = $obj.id.Trim()
+    $defaultBy = ''
+    if (-not $Journal -and $obj.PSObject.Properties['by'] -and $null -ne $obj.by) {
+        if ($obj.by -isnot [string]) { throw "$Context field 'by' must be a string" }
+        $defaultBy = $obj.by.Trim()
+    }
+    $entriesField = if ($Journal) { 'verdicts' } else { 'stages' }
+    if (-not $obj.PSObject.Properties[$entriesField]) { throw "$Context is missing required field '$entriesField'" }
+    $entries = @($obj.$entriesField)
+    if ($entries.Count -eq 0) { throw "$Context field '$entriesField' must be a non-empty array" }
+    $allowedEntry = @('stage', 'result', 'note', 'evidence', 'by', 'kind')
+    $verdicts = @()
+    $seenStages = @{}
+    $i = 0
+    foreach ($e in $entries) {
+        $i++
+        $where = "$Context entry $i"
+        if ($null -eq $e -or $e -isnot [System.Management.Automation.PSCustomObject]) { throw "$where must be a JSON object" }
+        foreach ($prop in $e.PSObject.Properties) {
+            if ($prop.Name -cnotin $allowedEntry) { throw "$where has unknown field '$($prop.Name)' (allowed: $($allowedEntry -join ', '))" }
+        }
+        if (-not $e.PSObject.Properties['stage']) { throw "$where is missing required field 'stage'" }
+        $sv = $e.stage
+        if ($sv -is [string] -or $null -eq $sv -or ([string]$sv) -notmatch '^\d+$') { throw "$where field 'stage' must be an integer" }
+        $stageNo = [int]$sv
+        if ($stageNo -lt 1 -or $stageNo -gt 6) { throw "$where field 'stage' must be 1..6 (got $stageNo)" }
+        if ($seenStages.ContainsKey($stageNo)) { throw "${where}: duplicate verdict for stage $stageNo (one verdict per stage)" }
+        $seenStages[$stageNo] = $true
+        if (-not $e.PSObject.Properties['result']) { throw "$where is missing required field 'result'" }
+        if ($e.result -isnot [string]) { throw "$where field 'result' must be a string" }
+        $result = $e.result.ToLowerInvariant()
+        if ($result -notin @('pass', 'fail', 'skip')) { throw "$where field 'result' must be pass|fail|skip (got '$($e.result)')" }
+        $note = ''
+        if ($e.PSObject.Properties['note'] -and $null -ne $e.note) {
+            if ($e.note -isnot [string]) { throw "$where field 'note' must be a string" }
+            $note = $e.note
+        }
+        if ($result -eq 'skip' -and -not $note) { throw "${where}: skip requires a note justification (never downgrade acceptance silently)" }
+        $evidence = ''
+        if ($e.PSObject.Properties['evidence'] -and $null -ne $e.evidence) {
+            if ($e.evidence -isnot [string]) { throw "$where field 'evidence' must be a string" }
+            $evidence = $e.evidence
+        }
+        $by = $defaultBy
+        if ($e.PSObject.Properties['by'] -and $null -ne $e.by) {
+            if ($e.by -isnot [string]) { throw "$where field 'by' must be a string" }
+            $by = $e.by.Trim()
+        }
+        if (-not $by) { throw "${where}: 'by' (verifier identity) is required (fail-closed)" }
+        $kind = $null
+        if ($e.PSObject.Properties['kind'] -and $null -ne $e.kind) {
+            if ($e.kind -isnot [string]) { throw "$where field 'kind' must be a string" }
+            $k = $e.kind.ToLowerInvariant()
+            if ($k -notin @('transient', 'permanent')) { throw "$where field 'kind' must be transient|permanent" }
+            if ($result -eq 'fail') { $kind = $k }   # kind annotates a failure only; ignored otherwise (verify parity)
+        }
+        $verdicts += ,([ordered]@{
+            stage = $stageNo; result = $result; note = $note; evidence = $evidence; by = $by; kind = $kind
+        })
+    }
+    return [ordered]@{ id = $taskId; verdicts = @($verdicts) }
+}
+
+function Get-VerifyBatchKey {
+    # T238 (issue #330): deterministic content key for idempotency. Every field
+    # is length-prefixed so arbitrary note/evidence text can never make two
+    # different batches collide into one key. Verdict order is canonicalised
+    # (sorted by stage): stage verdicts are a set, so a retry that merely
+    # reorders entries is still recognised as the same batch.
+    param([string]$TaskId, $Verdicts)
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append('id=').Append($TaskId.Length).Append(':').Append($TaskId).Append("`n")
+    foreach ($v in (@($Verdicts) | Sort-Object { [int]$_['stage'] })) {
+        foreach ($f in @('stage', 'result', 'note', 'evidence', 'by', 'kind')) {
+            $val = [string]$v[$f]
+            [void]$sb.Append($f).Append('=').Append($val.Length).Append(':').Append($val).Append(';')
+        }
+        [void]$sb.Append("`n")
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sb.ToString())) } finally { $sha.Dispose() }
+    return (($digest | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+function ConvertTo-VerifyBatchJournalManifest {
+    # T238 (issue #330): the exact, lossless payload the single journal event
+    # carries for replay: the normalised task id + every verdict field. Compact
+    # JSON as one detail token keeps the event single-line and unambiguous even
+    # when notes/evidence contain quotes, pipes or newlines.
+    param([string]$TaskId, $Verdicts)
+    $arr = @()
+    foreach ($v in @($Verdicts)) {
+        $arr += ,([ordered]@{
+            stage = [int]$v['stage']; result = [string]$v['result']; note = [string]$v['note']
+            evidence = [string]$v['evidence']; by = [string]$v['by']
+            kind = $(if ($v['kind']) { [string]$v['kind'] } else { $null })
+        })
+    }
+    return ([ordered]@{ id = $TaskId; verdicts = $arr } | ConvertTo-Json -Compress -Depth 5)
+}
+
+function Find-VerifyBatchEvent {
+    # T238 (issue #330): locate the journal event for this exact batch (same
+    # task, same content key). Returns $null when the batch was never applied,
+    # else the event plus whether it is still the LAST event recorded for the
+    # task (used to decide if a journal-ahead crash window can be re-projected
+    # safely). Torn/incomplete journal lines carry no complete event and are
+    # skipped - a retry must not be wedged by the very crash it recovers from.
+    param([string]$HarnessDir, [string]$TaskId, [string]$BatchKey)
+    $journalPath = Get-JournalPath $HarnessDir
+    if (-not (Test-Path $journalPath)) { return $null }
+    $events = @()
+    foreach ($line in @(Get-Content $journalPath -Encoding UTF8)) {
+        if (-not $line.Trim()) { continue }
+        $e = $null
+        try { $e = ($line | ConvertFrom-Json) } catch { continue }
+        if ($null -eq $e) { continue }
+        $events += ,$e
+    }
+    $foundIndex = -1
+    for ($i = 0; $i -lt $events.Count; $i++) {
+        $e = $events[$i]
+        if ([string]$e.cmd -ne 'verify-batch') { continue }
+        if ([string]$e.task -ne $TaskId) { continue }
+        if (([string]$e.detail) -match "^batch=$([regex]::Escape($BatchKey))\b") { $foundIndex = $i }
+    }
+    if ($foundIndex -lt 0) { return $null }
+    $lastForTask = $true
+    for ($i = $foundIndex + 1; $i -lt $events.Count; $i++) {
+        if ([string]$events[$i].task -eq $TaskId) { $lastForTask = $false; break }
+    }
+    return [pscustomobject]@{ Event = $events[$foundIndex]; IsLastForTask = $lastForTask }
+}
+
+function Test-VerifyBatchApplied {
+    # T238 (issue #330): does the board already hold exactly these verdicts?
+    # (Used to tell "fully applied" from the journal-ahead crash window.)
+    param($Task, $Verdicts)
+    foreach ($v in @($Verdicts)) {
+        $recs = @($Task['verification'] | Where-Object { [int]$_['stage'] -eq [int]$v['stage'] })
+        if ($recs.Count -ne 1) { return $false }
+        $r = $recs[0]
+        if ([string]$r['result'] -ne [string]$v['result'] -or [string]$r['note'] -ne [string]$v['note'] -or
+            [string]$r['evidence'] -ne [string]$v['evidence'] -or [string]$r['by'] -ne [string]$v['by']) { return $false }
+    }
+    return $true
+}
+
+function Apply-VerifyBatch {
+    # T238 (issue #330): shared mutation for the live verb and journal replay.
+    # Per-stage replace-on-rerun exactly like `verify`; then the SAME status
+    # rules: any fail -> Failed (one attempt for the whole batch - it is one
+    # verification round), else all declared stages resolved -> Verified, else
+    # the task keeps its status. Returns the resulting status.
+    param($Task, $Verdicts, [string]$At)
+    $anyFail = $false
+    $lastKind = $null
+    foreach ($v in @($Verdicts)) {
+        Add-RebuiltVerifyRecord -Task $Task -Stage ([int]$v['stage']) -Result ([string]$v['result']) `
+            -Note ([string]$v['note']) -Evidence ([string]$v['evidence']) -By ([string]$v['by']) -Tokens '' -At $At
+        if ($v['result'] -eq 'fail') { $anyFail = $true; $lastKind = $v['kind'] }
+    }
+    if ($anyFail) {
+        $Task['attempts'] = [int]$Task['attempts'] + 1
+        $Task['failedAt'] = $At
+        $Task['lastFailureKind'] = $lastKind
+        $Task['status'] = 'Failed'
+        $Task['updatedAt'] = $At
+        return 'Failed'
+    }
+    $declared = @($Task['verify'] | ForEach-Object { [int]$_ })
+    $resolved = @($Task['verification'] | Where-Object { [int]$_['stage'] -in $declared -and $_['result'] -in @('pass', 'skip') })
+    if ($resolved.Count -eq $declared.Count) {
+        $Task['status'] = 'Verified'
+        $Task['updatedAt'] = $At
+        return 'Verified'
+    }
+    return 'recorded'
+}
+
+function Record-VerifyBatch {
+    # T238 (issue #330): record a manifest of stage verdicts for ONE task in ONE
+    # journalled call, so a crash (AV / restart) can never leave a half-recorded
+    # batch. Journal-first (P008): exactly one `verify-batch` event carrying the
+    # full manifest, then one state write. Idempotent on retry: the batch's
+    # content key is in the journal, so an identical re-run writes nothing
+    # ("already applied"). Fail closed: a malformed manifest or an unknown
+    # task/stage refuses with NO journal or state write; gates match `verify`.
+    param([string]$ProjectPath)
+    if (-not $Manifest) { throw 'Missing -Manifest (JSON file path or inline manifest)' }
+    $raw = $Manifest
+    if (-not $raw.TrimStart().StartsWith('{')) {
+        if (Test-Path -LiteralPath $raw -PathType Leaf) { $raw = Get-Content -LiteralPath $raw -Raw -Encoding UTF8 }
+        else { throw "verify-batch refused: manifest '$Manifest' is neither an existing file nor an inline JSON object." }
+    }
+    $m = ConvertFrom-VerifyBatchManifest -Json $raw -Context 'verify-batch manifest'
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    if ($Id -and $Id -ne $m.id) { throw "verify-batch refused: -Id '$Id' does not match the manifest id '$($m.id)'." }
+    $t = Find-Task $State $m.id
+    $batchKey = Get-VerifyBatchKey -TaskId $m.id -Verdicts $m.verdicts
+
+    # Idempotency first (before any status/stage gate): a retried identical
+    # batch must be a no-op even when the first application already moved the
+    # task (Verified/Failed), never a duplicate journal entry or state drift.
+    $prior = Find-VerifyBatchEvent -HarnessDir $harnessDir -TaskId $m.id -BatchKey $batchKey
+    if ($null -ne $prior) {
+        if (Test-VerifyBatchApplied -Task $t -Verdicts $m.verdicts) {
+            Write-Output "$($m.id): verify-batch $batchKey already applied; no journal or state write."
+            return
+        }
+        if (-not $prior.IsLastForTask) {
+            Write-Output "$($m.id): verify-batch $batchKey already applied (superseded by later journal events); no journal or state write."
+            return
+        }
+        # Journal-ahead crash window (journal written, state write lost): the
+        # journal is the authority, so re-project state only - never a second
+        # journal event.
+        $at = Get-JournalEventTime $prior.Event.at
+        $outcome = Apply-VerifyBatch -Task $t -Verdicts $m.verdicts -At $at
+        Write-State $State $harnessDir
+        Write-Output "$($m.id): verify-batch $batchKey already in the journal; state re-projected ($outcome), no journal write."
+        return
+    }
+
+    if ($t.status -notin @('AwaitingVerification', 'InProgress')) {
+        throw "Cannot record verification for '$($m.id)' in status $($t.status); must be InProgress or AwaitingVerification."
+    }
+    foreach ($v in $m.verdicts) {
+        if ($v['stage'] -notin @($t.verify)) { throw "Stage $($v['stage']) is not declared for task '$($m.id)' (declares: $($t.verify -join ','))" }
+    }
+    # Same fail-closed independence rule as `verify`, enforced per verdict
+    # BEFORE any mutation; the normalised verifier identity is stored.
+    foreach ($v in $m.verdicts) {
+        $v['by'] = Assert-VerifierIndependence -Task $t -VerifierBy $v['by']
+    }
+
+    $at = (Get-Date).ToUniversalTime().ToString('o')
+    $outcome = Apply-VerifyBatch -Task $t -Verdicts $m.verdicts -At $at
+    $manifestJson = ConvertTo-VerifyBatchJournalManifest -TaskId $m.id -Verdicts $m.verdicts
+    # P008: ONE journal event for the whole batch, BEFORE the state write.
+    Write-Journal $harnessDir 'verify-batch' $m.id "batch=$batchKey manifest=$manifestJson"
+    Write-State $State $harnessDir
+    $n = @($m.verdicts).Count
+    if ($outcome -eq 'Failed') {
+        Write-Output "$($m.id) -> Failed ($n batched verdict(s) recorded; attempts=$($t.attempts)/$($t.maxAttempts); batch=$batchKey)"
+    }
+    elseif ($outcome -eq 'Verified') {
+        Write-Output "$($m.id) -> Verified ($n batched verdict(s) recorded; all declared stages resolved; batch=$batchKey)"
+    }
+    else {
+        $pending = @($t.verify) | Where-Object { $_ -notin @($t.verification | Where-Object { $_['result'] -in @('pass', 'skip') } | ForEach-Object { $_['stage'] }) }
+        Write-Output "$($m.id): $n batched verdict(s) recorded; pending stages: $((@($pending) | Sort-Object) -join ','); batch=$batchKey"
     }
 }
 
@@ -3882,6 +4177,7 @@ try {
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
         'verify'     { Record-Verify -ProjectPath $Project }
+        'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
         'complete'   { Complete-Task -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
@@ -3979,6 +4275,21 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
              missing/error/ambiguous receipts are refused (UNVERIFIED is never
              completed); narration is never evidence)
   verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] -By <verifier> (required)
+  verify-batch -Project <path> -Manifest <file|inline JSON> [-Id ..]
+                                                        T238/#330: record a batch of stage verdicts for
+                                                        ONE task in ONE journalled call (one journal
+                                                        event + one state write) so a crash can never
+                                                        leave a half-recorded batch. Manifest:
+                                                        {"id":"T001","by":"<verifier>","stages":[
+                                                         {"stage":1,"result":"pass","note":"..",
+                                                          "evidence":"..","kind":".."}]}
+                                                        -Id is optional and must match the manifest id.
+                                                        Re-running an identical manifest is a no-op
+                                                        ("already applied", no journal/state write).
+                                                        Gates identical to verify (declared stages,
+                                                        skip note, verifier independence); malformed
+                                                        manifests and unknown task/stage refuse with
+                                                        no writes.
   complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09;
                                                         T032/#84: receipt-verified tasks re-checked at

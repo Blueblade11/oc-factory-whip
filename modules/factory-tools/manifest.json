@@ -89,7 +89,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "AEB4B0D753A8FC5EFBBDAA7998CC9F801F6D220081EA97869020C5111179472C"
+      "sha256": "4E46F8AA301561A879A0084AB1F6119FD3AB2D0A19C5DD0BE8B70EC36CB2B93E"
     },
     {
       "src": "tools/factory-project-tests.ps1",
@@ -115,6 +115,16 @@
       "src": "tools/grant-new-repo-access.ps1",
       "dest": "tools/grant-new-repo-access.ps1",
       "sha256": "3EA317C1B76A98007004B1685DFC74F115C4F555E9DCACDB730971792AED280A"
+    },
+    {
+      "src": "tools/harness-metrics-tests.ps1",
+      "dest": "tools/harness-metrics-tests.ps1",
+      "sha256": "FBA532499E407995EB344E395699BE4695CFA11E3387A4156828545A2F2610F8"
+    },
+    {
+      "src": "tools/harness-metrics.ps1",
+      "dest": "tools/harness-metrics.ps1",
+      "sha256": "8313AD2AC9372A1B90611007BC18AD04D3E3478107C1DAB271E3DB0AF101616F"
     },
     {
       "src": "tools/idle-batch-reencode-tests.ps1",
@@ -169,7 +179,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "413985A7DDBBCFC6F9D7688D6F1E537A00EE060BEBDEB5FFEA2CF840501A1270"
+      "sha256": "B32AE95904AE9859E52B516901B52E4CBB9FCAF5AD8B4D1EA52163951527294D"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",

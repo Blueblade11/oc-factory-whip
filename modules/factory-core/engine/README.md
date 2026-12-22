@@ -78,6 +78,46 @@ Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
 default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
 
+### Batched verdicts (`verify-batch`, T238 / issue #330)
+
+`verify -Result` records ONE stage per call, so an interruption (AccessViolation,
+server restart) between calls can leave a half-recorded batch. `verify-batch`
+records a whole manifest of stage verdicts for one task in ONE journalled call:
+one `verify-batch` journal event (carrying the full manifest) followed by one
+state write (P008 journal-first), so a crash can only lose the entire batch,
+never half of it.
+
+```
+harness.ps1 verify-batch -Project <path> -Manifest <file|inline JSON> [-Id ..]
+```
+
+Manifest: `{"id":"T001","by":"<verifier>","stages":[{"stage":1,"result":"pass",
+"note":"..","evidence":"..","kind":"transient|permanent"}]}`. `by` may be given
+per verdict or once at the top level; `kind` annotates a fail verdict. `-Id` is
+optional and must match the manifest id.
+
+- **One task per manifest** (documented scope choice): the journal event is
+  task-keyed, and the crash-safety need is a batch of stages for one task;
+  multi-task manifests would add cross-task journal semantics for no benefit.
+- **Idempotent on retry**: the batch is keyed by a SHA-256 content hash
+  (length-prefixed fields, verdict order canonicalised). A replayed identical
+  manifest writes nothing and reports "already applied" - no duplicate journal
+  event, no state drift. The key lives in the journal, so retries survive
+  restarts.
+- **Fail closed**: malformed manifests (unknown/missing fields, wrong types,
+  invalid stage/result, duplicate stages, unjustified skip) and unknown
+  task/stage refuse with NO journal or state write. Gates match `verify`:
+  declared stages only, skip needs a note, verifier identity required and
+  independent of the implementer, task must be InProgress/AwaitingVerification.
+- **Same completion semantics as `verify`**: per-stage replace-on-rerun; all
+  declared stages resolved -> Verified. A batch containing a fail verdict
+  records every verdict, increments attempts ONCE (one batch = one verification
+  round) and sets the task Failed.
+- Journal replay (`Repair-StateFromJournal`) reconstructs batched verdicts
+  losslessly from the single event with a strict detail parse (fail-closed on
+  unparseable detail or a manifest id that does not match the event task).
+
+
 ### Corrective-task conventions (T236, issue #328)
 
 - **Corrective link (no hard dep edge):** `add -CorrectiveOf <ID>` records a
@@ -436,7 +476,7 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
-| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
 
 - **Worker-death gate** — `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
@@ -898,10 +938,10 @@ Rules for a billable session:
 ## Engine reference
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
-start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
+start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
 retitle, checkpoint, event, receipt, merge-admission, restore, stats, state-index, migrate, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 511 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 546 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
