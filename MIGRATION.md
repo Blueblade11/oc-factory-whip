@@ -43,8 +43,8 @@ harness comes up.
    This is **not** part of `oc-factory-whip` and is not on GitHub.
 3. **Model packs**: restore the profile packs into
    `C:\Users\<you>\Basalt-Ada\models\`:
-   - `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` (alias `qwen4-local`, the global default;
-     OpenCode display name `Qwen4 35B-A3B IQ3_XXS`; MTP drafting, spec 8)
+   - `Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt` (alias `qwen4-local`, the global default;
+     OpenCode display name `Qwen4 IQ3_XXS (bartowski)`; DFlash 2 drafting, spec 8)
    - `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (alias `qwen4-q5-legacy`, selectable
      legacy/rollback profile; OpenCode display name `Qwen4 35B-A3B UD-Q5_K_XL`;
      MTP + DFlash2 drafting, spec 8)
