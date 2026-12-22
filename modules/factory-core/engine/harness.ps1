@@ -469,9 +469,22 @@ function Repair-StateFromJournal {
             'doc-fix' {
                 # T242 (issue #334): direct orchestrator prose edit. Strict detail
                 # validation (fail closed); state transition mirrors impl-done.
+                # P008: replay must reconstruct identity + verification reset so a
+                # journal rebuild matches the live doc-fix transition exactly.
                 if ($detail -notmatch 'directEdit=true') { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
                 $m = [regex]::Match($detail, "^files='([^']*)' reason='([^']*)'")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $mi = [regex]::Match($detail, " identity='([^']+)'")
+                if ($mi.Success) {
+                    $t['assignedAgent'] = $mi.Groups[1].Value
+                } elseif ([string]::IsNullOrWhiteSpace([string]$t['assignedAgent'])) {
+                    # Backward compat for pre-identity doc-fix events: deterministic
+                    # direct-edit identity (no implementer claim fabricated).
+                    $t['assignedAgent'] = 'orchestrator-doc-fix'
+                }
+                # doc-fix always resets verification records on the live path
+                # (T237 deliverable changed / full re-verification required).
+                $t['verification'] = @()
                 $t['claimedAt'] = $null
                 $t['workerPid'] = $null
                 $t['workerPidStart'] = $null
@@ -2647,7 +2660,8 @@ function Doc-Fix-Task {
     }
     $filesStr = $fileList -join ','
     $agentNote = if ($agentWasMissing) { "assignedAgent set to 'orchestrator-doc-fix' (no implementer dispatch)" } else { "assignedAgent preserved ($($t.assignedAgent))" }
-    $detail = "files='$filesStr' reason='$Reason' directEdit=true claim='none (orchestrator direct prose edit)' verifierIndependence='independent verifier required; $agentNote' resetVerification=$hadVerification"
+    $identityValue = [string]$t.assignedAgent
+    $detail = "files='$filesStr' reason='$Reason' directEdit=true identity='$identityValue' verificationReset=true claim='direct-edit (no implementer dispatch)' verifierIndependence='independent verifier required; $agentNote' resetVerification=$hadVerification"
     # P008 (issue #5): journal-first ordering.
     Write-Journal $harnessDir 'doc-fix' $Id $detail
     Write-State $State $harnessDir
