@@ -114,3 +114,9 @@ reads or stores key material. The normalized baseline is the fixture.)
 - The live config can change after capture; the golden fixture is a point-in-time
   baseline tied to its recorded hash, not a live assertion.
 - **F-13 resolved (Q-6, 2026-12-18, owner):** keep `config/opencode.json.template` as the portable minimum (no template edit). The Phase 1 (T072) golden baseline is the **redacted live superset** captured per §2. The profile renderer must **MERGE-preserve unknown keys** (extra providers `llama-local`/`deepseek`, remote MCP `game-dictionary`, user additions) and never clobber them. The drift is explained by these intentional live-only extras unmanaged by the portable template; no unexplained live/template drift remains. See `DECISIONS.md` Q-6.
+
+## Canonical records
+- [`DECISIONS.md`](DECISIONS.md) (Q-6), [`HANDOVER.md`](HANDOVER.md),
+  [`07-findings-index.md`](07-findings-index.md)
+- Repo decisions: `.harness/DECISIONS.md`, [`../../DECISIONS.md`](../../DECISIONS.md)
+- Issues/PRs: https://github.com/Blueblade11/oc-factory-whip/issues
