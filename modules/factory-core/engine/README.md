@@ -1027,7 +1027,13 @@ suite-reported count (I85F).
   `usage` field) and `verify` (record `usage` field); journal carries the same.
 - **`event`** - journal-only fact recording (dispatch/merge/note) with no state
   mutation; **`stats`** - read-only aggregate (status counts, attempts histogram,
-  tokens recorded, journal window).
+  tokens recorded, journal window); **`digest`** (T241, issue #333) - one compact
+  authoritative status line: every status count (`claimed` = Assigned, zeroes
+  never truncated), claimed-by ownership for each active task
+  (agent/pid/slot/session/claimedAt), total + timestamp; `-Json` for the same
+  record machine-readable. Strictly read-only (`Read-State -ReadOnly`: a
+  corrupt/schema-invalid board exits 2, never repaired) and `report` renders the
+  same script-derived line into PROJECT_STATE.md - no hand-typed counts.
 
 ### Central engine: registry + update check (C002, 2026-12-14, issue #23)
 

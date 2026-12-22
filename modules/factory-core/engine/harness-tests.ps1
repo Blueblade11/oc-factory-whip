@@ -4718,7 +4718,7 @@ Assert-True 'T-328i harness version readable' ([string]::IsNullOrWhiteSpace($hv3
 $py328 = Get-Command python -ErrorAction SilentlyContinue
 if ($py328) {
   $dbPath328 = Join-Path $p328 '.harness/state.index.db'
-  $metaOut = & python -c "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); print(db.execute(""select value from board_meta where key='engine_version'"").fetchone()[0])" $dbPath328 2>$null
+  $metaOut = & python -c "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); print(db.execute('select value from board_meta where key=?', ('engine_version',)).fetchone()[0])" $dbPath328 2>$null
   Assert-True 'T-328i DB engine_version matches harness.ps1' ((($metaOut | Out-String).Trim()) -eq $hv328)
 } else {
   Assert-True 'T-328i python available for meta check (skipped if missing)' $true
