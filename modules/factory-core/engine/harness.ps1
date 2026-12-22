@@ -70,6 +70,7 @@ param(
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
+    [switch]$Keep,           # migrate -Check: keep the temp db
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
@@ -4634,6 +4635,44 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
+# ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
+function Get-StateIndexScriptPath {
+    return (Join-Path $PSScriptRoot 'state_index.py')
+}
+
+function Invoke-StateIndex {
+    param(
+        [string]$ProjectPath,
+        [switch]$Check,
+        [switch]$Force,
+        [switch]$Keep,
+        [switch]$Json
+    )
+    $scriptPath = Get-StateIndexScriptPath
+    if (-not (Test-Path -LiteralPath $scriptPath)) {
+        throw "state_index.py not found: $scriptPath"
+    }
+    $python = $null
+    foreach ($cand in @('python', 'python3', 'py')) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) { $python = $cand; break }
+    }
+    if (-not $python) { throw "python not found on PATH (required for state-index)" }
+    $args = @($scriptPath, '--project', $ProjectPath, '--engine-version', $script:EngineVersion, '--state-schema-version', [string]$script:HarnessVersion)
+    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
+    if ($Force) { $args += '--force' }
+    if ($Keep) { $args += '--keep' }
+    if ($Json) { $args += '--json' }
+    & $python @args
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        # Propagate real Python exit code (2 = unreadable/missing input, 1 = validation failure).
+        # exit runs finally (releases harness lock) then terminates with the real code.
+        $global:LASTEXITCODE = $code
+        exit $code
+    }
+}
+
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -4710,6 +4749,14 @@ try {
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
+        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
+        'migrate'    {
+            if ($Check) {
+                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
+            } else {
+                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
+            }
+        }
         'digest'     { Show-Digest -ProjectPath $Project }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
@@ -4835,6 +4882,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         unless -Force -Reason (journalled); fail-closed
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
+  state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
+  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
+                                                       T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
   issue-comments -Project <path> [-Id <task>] [-Since <ISO8601>] [-Json]
                                                         T239/#331: read-only, deterministic issue
                                                         comment bodies derived from journal transitions
@@ -4861,8 +4911,3 @@ Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
-
-
-
-
-
