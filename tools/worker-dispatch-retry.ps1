@@ -120,6 +120,7 @@ function Sanitize-Text {
     if (-not $Text) { return '' }
     $s = [string]$Text
     $s = [regex]::Replace($s, '(?i)(bearer\s+)\S+', '$1[REDACTED]')
+    $s = [regex]::Replace($s, '(?i)([a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@', '$1[REDACTED]@')
     $s = [regex]::Replace($s, '(?i)((?:api[_-]?key|token|authorization|password)\s*[=:]\s*)\S+', '$1[REDACTED]')
     $s = $s -replace "`r?`n", ' '
     if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '…' }
@@ -633,12 +634,13 @@ if ($ScanJournal -and $journalPath -and (Test-Path -LiteralPath $journalPath -Pa
         if ($e.cmd -ne 'event') { continue }
         $detail = [string]$e.detail
         if ($detail -notmatch '(?i)econnrefused|enotfound|eai_again|provider\.transport|\b5\d{2}\b') { continue }
-        $atIso = Iso (ConvertTo-UtcOrNull $e.at)
+        $parsedAt = ConvertTo-UtcOrNull $e.at
+        $atIso = if ($parsedAt) { Iso $parsedAt } else { $checkedAt }
         $c = Classify-Failure $detail
         if ($c.classification -ne 'provider.transport') { continue }
         $taskLabel = $(if ($e.task) { [string]$e.task } else { Get-TaskIdFromText $detail })
         $failures.Add([ordered]@{
-            fingerprint = Sha-Short "journal|$taskLabel|$($e.at)|$detail"
+            fingerprint = Sha-Short "journal|$taskLabel|$atIso|$detail"
             classification = 'provider.transport'
             reason = $c.reason
             status = $c.status
@@ -662,10 +664,11 @@ $classificationCounts = [ordered]@{
 }
 
 # ------------------------------------------------------------------ process transport failures
-$taskStates = Read-TaskStates
-$queue = Read-RetryQueue
+# D1 (#400): acquire state.lock BEFORE reading tasks.json / the retry queue so
+# the entire read-modify-write of the queue + journal is serialized across
+# concurrent dispatch-loop / scheduled-check invocations. Dry runs never lock.
 $lockPath = if ($HarnessDir) { Join-Path $HarnessDir 'state.lock' } else { Join-Path (Split-Path -Parent $RetryStatePath) 'worker-dispatch-retry.lock' }
-$lockAcquired = $true
+$lockAcquired = $false
 $transportEvents = @($failures | Where-Object { $_.classification -eq 'provider.transport' })
 $transportEvents = @($transportEvents | Sort-Object at -Descending)
 
@@ -682,6 +685,8 @@ if ($transportEvents.Count -gt 0 -and -not $readOnly) {
 }
 
 try {
+    $taskStates = Read-TaskStates
+    $queue = Read-RetryQueue
     $seenFingerprints = @{}
     $queueDirty = $false
     foreach ($ev in $transportEvents) {
@@ -710,6 +715,8 @@ try {
             fallback_chain = @()
             circuit = $null
             evidence = $null
+            escalated = $false
+            escalation_reason = $null
         }
 
         if (-not $taskId) {
@@ -756,6 +763,8 @@ try {
             $decision.action = 'exhausted'
             $decision.reason = "max-retries-exceeded:$MaxRetries"
             $decision.retry_key = "$taskId|exhausted"
+            $decision.escalated = $true
+            $decision.escalation_reason = 'max-retries-exceeded'
             $notes.Add("task $taskId exhausted $MaxRetries transport retries; escalate to Oscar/owner")
             $actionLog.Add($decision)
             if (-not $readOnly) {
@@ -801,6 +810,16 @@ try {
         $decision.fallback_chain = @($selection.fallback_chain)
         $decision.excluded_models = @($selection.excluded_models)
         $decision.evidence = $evidenceFile
+        # Empty / unsafe selector chain (tier none) must be explicitly flagged
+        # for owner escalation instead of being enqueued with a null model.
+        $escalationReason = $null
+        if (-not $selection -or -not $selection.selected_model) { $escalationReason = 'no-healthy-candidate' }
+        elseif ($selection.provider_still_present) { $escalationReason = 'failed-provider-not-excluded' }
+        $decision.escalated = [bool]$escalationReason
+        $decision.escalation_reason = $escalationReason
+        if ($escalationReason) {
+            $notes.Add("task $taskId queued with escalation ($escalationReason): Oscar/owner review required")
+        }
 
         if (-not $readOnly) {
             $circuit = Add-HealthTransportFailure -Provider $provider -FailedModelId $evModel -Message $ev.message -AtIso $ev.at
@@ -822,7 +841,8 @@ try {
                 excluded_models = @($selection.excluded_models)
                 last_error = $ev.message
                 last_failure_fingerprint = $fp
-                escalated = $false
+                escalated = [bool]$escalationReason
+                escalation_reason = $escalationReason
                 created_at = $checkedAt
                 updated_at = $checkedAt
             }
@@ -831,7 +851,7 @@ try {
 
             # Journal-only 'event' line: compatible with harness.ps1 journal-derived rebuild.
             if ($journalPath -and (Test-Path -LiteralPath $journalPath -PathType Leaf)) {
-                $detail = "type=dispatch-retry action=requeued classification=provider.transport provider=$provider model=$evModel task=$taskId retry_key=$retryKey attempt=$attempt backoff_seconds=$backoff next_retry_at=$nextRetryAt selected_model=$($selection.selected_model) evidence=$evidenceFile"
+                $detail = "type=dispatch-retry action=requeued classification=provider.transport provider=$provider model=$evModel task=$taskId retry_key=$retryKey attempt=$attempt backoff_seconds=$backoff next_retry_at=$nextRetryAt selected_model=$($selection.selected_model) escalated=$([bool]$escalationReason) evidence=$evidenceFile"
                 $jEntry = [ordered]@{
                     at = (IsoPrecise $utc)
                     cmd = 'event'
@@ -867,7 +887,7 @@ try {
         Write-RetryQueue $queue
     }
 } finally {
-    Exit-StateLock
+    if ($lockAcquired) { Exit-StateLock }
 }
 
 $dueEntries = @()

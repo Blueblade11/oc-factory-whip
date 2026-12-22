@@ -295,7 +295,10 @@ and never replaces the 429 cool-off path.
    enumerate the chain, then with `-ExcludeModel` covering every candidate of
    the failed provider plus the failed model. The resulting `selected_model` /
    `fallback_chain` contains no candidate of the failed provider; an empty
-   chain (`tier: none`) escalates to Oscar/owner.
+   chain (`tier: none`) or an unexcludable failed provider is flagged
+   `escalated: true` (`escalation_reason: no-healthy-candidate |
+   failed-provider-not-excluded`) in the decision, queue entry and journal
+   audit line so Oscar/owner escalation is explicit rather than silent.
 3. **Bounded retry queue:** writes `<harnessDir>/dispatch-retry-queue.json`
    with exponential backoff **30 s / 2 m / 5 m / 10 m / 15 m** (capped at
    15 min) and a default cap of **5 retries** (`-MaxRetries`). On exhaustion
@@ -307,14 +310,19 @@ and never replaces the 429 cool-off path.
    `InProgress`, `Verified`, `Completed`, `Blocked`, `Failed` and active
    OpenCode sessions are suppressed. A repeated failure while a `queued` entry
    exists for that task ID is idempotent (`already-queued`, same `retry_key`,
-   no second queue entry or audit line). Writes are serialized via the harness
-   `state.lock`.
+   no second queue entry or audit line). `state.lock` is acquired **before**
+   reading `tasks.json` and the retry queue, so the entire read-modify-write of
+   the queue, health state and journal is serialized across concurrent dispatch
+   loop / scheduled-check invocations; `-DryRun` / `-Diagnose` never lock or
+   write.
 5. **Audit & evidence:** appends a harness-compatible journal-only `event` line
    (`cmd=event`, `type=dispatch-retry`, `retry_key`, `attempt`,
    `backoff_seconds`, `next_retry_at`, `selected_model`, `evidence`) to
    `<harnessDir>/journal.jsonl` — no `tasks.json` mutation, so
    journal-derived rebuild stays valid — and writes one JSON evidence file under
-   `<harnessDir>/evidence/dispatch-retry/`. Credentials are sanitized/redacted.
+   `<harnessDir>/evidence/dispatch-retry/`. Credentials (Bearer tokens,
+   key=value secrets and URL userinfo `https://user:pass@host`) are
+   sanitized/redacted in all outputs.
 
 **Hard safety rules:** never kill/restart OpenCode sessions or inference
 processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
@@ -325,7 +333,8 @@ processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
 `-DryRun` (or `-Diagnose`) performs the full classification, harness guard,
 provider-excluding selection preview and planned backoff computation with
 **zero file writes**. `-ScanJournal` also classifies transport error lines in
-`<harnessDir>/journal.jsonl`; `-ScanSessions` enables the live OpenCode
+`<harnessDir>/journal.jsonl` (unparseable timestamps fall back to the check
+time); `-ScanSessions` enables the live OpenCode
 `/api/session` + `/api/session/{id}/message` scan (fixtures always scan).
 
 ```powershell
@@ -333,7 +342,7 @@ pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness -DryRun `
   -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider llama-local
 pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness `
   -SessionsFixturePath <sessions.json> -ActiveFixturePath <active.json> -MessagesFixtureDir <dir>
-pwsh tools/worker-dispatch-retry-tests.ps1   # 51 assertions, PS 7 + PS 5.1
+pwsh tools/worker-dispatch-retry-tests.ps1   # 58 assertions, PS 7 + PS 5.1
 ```
 
 See `.harness/WORKFLOW.md` for the operational dispatch-loop checklist.

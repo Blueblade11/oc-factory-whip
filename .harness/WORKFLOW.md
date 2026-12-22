@@ -37,8 +37,9 @@ pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness `
 4. On `provider.rate-limit` (429): do **not** run this tool's transport path;
    keep the existing `worker-rate-limit-check.ps1` cooldown + in-session model
    swap. No provider circuit is opened by 429.
-5. On `exhausted` (default 5 retries, backoff 30 s / 2 m / 5 m / 10 m / 15 m):
-   escalate to Oscar/owner; never silently drop the task.
+5. On `exhausted` (default 5 retries, backoff 30 s / 2 m / 5 m / 10 m / 15 m)
+   or `escalated: true` (empty/unexcludable selector chain): escalate to
+   Oscar/owner; never silently drop the task.
 
 ## State and audit files
 
@@ -56,7 +57,10 @@ pwsh tools/worker-dispatch-retry.ps1 -HarnessDir <project>\.harness `
 - Never kill or restart OpenCode sessions or inference processes.
 - Never touch Basalt-Ada `:8080`, `/v1/load` or model residency.
 - Never double-cool a 429 through both the cooldown and provider-circuit paths.
-- Serialize writes through `<harnessDir>/state.lock`; sanitize credentials in
-  all state, journal and evidence outputs.
+- Acquire `<harnessDir>/state.lock` **before** reading `tasks.json` and the
+  retry queue, and release it in `finally` on all paths, so concurrent
+  invocations never lose a queue entry; dry runs never lock or write.
+- Sanitize Bearer tokens, key=value secrets and URL userinfo credentials in all
+  state, journal and evidence outputs.
 
-Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (PS 7 + PS 5.1).
+Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PS 7 + PS 5.1).

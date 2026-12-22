@@ -223,6 +223,125 @@ $r8 = & $retryScript @p8 -FailureText $secrets -FailedProvider 'llama-local' 2>&
 $all8 = (Get-Content -LiteralPath $p8['RetryStatePath'] -Raw) + (Get-Content -LiteralPath $p8['HealthStatePath'] -Raw) + (Get-Content -LiteralPath $r8.actions[0].evidence -Raw)
 Assert 'no credentials in retry/health/evidence files' ($all8 -notmatch 'super-secret-value')
 
+# --- 9. N3: URL userinfo credential redaction ---
+$h9 = New-HarnessFixture 'h9'
+$p9 = Base-Params $h9 $now0 'n3'
+$urlSecret = 'T501: connect ECONNREFUSED https://alice:topsecret42@127.0.0.1:8090/v1'
+$r9 = & $retryScript @p9 -FailureText $urlSecret -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$persisted9 = (Get-Content -LiteralPath $p9['RetryStatePath'] -Raw) + (Get-Content -LiteralPath $p9['HealthStatePath'] -Raw) + (Get-Content -LiteralPath $r9.actions[0].evidence -Raw)
+Assert 'URL userinfo credentials redacted in persisted state/evidence' (($persisted9 -notmatch 'topsecret42') -and ($persisted9 -match '\[REDACTED\]@'))
+
+# --- 10. N4: -ScanJournal with unparseable at falls back to checked_at ---
+$h10 = New-HarnessFixture 'h10'
+$p10 = Base-Params $h10 $now0 'n4'
+[System.IO.File]::WriteAllText((Join-Path $h10 'journal.jsonl'),
+    '{"at":"not-a-timestamp","cmd":"event","task":"T501","detail":"type=dispatch-failure error=connect ECONNREFUSED 127.0.0.1:8090"}')
+$r10 = & $retryScript @p10 -ScanJournal -DryRun 2>&1 | ConvertFrom-Json
+Assert 'ScanJournal bad timestamp falls back to checked_at' (@($r10.actions).Count -eq 1 -and (IsoStr $r10.actions[0].at) -eq $now0) ($r10.actions | ConvertTo-Json -Compress)
+
+# --- 11. N2: empty selector chain is explicitly flagged for escalation ---
+$regEmpty = Join-Path $work 'reg-empty'
+New-Item -ItemType Directory -Force -Path $regEmpty | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $regEmpty 'infinite-quota-registry.json'), '{ "schema_version":"1.0","retrieved_at":"' + $now0 + '","max_age_days":7,"entries":[] }')
+[System.IO.File]::WriteAllText((Join-Path $regEmpty 'cheaper-models-audit.json'), '{ "schema_version":"1.0","audit_at":"' + $now0 + '","max_age_days":7,"top_three":[] }')
+$h11 = New-HarnessFixture 'h11'
+$p11 = Base-Params $h11 $now0 'n2'
+$p11['RegistryDir'] = $regEmpty
+$cd11 = Join-Path $work 'cooldown-all.json'
+[System.IO.File]::WriteAllText($cd11, '{ "schema_version":"1.0","models":{' +
+    '"opencode-go/hy4-flash":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"},' +
+    '"basalt/qwen4-local":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"} } }')
+$p11['CooldownStatePath'] = $cd11
+$r11 = & $retryScript @p11 -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$q11 = Read-Json $p11['RetryStatePath']
+Assert 'empty selector chain flagged escalated in decision + queue' ($r11.actions[0].escalated -eq $true -and $r11.actions[0].escalation_reason -eq 'no-healthy-candidate' -and $q11.entries[0].escalated -eq $true) ($r11.actions[0] | ConvertTo-Json -Compress)
+Assert 'escalation recorded in journal audit line' ((Get-Content -LiteralPath (Join-Path $h11 'journal.jsonl') -Tail 1) -match 'escalated=True')
+
+# --- 12. D1 concurrency regression: lock covers tasks.json + queue read-modify-write ---
+$shellExe = Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh.exe' } else { 'powershell.exe' })
+$invoker = Join-Path $work 'concurrent-invoker.ps1'
+$invokerBody = @'
+param([string]$ParamPath, [string]$GoPath)
+$ErrorActionPreference = 'Stop'
+while (-not (Test-Path -LiteralPath $GoPath)) { Start-Sleep -Milliseconds 5 }
+$pr = Get-Content -LiteralPath $ParamPath -Raw | ConvertFrom-Json
+$ht = @{}
+foreach ($x in $pr.PSObject.Properties) { $ht[$x.Name] = $x.Value }
+& '__RETRY_SCRIPT__' @ht | Out-Null
+'@
+[System.IO.File]::WriteAllText($invoker, ($invokerBody -replace '__RETRY_SCRIPT__', $retryScript))
+
+function New-ConcurrencyHarness([string]$Name) {
+    $dir = Join-Path $work $Name
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $tasks = [ordered]@{ version = 1; project = $dir; maxParallel = 5; createdAt = $now0; updatedAt = $now0; tasks = @(
+        [ordered]@{ id = 'T801'; title = 'Ready'; status = 'Ready'; deps = @(); attempts = 0 },
+        [ordered]@{ id = 'T802'; title = 'Ready'; status = 'Ready'; deps = @(); attempts = 0 }
+    ) }
+    Write-Json (Join-Path $dir 'tasks.json') $tasks
+    [System.IO.File]::WriteAllText((Join-Path $dir 'journal.jsonl'), '')
+    return $dir
+}
+function Invoke-ConcurrentPair([string]$Round, [string]$TextA, [string]$TextB) {
+    $h = New-ConcurrencyHarness $Round
+    $pA = Base-Params $h $now0 $Round
+    $pB = Base-Params $h $now0 $Round
+    $pA['SelectScript'] = $retryScript.Replace('worker-dispatch-retry.ps1', 'worker-model-select.ps1')
+    $pB['SelectScript'] = $pA['SelectScript']
+    $pA['FailureText'] = @($TextA)
+    $pB['FailureText'] = @($TextB)
+    $pA['FailedProvider'] = 'llama-local'
+    $pB['FailedProvider'] = 'llama-local'
+    Write-Json (Join-Path $h 'a.json') $pA
+    Write-Json (Join-Path $h 'b.json') $pB
+    $go = Join-Path $h 'go.flag'
+    function Start-RetryChild([string]$ParamFile) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $shellExe
+        $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $invoker + '" "' + $ParamFile + '" "' + $go + '"'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        return [System.Diagnostics.Process]::Start($psi)
+    }
+    $procA = Start-RetryChild (Join-Path $h 'a.json')
+    $procB = Start-RetryChild (Join-Path $h 'b.json')
+    [System.IO.File]::WriteAllText($go, 'go')
+    $outA = $procA.StandardOutput.ReadToEnd(); $errA = $procA.StandardError.ReadToEnd()
+    $outB = $procB.StandardOutput.ReadToEnd(); $errB = $procB.StandardError.ReadToEnd()
+    $procA.WaitForExit(); $procB.WaitForExit()
+    $q = Read-Json (Join-Path $h 'dispatch-retry-queue.json')
+    $ids = @($q.entries | ForEach-Object { [string]$_.task })
+    $journal = @(Get-Content -LiteralPath (Join-Path $h 'journal.jsonl') -Encoding UTF8)
+    return [pscustomobject]@{
+        exitA = $procA.ExitCode; exitB = $procB.ExitCode; errA = $errA; errB = $errB
+        ids = $ids; keys = @($q.entries | ForEach-Object { [string]$_.retry_key })
+        journal_lines = $journal.Count
+        journal_tasks = @($journal | ForEach-Object { ($_ | ConvertFrom-Json).task })
+    }
+}
+
+$distinctOk = $true
+$distinctDetail = ''
+for ($round = 1; $round -le 3; $round++) {
+    $cr = Invoke-ConcurrentPair "conc-distinct-$round" 'T801: connect ECONNREFUSED 127.0.0.1:8090' 'T802: connect ECONNREFUSED 127.0.0.1:8090'
+    $ok = ($cr.exitA -eq 0 -and $cr.exitB -eq 0 -and -not $cr.errA -and -not $cr.errB -and
+           $cr.ids.Count -eq 2 -and ($cr.ids -contains 'T801') -and ($cr.ids -contains 'T802') -and
+           ($cr.keys | Select-Object -Unique).Count -eq 2 -and $cr.journal_lines -eq 2 -and
+           ($cr.journal_tasks -contains 'T801') -and ($cr.journal_tasks -contains 'T802'))
+    if (-not $ok) {
+        $distinctOk = $false
+        $distinctDetail = "round=$round exitA=$($cr.exitA) exitB=$($cr.exitB) queue_entries=$($cr.ids.Count) tasks=$($cr.ids -join ',') journal_lines=$($cr.journal_lines) errA=$($cr.errA) errB=$($cr.errB)"
+        break
+    }
+}
+Assert 'D1: concurrent writers enqueue BOTH distinct tasks with consistent journal (3 rounds)' $distinctOk $distinctDetail
+
+$same = Invoke-ConcurrentPair 'conc-same' 'T801: connect ECONNREFUSED 127.0.0.1:8090' 'T801: connect ECONNREFUSED 127.0.0.1:8090'
+Assert 'D1: concurrent duplicate failure enqueues exactly one entry' ($same.exitA -eq 0 -and $same.exitB -eq 0 -and $same.ids.Count -eq 1 -and $same.ids[0] -eq 'T801' -and $same.journal_lines -eq 1) ("queue_entries=$($same.ids.Count) journal_lines=$($same.journal_lines)")
+Assert 'D1: dry-run still writes nothing under concurrent state' (& $retryScript @p7 -FailureText $urlSecret -FailedProvider 'llama-local' -DryRun | ConvertFrom-Json | ForEach-Object { $_.dry_run -eq $true }) -and ((HashOf (Join-Path $h7 'journal.jsonl')) -eq $journalBefore7)
+
 Write-Host ''
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
