@@ -202,6 +202,11 @@
       "sha256": "759B953832039250FE6F734FF7D2515586952BE82173F7F6D126E80414722BE4"
     },
     {
+      "src": "tools/post-issue-comments.ps1",
+      "dest": "tools/post-issue-comments.ps1",
+      "sha256": "49ACDAA819F81970CFB6822912A9A328C4B15F47825AED178BFD3B93CF3AB3FA"
+    },
+    {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
       "sha256": "2E0805BDD209D74C16C5B0892A67E4BE6225C2238FE406FAEB281FDE6453F0EE"

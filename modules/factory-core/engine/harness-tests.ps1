@@ -4347,7 +4347,129 @@ $out242r1 = & $script:Harness verify -Project $pT242r -Id T001 -Stage 1 -Result 
 $t242r = (Get-Content (Join-Path $pT242r '.harness\tasks.json') -Raw | ConvertFrom-Json).tasks | Where-Object { $_.id -eq 'T001' }
 Assert-True 'T-242r6 full re-verification reaches Verified after rebuild' ($t242r.status -eq 'Verified' -and $out242r1 -match 'Verified')
 
+# ---------------------------------------------------------------- T239 issue linkage + derived issue comments (issue #331)
+# Opt-in, deterministic, hermetic. Engine must not call gh/network.
+
+$p239 = New-TestProject 'proj-239-issue-comments'
+Run-H $p239 @('init')
+Run-H $p239 @('add', '-Title', 'linked task', '-Issue', '331')   # T001
+$st239 = Get-Content (Join-Path $p239 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t239_1 = $st239.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+if ($t239_1 -and [int]$t239_1.issue -eq 331) {
+    $script:Pass++; Write-Host 'PASS  T-239a add -Issue stores issue number on task record'
+} else {
+    $script:Fail++; $script:Failures += 'T-239a'; Write-Host "FAIL  T-239a - issue=$($t239_1.issue)"
+}
+$j239 = @(Get-Content (Join-Path $p239 '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+$add239 = $j239 | Where-Object { $_.cmd -eq 'add' -and $_.task -eq 'T001' } | Select-Object -First 1
+if ($add239 -and $add239.detail -match 'issue=#331') {
+    $script:Pass++; Write-Host 'PASS  T-239b add journal detail includes issue=#331'
+} else {
+    $script:Fail++; $script:Failures += 'T-239b'; Write-Host "FAIL  T-239b - detail=$($add239.detail)"
+}
+
+# duplicate-issue refusal (open/non-terminal task already linked)
+Assert-RefusedWith 'T-239c duplicate open issue mapping refused' $p239 @('add', '-Title', 'dup', '-Issue', '331') 'duplicate mapping refused'
+
+# link-issue on existing task
+Run-H $p239 @('add', '-Title', 'unlinked task')   # T002
+$r239link = Invoke-HInProcess $p239 @('link-issue', '-Id', 'T002', '-Issue', '332')
+$st239b = Get-Content (Join-Path $p239 '.harness\tasks.json') -Raw | ConvertFrom-Json
+$t239_2 = $st239b.tasks | Where-Object { $_.id -eq 'T002' } | Select-Object -First 1
+$j239b = @(Get-Content (Join-Path $p239 '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+$linkEvt = $j239b | Where-Object { $_.cmd -eq 'link-issue' -and $_.task -eq 'T002' } | Select-Object -Last 1
+if ($r239link.Exit -eq 0 -and $t239_2 -and [int]$t239_2.issue -eq 332 -and $linkEvt -and $linkEvt.detail -match 'issue=#332') {
+    $script:Pass++; Write-Host 'PASS  T-239d link-issue sets issue and journals link-issue'
+} else {
+    $script:Fail++; $script:Failures += 'T-239d'; Write-Host "FAIL  T-239d - exit=$($r239link.Exit) issue=$($t239_2.issue) detail=$($linkEvt.detail)"
+}
+
+# link-issue duplicate refusal
+Assert-RefusedWith 'T-239e link-issue duplicate mapping refused' $p239 @('link-issue', '-Id', 'T002', '-Issue', '331') 'duplicate mapping refused'
+
+# issue-comments rendering: add + verify-fail (verify-fail cmd) + complete
+$p239c = New-TestProject 'proj-239-comments-render'
+Run-H $p239c @('init')
+Run-H $p239c @('add', '-Title', 'render me', '-Issue', '500', '-Verify', '1,6')   # T001
+# drive to a verify-fail
+Run-H $p239c @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $p239c @('start', '-Id', 'T001')
+Run-H $p239c @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 't')
+Run-H $p239c @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'fail', '-Note', 'bad', '-Evidence', 'ev.txt', '-By', 'verifier-x')
+# complete path on a separate linked task
+Run-H $p239c @('add', '-Title', 'complete me', '-Issue', '501', '-Verify', '1')   # T002
+Run-H $p239c @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $p239c @('start', '-Id', 'T002')
+Run-H $p239c @('impl-done', '-Id', 'T002', '-Files', 'b.txt', '-Tests', 't2')
+Run-H $p239c @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'verifier-y')
+Run-H $p239c @('complete', '-Id', 'T002', '-Note', 'done')
+
+$r239com = Invoke-HInProcess $p239c @('issue-comments')
+$out239 = $r239com.Out
+if ($r239com.Exit -eq 0 -and $out239.Contains('#500') -and $out239.Contains('T001') -and $out239.Contains('add') -and
+    $out239.Contains('verify-fail') -and $out239.Contains('stage=1') -and $out239.Contains('ev.txt') -and
+    $out239.Contains('#501') -and $out239.Contains('T002') -and $out239.Contains('complete')) {
+    $script:Pass++; Write-Host 'PASS  T-239f issue-comments renders add/verify-fail/complete with required fields'
+} else {
+    $script:Fail++; $script:Failures += 'T-239f'; Write-Host "FAIL  T-239f - exit=$($r239com.Exit) out=$out239"
+}
+
+# verify result=fail (verify cmd) case - synthetic journal line (engine normally emits verify-fail cmd)
+$p239v = New-TestProject 'proj-239-verify-result-fail'
+Run-H $p239v @('init')
+Run-H $p239v @('add', '-Title', 'synthetic fail', '-Issue', '777')   # T001
+$jPath239v = Join-Path $p239v '.harness\journal.jsonl'
+$synthetic = '{"at":"2026-01-01T00:00:00.0000000Z","cmd":"verify","task":"T001","detail":"stage=2 result=fail note=''boom'' evidence=''e.txt'' by=''verifier-z''"}'
+Add-Content -LiteralPath $jPath239v -Value $synthetic -Encoding utf8
+$r239v = Invoke-HInProcess $p239v @('issue-comments', '-Json')
+$out239v = $r239v.Out
+if ($r239v.Exit -eq 0 -and $out239v.Contains('"event"') -and $out239v.Contains('verify-fail') -and $out239v.Contains('#777') -and $out239v.Contains('T001') -and $out239v.Contains('e.txt')) {
+    $script:Pass++; Write-Host 'PASS  T-239g issue-comments renders verify cmd with result=fail'
+} else {
+    $script:Fail++; $script:Failures += 'T-239g'; Write-Host "FAIL  T-239g - exit=$($r239v.Exit) out=$out239v"
+}
+
+# -Since filtering and -Json validity
+$p239s = New-TestProject 'proj-239-since-json'
+Run-H $p239s @('init')
+Run-H $p239s @('add', '-Title', 'since me', '-Issue', '900')   # T001
+$jPath239s = Join-Path $p239s '.harness\journal.jsonl'
+Add-Content -LiteralPath $jPath239s -Value '{"at":"2020-01-01T00:00:00.0000000Z","cmd":"verify-fail","task":"T001","detail":"stage=1 result=fail note=''old'' evidence=''old.txt'' by=''v1'' kind=''transient''"}' -Encoding utf8
+Add-Content -LiteralPath $jPath239s -Value '{"at":"2026-06-01T00:00:00.0000000Z","cmd":"verify-fail","task":"T001","detail":"stage=1 result=fail note=''new'' evidence=''new.txt'' by=''v2'' kind=''transient''"}' -Encoding utf8
+$r239s = Invoke-HInProcess $p239s @('issue-comments', '-Since', '2026-01-01T00:00:00Z', '-Json')
+$parsed239s = $null
+try { $parsed239s = @($r239s.Out | ConvertFrom-Json) } catch { $parsed239s = $null }
+$hasOld = $false; $hasNew = $false
+foreach ($row in $parsed239s) { if ($row.detail -match 'old.txt') { $hasOld = $true }; if ($row.detail -match 'new.txt') { $hasNew = $true } }
+if ($r239s.Exit -eq 0 -and $null -ne $parsed239s -and $hasNew -and -not $hasOld) {
+    $script:Pass++; Write-Host 'PASS  T-239h issue-comments -Since filters and -Json is valid'
+} else {
+    $script:Fail++; $script:Failures += 'T-239h'; Write-Host "FAIL  T-239h - exit=$($r239s.Exit) hasOld=$hasOld hasNew=$hasNew out=$($r239s.Out)"
+}
+
+# zero legacy writes (read-only command must not mutate state/journal)
+$stHash239 = (Get-FileHash (Join-Path $p239s '.harness\tasks.json')).Hash
+$jrnHash239 = (Get-FileHash (Join-Path $p239s '.harness\journal.jsonl')).Hash
+$r239ro = Invoke-HInProcess $p239s @('issue-comments')
+if ($r239ro.Exit -eq 0 -and (Get-FileHash (Join-Path $p239s '.harness\tasks.json')).Hash -eq $stHash239 -and (Get-FileHash (Join-Path $p239s '.harness\journal.jsonl')).Hash -eq $jrnHash239) {
+    $script:Pass++; Write-Host 'PASS  T-239i issue-comments makes zero state/journal writes'
+} else {
+    $script:Fail++; $script:Failures += 'T-239i'; Write-Host "FAIL  T-239i - exit=$($r239ro.Exit)"
+}
+
+# corrupt-state fail-closed (read-only, no repair)
+$p239bad = New-TestProject 'proj-239-corrupt'
+Run-H $p239bad @('init')
+Run-H $p239bad @('add', '-Title', 'x', '-Issue', '1')
+Set-Content -LiteralPath (Join-Path $p239bad '.harness\tasks.json') -Value '{broken' -Encoding utf8
+$r239bad = Invoke-HInProcess $p239bad @('issue-comments')
+$backup239 = @(Get-ChildItem -LiteralPath (Join-Path $p239bad '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue)
+if ($r239bad.Exit -eq 2 -and $backup239.Count -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T-239j corrupt state -> exit 2, read-only (no repair/backup)'
+} else {
+    $script:Fail++; $script:Failures += 'T-239j'; Write-Host "FAIL  T-239j - exit=$($r239bad.Exit) backups=$($backup239.Count) out=$($r239bad.Out) err=$($r239bad.Err)"
+}
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
-
