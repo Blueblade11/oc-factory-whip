@@ -70,12 +70,12 @@ param(
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
+    [switch]$Keep,           # migrate -Check: keep the temp db
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
     [string]$Registry,      # C002: registry path override (default: <engine>/../state/projects.json)
     [switch]$Json,
-    [switch]$Keep,          # state-index: keep temp export DB (T328/#392)
     [switch]$Paused,
     [string]$Objective,
     # FR-10 handoff contract (impl-done) + verifier identity (verify)
@@ -3852,6 +3852,128 @@ function Show-IssueComments {
     }
 }
 
+function ConvertTo-DigestText {
+    # T241: stable text for digest fields. ConvertFrom-Json turns ISO-8601 date
+    # strings into [datetime] on read, and [string] on that would emit a locale
+    # format - always re-emit ISO-8601 UTC so the digest is locale-independent
+    # and directly comparable with the journal.
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [datetime]) {
+        $d = $Value
+        if ($d.Kind -eq [System.DateTimeKind]::Unspecified) { $d = [datetime]::SpecifyKind($d, [System.DateTimeKind]::Utc) }
+        return $d.ToUniversalTime().ToString('o')
+    }
+    return [string]$Value
+}
+
+function Get-DigestRecord {
+    # T241 (issue #333): authoritative status digest derived from ONE board read.
+    # Pure formatter - the caller reads the state and nothing is written here.
+    # The record feeds both the human line and the -Json form, and `report`
+    # renders the very same line into PROJECT_STATE.md (no hand-typed counts).
+    # 'Claimed' is the operator-facing bucket for the engine's Assigned status
+    # (claim: Ready -> Assigned). Every bucket is always present (zero included)
+    # so a digest can never be silently truncated.
+    param($State, [string]$Timestamp)
+    if (-not $Timestamp) { $Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss') + 'Z' }
+    $tasks = @($State.tasks)
+    $statusMap = [ordered]@{
+        Pending              = 'Pending'
+        Ready                = 'Ready'
+        Claimed              = 'Assigned'
+        InProgress           = 'InProgress'
+        AwaitingVerification = 'AwaitingVerification'
+        Verified             = 'Verified'
+        Failed               = 'Failed'
+        Blocked              = 'Blocked'
+        Completed            = 'Completed'
+    }
+    $counts = [ordered]@{}
+    foreach ($k in $statusMap.Keys) { $counts[$k] = 0 }
+    foreach ($t in $tasks) {
+        $s = [string]$t['status']
+        foreach ($k in $statusMap.Keys) {
+            if ($statusMap[$k] -eq $s) { $counts[$k] = $counts[$k] + 1; break }
+        }
+    }
+    $active = @()
+    foreach ($t in $tasks) {
+        # Claimed/active = every unfinished owned state (same set the checkpoint
+        # verb treats as active); claimed-by fields are emitted only when present.
+        if ([string]$t['status'] -notin @('Assigned', 'InProgress', 'AwaitingVerification', 'Verified')) { continue }
+        $workerPid = $null
+        $n = 0
+        if ($null -ne $t['workerPid'] -and [int]::TryParse([string]$t['workerPid'], [ref]$n) -and $n -gt 0) { $workerPid = $n }
+        $session = $null
+        foreach ($sk in @('sessionID', 'sessionId', 'session')) {
+            if ($t[$sk]) { $session = [string]$t[$sk]; break }
+        }
+        $active += [ordered]@{
+            id            = [string]$t['id']
+            status        = [string]$t['status']
+            assignedAgent = if ($t['assignedAgent']) { [string]$t['assignedAgent'] } else { $null }
+            workerPid     = $workerPid
+            agentSlot     = if ($t['agentSlot']) { [string]$t['agentSlot'] } else { $null }
+            session       = ConvertTo-DigestText $session
+            claimedAt     = ConvertTo-DigestText $t['claimedAt']
+        }
+    }
+    return [ordered]@{
+        timestamp = $Timestamp
+        total     = $tasks.Count
+        counts    = $counts
+        active    = $active
+    }
+}
+
+function Format-DigestLine {
+    # T241: the one compact digest line, shared verbatim by `digest` and `report`.
+    param($Digest)
+    $slugs = @{
+        Pending = 'pending'; Ready = 'ready'; Claimed = 'claimed'
+        InProgress = 'in-progress'; AwaitingVerification = 'awaiting-verification'
+        Verified = 'verified'; Failed = 'failed'; Blocked = 'blocked'; Completed = 'completed'
+    }
+    $parts = @()
+    foreach ($k in $Digest.counts.Keys) { $parts += "$($slugs[$k])=$($Digest.counts[$k])" }
+    $line = "digest: total=$($Digest.total) " + ($parts -join ' ')
+    $owners = @()
+    foreach ($a in @($Digest.active)) {
+        $o = "$($a.id) $($a.status) agent=$(if ($a.assignedAgent) { $a.assignedAgent } else { '-' })"
+        $o += " pid=$(if ($null -ne $a.workerPid) { $a.workerPid } else { '-' })"
+        $o += " slot=$(if ($a.agentSlot) { $a.agentSlot } else { '-' })"
+        if ($a.session) { $o += " session=$($a.session)" }
+        $o += " claimedAt=$(if ($a.claimedAt) { $a.claimedAt } else { '-' })"
+        $owners += $o
+    }
+    $line += ' | claimed-by: ' + $(if ($owners.Count) { $owners -join '; ' } else { 'none' })
+    $line += " | at $($Digest.timestamp)"
+    return $line
+}
+
+function Show-Digest {
+    # T241 (issue #333): read-only one-call status digest. STRICTLY read-only
+    # like issue-map: Read-State -ReadOnly, so a corrupt/schema-invalid
+    # tasks.json is a clear error (exit 2) - never repaired, no journal replay,
+    # no backup write, no journal/state write of any kind. -Json emits the same
+    # record as structured JSON.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Get-StatePath $harnessDir))) {
+        [Console]::Error.WriteLine('digest: no board state found; run init first.')
+        exit 2
+    }
+    try { $State = Read-State $harnessDir -ReadOnly }
+    catch {
+        [Console]::Error.WriteLine("digest: $($_.Exception.Message)")
+        exit 2
+    }
+    $record = Get-DigestRecord $State
+    if ($Json) { $record | ConvertTo-Json -Depth 10; return }
+    Write-Output (Format-DigestLine $record)
+}
+
 function Show-IssueMap {
     # Issue #66 (D-013): read-only validator for the GitHub issue -> board task-ID
     # mapping. F008 (issue #90): BOARD-MATCH-DRIVEN - the enforced core is exact
@@ -4198,6 +4320,9 @@ $script:ReportFileCaps = @{
 $script:ArchiveChunkCapBytes = 1048576
 $script:ReportPointerReserve = 512
 $script:ReportStampPattern = '_Generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC_'
+# T241: the digest line's own timestamp suffix is equally volatile - normalized
+# alongside the _Generated stamp so a repeat report stays a true no-op.
+$script:DigestStampPattern = ' \| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?Z?'
 
 function Get-TextSha256 {
     param([string]$Text)
@@ -4336,15 +4461,15 @@ function Select-ReportWindow {
 }
 
 function Write-RenderedMemoryFile {
-    # Writes only when the content changed. The _Generated stamp is volatile,
-    # so content identical modulo the stamp leaves the file untouched - a
-    # repeat report is a true no-op with the same live bytes.
+    # Writes only when the content changed. The _Generated stamp and the digest
+    # line's timestamp are volatile, so content identical modulo them leaves the
+    # file untouched - a repeat report is a true no-op with the same live bytes.
     param([string]$Path, [string]$Content)
     if (Test-Path -LiteralPath $Path) {
         $old = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
         if ($null -eq $old) { $old = '' }
-        $a = [regex]::Replace($old, $script:ReportStampPattern, '_Generated: <stamp>_')
-        $b = [regex]::Replace($Content, $script:ReportStampPattern, '_Generated: <stamp>_')
+        $a = [regex]::Replace([regex]::Replace($old, $script:ReportStampPattern, '_Generated: <stamp>_'), $script:DigestStampPattern, ' | at <stamp>')
+        $b = [regex]::Replace([regex]::Replace($Content, $script:ReportStampPattern, '_Generated: <stamp>_'), $script:DigestStampPattern, ' | at <stamp>')
         if ($a -eq $b) { return $false }
     }
     Set-Content -LiteralPath $Path -Value $Content -Encoding utf8
@@ -4360,6 +4485,9 @@ function Update-Report {
     $State = Read-State $harnessDir
     $tasks = @($State.tasks | ForEach-Object { [pscustomobject]@{ k = [string]$_.id; t = $_ } } | Sort-Object k | ForEach-Object { $_.t })
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+    # T241 (issue #333): PROJECT_STATE renders the SAME script-derived digest line
+    # as the `digest` verb - counts and claimed-by ownership are never hand-typed.
+    $digestLine = Format-DigestLine (Get-DigestRecord -State $State -Timestamp $now)
     $leaf = Split-Path $projectRoot -Leaf
     $done = @($tasks | Where-Object { $_.status -eq 'Completed' })
     $notDone = @($tasks | Where-Object { $_.status -ne 'Completed' })
@@ -4420,7 +4548,6 @@ function Update-Report {
     $brief = ''
     $briefPath = Join-Path $projectRoot '.harness\PROJECT.md'
     if (Test-Path $briefPath) { $brief = (Get-Content $briefPath -Raw -Encoding UTF8).Trim() }
-    $counts = $tasks | Group-Object status | ForEach-Object { "$($_.Name): $($_.Count)" }
     $active = @($tasks | Where-Object { $_.status -in @('Assigned', 'InProgress', 'AwaitingVerification') })
     $blockers = @($tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
     $statePre = [System.Text.StringBuilder]::new()
@@ -4430,7 +4557,9 @@ function Update-Report {
     if ($brief) { [void]$statePre.AppendLine($brief); [void]$statePre.AppendLine("") }
     [void]$statePre.AppendLine("## Status snapshot")
     [void]$statePre.AppendLine("")
-    [void]$statePre.AppendLine("_Generated: ${now}_  |  $(if ($counts) { $counts -join ' · ' } else { 'no tasks yet' })")
+    [void]$statePre.AppendLine("_Generated: ${now}_")
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine($digestLine)
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Active work")
     [void]$statePre.AppendLine("")
@@ -4628,6 +4757,7 @@ try {
                 Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
             }
         }
+        'digest'     { Show-Digest -ProjectPath $Project }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -4752,11 +4882,17 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         unless -Force -Reason (journalled); fail-closed
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
+  state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
+  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
+                                                       T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
   issue-comments -Project <path> [-Id <task>] [-Since <ISO8601>] [-Json]
                                                         T239/#331: read-only, deterministic issue
                                                         comment bodies derived from journal transitions
                                                         (add / verify-fail / complete); no gh/network;
                                                         exit 0 empty when none, exit 2 on corrupt state
+  digest    -Project <path> [-Json]                     T241/#333: one compact authoritative status line - every status count
+            (claimed = Assigned) + claimed-by (agent/pid/slot/session/claimedAt) per active task + total + timestamp;
+            strictly read-only (corrupt board = exit 2, never repaired); `report` renders the same line into PROJECT_STATE.md
   issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
             title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
             board id; read-only; OPEN issues only unless -All)
@@ -4775,6 +4911,7 @@ Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
+
 
 
 

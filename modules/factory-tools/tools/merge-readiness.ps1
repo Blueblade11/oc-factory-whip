@@ -14,12 +14,13 @@
 .DESCRIPTION
     The admission gate runs FIRST (local evidence fails fast, no network call):
     missing/unreadable/non-ACCEPT record = FAIL (missing evidence is rejection,
-    never a skip). The context-budget gate (T312, issue #355) then runs the
-    read-only context-budget linter against the repo: non-blocking when clean,
-    it only FAILs readiness when the linter FAILs (over-budget context files or
-    duplicate decision ids). One GraphQL query then fetches everything for the
-    GitHub-side gates. Exits 0 when all checked gates pass, 1 on any FAIL.
-    Read-only: never merges, never mutates.
+    never a skip). The context-budget gate (T312, issue #355) and the docs
+    hygiene gate (T302, issue #346) then run the read-only linters against the
+    repo: non-blocking when clean, they only FAIL readiness when a linter FAILs
+    (over-budget context files, duplicate decision ids, or stale/oversized docs).
+    One GraphQL query then fetches everything for the GitHub-side gates. Exits
+    0 when all checked gates pass, 1 on any FAIL. Read-only: never merges, never
+    mutates.
 
 .EXAMPLE
     pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
@@ -41,7 +42,10 @@ param(
     [string]$AdmissionRef,     # diff reference the admission record was produced for
     # T312 (issue #355): context-budget gate (runs the read-only linter)
     [string]$ContextBudgetRoot, # repo root to lint (default: -Project, else discovered from this script)
-    [switch]$SkipContextBudget # tolerate an unavailable repo path / older install
+    [switch]$SkipContextBudget, # tolerate an unavailable repo path / older install
+    # T302 (issue #346): docs-size / historical-narration gate
+    [string]$DocsRoot,          # repo root to lint (default: -ContextBudgetRoot, -Project, or discovered)
+    [switch]$SkipDocsLint       # tolerate an unavailable repo path / older install
 )
 
 $ErrorActionPreference = 'Stop'
@@ -120,6 +124,39 @@ else {
         else {
             Gate 'Context budget' $false "lint exit $cbCode - run context-budget-lint.ps1 -Root '$cbRoot' (compact .harness/DECISIONS.md with context-budget-compact.ps1 -Apply); pass -SkipContextBudget to tolerate"
             Write-Host $cbOut
+        }
+    }
+}
+if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+
+# --- Docs hygiene gate (T302, issue #346) --------------------------------------------
+# Runs the read-only docs-size / historical-narration linter against the repo.
+# Non-blocking when clean: only a linter FAIL fails readiness. Canonical records
+# (.harness/evidence/**, .harness/DECISIONS.md, journal, G8 audits, decision
+# records) are excluded by the linter and never modified. -SkipDocsLint tolerates
+# an unavailable repo path (or an older install without the linter).
+if ($SkipDocsLint) {
+    Write-Host 'SKIP  docs hygiene - -SkipDocsLint given'
+}
+else {
+    $docsLint = Join-Path $PSScriptRoot 'docs-linter.ps1'
+    $docsRootPath = $DocsRoot
+    if (-not $docsRootPath) { $docsRootPath = $ContextBudgetRoot }
+    if (-not $docsRootPath) { $docsRootPath = $Project }
+    if (-not $docsRootPath) { $docsRootPath = Resolve-ContextBudgetRoot -StartDir $PSScriptRoot }
+    if (-not (Test-Path -LiteralPath $docsLint)) {
+        Gate 'Docs hygiene' $false "linter not found: $docsLint (pass -SkipDocsLint to tolerate)"
+    }
+    elseif (-not $docsRootPath -or -not (Test-Path -LiteralPath $docsRootPath -PathType Container)) {
+        Gate 'Docs hygiene' $false "repo path unavailable: '$docsRootPath' (pass -SkipDocsLint to tolerate)"
+    }
+    else {
+        $docsOut = & $docsLint -Root $docsRootPath 2>&1 | Out-String
+        $docsCode = $LASTEXITCODE
+        if ($docsCode -eq 0) { Gate 'Docs hygiene' $true "clean (root $docsRootPath)" }
+        else {
+            Gate 'Docs hygiene' $false "lint exit $docsCode - run docs-linter.ps1 -Root '$docsRootPath'; pass -SkipDocsLint to tolerate"
+            Write-Host $docsOut
         }
     }
 }

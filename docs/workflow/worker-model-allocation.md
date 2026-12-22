@@ -1,382 +1,270 @@
 # Worker Model Allocation — Depth-Based Dispatch Chain
 
-Owner directive 2026-12-18 (current harness). Supersedes the 2026-12-17 strict
-tier order for dispatch. Governs **temporary grunt-work workers only**
-(dispatched subagents / delegated worker tasks). Does NOT govern Oscar's primary
-model, the read-only `plan` (Perry) agent, or mandatory independent verification
-unless dispatched as a subagent.
+Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier order for dispatch). Governs
+**temporary grunt-work workers only** (dispatched subagents / delegated worker tasks); not Oscar's primary
+model, the read-only `plan` (Perry) agent, or mandatory independent verification unless dispatched as a
+subagent.
+
+Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`,
+`.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage
+investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
 
 ## Dispatch-time chains
 
-Models are chosen **at dispatch time** from the chain for the dispatched
-subagent's depth — never a fixed per-agent pin:
+Models are chosen **at dispatch time** from the chain for the dispatched subagent's depth — never a fixed
+per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** - subagent dispatched by the orchestrator / top level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **2** - child spawned by a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (the DeepSeek entry is omitted during DeepSeek peak windows - see the peak-price gate below) |
+| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **2** — child of a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
-- **Free models** are the eligible + fresh entries of the infinite-quota
-  eligibility registry, tried **in rotation** (durable round-robin cursor) so
-  consecutive depth-1 dispatches cycle through all eligible free models.
-- **`basalt/qwen4-local`** (Basalt-Ada, local) is the first fallback after the
-  free rotation at depth 1, and the first candidate at depth 2.
-- **`opencode-go/hy4-flash`** is the paid fallback after `basalt/qwen4-local`
-  at depth 1/2.
-- **Escalation** (`-Escalation`) is for hard engineering only:
-  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` ->
-  `basalt/qwen4-local`. Never automatic. During DeepSeek peak windows the
-  DeepSeek entry is omitted (hard gate below), leaving
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
-- Depth follows the active `experimental.subagent_depth` (read at runtime): with
-  depth 2 the orchestrator dispatches level-1 workers; a worker spawning a
-  level-2 child uses the depth-2 chain. Depth 2 never uses the free models.
-- `llama-local/qwen3.5-4b` is no longer in any dispatch chain (replaced by
-  `basalt/qwen4-local`, #279).
-- **Local maintenance switch (#302):** pass `-ExcludeLocalModels` to the
-  selector to drop every local-provider model (`basalt/*`, `llama-local/*`) from
-  the chain for that dispatch. Default OFF = chain unchanged. The switch is
-  read-only: it never loads, unloads, restarts or stops any server, and the
-  advisory health probe is skipped entirely while it is ON. With it ON, depth 1
-  is free rotation -> `opencode-go/hy4-flash`, depth 2 is
-  `opencode-go/hy4-flash`, and escalation is
-  `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+- **Free models** are eligible + fresh registry entries in a durable round-robin rotation, so consecutive
+  depth-1 dispatches cycle through all eligible ones. `basalt/qwen4-local` (Basalt-Ada local) is first fallback
+  after free rotation at depth 1 and first candidate at depth 2; `opencode-go/hy4-flash` is the paid fallback
+  after it. `llama-local/qwen3.5-4b` is no longer in any chain (#279).
+- Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict;
+  swap forward only.
+- **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
+  that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
+  probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
+  escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+- **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill
+  (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and
+  `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent),
+  never starting/stopping servers; worker dispatch chains are unaffected.
+- **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
+  defaults only when no explicit `model` was passed.
 
-## Local/remote orchestrator switch (#314)
+## DeepSeek peak-price gate (#304, enforced) and search override
 
-The orchestrator's own model can be flipped between the remote default and the
-local Basalt-Ada model with the `local-remote-toggle` skill
-(`modules/factory-skills/skills/local-remote-toggle/`). It edits only the
-top-level `model` and `agents.orchestrator.model` in the OpenCode config
-(backup, atomic write, read-back, fail-closed, idempotent) and never starts,
-stops or restarts any server. The worker dispatch chains in this document are
-unaffected: the switch governs the orchestrator, not per-dispatch worker model
-selection.
+DeepSeek is **never used during peak**. Single source of truth: `tools/deepseek-gate/gate-config.json`
+(`peakWindowsUtc`, `holidayExempt`, `holidaysPath`) + `tools/deepseek-gate/holidays-cn.json` (covered CN
+holidays exempt all day; weekends off-peak; windows start-inclusive/end-exclusive; currently Mon-Fri UTC
+01:00-04:00 and 06:00-10:00). HTTP proxy (`docs/deepseek-price-gate.md`) governs direct `api.deepseek.com`
+traffic and cannot see `opencode-go/*` requests, hence this dispatch-layer gate.
 
-## DeepSeek peak-price gate (#304, enforced)
+- `tools/worker-model-select.ps1` evaluates the schedule via `tools/model-schedule/deepseek-peak-gate.ps1` and
+  **omits every DeepSeek model from ALL emitted chains during peak** (free rotation, depth 1/2, escalation),
+  reporting `deepseek_gate` (`allowed`, `reason_code`, `reason`, `gate_config_path`, `evaluated_at`). Peak
+  escalation = `opencode-go/hy4-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
+  preferred. **Fail closed** on corrupt/missing config/calendar, invalid schedule or unparseable instant
+  (`gate_error`).
+- **Manual/direct pins** bypass the selector: before pinning DeepSeek run
+  `pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>` (exit 0 allowed; exit 3 BLOCKED). No
+  `-Model` prints decision JSON.
+- **Search delegation (T104 / #218, owner 2026-12-18):** every search operation (`websearch`/`webfetch`;
+  `grep`, `glob`, `explore`-style lookups) runs in a subagent explicitly dispatched with `model:
+  opencode-go/hy4-flash` and a self-contained brief — never inline by the orchestrator, even when the session
+  model matches. Narrow override of depth/rotation for searches only (do not consult `worker-model-select.ps1`);
+  all non-search dispatches keep the chains. Rate-limit swap rules still apply (after `hy4-flash`, follow the
+  dispatch's chain). Record model, subagent `sessionID`, query/brief and artifact for the verifier; a search
+  without a real subagent session does not satisfy this rule.
 
-DeepSeek prices API usage higher during its peak hours and the owner's rule is
-that DeepSeek is **never used during peak**. The schedule is NOT duplicated
-here: the single source of truth is `tools/deepseek-gate/gate-config.json`
-(`peakWindowsUtc`, `holidayExempt`, `holidaysPath`) plus
-`tools/deepseek-gate/holidays-cn.json` (CN public holidays). Current peak
-windows are Mon-Fri UTC 01:00-04:00 and 06:00-10:00, start-**inclusive** /
-end-**exclusive**; covered CN holidays are exempt all day; weekends are
-off-peak.
+## Rate limits / failures — in-session swap (T314, D-224, #356)
 
-Enforcement (no longer advisory):
+On HTTP 429 / quota exhaustion, timeout, or unavailable provider/model, **swap the model inside the same
+subagent session**: resume the existing child via the `subagent` tool with its recorded `sessionID`, the next
+`fallback_chain` entry as `model`, and the **same brief**. Spawn a fresh worker only if resumption is impossible
+(different parent, child gone/compacted), carrying the same brief. Never retry the same model; if it was last,
+escalate (`tier: none` / owner) — never silently drop a task or hand-pin a single model. Record each swap
+(model, reason, timestamp) in the task note/journal.
 
-- `tools/worker-model-select.ps1` evaluates the schedule on every run
-  (`tools/model-schedule/deepseek-peak-gate.ps1`, same semantics as
-  `set-time-routed-model.ps1` / `gate.py`) and **omits every DeepSeek model
-  from ALL emitted chains during peak** - free rotation, depth 1, depth 2 and
-  escalation. The output reports `deepseek_gate` (`allowed`, `reason_code`,
-  `reason`, `gate_config_path`, `evaluated_at`). At peak the escalation chain
-  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
-- Off-peak and on covered CN holidays DeepSeek stays allowed and remains the
-  escalation preference.
-- **Fail closed:** a corrupt/missing gate config or holiday calendar, invalid
-  schedule data, or an unparseable instant blocks DeepSeek (`gate_error`) -
-  it is never silently allowed.
-- **Manual/direct pins** (agent config, session model, hand-picked dispatch)
-  bypass the selector, so before pinning DeepSeek on ANY path run the hard
-  check:
-  `pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>`
-  - exit 0 = allowed, exit 3 = **BLOCKED (do not dispatch)**. Without
-  `-Model` it reports the current schedule decision as JSON.
-- The HTTP proxy (`docs/deepseek-price-gate.md`) still governs direct
-  `api.deepseek.com` traffic; it cannot see `opencode-go/*` requests, which is
-  exactly why this dispatch-layer gate exists.
+Rotation is automatic in **state tooling, not in-process inference retry**: `worker-rate-limit-check.ps1`
+persists cool-off (`-MarkRateLimited` / `-MarkTimeout`), the selector omits cooling models, and `-ExcludeModel`
+excludes the failed model for that dispatch (not a global blacklist); re-running the selector returns the next
+chain entry for the orchestrator's resume.
 
-## Search delegation (T104 / #218, owner 2026-12-18)
+## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
-Every **search operation** runs inside a subagent that is explicitly dispatched
-with model **`opencode-go/hy4-flash`** - never inline by the orchestrator on the
-session/production model. Search operations are:
+Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs `tools/worker-rate-limit-check.ps1` every 10 minutes,
+inspecting recent subagent sessions (`parentID`, active/updated in lookback) via `/api/session/active`,
+`/api/session`, `/api/session/{id}/message` for HTTP 429 / `provider.rate-limit` / "rate limit" and cooling off
+affected models.
 
-- **web search/fetch:** the `websearch` and `webfetch` tools;
-- **codebase/research lookups:** `grep`, `glob`, and `explore`-style
-  investigation (e.g. an `explore` subagent).
+- **Cooldown:** `orchestration/state/worker-model-cooldown.json` (gitignored): `rate_limited_at`,
+  `cool_off_until`, `source`, `retry_after_ms`. Duration `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
+  60 min, max 1 h from detection); later expiries preserved. Selector omits cooling entries and reports
+  `cooldown_state` (`path`, `active`); corrupt state is ignored with a recorded reason (advisory). `-MarkTimeout
+  <provider/model...>` uses `source: timeout`, default 5 min (`-MarkTimeoutMinutes` clamped `[1,
+  CooldownMinutes]`), never retried immediately.
+- **Resume directives (T309/#342):** for each 429 session the checker emits a read-only `resume_directives`
+  entry (no session writes): `sessionID`, `task`, `agent`, `parentID`, `failed_model`, `failed_message_id`,
+  `rate_limited_at`, preserved `brief` (from read-only `-DispatchLedgerPath` ledger
+  `{sessions:{<id>:{task,brief|brief_text,fallback_chain,attempted_models,retry_keys,status,resumable}}}` else
+  first user session message else `unavailable`), `next_model` + `next_selection.fallback_chain`,
+  `chain_source`, `chain_exhausted`/`escalate`, `mode` (`resume-in-session`; `spawn-fallback` only if ledger
+  says unresumable), and `retry_key = <sessionID>|<next_model>` (or `|exhausted`). Consume `suppressed: false`
+  directives by resuming the same child with `next_model` and the same brief; dedupe by `retry_key` — already
+  running/completed/recorded retries land in `suppressed_resume_directives` with `suppression_reason`.
+  `next_selection` previews via selector `-NoRotationAdvance -SkipLocalProbe` (add `-ExcludeLocalModels` for
+  local-maintenance preview); corrupt ledger is ignored. Checker does no inference, no session edits, no server
+  starts/stops; only atomic temp+rename cooldown writes.
+- **Commands:** `pwsh tools/worker-rate-limit-check.ps1`; `-MarkRateLimited <model> -SkipDetection`;
+  `-MarkTimeout <model> -SkipDetection`; tests `pwsh tools/worker-rate-limit-check-tests.ps1` (74 assertions, PS
+  7 + PS 5.1).
 
-Dispatch shape: the `subagent` tool with an explicit `model:
-opencode-go/hy4-flash` and a self-contained search brief. Delegation is required
-even when the session model happens to be the same model: the search belongs to
-a separately dispatched subagent session, not to the orchestrator's own turn.
+## Pre-dispatch provider health probe + circuit breaker (T331/#399, PR #404)
 
-### Precedence vs the depth chain
+`tools/provider-health-probe.ps1` checks liveness **before** dispatching to a dead endpoint (two parallel HTTP
+GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no network I/O):
 
-This is a **narrow override of the depth-based rotation for search operations
-only**:
+| Key | Endpoint | Healthy | Cache TTL (+/-) |
+|---|---|---|---|
+| `local_llama` | `GET http://127.0.0.1:8090/health` | HTTP 2xx | 30 s / 60 s |
+| `opencode_go` | `GET https://opencode.ai/inference/go/openai/v1/models` (public catalog, no credentials) | HTTP 2xx | 30 s / 60 s |
 
-1. For a search operation the model is `opencode-go/hy4-flash` regardless of
-   depth or the free-model rotation cursor - do not consult
-   `tools/worker-model-select.ps1` for searches.
-2. Every non-search dispatch (implementation, verification, documentation,
-   general work) keeps the normal depth-chain selection above unchanged.
-3. The rate-limit policy below still applies: on HTTP 429 / quota exhaustion or
-   a provider/model failure, swap to the next entry of the documented chain
-   (after `hy4-flash` follow the documented chain for the dispatch), retry the same brief,
-   record the swap, and escalate when the chain is exhausted.
+- **State:** `orchestration/state/worker-model-health.json` (gitignored, atomic temp+rename) holds cached
+  `providers` and `circuits`; probe writes preserve existing `circuits` verbatim. No token/key/header/credential
+  read, logged or persisted. `-HealthForce` bypasses cache; `-HealthNoWrite` is read-only; `-HealthFixturePath`
+  provides offline fixtures.
+- **Safety:** Basalt-Ada `:8080` is never probed, reloaded or touched; no inference process
+  started/stopped/loaded/unloaded; `tools/dispatch-gate.ps1` stays host-load-only (orthogonal).
+- **Health-aware dispatch admission (opt-in by caller):** `llama-local/*` candidates are removed from
+  `fallback_chain` when `local_llama` is unhealthy, with an explicit `reasons` entry (candidate, probe reason,
+  HTTP status). `-ProviderHealthStatePath` (default above), `-ProviderHealthFixturePath`, `-LocalFallbackModel`
+  (default `basalt/qwen4-local`); `-SkipLocalProbe`, `-ExcludeLocalModels` and legacy fixture mode disable live
+  gating.
+- **Circuit breaker:** opens after **>=2 consecutive `provider.transport` failures within 5 min**
+  (`ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, HTTP 5xx); record via `-RecordTransportFailure
+  <provider/model|provider>`, `-TransportFailureReason`, `-TransportFailureStatus`, or shared state
+  `circuits.<provider>.failures`. While `open`, every model of that provider is omitted with an explicit reason.
+  **Only a successful probe exits `open`:** `open` -> `half-open` (candidates allowed), second success ->
+  `closed` (history cleared); failed probe while `half-open` -> `open`. **HTTP 429 never opens a circuit**
+  (model-level cooldown only). No healthy candidate => selector exits non-zero with `tier: none`,
+  `selected_model: null`, `healthy_candidates: []` (immediate escalation).
+- **Output/tests:** `provider_health` (`healthy`, `http_status`, `reason`, `cache`, `checked_at`, `expires_at`,
+  `circuit`, `consecutive_transport_failures`; `basalt.probed=false`) and `healthy_candidates` (=
+  `fallback_chain`). Tests: `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions; 31 added by T331;
+  fixture-based, PS 7 + PS 5.1).
 
-The policies are not contradictory: the rotation decides the worker model for
-ordinary delegated work; this rule decides that searches must be delegated at
-all, and pins their model. Where both could apply (a search), this rule wins;
-otherwise the rotation applies.
+## Transport-failure retry / re-queue (T332/#400, PR #405; Q2)
 
-### Evidence
+`tools/worker-dispatch-retry.ps1` closes the gap where connection-level failures left
+`Ready`/`AwaitingVerification` tasks stalled (#398 T330, 09:57–10:03Z `ECONNREFUSED` burst). Invoked by the
+dispatch loop and/or the 10-minute check (`-ScanSessions` or fixtures); never replaces the 429 cooldown path.
 
-For every delegated search, record for the verifier: the subagent's model
-(`opencode-go/hy4-flash`), its session ID, the query/brief, and the resulting
-artifact (findings or file written). A search claimed without a real subagent
-dispatch and session ID does not satisfy this rule.
+| Class | Signals | Action |
+|---|---|---|
+| `provider.rate-limit` | HTTP 429, rate limit / quota | Existing cooldown path only; no circuit, no double-cooling, no retry queue |
+| `client.abort` | `AbortError`, cancel, `ECONNABORTED`, `ERR_CANCELED` | No circuit, no re-queue |
+| `provider.transport` | `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNRESET`, `EPIPE`, `EHOSTUNREACH`, `ENETUNREACH`, `fetch failed`, `socket hang up`, `getaddrinfo`, HTTP 5xx | Health/circuit record + provider-excluding re-select + bounded re-queue + audit/evidence |
+| `unknown` | anything else | No mutation; escalate if persistent |
 
-## Rate limits / failures / timeouts — swap models, same brief
+**Recovery on `provider.transport`:**
 
-When a dispatched model is **rate-limited** (HTTP 429 / quota exhausted),
-**times out** (no response within the dispatch timeout), or is unavailable
-(model/provider error), the orchestrator **swaps the model inside the same
-subagent session**: it continues the existing child via the `subagent` tool
-with its recorded `sessionID` and the next `fallback_chain` entry as `model`,
-sending the **same task brief**. A fresh worker is spawned only when the
-session cannot be resumed (different parent session, child gone/compacted):
+1. **Health/circuit:** atomically adds `consecutive_transport_failures`, `last_transport_failure_at`,
+   `last_failure_model`, `last_error`, `circuit_open`, `circuit_state`, `circuit_open_until`, `source` under
+   `providers.<provider>` in `orchestration/state/worker-model-health.json` (shared with T331/#399); 2 failures
+   within 5 min open the circuit, a healthy probe half-opens/closes it; HTTP 429 never opens a circuit.
+2. **Re-selection:** two read-only selector previews (`-NoRotationAdvance -SkipLocalProbe`): chain enumeration,
+   then `-ExcludeModel` covering every candidate of the failed provider plus the failed model. Empty chain
+   (`tier: none`) or unexcludable provider sets explicit `escalated: true` + `escalation_reason:
+   no-healthy-candidate|failed-provider-not-excluded` in decision, queue entry and journal line.
+3. **Bounded queue:** `<harnessDir>/dispatch-retry-queue.json`, backoff **30 s / 2 m / 5 m / 10 m / 15 m** (cap
+   15 min), default **5 retries** (`-MaxRetries`); exhaustion => `exhausted`/`escalated: true` -> owner. Due
+   retries (`next_retry_at <= now`) reported in `due_retries`.
+4. **Guards + locking:** reads `<harnessDir>/tasks.json`, re-queues only `Ready`/`AwaitingVerification`;
+   suppresses `Assigned`, `InProgress`, `Verified`, `Completed`, `Blocked`, `Failed` and active sessions.
+   Repeated failure with an existing `queued` entry is idempotent (`already-queued`, same `retry_key`).
+   **`state.lock` is acquired BEFORE reading `tasks.json` and the retry queue**, serializing the entire
+   read-modify-write of queue, health state and journal across concurrent dispatch loop / scheduled-check runs;
+   `-DryRun`/`-Diagnose` never lock or write.
+5. **Audit/redaction:** appends a journal-only `event` line (`cmd=event`, `type=dispatch-retry`, `retry_key`,
+   `attempt`, `backoff_seconds`, `next_retry_at`, `selected_model`, `evidence`) to `<harnessDir>/journal.jsonl`
+   (no `tasks.json` mutation; journal-derived rebuild stays valid) plus one JSON file in
+   `<harnessDir>/evidence/dispatch-retry/`. Bearer tokens, `key=value` secrets and **URL userinfo**
+   (`https://user:pass@host`) are redacted in all outputs.
+6. **Diagnostic/safety:** `-DryRun`/`-Diagnose` rehearses classification, guards, selection preview and backoff
+   with zero writes; `-ScanJournal` classifies journal transport lines (**unparseable timestamps fall back to
+   check time**); `-ScanSessions` enables live `/api/session` scan (fixtures always scan). Never kill/restart
+   sessions or inference processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
+   `-MarkRateLimited` for 429. Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PS 7 + PS
+   5.1). See `.harness/WORKFLOW.md` for the dispatch-loop checklist.
 
-1. Attempt the current candidate with the selected model.
-2. On rate limit / timeout / unavailable / provider error: take the next entry
-   from `fallback_chain` and resume the same child session with it as `model`
-   (do not start a different task, do not lose the brief).
-3. **Never retry the same model.** If the failed model is the last entry, do not
-   dispatch it again: escalate instead.
-4. Record each swap (model, reason, timestamp) in the task note / journal
-   event — failed or incomplete work is never silently discarded. The
-   rate-limit checker persists cool-off state (`source`, `cool_off_until`,
-   `retry_after_ms`) and the selector's `-RecordPath` keeps the chain snapshot
-   for audit.
-5. If the chain is exhausted: escalate (`tier: none` / owner) — never silently
-   drop the task, never pin a single model by hand.
+## Proactive worker-outage alarm and wake-up (T333/#402, PR #407)
 
-`-ExcludeModel` re-runs the selector without the rate-limited model(s); the
-model is excluded for that dispatch, not globally blacklisted.
+The 10-minute check appends an **outage-alert stage** (`tools/worker-outage-alert.ps1`) after cooldown, emitting
+`worker_outage_alert` at the top of its JSON output so a dead pool raises a signal without an active
+orchestrator turn.
 
-**Automatic rotation contract:** rotation is automatic in the *state tooling*,
-not in inference. The selector already omits cooling models, and
-`worker-rate-limit-check.ps1` persists the cool-off (rate limit) or timeout
-mark, so re-invoking the selector returns the next entry. There is no in-process
-retry loop: the orchestrator performs the retry by resuming the same child
-session (the `subagent` tool with the recorded `sessionID` and the next
-`fallback_chain` entry as `model`). The contract is: on 429/quota, timeout or
-failure, mark the model (checker `-MarkRateLimited` / `-MarkTimeout` or selector
-`-ExcludeModel`), read the next `fallback_chain` entry, resume the same child
-session with that model and the same brief, and never retry the failed model in
-that rotation. Only if resumption is impossible (different parent session, child
-gone/compacted) is a fresh worker spawned, carrying the same brief.
-
-## Periodic rate-limit check and model cool-off (T097, owner 2026-12-18)
-
-A Windows Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs
-`tools/worker-rate-limit-check.ps1` **every 10 minutes**. It inspects recent
-subagent sessions (sessions with a `parentID`, active or updated within the
-lookback window) via the OpenCode API (`/api/session/active`,
-`/api/session`, `/api/session/{id}/message`) for provider rate-limit errors
-(HTTP 429 / `provider.rate-limit` / "rate limit") and cools off each affected
-model:
-
-- **Cooldown state:** `orchestration/state/worker-model-cooldown.json`
-  (gitignored) — entry per `providerID/modelID`: `rate_limited_at`,
-  `cool_off_until`, `source`, `retry_after_ms`.
-- **Duration:** `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
-  `CooldownMinutes=60`); no retry-after (or manual mark) => 60 minutes; never
-  more than 1 hour from detection; any later existing expiry is preserved.
-- **Selector:** `worker-model-select.ps1` omits cooling models from
-  `selected_model` and `fallback_chain` until `cool_off_until`; expired entries
-  are ignored; corrupt cooldown state is ignored with a recorded reason
-  (advisory, never blocks dispatch). Output includes `cooldown_state`
-  (`path`, `active`).
-- **Timeout marks:** `-MarkTimeout <provider/model...>` records a dispatch
-  timeout with `source: timeout` and a default 5-minute cool-off
-  (`-MarkTimeoutMinutes`, clamped to `[1, CooldownMinutes]`). The model is then
-  skipped by the selector until expiry — never retried immediately. Existing
-  later expiries are preserved, exactly like rate-limit marks.
-- **Retry with next model priority:** on a rate limit, timeout or failure the
-  orchestrator swaps the model inside the same subagent session (resume via the
-  `subagent` tool with the recorded `sessionID` and the next model priority in
-  the ordered chain: depth 1: free opencode-go rotation -> `basalt/qwen4-local`
-  -> `opencode-go/hy4-flash`; depth 2: `basalt/qwen4-local` ->
-  `opencode-go/hy4-flash`; escalation: `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`) and sends the same brief —
-  never with the same model. A fresh worker is spawned only if the session
-  cannot be resumed (different parent, child gone/compacted), carrying the same
-  brief.
-  An immediate dispatch failure calls `-MarkRateLimited <provider/model>` or
-  `-MarkTimeout <provider/model>`; the checker's output `next_selection`
-  previews the next-priority model/chain (selector invoked with
-  `-NoRotationAdvance -SkipLocalProbe`; add `-ExcludeLocalModels` to preview the
-  local-maintenance chain).
-- **Resume directive (D-224, #342):** for every subagent session with a
-  detected 429 the checker also emits a read-only `resume_directives` entry
-  (never a session write) that the orchestrator consumes instead of guessing:
-  - `sessionID`, `task` (from the dispatch ledger, else the session title or
-    brief text), `agent`, `parentID`, `failed_model`, `failed_message_id`,
-    `rate_limited_at`.
-  - `brief` - the preserved task brief: `source: dispatch-ledger` with `path`
-    (or `text`), else `source: session-message` with the first user message's
-    `message_id` and verbatim `text`, else `source: unavailable`. The checker
-    only reads history; it never edits or re-sends the session.
-  - `next_model` + `next_selection.fallback_chain` - the next available entry
-    of the dispatch's recorded `fallback_chain` (ledger) or of the selector
-    preview, with every cooling, attempted or failed model removed: the cooled
-    model is never repeated.
-  - `chain_source` (`dispatch-ledger` | `selector` | `unavailable`),
-    `chain_exhausted` + `escalate` (true when no next model remains: escalate
-    to Oscar/owner, never silently drop), `mode` (`resume-in-session` per
-    D-224, or `spawn-fallback` only when the ledger says the child is
-    gone/compacted/unresumable) and `retry_key = <sessionID>|<next_model>` (or
-    `<sessionID>|exhausted`).
-  - **Consume:** for each directive with `suppressed: false`, resume the SAME
-    child via the `subagent` tool with `sessionID` and `next_model` (same
-    brief); `mode: spawn-fallback` means dispatch a fresh worker with the same
-    brief instead. Record the swap (model, reason, timestamp, `retry_key`) in
-    the task note/journal and in the dispatch ledger. Dedupe by `retry_key`: a
-    session already running, completed, or whose `retry_key` is already
-    recorded appears in `suppressed_resume_directives` with a
-    `suppression_reason` (`session-running` | `session-completed` |
-    `retry-recorded`) instead of `resume_directives`, so the same retry is
-    never dispatched twice.
-- **Dispatch ledger (optional, read-only input):** `-DispatchLedgerPath <file>`
-  points at the orchestrator's JSON record
-  `{ "sessions": { "<sessionID>": { "task", "brief" | "brief_text",
-  "fallback_chain": [...], "attempted_models": [...], "retry_keys": [...],
-  "status": "running|completed|failed|stalled|gone|compacted",
-  "resumable": true } } }`. The checker only reads it (corrupt input is noted
-  and ignored); without it the directive still works from the selector preview
-  plus session history.
-- The checker performs no inference calls, never starts/stops servers, and does
-  not modify sessions; it only writes cooldown state (atomic temp+rename).
-- Commands:
-  `pwsh tools/worker-rate-limit-check.ps1` (periodic/manual check);
-  `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
-  (immediate mark);
-  `pwsh tools/worker-rate-limit-check.ps1 -MarkTimeout opencode-go/beam-contributor -SkipDetection`
-  (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (74
-  assertions, PS 7 + PS 5.1).
+- **Triggers (any one):** (1) >=2 consecutive `provider.transport` failures across distinct dispatches (session
+  messages or `-TransportEventsPath`); (2) a local worker in the active chain failing its health probe >=2
+  checks — **trigger #2 defaults `-HealthStatePath` to `orchestration/state/worker-model-health.json`** in both
+  checker shim and alert stage when present (read-only, no script dependency); (3) empty chain (`tier=none`).
+  HTTP 429 / `provider.rate-limit` is **never** an outage trigger.
+- **PS 5.1:** explicit 9-key counter backfill — no `PSObject.Properties` enumeration on `[ordered]` hashtables.
+- **State/dedupe/clear:** `orchestration/state/worker-outage-alert.json` (gitignored) and
+  `.harness/evidence/worker-outage/<UTC>-<trigger|update|clear>.json` only on trigger, signature change or clear
+  (no per-check spam). One open issue in `Blueblade11/oc-factory-whip` labelled `worker-outage` (UTC times,
+  providers, last healthy probe, evidence path, link to #398); same trigger/provider signature reuses the issue
+  without commenting, changed signature posts one update comment, **2 consecutive healthy checks** clear the
+  alert and close the issue with a comment. **429 does not spam alerts.**
+- **Wake-up helper:** dot-source `tools/worker-outage-alert.ps1`, call `Get-WorkerOutageAlert` (or `-AsJson`)
+  at the top of the dispatch loop; when truthy, re-probe providers, re-run `worker-model-select.ps1` and
+  re-queue stalled `Ready` tasks via companion retry tooling instead of waiting for owner escalation.
+- **Dry-run/tests/safety:** `-OutageAlertDryRun` (or `-DryRun` on the alert script) rehearses
+  trigger/dedupe/clear with **zero live GitHub writes** and **refuses default state/evidence paths** — writes
+  only to explicit `-AlertStatePath` / `-AlertEvidenceDir`; `-NoOutageAlert` restores pure checker output.
+  Tests: `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1, fake `gh` guard). Never kills
+  processes, changes model residency or logs credentials; no circular dependency on health probe / retry /
+  llama-swap watchdog scripts (read-only state inputs only).
 
 ## Daily free-model availability probe (T229, owner 2026-12-21)
 
-The free rotation is only as good as its registry freshness: entries older than
-`max_age_days` are skipped by the selector. A once-daily probe
-(`tools/worker-model-availability-probe.ps1`) re-verifies every eligible free
-`opencode-go` model through a cheap inference call
-(`POST /api/experimental/generate/text` via `opencode api`, minimal prompt,
-stateless, no tools) and keeps the registry honest:
+`tools/worker-model-availability-probe.ps1` re-verifies eligible free `opencode-go` models daily via a cheap
+stateless inference call (`POST /api/experimental/generate/text` through `opencode api`): success refreshes
+`last_verified_at`; 429 cools in `worker-model-cooldown.json` (`source: availability-probe`, <=1 h); provider
+error / confirmed model-gone sets `eligibility_status: ineligible` (provider-wide failure leaves registry
+unchanged and fails); corrupt registry fails closed (exit 2). No credential handling, no server
+start/stop/unload, no local-provider probing; results append to
+`orchestration/state/worker-model-availability-audit.jsonl`. Scheduled-task registration is deployment-only;
+`-Transport scan` mode and deployment command in `docs/workflow/free-model-availability-probe.md`. Tests: `pwsh
+tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
 
-- **Success:** the entry's `last_verified_at` is refreshed → stays in rotation.
-- **Rate limit / quota (429):** the model is cooled off in the shared
-  `orchestration/state/worker-model-cooldown.json` (same schema as the 10-minute
-  checker, `source: availability-probe`, capped at 1 hour) → the selector skips
-  it until expiry.
-- **Provider error / confirmed model-gone:** `eligibility_status` is set to
-  `ineligible` in the registry (provider-wide failures are never written - the
-  registry is left unchanged and the run fails).
-- **Corrupt registry:** fails closed (exit 2), nothing written.
-- **Auth:** the probe never handles credentials - the OpenCode server holds them
-  and `opencode api` authenticates the local call.
-- **Safety:** it never starts/stops/unloads an inference server and never probes
-  local-provider entries (`basalt/*`, `llama-local/*`). Every per-model result is
-  appended to `orchestration/state/worker-model-availability-audit.jsonl`.
+## Components, selector and cadence
 
-The probe is registered as a daily scheduled task at deployment time only
-(nothing is registered by the change); full details, the downgrade
-`-Transport scan` mode, exit codes and the deployment command are in
-`docs/workflow/free-model-availability-probe.md`. Tests:
-`pwsh tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
+- **Infinite-Quota Eligibility Registry:** fetch OpenCode Go docs + models endpoint; eligible only when
+  input/output price == 0 AND `go.monthly_usage == null` with no contradictory signals;
+  missing/stale/ambiguous/contradictory => ineligible. Fields: `model_id`, `provider`, `eligibility_status`,
+  `source_urls`, `evidence`, `retrieved_at`, `last_verified_at`, `caveats`; historical snapshots preserved;
+  entries older than `max_age_days` (default 7) skipped.
+- **Local availability:** `basalt/qwen4-local` (Basalt-Ada, `http://127.0.0.1:8080`); `-ProbeBasalt` is a
+  read-only advisory probe reported in `local_availability.basalt`, dispatch attempt is authority. Never
+  start/stop/unload/restart anything; `-ExcludeLocalModels` skips it; legacy llama.cpp probe params accepted for
+  compatibility.
+- **Cheaper-model audit / cadence:** rank top 3 paid chat models by cost, capability, context, reliability,
+  excluding free, decision/embedding types and ambiguous pricing; `hy4-flash` is the audited top cheaper model
+  and first paid fallback. Periodic audit `pwsh tools/worker-model-audit.ps1` (scheduling is deployment-only).
+- **Selector:** `tools/worker-model-select.ps1 -Depth <1|2>` (or `-Escalation`) prints `depth`,
+  `selected_model`, `fallback_chain`, `tier` (`free-rotation`|`hy4-flash`|`local`|`none`),
+  `exclude_local_models`, `deepseek_gate`, `rotation_index`, `rotation_count`, `provider_health`,
+  `healthy_candidates`, `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`. Options:
+  `-Escalation`, `-ExcludeModel`, `-ExcludeLocalModels`, `-GateConfigPath`, `-CooldownStatePath`,
+  `-ProviderHealthStatePath`, `-ProviderHealthFixturePath`, `-LocalFallbackModel`, `-RecordTransportFailure` /
+  `-TransportFailureReason` / `-TransportFailureStatus`, `-NoRotationAdvance`, `-SkipLocalProbe`,
+  `-ProbeBasalt`, `-RotationStatePath`, `-RecordPath`, `-Now`, `-WorkerHealthFixturePath` (legacy),
+  `-BasaltModelsFixturePath`. Exit 0 with `selected_model`; empty chain => non-zero, `tier: none`, "no eligible
+  worker model — escalate to Oscar/owner".
 
-## Components
+## Operating rules and examples
 
-### 1. Infinite-Quota Eligibility Registry
-Periodically fetch OpenCode Go docs + models endpoint; classify a chat model as
-eligible only when cost input/output price == 0 AND `go.monthly_usage == null`
-with no contradictory signals. Missing/stale/ambiguous/contradictory => ineligible.
-Fields: model_id, provider, eligibility_status, source_urls, evidence,
-retrieved_at, last_verified_at, caveats. Historical snapshots preserved.
-
-Staleness: entries older than `max_age_days` (default 7, configurable) are
-effectively ineligible (skipped by the selector, remaining entries rotate).
-
-### 2. Local Model Availability
-Local worker = `basalt/qwen4-local` (Basalt-Ada, `http://127.0.0.1:8080`).
-The selector may perform a read-only advisory probe when `-ProbeBasalt` is set
-(or when a Basalt models fixture is supplied for tests) and reports reachability
-in `local_availability.basalt`; the dispatch attempt is the authority.
-Never start/stop/unload/restart anything. With `-ExcludeLocalModels` the probe
-is skipped entirely (no request reaches the local server). Deprecated llama.cpp
-probe params (`WorkerUrl`/`WorkerHealthFixturePath`/`SkipLocalProbe`) are
-accepted for backwards compatibility.
-
-### 3. Cheaper-Model Audit
-Same cadence. Rank top 3 paid chat models by cost, capability, context, reliability.
-Exclude free (tier-1), decision/embedding types, missing/ambiguous pricing.
-Reassess each audit; no stale claims. (`hy4-flash` is the audited top cheaper
-model and the designated first paid fallback.)
-
-## Selector
-
-`tools/worker-model-select.ps1 -Depth <1|2>` (or `-Escalation`) prints JSON:
-
-- `depth` — 1 or 2
-- `selected_model` — first candidate; pass it as the `subagent` tool's `model`
-- `fallback_chain` — ordered candidates to try on rate limit / timeout / failure
-- `tier` — `free-rotation` | `hy4-flash` | `local` | `none`
-- `exclude_local_models` - whether the maintenance switch was active
-- `deepseek_gate` - DeepSeek peak-price decision (`allowed`, `reason_code`,
-  `reason`, `gate_config_path`, `evaluated_at`); `allowed=false` means DeepSeek
-  was omitted from every chain (peak or fail-closed)
-- `rotation_index`, `rotation_count` - free-model cursor position (depth 1)
-- `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
-
-Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
-(skip rate-limited/failed models), `-ExcludeLocalModels` (maintenance switch:
-drop local-provider models, read-only), `-GateConfigPath <file>` (DeepSeek gate
-config; default resolves `gate-config.json` from the repo/adapter layout),
-`-CooldownStatePath <file>` (default
-`orchestration/state/worker-model-cooldown.json`, gitignored),
-`-NoRotationAdvance` (read-only preview; no cursor advance),
-`-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
-reachability probe), `-RotationStatePath <file>`, `-RecordPath <file>` (append
-audit records), `-Now <iso>` (tests), `-WorkerHealthFixturePath <file>` (legacy
-llama.cpp fixture, compat), `-BasaltModelsFixturePath <file>` (Basalt probe
-fixture, tests).
-
-Tier `none` (chain empty) exits non-zero with `no eligible worker model —
-escalate to Oscar/owner`.
-
-Exit 0 with `selected_model`; exit non-zero with `tier: none` and
-`no eligible worker model — escalate to Oscar/owner` when the chain is empty.
-
-## Operating rules
-
-- Depth chain order is strict; swap forward only.
-- Free models rotate for depth 1; depth 2 never uses free models.
-- Rate-limited/unavailable model → swap the model inside the same subagent
-  session (next chain entry), same brief, record the swap; spawn a fresh worker
-  only if resumption is impossible; escalate when the chain is exhausted.
-- Never pin a single static model per agent. Config model pins are defaults only
-  for dispatches that did not pass an explicit `model`; the orchestrator always
-  passes the dispatch-time selected model.
-- Never start/stop/unload/restart any inference server to change models.
-
-## Audit cadence
-
-Periodic (e.g. weekly). Command: `pwsh tools/worker-model-audit.ps1`.
-Scheduling is a deployment step (not created here).
-
-## Example usage
+- Depth chain order strict; swap forward only; free models rotate at depth 1, never at depth 2. On
+  429/timeout/unavailable: in-session swap to next chain entry with same brief, record it; fresh worker only if
+  resumption impossible; escalate when exhausted. 429 stays model-level cooldown — never a provider circuit or
+  outage alert.
+- Never pin a single static model per agent (T067/Q-2: no model IDs in `agents/**` /
+  `modules/factory-core/**`); orchestrator always passes the dispatch-time selected model. Never
+  start/stop/unload/restart an inference server to change models.
 
 ```powershell
 pwsh tools/worker-model-select.ps1 -Depth 1      # level-1 subagent dispatch
-pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child (spawned by a level-1 worker)
-pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
+pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child
+pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering chain
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
-pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels  # local maintenance: no local-provider models
-pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
-pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1  # peak gate, PS 7 + PS 5.1
+pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels
+pwsh tools/provider-health-probe.ps1             # cached parallel liveness probe
+pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PS 7 + PS 5.1
+pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1
 ```

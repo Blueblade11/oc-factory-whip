@@ -9,11 +9,9 @@ Windows PowerShell 5.1 and pwsh 7.
 Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
 and in the runbook below.
 
-Related (TR002, issue #181): the additive `agents.time-routed` template block
-(`opencode-go/deepseek-v4.1-flash`) and its off-peak rationale are documented
-in [`docs/model-time-routing.md`](model-time-routing.md). That routing uses the
-managed OpenCode Go endpoint (`opencode-go/*`), which this gate does **not**
-touch — the gate governs only direct `api.deepseek.com` traffic.
+Related (TR002, #181): [`model-time-routing.md`](model-time-routing.md)
+covers the `agents.time-routed` template block on the managed `opencode-go/*`
+endpoint, which this gate does not touch (it governs direct DeepSeek traffic).
 
 ## Dispatch-layer enforcement (#304)
 
@@ -209,46 +207,24 @@ stderr. No secret material exists in any committed file of this directory.
 $env:USERPROFILE\AppData\Local\Programs\Python\Python312\python.exe -m unittest discover -s tools\deepseek-gate -v
 ```
 
-Stdlib-only `unittest`; **no real network calls** (localhost fake upstreams
-on ephemeral ports; `api.deepseek.com` is never contacted). Coverage:
-config/calendar strict validation; the full Mon–Fri boundary sweep
-(00:59/01:00/03:59/04:00/05:59/06:00/09:59/10:00, incl. sub-minute) and
-weekend 24-hour sweep on fixed non-holiday dates (2026-12-07..13); holiday
-exemption (2026-10-01, 2026-02-16) and coverage-gap treatment (2028-01-03,
-2024-01-01); next-peak-boundary math incl. holiday skipping; proxy
-integration with an injected clock (402 block + untouched upstream,
-forwarding with method/path/query/custom headers both directions, 5xx→502,
-SSE chunked streaming with a deadline-bounded threaded reader, health/status
-endpoints, `enabled:false` passthrough, 413 cap, log-failure fallback);
-canary key hygiene; fail-closed subprocesses (corrupt/missing config &
-calendar, unknown key, occupied port); and `set-gate.ps1` exercised through
-**both** pwsh 7 and Windows PowerShell 5.1 on temp config copies (idempotent
-Enable, byte-identical Enable→Disable round-trip preserving other providers,
-backup creation, invalid-JSON refusal, `-WhatIf` no-op, Status output).
+Stdlib-only `unittest`; **no real network calls** (localhost fake upstreams on
+ephemeral ports; `api.deepseek.com` is never contacted). Coverage: strict
+config/calendar validation, weekday/weekend boundary sweeps, holiday exemption
+and coverage-gap treatment, next-peak math, proxy integration with injected
+clock (402 block, forwarding, 5xx→502, SSE streaming, health/status,
+`enabled:false`, 413 cap, log-failure fallback), canary key hygiene,
+fail-closed subprocesses, and `set-gate.ps1` on both pwsh 7 and PS 5.1 temp
+copies. Full case list: `tools/deepseek-gate/test_gate.py`.
 
-### DST independence — structural proof (why not subprocess TZ switching)
+### DST independence
 
-The original plan re-ran the evaluator in subprocesses with
-`TZ=Pacific/Kiritimati` etc. **That does not work on Windows**: CPython on
-Windows has no IANA tz database for the `TZ` env var, so IANA names fall
-back to system local time and `time.tzname` never changes — the mechanism
-cannot prove anything on this OS. DST independence is therefore proven
-structurally (platform-independent, equally strong), in
+Windows CPython has no IANA tz database for the `TZ` env var, so DST
+independence is proven structurally in
 `tools/deepseek-gate/test_gate.py::TestDstIndependenceStructural`:
-
-1. **Representation-invariance sweep** — every sweep instant is rebuilt in
-   several explicit-offset representations (+14, −11, +8, +5.5, −16, +12.75
-   hours) and must yield identical verdicts, including instants whose local
-   date/weekday differs from the UTC one (date-line crossings).
-2. **Local-time-API tripwires** — (a) runtime: the whole sweep runs while
-   `time.localtime/asctime/ctime/strptime/tzset` are monkeypatched to raise;
-   (b) static: an AST scan proves `gate.py` never imports or calls any
-   local-time/wall-clock API and never imports the `time` module.
-
-Crucially, the production decision path **never reads the host clock at
-all**: `evaluate()` receives an injected/UTC datetime (the proxy's clock is
-injectable), so host DST transitions cannot affect decisions. `gate.py`
-normalizes every input with explicit `timezone.utc` arithmetic.
+representation-invariance sweep across explicit UTC offsets plus runtime and
+AST tripwires proving `gate.py` never calls local-time APIs. The production
+path uses injected/UTC datetimes with `timezone.utc` arithmetic; host clock and
+DST cannot affect decisions.
 
 ## Watchdog / auto-start (scheduled task)
 
@@ -287,32 +263,14 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minu
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Settings $settings -Description 'Start DeepSeek price-gate proxy when down (logon + every 5 min). Issue #312.' -Force
 ```
 
-Alternative (`schtasks`, one trigger per task name — **do not use the same task
-name twice or the second call overwrites the first**; create two distinct tasks
-if you need both triggers via `schtasks`):
-
-```powershell
-$repo = '<REPO>'  # e.g. 'D:\oc-factory-whip'
-$action = "wscript.exe //B //NoLogo `"$repo\tools\task-hidden-launcher.vbs`" powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$repo\tools\deepseek-gate\watchdog.ps1`""
-schtasks /Create /TN "DeepSeek-PriceGate-Watchdog-Logon" /SC ONLOGON /TR $action /RL LIMITED /F
-schtasks /Create /TN "DeepSeek-PriceGate-Watchdog-Periodic" /SC MINUTE /MO 5 /TR $action /RL LIMITED /F
-```
-
-Verify:
+Verify / manual run / remove (an `schtasks` two-task alternative is in git
+history; never reuse one task name for two triggers):
 
 ```powershell
 schtasks /Query /TN "DeepSeek-PriceGate-Watchdog" /V /FO LIST
-# health (proxy should answer when up)
 Invoke-RestMethod http://127.0.0.1:8791/_gate/health
-# manual watchdog run (no-op when healthy; starts when down)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\deepseek-gate\watchdog.ps1
-```
-
-Remove:
-
-```powershell
 Unregister-ScheduledTask -TaskName 'DeepSeek-PriceGate-Watchdog' -Confirm:$false
-# or: schtasks /Delete /TN "DeepSeek-PriceGate-Watchdog" /F
 ```
 
 ## Limitations
