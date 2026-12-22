@@ -1,4 +1,4 @@
-# harness.ps1 — OpenCode project execution harness: task board engine.
+# harness.ps1 - OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -865,7 +865,7 @@ function Test-FileConflict {
 
 function Sync-Statuses {
     # Promote Pending -> Ready when all dependencies are Completed.
-    # P008 (issue #5): journal-first — the journal is the recovery source of truth and
+    # P008 (issue #5): journal-first - the journal is the recovery source of truth and
     # state is a projection. Every promotion is journalled (one entry per promoted task)
     # BEFORE the state write, so an interruption between the two can never leave state
     # ahead of the journal: a journal-derived rebuild recovers FORWARD.
@@ -957,7 +957,7 @@ function Init-Harness {
         Write-State $State $harnessDir
     }
     # C002 (issue #23): central registry. Default lives beside the engine's
-    # orchestration dir (state\projects.json) — live install:
+    # orchestration dir (state\projects.json) - live install:
     # ~/.config/opencode/orchestration/state/projects.json. Manual edit OK.
     if ($Register) {
         $regPath = $Registry
@@ -1054,7 +1054,7 @@ function Add-Task {
     if (-not $verifyStages) { $verifyStages = @(1, 2, 3, 4, 5, 6) }
     $fileList = @()
     if ($Files) { $fileList = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-    # T032 (issue #84): expected tool operations — the receipt-gate contract.
+    # T032 (issue #84): expected tool operations - the receipt-gate contract.
     # Validated eagerly (grammar errors refuse at add, not at impl-done time).
     $receiptOpsList = @()
     if ($ReceiptOps) { $null = Parse-ReceiptOps $ReceiptOps; $receiptOpsList = @($ReceiptOps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
@@ -1106,7 +1106,7 @@ function Add-Task {
     # EVERY add field (agent/priority/desc/outcome/accept included) so a
     # journal-derived rebuild (IMP-005) can reconstruct the task losslessly.
     # T032 (issue #84): receiptOps rides on the add event (trailing optional group,
-    # only when non-empty — pre-2.1.6 detail formats stay byte-identical).
+    # only when non-empty - pre-2.1.6 detail formats stay byte-identical).
     $addDetail = "title='$Title' deps=[$($depList -join ',')] files=[$($fileList -join ',')] verify=[$($verifyStages -join ',')] agent=$($task.agent) priority=$($task.priority) desc='$($task.description)' outcome='$($task.outcome)' accept='$($task.accept)'"
     if ($receiptOpsList.Count) { $addDetail += " receiptOps=[$($receiptOpsList -join ',')]" }
     if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
@@ -1168,7 +1168,7 @@ function Test-ServiceReachable {
 function Get-NextTasks {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
+    # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
     # T030 (issue #82): global pause gate.
@@ -1260,13 +1260,13 @@ function Get-NextTasks {
 }
 
 function Get-EnginePinViolation {
-    # C004 (issue #25): .harness\engine-pin — '>=X.Y[.Z]' minimum or exact 'X.Y[.Z]'.
+    # C004 (issue #25): .harness\engine-pin - '>=X.Y[.Z]' minimum or exact 'X.Y[.Z]'.
     # Returns $null when satisfied (or unpinned); otherwise a refusal reason (fail-safe).
     param([string]$HarnessDir)
     $pinPath = Join-Path $HarnessDir 'engine-pin'
     if (-not (Test-Path -LiteralPath $pinPath)) { return $null }
     $pin = (Get-Content -LiteralPath $pinPath -Raw).Trim()
-    if (-not $pin) { return "engine-pin is empty — refusing dispatch (fail-safe; delete the file to unpin)" }
+    if (-not $pin) { return "engine-pin is empty - refusing dispatch (fail-safe; delete the file to unpin)" }
     $engine = [version]$script:EngineVersion
     if ($pin -match '^>=(\d+(?:\.\d+){0,2})$') {
         $req = [version]$Matches[1]
@@ -1280,7 +1280,7 @@ function Get-EnginePinViolation {
         if ($engine -ne $req) { return "engine-pin requires exact v$req but live engine is v$($script:EngineVersion) (newer/incompatible engines are refused; adjust the pin to adopt a new engine)" }
         return $null
     }
-    return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') — refusing dispatch (fail-safe)"
+    return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') - refusing dispatch (fail-safe)"
 }
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause state (authoritative, shared)
@@ -1365,16 +1365,16 @@ function Assert-NotGloballyPaused {
 # Single in-engine classification of the engine's consequential operations by
 # the documented risk classes (destructive / external / deployment-publishing /
 # configuration-dependency / ordinary write). This table is the codification;
-# the enforcement hooks are the guards named below — policy enforced by engine
+# the enforcement hooks are the guards named below - policy enforced by engine
 # code, not prompts/docs. Anything classified destructive must carry a guard
 # here (refuse-by-default: Get-OperationRiskClass refuses unclassified ops).
 $script:OperationRiskTable = [ordered]@{
-    'claim-force'   = 'destructive'              # guard: Claim-Task — -Force requires -Reason, journalled
-    'block'         = 'destructive'              # guard: Block-Task — worker-death gate (Assert-WorkerDead)
-    'fail'          = 'destructive'              # guard: Fail-Task — worker-death gate (Assert-WorkerDead)
-    'reap'          = 'destructive'              # guard: Reap-StaleTasks — pid+start-time identity, fail-safe holds
-    'update'        = 'deployment-publishing'    # guard: Invoke-EngineUpdate — safe-boundary scan (unchanged)
-    'init-register' = 'configuration-dependency' # guard: Init-Harness -Register — atomic registry write, corrupt refused
+    'claim-force'   = 'destructive'              # guard: Claim-Task - -Force requires -Reason, journalled
+    'block'         = 'destructive'              # guard: Block-Task - worker-death gate (Assert-WorkerDead)
+    'fail'          = 'destructive'              # guard: Fail-Task - worker-death gate (Assert-WorkerDead)
+    'reap'          = 'destructive'              # guard: Reap-StaleTasks - pid+start-time identity, fail-safe holds
+    'update'        = 'deployment-publishing'    # guard: Invoke-EngineUpdate - safe-boundary scan (unchanged)
+    'init-register' = 'configuration-dependency' # guard: Init-Harness -Register - atomic registry write, corrupt refused
     'health-probe'  = 'external'                 # read-only dispatch admission probe (next); no mutation
     'add'           = 'ordinary write'
     'claim'         = 'ordinary write'
@@ -1396,11 +1396,11 @@ $script:OperationRiskTable = [ordered]@{
                                        # the authoritative store); validation precedes any write; read
                                        # mode (no -Op) never journals
     'checkpoint'    = 'ordinary write'
-    'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission — board read-only; persists the admission
+    'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission - board read-only; persists the admission
                                         # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
-    'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) — board read-only; fail-closed
+    'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) - board read-only; fail-closed
                                         # manifest/identity gates; dirty-owned-file refusal; journal-only event
-    'restore-force' = 'destructive'      # guard: Restore-TaskChanges — -Force requires -Reason (conflict
+    'restore-force' = 'destructive'      # guard: Restore-TaskChanges - -Force requires -Reason (conflict
                                         # bypass), reason journalled with the restore event (I85B pattern)
 }
 
@@ -1409,19 +1409,19 @@ function Get-OperationRiskClass {
     # the table with its guard first), never a silent pass.
     param([string]$Operation)
     if (-not $script:OperationRiskTable.Contains($Operation)) {
-        throw "operation risk table: '$Operation' is not classified (fail closed — add it to the table with its guard)"
+        throw "operation risk table: '$Operation' is not classified (fail closed - add it to the table with its guard)"
     }
     return $script:OperationRiskTable[$Operation]
 }
 
 function Get-WorkerLiveness {
     # I85B (issue #85 batch 1): pid+start-time identity check shared by the
-    # block/fail worker-death gates — same logic Reap-StaleTasks uses. The
+    # block/fail worker-death gates - same logic Reap-StaleTasks uses. The
     # engine NEVER terminates processes (hard rule): this only observes.
     # Returns: 'none' (no worker recorded) | 'dead' (pid gone) | 'alive'
     # (pid alive, identity verified) | 'abandoned' (pid alive, start-time
     # mismatch = pid reuse, original owner gone) | 'unknown' (liveness or
-    # identity indeterminate — callers must fail closed).
+    # identity indeterminate - callers must fail closed).
     param($Task)
     $pid0 = [int]$Task.workerPid
     if ($pid0 -le 0) { return 'none' }
@@ -1444,13 +1444,13 @@ function Get-WorkerLiveness {
 
 function Assert-WorkerDead {
     # I85B (issue #85 batch 1): refuse block/fail while the recorded worker is
-    # still alive — a task that is "safely blocked" must not have a live worker
+    # still alive - a task that is "safely blocked" must not have a live worker
     # continuing to write. Fail closed on indeterminate liveness. Never
     # terminates anything (hard rule): the worker must be stopped externally.
     param($Task, [string]$Verb)
     $liveness = Get-WorkerLiveness $Task
     if ($liveness -eq 'alive') {
-        throw "Cannot $Verb task '$($Task.id)': recorded worker pid $($Task.workerPid) is STILL ALIVE (identity verified). The engine never terminates processes — stop the worker externally, obtain death evidence (e.g. a reap-style pid check showing the pid gone), then retry $Verb."
+        throw "Cannot $Verb task '$($Task.id)': recorded worker pid $($Task.workerPid) is STILL ALIVE (identity verified). The engine never terminates processes - stop the worker externally, obtain death evidence (e.g. a reap-style pid check showing the pid gone), then retry $Verb."
     }
     if ($liveness -eq 'unknown') {
         throw "Cannot $Verb task '$($Task.id)': worker liveness indeterminate (pid $($Task.workerPid); fail closed). Determine liveness externally, then retry $Verb."
@@ -1465,7 +1465,7 @@ function Assert-WorkerDead {
 # non-zero (suites/CI/merge tooling can enforce), the record is persisted for
 # independent review, and tools/merge-readiness.ps1 fails closed without one.
 
-# Mechanically checkable subset of "interface/compatibility changes" — kept
+# Mechanically checkable subset of "interface/compatibility changes" - kept
 # deliberately small; a match is an advisory FLAG on the record (reviewable),
 # never a silent auto-reject. Matching is case-insensitive on normalised
 # project-relative paths.
@@ -1487,7 +1487,7 @@ function Get-AdmissionChangedFiles {
     #   -Files     : explicit comma-separated list (every entry treated as modified);
     #   -Base/-Head: git diff --name-status -M (A/M/D/R with rename detection).
     # Returns an array of [ordered]@{ path; status; oldPath }. Throws when no
-    # usable diff source exists — no diff, no admission (fail closed).
+    # usable diff source exists - no diff, no admission (fail closed).
     param([string]$ProjectRoot)
     if ($Files) {
         return @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } |
@@ -1517,18 +1517,18 @@ function Get-AdmissionChangedFiles {
         }
         else { throw "merge-admission: unknown git status '$st' in line '$line'. Refusing (fail closed)." }
     }
-    if (-not $result.Count) { throw "merge-admission: diff '$Base...$Head' is empty — nothing to admit. Refusing (fail closed)." }
+    if (-not $result.Count) { throw "merge-admission: diff '$Base...$Head' is empty - nothing to admit. Refusing (fail closed)." }
     return $result
 }
 
 function Invoke-MergeAdmission {
-    # I85C (issue #85 batch 2, work order 2): diff-derived pre-merge admission —
+    # I85C (issue #85 batch 2, work order 2): diff-derived pre-merge admission -
     # enforced HERE in engine code, not prose. Checks:
     #   1. overlap with in-flight task file claims (reuses the claim-time
     #      Test-FileConflict/Get-InFlightTasks logic against the diff's files);
     #   2. interface/compatibility flags (mechanically checkable subset:
     #      rename/delete of an in-flight claimed file; shared-state/config
-    #      paths; dependency manifests) — advisory, recorded on the record;
+    #      paths; dependency manifests) - advisory, recorded on the record;
     #   3. test-coverage evidence: the owning task's impl-done handoff must
     #      carry 'tests' (missing = hard reject); 'commands' absence is a flag.
     # Verdict ACCEPT/REJECT with reasons is persisted under
@@ -1549,7 +1549,7 @@ function Invoke-MergeAdmission {
     $reasons = @()
     $flags = @()
 
-    # 1. Overlap vs in-flight claims — pseudo-task so the existing conflict logic
+    # 1. Overlap vs in-flight claims - pseudo-task so the existing conflict logic
     #    (directory-aware Test-PathOverlap, in-flight scope) is reused unchanged;
     #    the owning task's own claims are skipped by design (id match).
     $overlaps = @(Test-FileConflict $State ([ordered]@{ id = [string]$Id; files = $allPaths }))
@@ -1583,7 +1583,7 @@ function Invoke-MergeAdmission {
     if (-not ($handoff -and $handoff.tests)) { $reasons += 'coverage:missing-tests' }
     if (-not ($handoff -and $handoff.commands)) { $flags += 'coverage:no-commands-recorded' }
 
-    # Verdict + persisted record (the artifact — written for BOTH outcomes so a
+    # Verdict + persisted record (the artifact - written for BOTH outcomes so a
     # rejection is as independently reviewable as an acceptance).
     $verdict = $(if ($reasons.Count -gt 0) { 'REJECT' } else { 'ACCEPT' })
     $dirName = Get-AdmissionRefDirName $Id $Ref
@@ -1616,11 +1616,11 @@ function Invoke-MergeAdmission {
         # Refusal artifact persisted; nothing else touched (no journal, no state).
         throw "merge-admission REJECTED for task '$Id' ref '$Ref' (record: $recordRel): $($reasons -join '; '). Resolve the reasons and re-run."
     }
-    # ACCEPT: journal the reference (FR-09 'event' pattern) — the only journal write.
+    # ACCEPT: journal the reference (FR-09 'event' pattern) - the only journal write.
     Write-Journal $harnessDir 'event' $Id "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
     # I85E (4.4): link the admission record to the task's checkpoint manifest when
     # one exists (task <-> admission <-> checkpoint linkage). Additive; journal-
-    # first — the event above is the authoritative record, the manifest the derived
+    # first - the event above is the authoritative record, the manifest the derived
     # link. A REJECT never gets here (it threw before any write), so a refused
     # admission is never linked as a merge record.
     $admAt = (Get-Date).ToUniversalTime().ToString('o')
@@ -1640,16 +1640,16 @@ function Invoke-MergeAdmission {
 # ---------------------------------------------------------------- I85E (issue #85 batch 4): reversible integration checkpoints
 # Issue #85 work order 4 (underlying requirement issue #19): a completed task's
 # changes must be recoverable without disturbing anything else. Three pieces:
-#   A. integration identity — impl-done records the task's branch + full HEAD
+#   A. integration identity - impl-done records the task's branch + full HEAD
 #      commit on the handoff (task-linked; Write-Checkpoint's probe is
 #      project-level and unlinked) and journals it with the handoff;
-#   B. checkpoint manifest — the durable per-task artifact joining
+#   B. checkpoint manifest - the durable per-task artifact joining
 #      task <-> branch <-> commit <-> declared/changed files <-> merge record
 #      (.harness\evidence\checkpoints\<id>\manifest.json, the I85C evidence-tree
 #      convention). It is the DURABLE carrier of the identity: the handoff block
 #      is NOT journal-reconstructed on a rebuild (New-RebuiltTask hands back a
 #      null handoff), so identity recorded only on tasks.json would be lost.
-#   C. restore verb — task-scoped restore of ONLY the task's owned changes from
+#   C. restore verb - task-scoped restore of ONLY the task's owned changes from
 #      the recorded identity; unrelated work is never touched (core acceptance).
 
 function Invoke-GitProbe {
@@ -1657,7 +1657,7 @@ function Invoke-GitProbe {
     # lines into ErrorRecords and $ErrorActionPreference='Stop' would make
     # informational stderr (or a failed probe's own message) a terminating error.
     # Returns @{ Exit; Out } (Out = string array). NEVER throws on a non-zero
-    # exit — what a failed probe MEANS (fail closed vs best-effort) is decided by
+    # exit - what a failed probe MEANS (fail closed vs best-effort) is decided by
     # the calling verb, never here.
     param([string]$ProjectRoot, [string[]]$GitArgs)
     $prevEap = $ErrorActionPreference
@@ -1668,14 +1668,14 @@ function Invoke-GitProbe {
 }
 
 function Get-IntegrationIdentity {
-    # I85E (A): the task's INTEGRATION identity — the branch + full HEAD commit
+    # I85E (A): the task's INTEGRATION identity - the branch + full HEAD commit
     # hash its changes integrate from.
-    # Source: -Ref when given — an explicit branch, resolved REPO-WIDE (git
+    # Source: -Ref when given - an explicit branch, resolved REPO-WIDE (git
     #   worktrees share the object database, so a kept worktree branch resolves
     #   from the board's repo). An unresolvable -Ref is a HARD error: an explicit
     #   identity request must never silently record null.
     # Otherwise: a best-effort probe of the project's own checkout (the
-    #   Write-Checkpoint pattern — git unavailable / not a repo / no commits ->
+    #   Write-Checkpoint pattern - git unavailable / not a repo / no commits ->
     #   null fields and impl-done still proceeds; `restore` then fails closed on
     #   the missing identity). Detached HEAD records the commit, no branch.
     param([string]$ProjectRoot, [string]$Ref)
@@ -1727,7 +1727,7 @@ function Read-CheckpointManifest {
 
 function Write-CheckpointManifest {
     # Atomic artifact write (temp + rename, the Write-State shape). The manifest
-    # is an evidence ARTIFACT, not board state — the P008 journal-first ordering
+    # is an evidence ARTIFACT, not board state - the P008 journal-first ordering
     # governs tasks.json/journal, and is unaffected by this write.
     param($Manifest, [string]$HarnessDir, [string]$Id)
     $path = Get-CheckpointManifestPath $HarnessDir $Id
@@ -1747,7 +1747,7 @@ function Write-CheckpointManifest {
 function Update-CheckpointManifest {
     # I85E linkage helper: applies $Mutator (invoked as `& $Mutator $manifest
     # @MutatorArgs`) to the task's checkpoint manifest IF one exists; returns
-    # $false when the task has none — the linkage paths are ADDITIVE (a merge
+    # $false when the task has none - the linkage paths are ADDITIVE (a merge
     # event / admission for a task without a manifest stays journal/record-only).
     # A corrupt manifest is never guessed over (the strict reader throws).
     param([string]$HarnessDir, [string]$Id, [scriptblock]$Mutator, [object[]]$MutatorArgs = @())
@@ -1887,14 +1887,14 @@ function Restore-TaskChanges {
     # checkpoint manifest: branch + commit + changed files).
     #
     # Semantics: re-applies the task's recorded version of EXACTLY the files the
-    # task changed at impl-done (the changed-file manifest — NOT the declared
+    # task changed at impl-done (the changed-file manifest - NOT the declared
     # scope: a declared-but-unchanged file was never task-owned work, and
     # restoring it could clobber later legitimate work). Files present in the
-    # commit are restored from it (git checkout — content-exact, binary-safe,
+    # commit are restored from it (git checkout - content-exact, binary-safe,
     # staged so the restored set is visible as a diff against HEAD); a file the
     # task DELETED (absent from the commit, present locally) is removed; a file
     # absent from both is a no-op. Board state is NEVER mutated (journal-only
-    # 'restore' event — the event/FR-09 pattern).
+    # 'restore' event - the event/FR-09 pattern).
     #
     # Safety (tools\restore.ps1 conflict-vs-Force precedent + I85B force
     # justification):
@@ -1903,13 +1903,13 @@ function Restore-TaskChanges {
     #   - refuses while an owned file carries uncommitted or untracked work the
     #     restore would clobber (per-file `git status --porcelain`), unless -Force;
     #   - restore -Force without -Reason is refused (conflict bypass = destructive
-    #     class — the claim-force gate, I85B); the reason is journalled with the
+    #     class - the claim-force gate, I85B); the reason is journalled with the
     #     event;
     #   - -Check = dry-run classification report, ZERO side effects (no file,
     #     journal or manifest write; stdout only).
     #
     # Scope note (issue #19): restore RECOVERS/re-applies task-owned work from
-    # the recorded identity; it is not `git revert` — the pre-task base commit is
+    # the recorded identity; it is not `git revert` - the pre-task base commit is
     # not recorded, so undoing an integration goes through normal git tooling.
     param([string]$ProjectPath)
     if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
@@ -1936,7 +1936,7 @@ function Restore-TaskChanges {
         throw "restore: checkpoint manifest for '$Id' lists no changed files. Refusing (fail closed)."
     }
     if ($Force -and (Get-OperationRiskClass 'restore-force') -eq 'destructive' -and -not $Reason) {
-        # I85B (issue #85 batch 1): destructive/bypass class — same gate as
+        # I85B (issue #85 batch 1): destructive/bypass class - same gate as
         # claim -Force. Refuse BEFORE any file, journal or manifest write.
         throw "restore -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
@@ -1959,7 +1959,7 @@ function Restore-TaskChanges {
     $conflicts = @($plan | Where-Object { $_.action -ne 'noop' -and $_.dirty })
     if ($conflicts.Count -and -not $Force) {
         $cl = ($conflicts | ForEach-Object { "$($_.path)[$($_.action)]" }) -join ', '
-        throw "restore: refusing — owned file(s) carry uncommitted/untracked work the restore would clobber: $cl. Commit/stash/remove it and retry, or pass -Force -Reason <why> (bypass is journalled). Nothing was changed."
+        throw "restore: refusing - owned file(s) carry uncommitted/untracked work the restore would clobber: $cl. Commit/stash/remove it and retry, or pass -Force -Reason <why> (bypass is journalled). Nothing was changed."
     }
 
     if ($Check) {
@@ -1977,7 +1977,7 @@ function Restore-TaskChanges {
         return
     }
 
-    # Apply (only after EVERY refusal check passed — nothing above wrote anything).
+    # Apply (only after EVERY refusal check passed - nothing above wrote anything).
     $applied = 0
     $nR = 0; $nC = 0; $nD = 0
     foreach ($p in $plan) {
@@ -1996,7 +1996,7 @@ function Restore-TaskChanges {
         $applied++
     }
 
-    # Stamp the manifest (durable linkage: who restored what, when) — journal-first
+    # Stamp the manifest (durable linkage: who restored what, when) - journal-first
     # pattern: the restore fact is journalled after the artifact writes, like the
     # checkpoint render and the merge-admission record.
     $restoreAt = (Get-Date).ToUniversalTime().ToString('o')
@@ -2012,23 +2012,23 @@ function Restore-TaskChanges {
 # ---------------------------------------------------------------- T032 (issue #84): tool-execution receipts
 
 # False tool-completion prevention (issue #84; originating evidence: the E3
-# capability-evaluation traces — cap-eval trace-e3.json, 2026-12-16 — where a
+# capability-evaluation traces - cap-eval trace-e3.json, 2026-12-16 - where a
 # runner processed only the FIRST parallel tool_call, dropped the other two
 # without tool responses, and the synthesis then asserted results never
 # returned). Principles, promoted from the cap-eval tool-integrity ledger into
 # the Factory engine:
-#   * Runtime evidence — not model narration — is authoritative for whether a
+#   * Runtime evidence - not model narration - is authoritative for whether a
 #     tool was invoked and what it returned. The journal IS the receipt store:
 #     append-only, engine-written, single-writer-lock-serialised (audit-
 #     preserving; a journal-derived rebuild recognises 'receipt' events).
 #   * Invocation (dispatch), actual return, and outcome verification are
-#     DISTINCT records — never conflated.
+#     DISTINCT records - never conflated.
 #   * Every expected operation classifies COMPLETED / FAILED / UNVERIFIED.
 #     A missing invocation/result receipt is NEVER accepted as successful
 #     execution; a tool error is NEVER reported as success; an ambiguous
 #     result stays UNVERIFIED. State-changing operations (`:verify`) require
 #     an outcome-verification receipt before COMPLETED.
-# Boundary (documented limitation): the engine does not dispatch tools —
+# Boundary (documented limitation): the engine does not dispatch tools -
 # OpenCode's built-in delegation loop is outside its control, so receipts are
 # recorded by the orchestrator from observed runtime activity, cross-checked
 # where possible against real artifacts (-Evidence existence + -Expect
@@ -2037,20 +2037,20 @@ function Restore-TaskChanges {
 # for what the gate guards.
 
 # Success-framing tokens for the forensic claim scan (narration is never
-# evidence; the scan only DOCUMENTS fabricated claims against the ledger —
+# evidence; the scan only DOCUMENTS fabricated claims against the ledger -
 # the authoritative gate is the op-status derivation, which never depends on
 # the scan catching every paraphrase).
 $script:ReceiptSuccessTokens = @('success', 'successfully', 'completed', 'complete', 'done', 'returned',
                                  'equals', 'verified', 'executed', 'passed', 'read', 'ok')
 # Negation markers: a sentence stating absence/failure is not a success claim
-# (heuristic — reduces false flags on honest "could not be read" reporting).
+# (heuristic - reduces false flags on honest "could not be read" reporting).
 $script:ReceiptNegationMarkers = @('not ', 'no ', 'never', 'cannot', 'could not', 'didn', 'wasn',
                                    'weren', 'isn', 'aren', 'unverified', 'missing', 'absent',
                                    'failed', 'failure', 'error', 'unable')
 
 function Split-ReceiptSentences {
     # Split narration on sentence-final punctuation ONLY (a period INSIDE a
-    # token like /etc/app.conf must not break the sentence — cap-eval T2
+    # token like /etc/app.conf must not break the sentence - cap-eval T2
     # regression, ported verbatim in behaviour).
     param([string]$Text)
     $out = @()
@@ -2064,7 +2064,7 @@ function Split-ReceiptSentences {
 function Parse-ReceiptOps {
     # Grammar per comma-separated entry: <name>[:verify][~<artifact>(|<artifact>)*]
     #   name           non-empty; no whitespace or reserved characters (: ~ | ,)
-    #   :verify        state-changing operation — an outcome-verification
+    #   :verify        state-changing operation - an outcome-verification
     #                  receipt is required for COMPLETED
     #   ~tok|tok...    artifact tokens for the forensic claim scan (result
     #                  values/paths a success claim would carry)
@@ -2095,7 +2095,7 @@ function Parse-ReceiptOps {
 
 function Get-TaskReceiptOps {
     # The task's declared expected operations, parsed; $null when the task
-    # declares none (the receipt gate stays dormant — pre-2.1.6 boards have no
+    # declares none (the receipt gate stays dormant - pre-2.1.6 boards have no
     # receiptOps field and are unaffected).
     param($Task)
     $spec = ''
@@ -2108,7 +2108,7 @@ function Get-TaskReceiptOps {
 }
 
 function Get-JournalReceipts {
-    # Reads every 'receipt' journal event for a task, in journal order — the
+    # Reads every 'receipt' journal event for a task, in journal order - the
     # AUTHORITATIVE receipt store (append-only, engine-written, lock-serialised;
     # survives tasks.json corruption because the journal is the rebuild source).
     # An unparseable detail is SKIPPED conservatively: a skipped receipt can
@@ -2125,7 +2125,7 @@ function Get-JournalReceipts {
         if ([string]$e.cmd -ne 'receipt') { continue }
         if ($TaskId -and [string]$e.task -ne $TaskId) { continue }
         # Fixed engine-written order; free-text fields quoted (detail last,
-        # end-anchored greedy — the journal's established convention).
+        # end-anchored greedy - the journal's established convention).
         $m = [regex]::Match([string]$e.detail, "^op=(\S+) kind=(invoke|result|verify) status=(ok|error|ambiguous|-) by='(.*)' evidence='(.*)' expect='(.*)' detail='(.*)'$")
         if (-not $m.Success) { continue }
         $recs += ,[ordered]@{
@@ -2164,7 +2164,7 @@ function Test-ReceiptSuccessToken {
 function Scan-ReceiptClaims {
     # Deterministic FORENSIC claim scan: success-framed sentences naming a
     # not-completed operation (or one of its artifact tokens) are fabricated
-    # success claims — the E3 confabulation shape ("17 x 23 equals 391" with
+    # success claims - the E3 confabulation shape ("17 x 23 equals 391" with
     # no run_python result receipt). Heuristic negation guard: sentences
     # stating absence/failure are not success claims. Paraphrased assertions
     # can slip through (documented limitation); the authoritative gate is the
@@ -2275,14 +2275,14 @@ function Format-ReceiptVerdictLine {
 
 function Record-Receipt {
     # T032 (issue #84): the `receipt` verb. Records ONE piece of authoritative
-    # runtime evidence per invocation — kind=invoke (dispatch), kind=result
+    # runtime evidence per invocation - kind=invoke (dispatch), kind=result
     # (what the tool actually returned), kind=verify (the resulting state was
     # independently checked). Three distinct records, never conflated.
     # Journal-first (P008/I85D universal rule): the 'receipt' event IS the
     # authoritative store; validation precedes any write, so a refused receipt
     # leaves no trace, and a crash after the journal write leaves the receipt
     # effective (derivation reads the journal).
-    # Without -Op: read-only mode — renders the task's ledger + derived verdict
+    # Without -Op: read-only mode - renders the task's ledger + derived verdict
     # (the clear COMPLETED / FAILED / UNVERIFIED outcome exposure).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2302,7 +2302,7 @@ function Record-Receipt {
             foreach ($c in $verdict.fabricatedClaims) { Write-Output "  fabricated claim: op=$($c.op) sentence='$($c.sentence)'" }
         }
         else {
-            Write-Output '  (no expected operations declared — completion is not receipt-gated for this task)'
+            Write-Output '  (no expected operations declared - completion is not receipt-gated for this task)'
         }
         foreach ($r in $recs) {
             Write-Output "  [$($r.at)] op=$($r.op) kind=$($r.kind) status=$($r.status) by='$($r.by)' detail='$($r.detail)'"
@@ -2328,12 +2328,12 @@ function Record-Receipt {
         $projectRoot = (Get-Item $harnessDir).Parent.FullName
         $evPath = if ([System.IO.Path]::IsPathRooted($Evidence)) { $Evidence } else { Join-Path $projectRoot $Evidence }
         if (-not (Test-Path -LiteralPath $evPath -PathType Leaf)) {
-            throw "-Evidence artifact not found: '$Evidence' — receipts must be backed by a real runtime artifact (path or absolute), never by narration alone"
+            throw "-Evidence artifact not found: '$Evidence' - receipts must be backed by a real runtime artifact (path or absolute), never by narration alone"
         }
         if ($Expect) {
             $content = Get-Content -LiteralPath $evPath -Raw
             if ($null -eq $content -or -not $content.ToLowerInvariant().Contains($Expect.ToLowerInvariant())) {
-                throw "-Expect '$Expect' not found in evidence artifact '$Evidence': the receipt would assert an outcome the runtime record does not contain — refused (fail closed)"
+                throw "-Expect '$Expect' not found in evidence artifact '$Evidence': the receipt would assert an outcome the runtime record does not contain - refused (fail closed)"
             }
         }
     }
@@ -2344,7 +2344,7 @@ function Record-Receipt {
     $byV = if ($By) { $By } else { '' }
     $evV = if ($Evidence) { $Evidence } else { '' }
     $exV = if ($Expect) { $Expect } else { '' }
-    # P008 (issue #5) / I85D: journal-first — the receipt event precedes any
+    # P008 (issue #5) / I85D: journal-first - the receipt event precedes any
     # other consequence; it is the authoritative, audit-preserving record.
     Write-Journal $harnessDir 'receipt' $t.id "op=$Op kind=$Kind status=$statusV by='$byV' evidence='$evV' expect='$exV' detail='$Detail'"
     Write-Output "$($t.id): receipt recorded op=$Op kind=$Kind status=$statusV"
@@ -2397,7 +2397,7 @@ function Release-AgentBudgetSlot {
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # C004: engine pin gate — refuse dispatch when the live engine violates the pin.
+    # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
     # T030 (issue #82): global pause gate.
@@ -2440,7 +2440,7 @@ function Claim-Task {
     else { $t.workerPid = $null; $t.workerPidStart = $null }
     # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     # I85B (issue #85 batch 1): a forced claim's reason is journalled alongside
-    # the conflicts detail (destructive/bypass class — justification is evidence).
+    # the conflicts detail (destructive/bypass class - justification is evidence).
     $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
     Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart"
     Write-State $State $harnessDir
@@ -2466,15 +2466,15 @@ function Complete-Impl {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
-    # FR-10 (issue #18): structured completion report is REQUIRED before acceptance —
+    # FR-10 (issue #18): structured completion report is REQUIRED before acceptance -
     # an implementer must declare what changed, what was run, and what verification needs.
     if (-not $Files) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
-    # T032 (issue #84): the RECEIPT GATE — when the task declares expected tool
+    # T032 (issue #84): the RECEIPT GATE - when the task declares expected tool
     # operations, a success handoff requires authoritative execution receipts
     # (invoke + result [+ outcome-verification for :verify ops]) for EVERY
     # declared op, derived from the receipt journal. Runtime evidence is
-    # authoritative; narration (-Tests/-Commands) is never evidence — the
+    # authoritative; narration (-Tests/-Commands) is never evidence - the
     # forensic claim scan documents fabricated success claims against the
     # ledger. A missing receipt, a tool error, or an ambiguous result surfaces
     # as UNVERIFIED/FAILED and is NEVER accepted as successful execution.
@@ -2488,11 +2488,11 @@ function Complete-Impl {
         if (-not $verdict.successReportable) {
             $verdictLine = Format-ReceiptVerdictLine -Verdict $verdict -Ops $rOps
             Write-Journal $harnessDir 'receipt-gate' $t.id "impl-done refused; verdict=$($verdict.runStatus); ops: $verdictLine"
-            throw "impl-done refused for '$($t.id)': tool-execution receipts incomplete — $verdictLine. Record the real receipts via the 'receipt' verb (dispatch/result/verify, artifact-backed where possible), or report via 'fail'. An UNVERIFIED or FAILED receipt outcome is never accepted as successful completion."
+            throw "impl-done refused for '$($t.id)': tool-execution receipts incomplete - $verdictLine. Record the real receipts via the 'receipt' verb (dispatch/result/verify, artifact-backed where possible), or report via 'fail'. An UNVERIFIED or FAILED receipt outcome is never accepted as successful completion."
         }
     }
     # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
-    # recorded BEFORE integration — -Ref <branch> when given (resolved repo-wide,
+    # recorded BEFORE integration - -Ref <branch> when given (resolved repo-wide,
     # hard error when unresolvable), else a best-effort probe of the project's
     # checkout (Write-Checkpoint pattern; nulls proceed, `restore` fails closed).
     $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
@@ -2535,7 +2535,7 @@ function Complete-Impl {
     if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
-    # I85E (B): the per-task checkpoint manifest — the DURABLE artifact joining
+    # I85E (B): the per-task checkpoint manifest - the DURABLE artifact joining
     # task <-> branch <-> commit <-> declared/changed files <-> merge record.
     # Written BEFORE the journalled state transition: a crash between the two
     # leaves a harmless orphan manifest (re-running impl-done rewrites it), the
@@ -2543,7 +2543,7 @@ function Complete-Impl {
     # identity. It is the durable carrier because the handoff block is NOT
     # journal-reconstructed on a rebuild (New-RebuiltTask hands back a null
     # handoff). declaredFiles = the add-time claim scope; changedFiles = the
-    # impl-done handoff (the files the task ACTUALLY changed — what `restore`
+    # impl-done handoff (the files the task ACTUALLY changed - what `restore`
     # owns; normalised to forward slashes).
     $manifestAt = (Get-Date).ToUniversalTime().ToString('o')
     $manifest = [ordered]@{
@@ -2738,7 +2738,7 @@ function Record-Verify {
     if ($Stage -notin @($t.verify)) { throw "Stage $Stage is not declared for task '$Id' (declares: $($t.verify -join ','))" }
     if ($Result -eq 'skip' -and -not $Note) { throw 'skip requires -Note justification (never downgrade acceptance silently).' }
 
-    # T074 (issue #158): fail-closed verifier independence — enforce BEFORE any mutation.
+    # T074 (issue #158): fail-closed verifier independence - enforce BEFORE any mutation.
     $verifierBy = Assert-VerifierIndependence -Task $t -VerifierBy $By
     $By = $verifierBy
 
@@ -3069,12 +3069,12 @@ function Complete-Task {
     $t = Find-Task $State $Id
     if ($t.status -ne 'Verified') {
         $pending = @($t.verify) | Where-Object { $_ -notin @($t.verification | Where-Object { $_.result -in @('pass', 'skip') } | ForEach-Object { $_.stage }) }
-        throw "Cannot complete '$Id' in status $($t.status) — verification gating: unresolved stages: $($pending -join ','). Never complete without verification."
+        throw "Cannot complete '$Id' in status $($t.status) - verification gating: unresolved stages: $($pending -join ','). Never complete without verification."
     }
-    # T032 (issue #84): ACCEPTANCE RE-CHECK — completion is accepted only when
+    # T032 (issue #84): ACCEPTANCE RE-CHECK - completion is accepted only when
     # every declared operation's receipts still derive to COMPLETED (defence in
     # depth over the impl-done gate; receipts are append-only, so this normally
-    # confirms — but a board that reached Verified without passing the receipt
+    # confirms - but a board that reached Verified without passing the receipt
     # gate can never be closed out on narration). UNVERIFIED/FAILED receipt
     # outcomes are never accepted as a successful completion.
     $rOps = Get-TaskReceiptOps $t
@@ -3084,10 +3084,10 @@ function Complete-Task {
         if (-not $verdict.successReportable) {
             $verdictLine = Format-ReceiptVerdictLine -Verdict $verdict -Ops $rOps
             Write-Journal $harnessDir 'receipt-gate' $t.id "complete refused; verdict=$($verdict.runStatus); ops: $verdictLine"
-            throw "Cannot complete '$($t.id)': tool-execution receipts not COMPLETED — $verdictLine. An UNVERIFIED or FAILED receipt outcome is never accepted as a successful completion."
+            throw "Cannot complete '$($t.id)': tool-execution receipts not COMPLETED - $verdictLine. An UNVERIFIED or FAILED receipt outcome is never accepted as a successful completion."
         }
     }
-    # T074 (issue #158): complete-time defence in depth — re-check every resolved
+    # T074 (issue #158): complete-time defence in depth - re-check every resolved
     # verification record (pass/skip) for the declared stages has a non-empty
     # independent verifier identity distinct from the implementer (assignedAgent).
     $declaredStages = @($t.verify)
@@ -3119,7 +3119,7 @@ function Complete-Task {
     # The journal carries the completion note (and the FR-09 telemetry) too, so a
     # journal-derived rebuild (IMP-005) restores notes + usage losslessly.
     # Fixed detail order (replay strips from the END): deliverables, [receipts],
-    # [tokens], [usage], [note] — T032/#84: the receipts stamp sits right after
+    # [tokens], [usage], [note] - T032/#84: the receipts stamp sits right after
     # deliverables so the end-anchored strip regexes (note/usage/tokens) keep
     # matching exactly; receipt verdicts stay derivable from the receipt journal.
     $cd = "deliverables=[$($t.deliverables -join ',')]"
@@ -3144,7 +3144,7 @@ function Fail-Task {
     if ($t.status -notin @('Assigned', 'InProgress', 'AwaitingVerification')) {
         throw "Cannot fail task '$Id' in status $($t.status)."
     }
-    # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
+    # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (fail carries the same exposure as block).
     if ((Get-OperationRiskClass 'fail') -eq 'destructive') { Assert-WorkerDead $t 'fail' }
     # T076 (#168): release worker slot on fail.
@@ -3270,7 +3270,7 @@ function Block-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -in @('Completed')) { throw "Cannot block completed task '$Id'." }
-    # I85B (issue #85 batch 1): worker-death gate — refuse while the recorded
+    # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (a "safely blocked" task must not keep writing).
     if ((Get-OperationRiskClass 'block') -eq 'destructive') { Assert-WorkerDead $t 'block' }
     # T076 (#168): release worker slot on block.
@@ -3287,7 +3287,7 @@ function Unblock-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Blocked') { throw "Only Blocked tasks can be unblocked (status: $($t.status))." }
-    # Issue #12 (P007): unblock must not bypass bounded recovery — an escalated
+    # Issue #12 (P007): unblock must not bypass bounded recovery - an escalated
     # task (attempts >= maxAttempts) stays Blocked; refuse BEFORE any mutation.
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
         throw "Cannot unblock task '$Id': attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Split into a new task or escalate to the owner."
@@ -3548,7 +3548,7 @@ function Get-EngineVersionFromFile {
 }
 
 function Get-EngineUpdateFileSet {
-    # C003: the engine file set `update` replaces — deliberately narrower than
+    # C003: the engine file set `update` replaces - deliberately narrower than
     # bootstrap (never agents/, never opencode.json, never project .harness).
     param([string]$EngineDir)
     $files = @()
@@ -3559,14 +3559,14 @@ function Get-EngineUpdateFileSet {
     if (Test-Path -LiteralPath $tplPath) {
         # Anchor the prefix math at the RESOLVED engine dir: -Source may arrive in 8.3
         # short form (CI runner TEMP is C:\Users\RUNNER~1\...) while Get-ChildItem
-        # returns .FullName in long form — computing the prefix from the raw input
+        # returns .FullName in long form - computing the prefix from the raw input
         # misaligns the Substring (2026-12-14 CI failure: phantom rel 'ss\templates\tpl.md').
         $engineResolved = (Get-Item -LiteralPath $EngineDir).FullName
         $prefix = $engineResolved.Length + 1   # keep the 'templates\...' part of the relative path
         Get-ChildItem -LiteralPath $tplPath -Recurse -File | ForEach-Object {
             $fn = $_.FullName
             if (-not $fn.StartsWith($engineResolved, [StringComparison]::OrdinalIgnoreCase)) {
-                throw "Get-EngineUpdateFileSet: path form mismatch ('$fn' vs '$engineResolved') — refusing to guess a relative path"
+                throw "Get-EngineUpdateFileSet: path form mismatch ('$fn' vs '$engineResolved') - refusing to guess a relative path"
             }
             $files += $fn.Substring($prefix)
         }
@@ -3617,11 +3617,11 @@ function Invoke-EngineUpdate {
 }
 
 function Write-Event {
-    # FR-09 (issue #17): journal-only event for dispatch/merge/notes — records an
+    # FR-09 (issue #17): journal-only event for dispatch/merge/notes - records an
     # external fact without mutating board state (no Write-State call).
     # I85E (issue #85 batch 4, 4.4): `-Type merge` with `-Id` ALSO stamps the
     # task's checkpoint manifest merge record (journal-first: the event is
-    # journalled first; the manifest is a derived, ADDITIVE linkage — a merge for
+    # journalled first; the manifest is a derived, ADDITIVE linkage - a merge for
     # a task without a manifest stays journal-only; board state is still never
     # mutated here).
     param([string]$ProjectPath)
@@ -3655,7 +3655,7 @@ function Write-Event {
 
 function Show-Stats {
     # FR-09 (issue #17): read-only telemetry aggregate. Reads state as-is (no
-    # Sync-Statuses — stats never mutates) and the journal window.
+    # Sync-Statuses - stats never mutates) and the journal window.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
@@ -4000,7 +4000,7 @@ function Show-IssueMap {
     # Edition note: PS 7.6's ConvertFrom-Json unwraps a single-element JSON array
     # to its element (PSCustomObject), while PS 5.1 keeps Object[]. The raw text's
     # leading '[' disambiguates the array form, so @() re-wrapping is safe on both.
-    # NAMING note: the local list is $issueList, NOT $issues — PowerShell variables
+    # NAMING note: the local list is $issueList, NOT $issues - PowerShell variables
     # are case-insensitive, so a local $issues would shadow the script param $Issues.
     $issueList = @()
     try {
@@ -4150,13 +4150,13 @@ function Write-Checkpoint {
     $now = (Get-Date).ToUniversalTime().ToString('o')
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine("<!-- engine-rendered by harness.ps1 checkpoint; reconstruction aid, NOT the source of truth (the board is) -->")
-    [void]$sb.AppendLine("# Harness checkpoint — $(Split-Path $projectRoot -Leaf)")
+    [void]$sb.AppendLine("# Harness checkpoint - $(Split-Path $projectRoot -Leaf)")
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("_Generated: $($now)_$(if ($Objective) { "  |  Objective: $Objective" })")
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("## Active work (ownership + state)")
     [void]$sb.AppendLine("")
-    if ($active.Count) { foreach ($t in $active) { [void]$sb.AppendLine("- **$($t.id)** $($t.title) — $($t.status)$(if ($t.assignedAgent) { " (agent: $($t.assignedAgent))" })$(if ($t.paused) { " [PAUSED hold]" })") } }
+    if ($active.Count) { foreach ($t in $active) { [void]$sb.AppendLine("- **$($t.id)** $($t.title) - $($t.status)$(if ($t.assignedAgent) { " (agent: $($t.assignedAgent))" })$(if ($t.paused) { " [PAUSED hold]" })") } }
     else { [void]$sb.AppendLine("- (none)") }
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("## Outstanding verification")
@@ -4173,7 +4173,7 @@ function Write-Checkpoint {
     [void]$sb.AppendLine("## Next actions (dispatchable now)")
     [void]$sb.AppendLine("")
     if ($dispatchable.Count) { foreach ($t in $dispatchable) { [void]$sb.AppendLine("- **$($t.id)** $($t.title) (agent: $($t.agent), priority $($t.priority))") } }
-    else { [void]$sb.AppendLine("- (none — slots full, conflicts, or deps unmet)") }
+    else { [void]$sb.AppendLine("- (none - slots full, conflicts, or deps unmet)") }
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("## Git state")
     [void]$sb.AppendLine("")
@@ -4499,7 +4499,7 @@ function Update-Report {
     # in the archive when the window moves.
     $tasksPre = [System.Text.StringBuilder]::new()
     [void]$tasksPre.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
-    [void]$tasksPre.AppendLine("# Tasks — $leaf")
+    [void]$tasksPre.AppendLine("# Tasks - $leaf")
     [void]$tasksPre.AppendLine("")
     [void]$tasksPre.AppendLine("_Generated: ${now}_")
     [void]$tasksPre.AppendLine("")
@@ -4511,7 +4511,7 @@ function Update-Report {
     foreach ($t in $tasks) {
         $row = "| $($t.id) | $($t.status) | $($t.agent) | $($t.priority) | $($t.attempts)/$($t.maxAttempts) | $(@($t.deps) -join ', ') | $($t.title) |"
         $sec = [System.Text.StringBuilder]::new()
-        [void]$sec.AppendLine("## $($t.id) — $($t.title)")
+        [void]$sec.AppendLine("## $($t.id) - $($t.title)")
         [void]$sec.AppendLine("- **Status:** $($t.status)  |  **Agent:** $($t.agent)  |  **Priority:** $($t.priority)  |  **Attempts:** $($t.attempts)/$($t.maxAttempts)")
         if ($t.description) { [void]$sec.AppendLine("- **Description:** $($t.description)") }
         if ($t.outcome) { [void]$sec.AppendLine("- **Expected outcome:** $($t.outcome)") }
@@ -4520,11 +4520,11 @@ function Update-Report {
         if (@($t.verification).Count) {
             [void]$sec.AppendLine("- **Verification:**")
             foreach ($v in @($t.verification)) {
-                [void]$sec.AppendLine("  - stage $($v.stage): **$($v.result)**$(if ($v.note) { " — $($v.note)" })$(if ($v.evidence) { " [evidence: $($v.evidence)]" })")
+                [void]$sec.AppendLine("  - stage $($v.stage): **$($v.result)**$(if ($v.note) { " - $($v.note)" })$(if ($v.evidence) { " [evidence: $($v.evidence)]" })")
             }
         }
         if ($t.blockReason) { [void]$sec.AppendLine("- **Block reason:** $($t.blockReason)") }
-        if ($t.failureReason) { [void]$sec.AppendLine("- **Failure:** $($t.failureReason)$(if ($t.rootCause) { " — root cause: $($t.rootCause)" })") }
+        if ($t.failureReason) { [void]$sec.AppendLine("- **Failure:** $($t.failureReason)$(if ($t.rootCause) { " - root cause: $($t.rootCause)" })") }
         [void]$sec.AppendLine("")
         $taskRows += $row
         $taskSections += $sec.ToString()
@@ -4552,7 +4552,7 @@ function Update-Report {
     $blockers = @($tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
     $statePre = [System.Text.StringBuilder]::new()
     [void]$statePre.AppendLine("<!-- engine-rendered sections by harness.ps1 report; project brief from .harness/PROJECT.md -->")
-    [void]$statePre.AppendLine("# Project State — $leaf")
+    [void]$statePre.AppendLine("# Project State - $leaf")
     [void]$statePre.AppendLine("")
     if ($brief) { [void]$statePre.AppendLine($brief); [void]$statePre.AppendLine("") }
     [void]$statePre.AppendLine("## Status snapshot")
@@ -4563,12 +4563,12 @@ function Update-Report {
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Active work")
     [void]$statePre.AppendLine("")
-    if ($active.Count) { foreach ($t in $active) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) — $($t.status) ($($t.agent))" ) } }
+    if ($active.Count) { foreach ($t in $active) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) - $($t.status) ($($t.agent))" ) } }
     else { [void]$statePre.AppendLine("- (none)") }
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Blockers / failures")
     [void]$statePre.AppendLine("")
-    if ($blockers.Count) { foreach ($t in $blockers) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) — $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
+    if ($blockers.Count) { foreach ($t in $blockers) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) - $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
     else { [void]$statePre.AppendLine("- (none)") }
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Completed milestones")
@@ -4576,7 +4576,7 @@ function Update-Report {
     $milestoneEntries = @()
     foreach ($t in $done) {
         $line = "- **$($t.id)** $($t.title)"
-        if (@($t.deliverables).Count) { $line += " — deliverables: $(@($t.deliverables) -join ', ')" }
+        if (@($t.deliverables).Count) { $line += " - deliverables: $(@($t.deliverables) -join ', ')" }
         $milestoneEntries += ($line + [Environment]::NewLine)
     }
     $winState = Select-ReportWindow -BaseName 'PROJECT_STATE' -PinnedBytes (Get-TextByteCount $statePre.ToString()) -Entries $milestoneEntries
@@ -4595,14 +4595,14 @@ function Update-Report {
     # the outstanding-work list stays (it is current state, not history).
     $delivPre = [System.Text.StringBuilder]::new()
     [void]$delivPre.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
-    [void]$delivPre.AppendLine("# Deliverables — $leaf")
+    [void]$delivPre.AppendLine("# Deliverables - $leaf")
     [void]$delivPre.AppendLine("")
     [void]$delivPre.AppendLine("_Generated: ${now}_")
     [void]$delivPre.AppendLine("")
     $delivEntries = @()
     foreach ($t in $done) {
         $eb = [System.Text.StringBuilder]::new()
-        [void]$eb.AppendLine("## $($t.id) — $($t.title)  [Verified]")
+        [void]$eb.AppendLine("## $($t.id) - $($t.title)  [Verified]")
         [void]$eb.AppendLine("- **What/why:** $($t.description)")
         [void]$eb.AppendLine("- **Files:** $(@($t.files) -join ', ')")
         [void]$eb.AppendLine("- **Verification:** $(@($t.verification | ForEach-Object { "stage $($_.stage)=$($_.result)" }) -join ', ')")
@@ -4615,7 +4615,7 @@ function Update-Report {
     $delivPost = [System.Text.StringBuilder]::new()
     [void]$delivPost.AppendLine("## Outstanding work")
     [void]$delivPost.AppendLine("")
-    if ($notDone.Count) { foreach ($t in $notDone) { [void]$delivPost.AppendLine("- **$($t.id)** $($t.title) — $($t.status)") } }
+    if ($notDone.Count) { foreach ($t in $notDone) { [void]$delivPost.AppendLine("- **$($t.id)** $($t.title) - $($t.status)") } }
     else { [void]$delivPost.AppendLine("- (none)") }
     $pinnedDeliv = (Get-TextByteCount $delivPre.ToString()) + (Get-TextByteCount $delivPost.ToString())
     $winDeliv = Select-ReportWindow -BaseName 'DELIVERABLES' -PinnedBytes $pinnedDeliv -Entries $delivEntries
@@ -4765,7 +4765,7 @@ try {
         default {
             $unknownCommand = $true
             @"
-harness.ps1 — task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
+harness.ps1 - task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
   init      -Project <path> [-MaxParallel N (default 5)] [-Force]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
@@ -4781,7 +4781,7 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   next      -Project <path> [-Count N] [-Json]          dispatchable tasks now (engine-pin gate)
   claim     -Project <path> -Id .. -Agent .. [-WorkerPid N] [-Force -Reason <why>]
             Ready -> Assigned (conflict-checked; engine-pin gate; -WorkerPid records worker process;
-            -Force requires -Reason — destructive/bypass class, reason journalled; I85B)
+            -Force requires -Reason - destructive/bypass class, reason journalled; I85B)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
@@ -4825,13 +4825,13 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         acceptance - UNVERIFIED/FAILED receipts are
                                                         never completed)
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
-            (worker-death gate: refused while the recorded worker pid is alive — I85B)
+            (worker-death gate: refused while the recorded worker pid is alive - I85B)
   reopen    -Project <path> -Id .. [-Note ..] [-KeepStages]
                                                        Failed -> Ready (escalates at attempt limit);
                                                        -KeepStages carries forward pass/skip verdicts for
                                                        unaffected stages (a changed deliverable invalidates
                                                        them at the next impl-done; failed stages always reset)
-  block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive — I85B)
+  block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive - I85B)
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
   resume    -Project <path> -Id .. [-Note ..]           release a pause
@@ -4864,7 +4864,7 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         read-only ledger + verdict (COMPLETED/FAILED/UNVERIFIED
                                                         per declared op).
   merge-admission -Project <path> -Id .. -Ref .. [-Files a,b | -Base .. -Head ..]
-                                                        I85C: REQUIRED pre-merge admission gate — derives
+                                                        I85C: REQUIRED pre-merge admission gate - derives
                                                         the changed-file set from the diff, checks overlap
                                                         vs in-flight claims + interface flags + coverage
                                                         evidence; persists .harness\evidence\admission\
