@@ -117,6 +117,16 @@
       "sha256": "3EA317C1B76A98007004B1685DFC74F115C4F555E9DCACDB730971792AED280A"
     },
     {
+      "src": "tools/harness-metrics-tests.ps1",
+      "dest": "tools/harness-metrics-tests.ps1",
+      "sha256": "FBA532499E407995EB344E395699BE4695CFA11E3387A4156828545A2F2610F8"
+    },
+    {
+      "src": "tools/harness-metrics.ps1",
+      "dest": "tools/harness-metrics.ps1",
+      "sha256": "8313AD2AC9372A1B90611007BC18AD04D3E3478107C1DAB271E3DB0AF101616F"
+    },
+    {
       "src": "tools/idle-batch-reencode-tests.ps1",
       "dest": "tools/idle-batch-reencode-tests.ps1",
       "sha256": "770A3161F3BE9DA212E7856E948863A0A613AA2B504A0C906D66E0A087D99ED0"

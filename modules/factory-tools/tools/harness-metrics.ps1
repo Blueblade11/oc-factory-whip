@@ -17,7 +17,7 @@
                              journalled; board complete is not a merge endpoint)
       - Queue wait:          claim.at - ready time (deps' last complete, else
                              add.at). Approximated; engine does not record ready.
-      - Rework:              count of fail + verify(result=fail) + reopen per
+      - Rework:              count of fail + verify-fail + reopen per
                              completed cycle
       - Recovery incidents:  reap events where the task had a later verify
                              record or a merge event with an earlier timestamp
@@ -237,6 +237,8 @@ function Get-HarnessMetrics {
         if ($e.cmd -eq 'reap' -and $e.task) { $reapEvents++ }
         if ($e.cmd -eq 'fail' -and $e.task) { $failEvents++ }
         if ($e.cmd -eq 'reopen' -and $e.task) { $reopenEvents++ }
+        # Engine emits verification failures as cmd 'verify-fail' (Appendix B).
+        if ($e.cmd -eq 'verify-fail' -and $e.task) { $verifyFailEvents++ }
         if ($e.cmd -eq 'verify' -and $e.task) {
             $res = Get-DetailField -Detail $e.detail -Name 'result'
             if (-not $res) {
@@ -260,8 +262,8 @@ function Get-HarnessMetrics {
             $suspicious = $false
             foreach ($te in $taskEvents) {
                 if ($null -eq $te.at) { continue }
-                # later verification record after reap
-                if ($te.cmd -eq 'verify' -and $te.at -gt $reap.at) { $suspicious = $true; break }
+                # later verification record after reap (verify or verify-fail)
+                if (($te.cmd -eq 'verify' -or $te.cmd -eq 'verify-fail') -and $te.at -gt $reap.at) { $suspicious = $true; break }
                 # merge event with earlier timestamp than reap (best-effort; merge events are not standard in journal)
                 if ($te.cmd -match '(?i)merge' -and $te.cmd -ne 'merge-admission' -and $te.at -lt $reap.at) { $suspicious = $true; break }
                 if ($te.detail -match '(?i)\bmerged\b' -and $te.at -lt $reap.at) { $suspicious = $true; break }
@@ -291,7 +293,7 @@ function Get-HarnessMetrics {
             $claim = @($windowEvents | Where-Object { $_.cmd -eq 'claim' -and $null -ne $_.at } | Sort-Object @{ Expression = { $_.at } }, @{ Expression = { $_.line } } | Select-Object -Last 1)
             $start = @($windowEvents | Where-Object { $_.cmd -eq 'start' -and $null -ne $_.at } | Sort-Object @{ Expression = { $_.at } }, @{ Expression = { $_.line } } | Select-Object -Last 1)
             $implDone = @($windowEvents | Where-Object { $_.cmd -eq 'impl-done' -and $null -ne $_.at } | Sort-Object @{ Expression = { $_.at } }, @{ Expression = { $_.line } } | Select-Object -Last 1)
-            $verifies = @($windowEvents | Where-Object { $_.cmd -eq 'verify' -and $null -ne $_.at } | Sort-Object @{ Expression = { $_.at } }, @{ Expression = { $_.line } })
+            $verifies = @($windowEvents | Where-Object { ($_.cmd -eq 'verify' -or $_.cmd -eq 'verify-fail') -and $null -ne $_.at } | Sort-Object @{ Expression = { $_.at } }, @{ Expression = { $_.line } })
 
             # Lead time: complete.at - claim.at (fallback start.at)
             $leadStart = $null
@@ -348,6 +350,7 @@ function Get-HarnessMetrics {
             $rework = 0
             foreach ($we in $windowEvents) {
                 if ($we.cmd -eq 'fail' -or $we.cmd -eq 'reopen') { $rework++ }
+                elseif ($we.cmd -eq 'verify-fail') { $rework++ }
                 elseif ($we.cmd -eq 'verify') {
                     $res = Get-DetailField -Detail $we.detail -Name 'result'
                     if (-not $res -and $we.detail -match '(?i)\bresult\s*=\s*fail\b') { $res = 'fail' }
@@ -408,7 +411,7 @@ function Get-HarnessMetrics {
             fail_events = $failEvents
             verify_fail_events = $verifyFailEvents
             reopen_events = $reopenEvents
-            note   = 'count of fail + verify(result=fail) + reopen per completed cycle'
+            note   = 'count of fail + verify-fail + reopen per completed cycle'
         }
         recovery_incidents = [ordered]@{
             count = $recoveryIncidents
@@ -532,11 +535,3 @@ function Invoke-HarnessMetricsReport {
 if ($MyInvocation.InvocationName -ne '.') {
     Invoke-HarnessMetricsReport -ProjectPath $ProjectPath -HarnessDir $HarnessDir -Json:$Json -OutputPath $OutputPath
 }
-
-
-
-
-
-
-
-
