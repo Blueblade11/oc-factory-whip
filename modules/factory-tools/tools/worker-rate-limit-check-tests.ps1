@@ -176,6 +176,128 @@ $r12 = $out | ConvertFrom-Json
 Assert 'next_selection local-excluded chain has no local model' ($null -ne $r12.next_selection -and (@($r12.next_selection.fallback_chain | Where-Object { $_ -like 'basalt/*' -or $_ -like 'llama-local/*' }).Count -eq 0))
 Assert 'next_selection local-excluded still has hy4-flash' (@($r12.next_selection.fallback_chain) -contains 'opencode-go/hy4-flash')
 
+# ============================================================================
+# T09-T13 (#342, D-224): resume directives for rate-limited subagent sessions
+# The checker only EMITS the directive; the orchestrator performs the in-session
+# resume (subagent tool, sessionID + next_model). Everything below is hermetic:
+# session/message/ledger fixtures, no real session or inference server touched.
+# ============================================================================
+$dirWork = Join-Path $work 'directive'
+$dirMsg = Join-Path $dirWork 'messages'
+New-Item -ItemType Directory -Force -Path $dirMsg | Out-Null
+$dirSessions = Join-Path $dirWork 'sessions.json'
+$dirActiveEmpty = Join-Path $dirWork 'active-empty.json'
+$dirActiveRunning = Join-Path $dirWork 'active-running.json'
+
+$dirSessionsJson = @"
+{ "data": [
+  { "id":"ses_dir", "parentID":"ses_parent", "agent":"implementer", "title":"T309 resume directive", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":$u1255, "updated":$u1258 } }
+] }
+"@
+[System.IO.File]::WriteAllText($dirSessions, $dirSessionsJson)
+[System.IO.File]::WriteAllText($dirActiveEmpty, '{ "data": {} }')
+[System.IO.File]::WriteAllText($dirActiveRunning, '{ "data": { "ses_dir": { "type":"running" } } }')
+
+$dirMsgJson = @"
+{ "data": [
+  { "id":"m0", "role":"user", "time":{ "created":$u1255 }, "parts":[ { "type":"text", "text":"Task T309: emit the resume directive." } ] },
+  { "id":"m1", "type":"assistant", "agent":"implementer", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":$u1258 }, "retry":{ "attempt":9, "at":$u1258, "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":32399000 } } }
+] }
+"@
+[System.IO.File]::WriteAllText((Join-Path $dirMsg 'ses_dir.json'), $dirMsgJson)
+
+function Invoke-Checker([string]$CooldownPath, [string]$RotationPath, [string]$ActivePath = $dirActiveEmpty, [string]$LedgerPath = $null) {
+    $p = @{ Now = $now; CooldownStatePath = $CooldownPath; SessionsFixturePath = $dirSessions; ActiveFixturePath = $ActivePath; MessagesFixtureDir = $dirMsg; RegistryDir = $regDir; RotationStatePath = $RotationPath; LookbackMinutes = 15 }
+    if ($LedgerPath) { $p['DispatchLedgerPath'] = $LedgerPath }
+    $raw = & $checkScript @p 2>&1
+    return ($raw | ConvertFrom-Json)
+}
+function Write-Ledger([string]$Path, [string]$Status, [string]$ChainJson, [string]$AttemptedJson, [string]$RetryKeysJson, [string]$ExtraJson = '') {
+    $json = '{ "schema_version":"1.0", "sessions": { "ses_dir": { "task":"T310", "brief":".harness/evidence/T310/BRIEF.md", "fallback_chain":' + $ChainJson + ', "attempted_models":' + $AttemptedJson + ', "retry_keys":' + $RetryKeysJson + ', "status":"' + $Status + '"' + $ExtraJson + ' } } }'
+    [System.IO.File]::WriteAllText($Path, $json)
+}
+
+# --- T09: directive per detected 429 session, selector chain, brief + task ---
+$cdD1 = Join-Path $stateDir 'cooldown-d1.json'
+$rD1 = Invoke-Checker $cdD1 (Join-Path $work 'rotD1.json')
+Assert 'directive: one per detected 429 session' (@($rD1.resume_directives).Count -eq 1) ("got=$(@($rD1.resume_directives).Count)")
+$d1 = @($rD1.resume_directives)[0]
+Assert 'directive: sessionID' ($d1.sessionID -eq 'ses_dir')
+Assert 'directive: mode resume-in-session (D-224)' ($d1.mode -eq 'resume-in-session')
+Assert 'directive: failed_model recorded' ($d1.failed_model -eq 'opencode-go/free-a')
+Assert 'directive: next_model from selector chain' ($d1.next_model -eq 'opencode-go/free-b')
+Assert 'directive: never repeats cooled model' ($d1.next_model -ne 'opencode-go/free-a' -and (@($d1.chain_remaining) -notcontains 'opencode-go/free-a'))
+Assert 'directive: retry_key = sessionID|next_model' ($d1.retry_key -eq 'ses_dir|opencode-go/free-b')
+Assert 'directive: not exhausted, no escalation' ($d1.chain_exhausted -eq $false -and $d1.escalate -eq $false)
+Assert 'directive: chain source selector' ($d1.chain_source -eq 'selector')
+Assert 'directive: task identified from brief text' ($d1.task -eq 'T309')
+Assert 'directive: brief preserved from session user message' ($d1.brief.source -eq 'session-message' -and $d1.brief.message_id -eq 'm0' -and $d1.brief.text -match 'resume directive')
+$stD1 = Get-Content -LiteralPath $cdD1 -Raw | ConvertFrom-Json
+Assert 'directive: cooldown still capped at 1 hour' ((IsoStr $stD1.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
+
+# --- T10: dispatch ledger supplies recorded chain/task/brief ---
+$ledgerReady = Join-Path $dirWork 'ledger-ready.json'
+Write-Ledger $ledgerReady 'stalled' '[ "opencode-go/free-a", "opencode-go/free-b", "basalt/qwen4-local", "opencode-go/hy4-flash" ]' '[ "opencode-go/free-a" ]' '[]'
+$cdD2 = Join-Path $stateDir 'cooldown-d2.json'
+$rD2 = Invoke-Checker $cdD2 (Join-Path $work 'rotD2.json') $dirActiveEmpty $ledgerReady
+$d2 = @($rD2.resume_directives)[0]
+Assert 'directive: ledger task wins over brief heuristic' ($d2.task -eq 'T310')
+Assert 'directive: ledger brief path preserved' ($d2.brief.source -eq 'dispatch-ledger' -and $d2.brief.path -eq '.harness/evidence/T310/BRIEF.md')
+Assert 'directive: ledger chain source' ($d2.chain_source -eq 'dispatch-ledger')
+Assert 'directive: next_model = next recorded chain entry' ($d2.next_model -eq 'opencode-go/free-b')
+Assert 'directive: next chain excludes attempted + cooled' ((@($d2.next_selection.fallback_chain) -join ',') -eq 'opencode-go/free-b,basalt/qwen4-local,opencode-go/hy4-flash')
+
+# --- T11: chain exhausted -> escalate, directive still emitted (no drop) ---
+$ledgerExhausted = Join-Path $dirWork 'ledger-exhausted.json'
+Write-Ledger $ledgerExhausted 'failed' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[]'
+$cdD3 = Join-Path $stateDir 'cooldown-d3.json'
+$rD3 = Invoke-Checker $cdD3 (Join-Path $work 'rotD3.json') $dirActiveEmpty $ledgerExhausted
+Assert 'exhausted: directive still emitted (never silently dropped)' (@($rD3.resume_directives).Count -eq 1) ("got=$(@($rD3.resume_directives).Count)")
+$d3 = @($rD3.resume_directives)[0]
+Assert 'exhausted: chain_exhausted flag true' ($d3.chain_exhausted -eq $true)
+Assert 'exhausted: escalate flag true' ($d3.escalate -eq $true)
+Assert 'exhausted: no next model' ($null -eq $d3.next_model)
+Assert 'exhausted: retry_key marked exhausted' ($d3.retry_key -eq 'ses_dir|exhausted')
+
+# --- T12: idempotency - running / completed / already-retried are suppressed ---
+$cdD4 = Join-Path $stateDir 'cooldown-d4.json'
+$rD4 = Invoke-Checker $cdD4 (Join-Path $work 'rotD4.json') $dirActiveRunning $ledgerReady
+Assert 'idempotency: running session not emitted again' (@($rD4.resume_directives).Count -eq 0 -and @($rD4.suppressed_resume_directives).Count -eq 1)
+Assert 'idempotency: running suppression reason' (@($rD4.suppressed_resume_directives)[0].suppression_reason -eq 'session-running')
+
+$ledgerDone = Join-Path $dirWork 'ledger-done.json'
+Write-Ledger $ledgerDone 'completed' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a" ]' '[]'
+$cdD5 = Join-Path $stateDir 'cooldown-d5.json'
+$rD5 = Invoke-Checker $cdD5 (Join-Path $work 'rotD5.json') $dirActiveEmpty $ledgerDone
+Assert 'idempotency: completed session not emitted again' (@($rD5.resume_directives).Count -eq 0 -and @($rD5.suppressed_resume_directives)[0].suppression_reason -eq 'session-completed')
+
+$ledgerRetried = Join-Path $dirWork 'ledger-retried.json'
+Write-Ledger $ledgerRetried 'failed' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a" ]' '[ "ses_dir|opencode-go/free-b" ]'
+$cdD6 = Join-Path $stateDir 'cooldown-d6.json'
+$rD6 = Invoke-Checker $cdD6 (Join-Path $work 'rotD6.json') $dirActiveEmpty $ledgerRetried
+Assert 'idempotency: retry_key already recorded not emitted again' (@($rD6.resume_directives).Count -eq 0 -and @($rD6.suppressed_resume_directives)[0].suppression_reason -eq 'retry-recorded')
+
+$ledgerGone = Join-Path $dirWork 'ledger-gone.json'
+Write-Ledger $ledgerGone 'gone' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a" ]' '[]'
+$cdD7 = Join-Path $stateDir 'cooldown-d7.json'
+$rD7 = Invoke-Checker $cdD7 (Join-Path $work 'rotD7.json') $dirActiveEmpty $ledgerGone
+Assert 'spawn-fallback only when resume impossible' (@($rD7.resume_directives).Count -eq 1 -and @($rD7.resume_directives)[0].mode -eq 'spawn-fallback')
+
+# --- T13: read-only - no session/message/ledger writes ---
+$roInputs = @($dirSessions, $dirActiveEmpty, (Join-Path $dirMsg 'ses_dir.json'), $ledgerReady)
+$roBefore = @{}
+foreach ($f in $roInputs) { $roBefore[$f] = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash }
+$roFilesBefore = @(Get-ChildItem -LiteralPath $dirWork -Recurse -File | ForEach-Object { $_.FullName } | Sort-Object)
+$cdD8 = Join-Path $stateDir 'cooldown-d8.json'
+$null = Invoke-Checker $cdD8 (Join-Path $work 'rotD8.json') $dirActiveEmpty $ledgerReady
+$roAfter = @{}
+foreach ($f in $roInputs) { $roAfter[$f] = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash }
+$roSame = $true
+foreach ($f in $roInputs) { if ($roBefore[$f] -ne $roAfter[$f]) { $roSame = $false } }
+Assert 'read-only: session/message/ledger inputs unchanged' $roSame
+$roFilesAfter = @(Get-ChildItem -LiteralPath $dirWork -Recurse -File | ForEach-Object { $_.FullName } | Sort-Object)
+Assert 'read-only: no new files next to fixtures (only cooldown state written)' ((Compare-Object $roFilesBefore $roFilesAfter).Count -eq 0)
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

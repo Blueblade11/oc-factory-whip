@@ -212,6 +212,44 @@ model:
   previews the next-priority model/chain (selector invoked with
   `-NoRotationAdvance -SkipLocalProbe`; add `-ExcludeLocalModels` to preview the
   local-maintenance chain).
+- **Resume directive (D-224, #342):** for every subagent session with a
+  detected 429 the checker also emits a read-only `resume_directives` entry
+  (never a session write) that the orchestrator consumes instead of guessing:
+  - `sessionID`, `task` (from the dispatch ledger, else the session title or
+    brief text), `agent`, `parentID`, `failed_model`, `failed_message_id`,
+    `rate_limited_at`.
+  - `brief` - the preserved task brief: `source: dispatch-ledger` with `path`
+    (or `text`), else `source: session-message` with the first user message's
+    `message_id` and verbatim `text`, else `source: unavailable`. The checker
+    only reads history; it never edits or re-sends the session.
+  - `next_model` + `next_selection.fallback_chain` - the next available entry
+    of the dispatch's recorded `fallback_chain` (ledger) or of the selector
+    preview, with every cooling, attempted or failed model removed: the cooled
+    model is never repeated.
+  - `chain_source` (`dispatch-ledger` | `selector` | `unavailable`),
+    `chain_exhausted` + `escalate` (true when no next model remains: escalate
+    to Oscar/owner, never silently drop), `mode` (`resume-in-session` per
+    D-224, or `spawn-fallback` only when the ledger says the child is
+    gone/compacted/unresumable) and `retry_key = <sessionID>|<next_model>` (or
+    `<sessionID>|exhausted`).
+  - **Consume:** for each directive with `suppressed: false`, resume the SAME
+    child via the `subagent` tool with `sessionID` and `next_model` (same
+    brief); `mode: spawn-fallback` means dispatch a fresh worker with the same
+    brief instead. Record the swap (model, reason, timestamp, `retry_key`) in
+    the task note/journal and in the dispatch ledger. Dedupe by `retry_key`: a
+    session already running, completed, or whose `retry_key` is already
+    recorded appears in `suppressed_resume_directives` with a
+    `suppression_reason` (`session-running` | `session-completed` |
+    `retry-recorded`) instead of `resume_directives`, so the same retry is
+    never dispatched twice.
+- **Dispatch ledger (optional, read-only input):** `-DispatchLedgerPath <file>`
+  points at the orchestrator's JSON record
+  `{ "sessions": { "<sessionID>": { "task", "brief" | "brief_text",
+  "fallback_chain": [...], "attempted_models": [...], "retry_keys": [...],
+  "status": "running|completed|failed|stalled|gone|compacted",
+  "resumable": true } } }`. The checker only reads it (corrupt input is noted
+  and ignored); without it the directive still works from the selector preview
+  plus session history.
 - The checker performs no inference calls, never starts/stops servers, and does
   not modify sessions; it only writes cooldown state (atomic temp+rename).
 - Commands:
@@ -219,7 +257,7 @@ model:
   `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
   (immediate mark);
   `pwsh tools/worker-rate-limit-check.ps1 -MarkTimeout opencode-go/beam-contributor -SkipDetection`
-  (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (45
+  (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (74
   assertions, PS 7 + PS 5.1).
 
 ## Daily free-model availability probe (T229, owner 2026-12-21)
