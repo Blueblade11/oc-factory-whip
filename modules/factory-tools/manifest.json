@@ -117,6 +117,16 @@
       "sha256": "3EA317C1B76A98007004B1685DFC74F115C4F555E9DCACDB730971792AED280A"
     },
     {
+      "src": "tools/idle-batch-reencode-tests.ps1",
+      "dest": "tools/idle-batch-reencode-tests.ps1",
+      "sha256": "770A3161F3BE9DA212E7856E948863A0A613AA2B504A0C906D66E0A087D99ED0"
+    },
+    {
+      "src": "tools/idle-batch-reencode.ps1",
+      "dest": "tools/idle-batch-reencode.ps1",
+      "sha256": "5CC0A9046F74D6E6CB6E4786BF1A77545CBB74C120C1CB3F848EDF4461616503"
+    },
+    {
       "src": "tools/idle-work-measure.ps1",
       "dest": "tools/idle-work-measure.ps1",
       "sha256": "CD65961D87A9BCD97CEF33D08A071FC28E034C23EF77E105E34BFE9D485D880A"
@@ -217,6 +227,16 @@
       "sha256": "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
     },
     {
+      "src": "tools/scope-config-audit-tests.ps1",
+      "dest": "tools/scope-config-audit-tests.ps1",
+      "sha256": "832CC5EFF84D5BB44DC1F56EF9124CC24F7931A18E6CD104371398BAA4F54052"
+    },
+    {
+      "src": "tools/scope-config-audit.ps1",
+      "dest": "tools/scope-config-audit.ps1",
+      "sha256": "CA63BB6FC69B50014B73FA5C21104B6E7FC7D2CC533C04B7F1E54CA6D44B4899"
+    },
+    {
       "src": "tools/secret-redaction-tests.ps1",
       "dest": "tools/secret-redaction-tests.ps1",
       "sha256": "80153EC3F248EF2AD580916BDA1ECAB493FEA0A9B07C428A476EA95214865C7C"
@@ -225,6 +245,16 @@
       "src": "tools/secret-redaction.ps1",
       "dest": "tools/secret-redaction.ps1",
       "sha256": "8788BB33CBB7FBD8F0A749AA68340B1C4002ACA4F1DF7DCFD9A58062A8AABE7A"
+    },
+    {
+      "src": "tools/shadow-merge-queue-tests.ps1",
+      "dest": "tools/shadow-merge-queue-tests.ps1",
+      "sha256": "3950F0FE4DC4787D26E337F6CF2BE0A860ED466DC9FEABC7B19FCDA1DE16289F"
+    },
+    {
+      "src": "tools/shadow-merge-queue.ps1",
+      "dest": "tools/shadow-merge-queue.ps1",
+      "sha256": "BDBCBD4BEC01DFFA7E372B18179FD2CF355BC2FA9BEDF009C193D154B3F6EFEC"
     },
     {
       "src": "tools/worker-model-allocation-tests.ps1",
