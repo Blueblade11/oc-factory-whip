@@ -260,6 +260,8 @@ model:
   (timeout mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (74
   assertions, PS 7 + PS 5.1).
 
+Canonical decision context: `.harness/DECISIONS.md`; investigation #398; companion T331/#399 (PR #404), T332/#400 (PR #405), T333/#402 (PR #407).
+
 ## Transport-failure retry / re-queue (T332 / #400, owner recommendation Q2)
 
 `tools/worker-dispatch-retry.ps1` closes the gap where a connection-level
@@ -346,6 +348,58 @@ pwsh tools/worker-dispatch-retry-tests.ps1   # 58 assertions, PS 7 + PS 5.1
 ```
 
 See `.harness/WORKFLOW.md` for the operational dispatch-loop checklist.
+
+## Proactive worker-outage alarm and orchestrator wake-up (T333, #402)
+
+The 10-minute periodic check (`tools/worker-rate-limit-check.ps1`,
+`OpenCode Worker Rate-Limit Check`) now appends an **outage-alert stage**
+(`tools/worker-outage-alert.ps1`) after the cooldown check so a dead worker pool
+raises a signal even when no orchestrator turn is active. The stage emits
+`worker_outage_alert` at the top of the checker's JSON output.
+
+- **Triggers** (any one):
+  1. >=2 consecutive `provider.transport` failures (`ECONNREFUSED`,
+     `ENOTFOUND`, `EAI_AGAIN`, connection-level 5xx) across **distinct
+     dispatches** (session messages or `-TransportEventsPath`);
+  2. a local worker in the active chain failing its health probe for >=2
+     consecutive checks (defaults `-HealthStatePath` to the companion
+     `orchestration/state/worker-model-health.json` in both the checker shim
+     and the alert stage when present, read-only; no script dependency);
+  3. selector chain empty (`tier=none`).
+  - HTTP 429 / `provider.rate-limit` is **never** an outage trigger: rate limits
+    remain model-level cooldowns in `worker-model-cooldown.json`.
+- **State + evidence:** `orchestration/state/worker-outage-alert.json`
+  (gitignored) and `.harness/evidence/worker-outage/<UTC>-<trigger|update|clear>.json`
+  (written only on alert trigger, signature change, or clear — no per-check spam).
+- **Deduplicated issue:** one open GitHub issue in `Blueblade11/oc-factory-whip`
+  labelled `worker-outage`, with UTC timestamps, affected providers, last
+  healthy probe, evidence path, and a link to #398. Repeat checks with the same
+  trigger/provider signature reuse the issue without commenting; a changed
+  signature posts one update comment. After **2 consecutive healthy checks** the
+  alert clears automatically and the issue is closed with a comment.
+- **Orchestrator wake-up (dispatch loop helper):** dot-source the alert script
+  and call `Get-WorkerOutageAlert` at the top of the dispatch loop:
+
+  ```powershell
+  . tools/worker-outage-alert.ps1
+  $outage = Get-WorkerOutageAlert   # or Get-WorkerOutageAlert -AsJson
+  if ($outage) {
+      # re-probe providers, re-run worker-model-select.ps1, and re-queue
+      # stalled Ready tasks through companion retry tooling; do not wait for
+      # owner escalation
+  }
+  ```
+
+- **Dry-run / tests:** `-OutageAlertDryRun` (or `-DryRun` on the alert script)
+  performs the full trigger/dedupe/clear rehearsal with **zero live GitHub
+  writes**, refuses default state/evidence paths, and writes state/evidence
+  only to explicitly supplied `-AlertStatePath` / `-AlertEvidenceDir`.
+  `-NoOutageAlert` restores pure checker output. Tests:
+  `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1,
+  fake `gh` guard).
+- **Safety:** never kills processes, never loads/unloads or changes model
+  residency, never logs credentials; no circular dependency on companion health
+  probe / retry / llama-swap watchdog scripts (read-only state inputs only).
 
 ## Daily free-model availability probe (T229, owner 2026-12-21)
 
