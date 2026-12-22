@@ -154,7 +154,7 @@
     {
       "src": "tools/idle-work-scheduler.ps1",
       "dest": "tools/idle-work-scheduler.ps1",
-      "sha256": "ABEF0C553F5296FCA2F43BE7606F08FD9AB2CF5173608626F60C039CC288E1B4"
+      "sha256": "EE47CDAEB10E873E4611AB89BBF083A357F6C7B49F0EFE220D1DB90DE83BB419"
     },
     {
       "src": "tools/idle-work-scheduling-tests.ps1",

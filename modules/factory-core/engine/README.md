@@ -22,6 +22,16 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
 | Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents); models resolved from the active profile at dispatch time |
 
+## Edit safety (engine files)
+
+Engine edits (`harness.ps1`, `harness-tests.ps1`, templates, README) must be made with exact-string edits or a parse-checked write. **Do not** use PowerShell `-replace` piped into `[IO.File]::WriteAllText` with a malformed regex — this can silently truncate the target file to 0 bytes (observed on `harness.ps1`, issue #309), and a backup created in the same pipeline can also be 0 bytes.
+
+Mandatory before any engine edit:
+1. Take a backup copy outside the write pipeline (separate command, verified non-zero).
+2. Apply the change with an exact-string edit / validated transform.
+3. Read back and validate before moving on: file length > 0, expected content present, and a parse/`-?` check succeeds where applicable.
+4. Run `harness-tests.ps1` (PS7 + PS5.1) before commit.
+
 ## Per-project state
 
 `harness.ps1 init -Project <path>` creates `<project>\.harness\`:

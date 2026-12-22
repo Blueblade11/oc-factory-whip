@@ -60,7 +60,7 @@ param(
     [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
     [string]$CorrectiveOf,  # corrective link to another task ID (NO hard dep edge; records relationship only)
     [string]$TaskKind,      # task kind preset (e.g. doc-only) - presets verify stages at add time
-    [int]$MaxParallel = 5,
+    [int]$MaxParallel = 20,
     [int]$Count = 0,
     [string]$Status,
     [int]$Stage = 0,
@@ -395,7 +395,7 @@ function Repair-StateFromJournal {
     if (-not $initEvent) {
         throw "Recovery refused: journal.jsonl has $($events.Count) event(s) but no 'init' event, so the base board cannot be established (tasks.json corrupted: $CorruptReason). Refusing to guess state."
     }
-    $maxParallel = 5
+    $maxParallel = 20
     if ($initEvent.detail -match 'maxParallel=(\d+)') { $maxParallel = [int]$Matches[1] }
     $projectRoot = (Get-Item $HarnessDir).Parent.FullName
     $state = [ordered]@{
@@ -4767,7 +4767,7 @@ try {
             @"
 harness.ps1 - task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
-  init      -Project <path> [-MaxParallel N (default 5)] [-Force]
+  init      -Project <path> [-MaxParallel N (default 20)] [-Force]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
