@@ -602,6 +602,19 @@ function Repair-StateFromJournal {
             'unblock' { $t['blockReason'] = $null; $t['status'] = 'Ready'; $t['updatedAt'] = $at }
             'pause' { $t['paused'] = $true; $t['updatedAt'] = $at }
             'resume' { $t['paused'] = $false; $t['updatedAt'] = $at }
+            'retitle' {
+                # T308 (issue #341): title/description update. Fixed detail order
+                # (engine-written): oldTitle='..' newTitle='..' [ oldDesc='..' newDesc='..' ].
+                # Values are single-quote escaped ('' for ') by the writer, so the
+                # regex is unambiguous for titles containing quotes; the desc group
+                # is present only when -Desc was supplied, so a title-only retitle
+                # never clobbers the description on rebuild.
+                $m = [regex]::Match($detail, "^oldTitle='((?:[^']|'')*)' newTitle='((?:[^']|'')*)'(?: oldDesc='((?:[^']|'')*)' newDesc='((?:[^']|'')*)')?$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'retitle' journal event for '$id': $detail" }
+                $t['title'] = $m.Groups[2].Value -replace "''", "'"
+                if ($m.Groups[3].Success) { $t['description'] = $m.Groups[4].Value -replace "''", "'" }
+                $t['updatedAt'] = $at
+            }
             'reap' {
                 $t['status'] = 'Ready'
                 $t['claimedAt'] = $null
@@ -1289,6 +1302,7 @@ $script:OperationRiskTable = [ordered]@{
     'unblock'       = 'ordinary write'
     'pause'         = 'ordinary write'
     'resume'        = 'ordinary write'
+    'retitle'       = 'ordinary write'   # T308/#341: title/description update, journal-first
     'sync'          = 'ordinary write'
     'event'         = 'ordinary write'
     'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
@@ -2817,6 +2831,43 @@ function Resume-Task {
     Write-Output "$Id -> resumed"
 }
 
+function Retitle-Task {
+    # T308 (issue #341): retitle a registered task (and optionally its
+    # description) after `add`, without hand-editing tasks.json. Journal-first
+    # like every other state mutation: the 'retitle' event carries the old/new
+    # title (and old/new description when -Desc is supplied) BEFORE the state
+    # write, so a journal-derived rebuild reconstructs the retitled board.
+    # Only title/description/updatedAt change; every other field is preserved.
+    # No-op (identical values) writes nothing - neither journal nor state.
+    param([string]$ProjectPath, [bool]$HasDesc)
+    if (-not $Title) { throw 'Missing -Title' }
+    if (-not $Title.Trim()) { throw 'Title must not be empty' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    $oldTitle = [string]$t.title
+    $oldDesc = [string]$t.description
+    $newDesc = $null
+    if ($HasDesc) { $newDesc = $Desc }
+    if ($oldTitle -eq $Title -and (-not $HasDesc -or $oldDesc -eq $newDesc)) {
+        Write-Output "$Id unchanged: title$(if ($HasDesc) { ' and description' }) already match; no journal or state write."
+        return
+    }
+    $t.title = $Title
+    # Journal values are single-quote escaped ('' for ') so the replay regex
+    # parses them unambiguously even when a title/description contains quotes.
+    $detail = "oldTitle='$($oldTitle -replace "'", "''")' newTitle='$($Title -replace "'", "''")'"
+    if ($HasDesc) {
+        $t.description = $newDesc
+        $detail += " oldDesc='$($oldDesc -replace "'", "''")' newDesc='$($newDesc -replace "'", "''")'"
+    }
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    Write-Journal $harnessDir 'retitle' $Id $detail
+    Write-State $State $harnessDir
+    $descNote = if ($HasDesc) { ' (description updated)' } else { '' }
+    Write-Output "$Id retitled: '$oldTitle' -> '$Title'$descNote"
+}
+
 function Get-NumericTokens {
     # Extract normalized numeric tokens from arbitrary text (CSV cell values).
     param([string]$Text)
@@ -3568,6 +3619,7 @@ try {
         'unblock'    { Unblock-Task -ProjectPath $Project }
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
+        'retitle'    { Retitle-Task -ProjectPath $Project -HasDesc $PSBoundParameters.ContainsKey('Desc') }
         'global-pause' { 
             $gpPath = Get-GlobalPauseStatePath
             Enter-GlobalPauseLock -Path $gpPath
@@ -3664,6 +3716,12 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
   resume    -Project <path> -Id .. [-Note ..]           release a pause
+  retitle   -Project <path> -Id .. -Title .. [-Desc ..]
+                                                        T308/#341: update a task's title (and optionally
+                                                        its description) after add; journal-first with
+                                                        old/new values recorded, every other field
+                                                        preserved; identical values are a no-op
+                                                        (no journal or state write)
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09;
