@@ -1,4 +1,4 @@
-﻿# harness-tests.ps1 — deterministic self-tests for harness.ps1.
+# harness-tests.ps1 — deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -4470,6 +4470,115 @@ if ($r239bad.Exit -eq 2 -and $backup239.Count -eq 0) {
     $script:Fail++; $script:Failures += 'T-239j'; Write-Host "FAIL  T-239j - exit=$($r239bad.Exit) backups=$($backup239.Count) out=$($r239bad.Out) err=$($r239bad.Err)"
 }
 
+
+# ---- T328 / #392: state-index / migrate hardening (Phase 1 read-only index) ----
+$p328 = Join-Path $script:TmpRoot 'proj-t328'
+New-Item -ItemType Directory -Force -Path $p328 | Out-Null
+& $script:Harness init -Project $p328 -MaxParallel 2 | Out-Null
+Run-H $p328 @('add', '-Title', 'T328 task A', '-Desc', 'd', '-Outcome', 'o', '-Accept', 'a', '-Agent', 'implementer', '-Priority', '1', '-Files', 'a.txt', '-Verify', '1,2,3')
+Run-H $p328 @('add', '-Title', 'T328 task B', '-Desc', 'd', '-Outcome', 'o', '-Accept', 'a', '-Agent', 'implementer', '-Priority', '2', '-Files', 'b.txt', '-Verify', '1,2')
+
+$tasksHashBefore328 = (Get-FileHash (Join-Path $p328 '.harness/tasks.json') -Algorithm SHA256).Hash
+$journalHashBefore328 = (Get-FileHash (Join-Path $p328 '.harness/journal.jsonl') -Algorithm SHA256).Hash
+
+# T-328a: migrate -Check builds temp index, validates, and cleans up by default
+$r328a = Invoke-HInProcess -Proj $p328 -Cmd @('migrate', '-Check')
+Assert-True 'T-328a migrate -Check succeeds' (-not $r328a.Threw)
+$db328 = Join-Path $p328 '.harness/state.index.db'
+Assert-True 'T-328a migrate -Check does not leave state.index.db' (-not (Test-Path -LiteralPath $db328))
+$tmp328 = @(Get-ChildItem -LiteralPath (Join-Path $p328 '.harness') -Filter 'state.db.tmp-*' -ErrorAction SilentlyContinue)
+Assert-True 'T-328a migrate -Check cleans temp db by default' ($tmp328.Count -eq 0)
+
+# T-328b: -Json output is parseable and reports parity/validation fields
+$r328b = Invoke-HFile -Proj $p328 -Cmd @('migrate', '-Check', '-Json')
+Assert-True 'T-328b migrate -Check -Json exits 0' ($r328b.Exit -eq 0)
+$j328b = $null
+try { $j328b = $r328b.Out | ConvertFrom-Json } catch { $j328b = $null }
+Assert-True 'T-328b -Json parses' ($null -ne $j328b)
+Assert-True 'T-328b reports task counts' ([int]$j328b.tasks_count -eq 2)
+Assert-True 'T-328b reports journal events' ([int]$j328b.journal_events -gt 0)
+Assert-True 'T-328b integrity_check ok' ($j328b.integrity_check -eq 'ok')
+Assert-True 'T-328b no hard errors' (@($j328b.errors).Count -eq 0)
+Assert-True 'T-328b validation has canonical equality' ($j328b.validation.per_task_canonical_equality -eq $true)
+Assert-True 'T-328b validation has receipt verdict parity field' ($null -ne $j328b.validation.receipt_verdict_mismatches)
+Assert-True 'T-328b validation has round_trip checked' ($j328b.validation.round_trip.checked -eq $true)
+
+# T-328c: -Keep preserves temp db on -Check
+$r328c = Invoke-HFile -Proj $p328 -Cmd @('migrate', '-Check', '-Keep', '-Json')
+Assert-True 'T-328c migrate -Check -Keep exits 0' ($r328c.Exit -eq 0)
+$tmp328c = @(Get-ChildItem -LiteralPath (Join-Path $p328 '.harness') -Filter 'state.db.tmp-*' -ErrorAction SilentlyContinue)
+Assert-True 'T-328c -Keep preserves temp db' ($tmp328c.Count -ge 1)
+foreach ($f in $tmp328c) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+
+# T-328d: state-index build creates state.index.db; rebuild without -Force refused; -Force succeeds
+$r328d = Invoke-HFile -Proj $p328 -Cmd @('state-index')
+Assert-True 'T-328d state-index build exits 0' ($r328d.Exit -eq 0)
+Assert-True 'T-328d state.index.db exists' (Test-Path -LiteralPath $db328)
+$r328d2 = Invoke-HFile -Proj $p328 -Cmd @('state-index')
+Assert-True 'T-328d2 rebuild without -Force refused (exit 1)' ($r328d2.Exit -eq 1)
+$r328d3 = Invoke-HFile -Proj $p328 -Cmd @('state-index', '-Force')
+Assert-True 'T-328d3 rebuild with -Force exits 0' ($r328d3.Exit -eq 0)
+
+# T-328e: zero legacy writes
+$tasksHashAfter328 = (Get-FileHash (Join-Path $p328 '.harness/tasks.json') -Algorithm SHA256).Hash
+$journalHashAfter328 = (Get-FileHash (Join-Path $p328 '.harness/journal.jsonl') -Algorithm SHA256).Hash
+Assert-True 'T-328e tasks.json unchanged after index/check operations' ($tasksHashBefore328 -eq $tasksHashAfter328)
+Assert-True 'T-328e2 journal.jsonl unchanged after index/check operations' ($journalHashBefore328 -eq $journalHashAfter328)
+
+# T-328f: malformed journal is rejected fail-closed (no index db created)
+$p328f = Join-Path $script:TmpRoot 'proj-t328-badjournal'
+New-Item -ItemType Directory -Force -Path $p328f | Out-Null
+& $script:Harness init -Project $p328f -MaxParallel 2 | Out-Null
+Run-H $p328f @('add', '-Title', 'X', '-Desc', 'd', '-Outcome', 'o', '-Accept', 'a', '-Agent', 'implementer', '-Priority', '1', '-Files', 'x.txt', '-Verify', '1')
+Add-Content -LiteralPath (Join-Path $p328f '.harness/journal.jsonl') -Value '{not json' -Encoding utf8
+$r328f = Invoke-HFile -Proj $p328f -Cmd @('state-index')
+Assert-True 'T-328f malformed journal refused (exit 2)' ($r328f.Exit -eq 2)
+Assert-True 'T-328f no state.index.db on malformed journal' (-not (Test-Path -LiteralPath (Join-Path $p328f '.harness/state.index.db')))
+$tmp328f = @(Get-ChildItem -LiteralPath (Join-Path $p328f '.harness') -Filter 'state.db.tmp-*' -ErrorAction SilentlyContinue)
+Assert-True 'T-328f no temp db left on malformed journal' ($tmp328f.Count -eq 0)
+
+# T-328g: exit code 2 propagation for unreadable/missing input
+$p328g = Join-Path $script:TmpRoot 'proj-t328-missing'
+New-Item -ItemType Directory -Force -Path $p328g | Out-Null
+$r328g = Invoke-HFile -Proj $p328g -Cmd @('state-index')
+Assert-True 'T-328g missing harness dir propagates exit 2' ($r328g.Exit -eq 2)
+
+$p328g2 = Join-Path $script:TmpRoot 'proj-t328-missingtasks'
+New-Item -ItemType Directory -Force -Path (Join-Path $p328g2 '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $p328g2 '.harness/journal.jsonl') -Value '' -Encoding utf8
+$r328g2 = Invoke-HFile -Proj $p328g2 -Cmd @('migrate', '-Check')
+Assert-True 'T-328g2 missing tasks.json propagates exit 2' ($r328g2.Exit -eq 2)
+
+# T-328h: superseded verification history imported gracefully
+$p328h = Join-Path $script:TmpRoot 'proj-t328-superseded'
+New-Item -ItemType Directory -Force -Path $p328h | Out-Null
+& $script:Harness init -Project $p328h -MaxParallel 2 | Out-Null
+Run-H $p328h @('add', '-Title', 'Hist', '-Desc', 'd', '-Outcome', 'o', '-Accept', 'a', '-Agent', 'implementer', '-Priority', '1', '-Files', 'h.txt', '-Verify', '1')
+$st328h = Get-Content (Join-Path $p328h '.harness/tasks.json') -Raw | ConvertFrom-Json
+$taskH = $st328h.tasks | Where-Object { $_.id -eq 'T001' }
+$taskH.verification = @(
+  [pscustomobject]@{ stage=1; result='fail'; note='first'; evidence='e1'; at='2026-01-01T00:00:00Z'; by='external-verifier' },
+  [pscustomobject]@{ stage=1; result='pass'; note='second'; evidence='e2'; at='2026-01-01T00:01:00Z'; by='external-verifier' }
+)
+$st328h | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $p328h '.harness/tasks.json') -Encoding utf8
+$r328h = Invoke-HFile -Proj $p328h -Cmd @('migrate', '-Check', '-Json')
+Assert-True 'T-328h superseded history import exits 0' ($r328h.Exit -eq 0)
+$j328h = $r328h.Out | ConvertFrom-Json
+Assert-True 'T-328h no hard errors on superseded history' (@($j328h.errors).Count -eq 0)
+Assert-True 'T-328h verification record count matches source (2)' ([int]$j328h.validation.verification_records_src -eq 2 -and [int]$j328h.validation.verification_records_db -eq 2)
+
+# T-328i: engine version not hardcoded (DB meta matches harness.ps1 version)
+$hv328 = (Select-String -Path $script:Harness -Pattern '^\s*\$script:EngineVersion\s*=\s*''([^'']+)''' | Select-Object -First 1).Matches.Groups[1].Value
+Assert-True 'T-328i harness version readable' ([string]::IsNullOrWhiteSpace($hv328) -eq $false)
+$py328 = Get-Command python -ErrorAction SilentlyContinue
+if ($py328) {
+  $dbPath328 = Join-Path $p328 '.harness/state.index.db'
+  $metaOut = & python -c "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); print(db.execute(""select value from board_meta where key='engine_version'"").fetchone()[0])" $dbPath328 2>$null
+  Assert-True 'T-328i DB engine_version matches harness.ps1' ((($metaOut | Out-String).Trim()) -eq $hv328)
+} else {
+  Assert-True 'T-328i python available for meta check (skipped if missing)' $true
+}
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+

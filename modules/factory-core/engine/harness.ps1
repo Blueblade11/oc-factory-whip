@@ -1,4 +1,4 @@
-﻿# harness.ps1 — OpenCode project execution harness: task board engine.
+# harness.ps1 — OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -75,6 +75,7 @@ param(
     [switch]$Register,      # C002: add this project to the central engine registry
     [string]$Registry,      # C002: registry path override (default: <engine>/../state/projects.json)
     [switch]$Json,
+    [switch]$Keep,          # state-index: keep temp export DB (T328/#392)
     [switch]$Paused,
     [string]$Objective,
     # FR-10 handoff contract (impl-done) + verifier identity (verify)
@@ -4505,6 +4506,44 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
+# ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
+function Get-StateIndexScriptPath {
+    return (Join-Path $PSScriptRoot 'state_index.py')
+}
+
+function Invoke-StateIndex {
+    param(
+        [string]$ProjectPath,
+        [switch]$Check,
+        [switch]$Force,
+        [switch]$Keep,
+        [switch]$Json
+    )
+    $scriptPath = Get-StateIndexScriptPath
+    if (-not (Test-Path -LiteralPath $scriptPath)) {
+        throw "state_index.py not found: $scriptPath"
+    }
+    $python = $null
+    foreach ($cand in @('python', 'python3', 'py')) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) { $python = $cand; break }
+    }
+    if (-not $python) { throw "python not found on PATH (required for state-index)" }
+    $args = @($scriptPath, '--project', $ProjectPath, '--engine-version', $script:EngineVersion, '--state-schema-version', [string]$script:HarnessVersion)
+    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
+    if ($Force) { $args += '--force' }
+    if ($Keep) { $args += '--keep' }
+    if ($Json) { $args += '--json' }
+    & $python @args
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        # Propagate real Python exit code (2 = unreadable/missing input, 1 = validation failure).
+        # exit runs finally (releases harness lock) then terminates with the real code.
+        $global:LASTEXITCODE = $code
+        exit $code
+    }
+}
+
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -4581,6 +4620,14 @@ try {
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
+        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
+        'migrate'    {
+            if ($Check) {
+                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
+            } else {
+                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
+            }
+        }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -4728,6 +4775,7 @@ Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
+
 
 
 
