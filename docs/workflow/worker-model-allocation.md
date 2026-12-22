@@ -342,6 +342,65 @@ The probe is registered as a daily scheduled task at deployment time only
 `docs/workflow/free-model-availability-probe.md`. Tests:
 `pwsh tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
 
+## Pre-dispatch provider health probe + circuit breaker (T331, #399)
+
+Dispatch-time liveness is checked **before** a worker is sent to a dead local
+endpoint, so blind dispatches and blind resumes no longer burn minutes on
+`ECONNREFUSED`. `tools/provider-health-probe.ps1` runs two parallel HTTP GETs
+with a shared 1 s cancellation deadline (clamped 1–2 s, worst-case cold probe
+<=2 s; cache hit does no network I/O, ~0 ms in-process):
+
+| Key | Endpoint | Healthy condition | Positive / negative cache TTL |
+|---|---|---|---|
+| `local_llama` | `GET http://127.0.0.1:8090/health` | HTTP 2xx | 30 s / 60 s |
+| `opencode_go` | `GET https://opencode.ai/inference/go/openai/v1/models` (public catalog, no credentials) | HTTP 2xx | 30 s / 60 s |
+
+- **Cache / circuit state:** `orchestration/state/worker-model-health.json`
+  (gitignored, atomic temp-file + rename). The file holds cached `providers`
+  entries and `circuits`; probe writes preserve existing `circuits` verbatim.
+  No token, API key, header or credential is ever read, logged or persisted.
+  `-HealthForce` bypasses the cache; `-HealthNoWrite` is read-only;
+  `-HealthFixturePath` supplies deterministic fixtures for tests (no network).
+- **Safety:** Basalt-Ada on `:8080` is never probed, never reloaded, and no
+  inference server process is started, stopped, loaded or unloaded.
+  `tools/dispatch-gate.ps1` remains host-load-only (orthogonal).
+- **Local candidate gate:** any `llama-local/*` candidate is removed from
+  `fallback_chain` when `local_llama` is not healthy (2xx), with an explicit
+  `reasons` entry naming the candidate, probe reason and HTTP status.
+  `-SkipLocalProbe` (and `-ExcludeLocalModels` / legacy fixture mode) keeps the
+  existing compatibility behavior: no live probe, candidate not health-gated.
+  `-LocalFallbackModel` selects the local candidate slot (default
+  `basalt/qwen4-local`; tests can pass `llama-local/qwen3.5-4b`).
+- **Circuit breaker:** a provider circuit opens after **>=2 consecutive
+  `provider.transport` failures within 5 minutes** (`ECONNREFUSED`,
+  `ENOTFOUND`, `EAI_AGAIN`, `provider.transport`, or HTTP 5xx). Callers record
+  failures via `-RecordTransportFailure <provider/model|provider>
+  -TransportFailureReason <reason> -TransportFailureStatus <status>`, or by
+  writing `circuits.<provider>.failures` into the shared health state. While a
+  circuit is `open`, every model of that provider is omitted from
+  `fallback_chain` with an explicit reason. **The only exit from `open` is a
+  successful health probe:** `open` -> `half-open` (candidates allowed again),
+  then a second successful probe -> `closed` (failure history cleared); an
+  unsuccessful probe while `half-open` returns to `open`.
+- **HTTP 429 is never a circuit event:** rate limits are model-level and owned
+  by `orchestration/state/worker-model-cooldown.json` (see the cooldown section
+  above). A 429 records a model-level reason and leaves the circuit closed.
+- **No healthy candidate:** the selector exits non-zero with `tier: none`,
+  `selected_model: null`, `healthy_candidates: []` so dispatch escalates
+  immediately instead of failing blind.
+- **Output:** `provider_health` (per-provider `healthy`, `http_status`,
+  `reason`, `cache`, `checked_at`, `expires_at`, `circuit`,
+  `consecutive_transport_failures`; `basalt.probed=false` because :8080 is out
+  of scope) and `healthy_candidates` (the ordered models that passed all
+  health/circuit gates, equal to `fallback_chain`).
+- **Options:** `-ProviderHealthStatePath <file>`,
+  `-ProviderHealthFixturePath <file>`, `-LocalFallbackModel <provider/model>`,
+  `-RecordTransportFailure <target>`, `-TransportFailureReason <reason>`,
+  `-TransportFailureStatus <int>`. Existing `-SkipLocalProbe` and
+  `-NoRotationAdvance` remain compatible.
+- **Tests:** `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions,
+  fixture-based, PS 7 + PS 5.1).
+
 ## Components
 
 ### 1. Infinite-Quota Eligibility Registry
@@ -383,6 +442,8 @@ model and the designated first paid fallback.)
   `reason`, `gate_config_path`, `evaluated_at`); `allowed=false` means DeepSeek
   was omitted from every chain (peak or fail-closed)
 - `rotation_index`, `rotation_count` - free-model cursor position (depth 1)
+- `provider_health`, `healthy_candidates` - pre-dispatch provider liveness /
+  circuit state and the ordered healthy model chain (T331, #399)
 - `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`
 
 Options: `-Escalation` (hard-engineering chain), `-ExcludeModel <model-id...>`
@@ -391,6 +452,12 @@ drop local-provider models, read-only), `-GateConfigPath <file>` (DeepSeek gate
 config; default resolves `gate-config.json` from the repo/adapter layout),
 `-CooldownStatePath <file>` (default
 `orchestration/state/worker-model-cooldown.json`, gitignored),
+`-ProviderHealthStatePath <file>` (default
+`orchestration/state/worker-model-health.json`, gitignored),
+`-ProviderHealthFixturePath <file>` (deterministic health fixture),
+`-LocalFallbackModel <provider/model>` (local candidate slot),
+`-RecordTransportFailure <target>` / `-TransportFailureReason <reason>` /
+`-TransportFailureStatus <int>` (circuit breaker transport failure input),
 `-NoRotationAdvance` (read-only preview; no cursor advance),
 `-SkipLocalProbe` (skip advisory local probe), `-ProbeBasalt` (advisory Basalt
 reachability probe), `-RotationStatePath <file>`, `-RecordPath <file>` (append
@@ -429,6 +496,7 @@ pwsh tools/worker-model-select.ps1 -Depth 2      # level-2 child (spawned by a l
 pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering escalation
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels  # local maintenance: no local-provider models
+pwsh tools/provider-health-probe.ps1             # cached parallel provider liveness probe
 pwsh tools/worker-model-allocation-tests.ps1     # PS 7 + PS 5.1
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1  # peak gate, PS 7 + PS 5.1
 ```

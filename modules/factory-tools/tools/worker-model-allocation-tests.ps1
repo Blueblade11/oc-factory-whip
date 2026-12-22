@@ -326,11 +326,102 @@ Assert 'local exclusion on with nothing remote left exits non-zero' ($LASTEXITCO
 $selNone = $selNoneOut | ConvertFrom-Json
 Assert 'local exclusion on never falls back to local (tier none)' ($selNone.tier -eq 'none')
 
-# no server-control code path: both tools only read state/probe health
+# --- T331 (#399): provider health probe + circuit breaker (fixture-based, no live network) ---
+$probeScript = Join-Path $PSScriptRoot '..\..\..\tools\provider-health-probe.ps1'
+$probeScript = [System.IO.Path]::GetFullPath($probeScript)
+Assert 'provider-health-probe.ps1 exists' (Test-Path -LiteralPath $probeScript -PathType Leaf)
+
+$fxBadLocal = Join-Path $work 'health-bad-local.json'
+[System.IO.File]::WriteAllText($fxBadLocal, '{ "local_llama": { "healthy": false, "http_status": null, "reason": "connection_refused" }, "opencode_go": { "healthy": true, "http_status": 200, "reason": "ok" } }')
+$fxGoodLocal = Join-Path $work 'health-good-local.json'
+[System.IO.File]::WriteAllText($fxGoodLocal, '{ "local_llama": { "healthy": true, "http_status": 200, "reason": "ok" }, "opencode_go": { "healthy": true, "http_status": 200, "reason": "ok" } }')
+$fxBadRemote = Join-Path $work 'health-bad-remote.json'
+[System.IO.File]::WriteAllText($fxBadRemote, '{ "local_llama": { "healthy": true, "http_status": 200, "reason": "ok" }, "opencode_go": { "healthy": false, "http_status": 503, "reason": "http_503" } }')
+$healthState = Join-Path $work 'state\worker-model-health.json'
+
+# standalone probe: fixtures, TTLs, atomic state, circuit preservation, cache hit
+$probeOut = (& $probeScript -HealthStatePath $healthState -HealthFixturePath $fxBadLocal -HealthNow $now2 | Out-String | ConvertFrom-Json)
+Assert 'probe fixture local unhealthy' ($probeOut.providers.local_llama.healthy -eq $false -and $probeOut.providers.local_llama.reason -eq 'connection_refused')
+Assert 'probe fixture remote healthy 200' ($probeOut.providers.opencode_go.healthy -eq $true -and $probeOut.providers.opencode_go.http_status -eq 200)
+Assert 'probe negative TTL 60 / positive TTL 30' ($probeOut.providers.local_llama.ttl_sec -eq 60 -and $probeOut.providers.opencode_go.ttl_sec -eq 30)
+Assert 'probe state written atomically (valid JSON)' ($null -ne (Get-Content -LiteralPath $healthState -Raw | ConvertFrom-Json))
+$stateText = Get-Content -LiteralPath $healthState -Raw
+Assert 'probe state contains no credentials' ($stateText -notmatch '(?i)bearer|api-key|authorization|sk-[a-z0-9]{10}')
+$hStateObj = $stateText | ConvertFrom-Json
+$hStateObj.circuits = [pscustomobject]@{ 'opencode-go' = [pscustomobject]@{ state = 'open'; consecutive_failures = 2; failures = @() } }
+[System.IO.File]::WriteAllText($healthState, ($hStateObj | ConvertTo-Json -Depth 20))
+$probeHit = (& $probeScript -HealthStatePath $healthState -HealthNow $now2 | Out-String | ConvertFrom-Json)
+Assert 'probe cache hit skips network' ($probeHit.cache_hits.Count -eq 2 -and $probeHit.probed.Count -eq 0)
+Assert 'probe preserves circuit state on cache write' ($probeHit -and ((Get-Content -LiteralPath $healthState -Raw | ConvertFrom-Json).circuits.'opencode-go'.state -eq 'open'))
+
+# selector: provider_health + healthy_candidates present
+$selHealth = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-t331-h.json') -CooldownStatePath $noCooldown | ConvertFrom-Json
+Assert 'selector reports provider_health' ($null -ne $selHealth.provider_health -and $null -ne $selHealth.provider_health.local_llama -and $null -ne $selHealth.provider_health.opencode_go)
+Assert 'selector reports healthy_candidates' ((@($selHealth.healthy_candidates) -join ',') -eq (@($selHealth.fallback_chain) -join ','))
+Assert 'Basalt-Ada :8080 never probed' ($selHealth.provider_health.basalt.probed -eq $false)
+
+# unreachable llama-local excluded from fallback_chain with explicit reason
+$selLlamaUnreach = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -LocalFallbackModel 'llama-local/qwen3.5-4b' -ProviderHealthFixturePath $fxBadLocal -ProviderHealthStatePath (Join-Path $work 'state\llama-unreach.json') -RotationStatePath (Join-Path $work 'rot-t331-lu.json') -CooldownStatePath $noCooldown 2>&1
+$llamaUnreach = $selLlamaUnreach | ConvertFrom-Json
+Assert 'unreachable llama-local excluded from chain' (-not (@($llamaUnreach.fallback_chain) -contains 'llama-local/qwen3.5-4b'))
+Assert 'unreachable llama-local excluded with reason' ((@($llamaUnreach.reasons) -join ' ') -match 'llama-local/qwen3.5-4b excluded: local llama health probe unhealthy')
+Assert 'unreachable llama-local absent from healthy_candidates' (-not (@($llamaUnreach.healthy_candidates) -contains 'llama-local/qwen3.5-4b'))
+Assert 'provider_health reports local_llama unhealthy' ($llamaUnreach.provider_health.local_llama.healthy -eq $false -and $llamaUnreach.provider_health.local_llama.reason -eq 'connection_refused')
+
+# healthy llama-local fixture -> candidate allowed
+$selLlamaOk = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -LocalFallbackModel 'llama-local/qwen3.5-4b' -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath (Join-Path $work 'state\llama-ok.json') -RotationStatePath (Join-Path $work 'rot-t331-lo.json') -CooldownStatePath $noCooldown 2>&1
+$llamaOk = $selLlamaOk | ConvertFrom-Json
+Assert 'healthy llama-local included in chain' ($llamaOk.selected_model -eq 'llama-local/qwen3.5-4b' -and (@($llamaOk.fallback_chain) -contains 'llama-local/qwen3.5-4b'))
+Assert 'healthy llama-local in healthy_candidates' (@($llamaOk.healthy_candidates) -contains 'llama-local/qwen3.5-4b')
+
+# HTTP 429 never opens the provider circuit (model-level cooldown only)
+$cbState429 = Join-Path $work 'state\cb-429.json'
+$sel429 = & $selectScript -RegistryDir $regDir -Now $now2 -Depth 2 -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState429 -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'rate_limit' -TransportFailureStatus 429 -RotationStatePath (Join-Path $work 'rot-t331-429.json') -CooldownStatePath $noCooldown 2>&1
+$sel429Obj = $sel429 | ConvertFrom-Json
+Assert 'HTTP 429 keeps circuit closed' ($sel429Obj.provider_health.opencode_go.circuit -eq 'closed' -and $sel429Obj.provider_health.opencode_go.consecutive_transport_failures -eq 0)
+Assert 'HTTP 429 chain unchanged' (@($sel429Obj.fallback_chain) -contains 'opencode-go/hy4-flash')
+Assert 'HTTP 429 reason states model-level' ((@($sel429Obj.reasons) -join ' ') -match 'provider circuit NOT opened')
+
+# two transport failures within 5 min -> circuit open, candidates excluded, tier none when no healthy candidate remains
+$cbStateOpen = Join-Path $work 'state\cb-open.json'
+$selFail1 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'ECONNREFUSED' -RotationStatePath (Join-Path $work 'rot-t331-cb1.json') -CooldownStatePath $noCooldown 2>&1
+$fail1 = $selFail1 | ConvertFrom-Json
+Assert 'first transport failure keeps circuit closed' ($fail1.provider_health.opencode_go.circuit -eq 'closed' -and $fail1.selected_model -eq 'opencode-go/hy4-flash')
+$selFail2 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'ENOTFOUND' -RotationStatePath (Join-Path $work 'rot-t331-cb2.json') -CooldownStatePath $noCooldown 2>&1
+$fail2 = $selFail2 | ConvertFrom-Json
+Assert 'second transport failure opens circuit' ($fail2.provider_health.opencode_go.circuit -eq 'open')
+Assert 'circuit-open reason recorded' ((@($fail2.reasons) -join ' ') -match 'opencode-go circuit OPEN after 2 consecutive provider.transport failures')
+Assert 'circuit-open excludes provider model from chain' (-not (@($fail2.fallback_chain) -contains 'opencode-go/hy4-flash'))
+Assert 'no healthy candidate -> tier none and non-zero' ($fail2.tier -eq 'none' -and $null -eq $fail2.selected_model -and $LASTEXITCODE -ne 0)
+Assert 'tier none result still reports provider_health/healthy_candidates' ($null -ne $fail2.provider_health -and @($fail2.healthy_candidates).Count -eq 0)
+
+# half-open ONLY on successful probe; second healthy probe closes circuit
+$selHalf = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RotationStatePath (Join-Path $work 'rot-t331-ho.json') -CooldownStatePath $noCooldown 2>&1
+$half = $selHalf | ConvertFrom-Json
+Assert 'successful probe sets circuit half-open (not closed)' ($half.provider_health.opencode_go.circuit -eq 'half-open' -and $half.selected_model -eq 'opencode-go/hy4-flash')
+$selClosed = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RotationStatePath (Join-Path $work 'rot-t331-cl.json') -CooldownStatePath $noCooldown 2>&1
+$closed = $selClosed | ConvertFrom-Json
+Assert 'second successful probe closes circuit' ($closed.provider_health.opencode_go.circuit -eq 'closed' -and $closed.provider_health.opencode_go.consecutive_transport_failures -eq 0)
+
+# 5xx transport failures also open the circuit; stale (>5 min) failures do not
+$cbState5xx = Join-Path $work 'state\cb-5xx.json'
+$null = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState5xx -RecordTransportFailure 'opencode-go' -TransportFailureReason 'provider.transport' -TransportFailureStatus 503 -RotationStatePath (Join-Path $work 'rot-t331-5a.json') -CooldownStatePath $noCooldown 2>&1
+$sel5xx2 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState5xx -RecordTransportFailure 'opencode-go' -TransportFailureReason 'provider.transport' -TransportFailureStatus 502 -RotationStatePath (Join-Path $work 'rot-t331-5b.json') -CooldownStatePath $noCooldown 2>&1
+Assert 'two 5xx failures open circuit' (($sel5xx2 | ConvertFrom-Json).provider_health.opencode_go.circuit -eq 'open')
+$cbStale = Join-Path $work 'state\cb-stale.json'
+[System.IO.File]::WriteAllText($cbStale, '{ "schema_version":"1.0","updated_at":"2026-12-17T13:00:00Z","providers":{},"circuits": { "opencode-go": { "state":"closed","consecutive_failures":2,"failures":[{"at":"2026-12-17T11:00:00Z","reason":"ECONNREFUSED","status":0},{"at":"2026-12-17T11:01:00Z","reason":"ENOTFOUND","status":0}] } } }')
+$selStale = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStale -RotationStatePath (Join-Path $work 'rot-t331-st.json') -CooldownStatePath $noCooldown 2>&1
+Assert 'stale (>5 min) transport failures do not open circuit' (($selStale | ConvertFrom-Json).provider_health.opencode_go.circuit -eq 'closed')
+
+# circuit state file contains no credentials
+$cbStateText = Get-Content -LiteralPath $cbStateOpen -Raw
+Assert 'circuit state contains no credentials' ($cbStateText -notmatch '(?i)bearer|api-key|authorization|sk-[a-z0-9]{10}')
+
+# no server-control code path: tools only read state/probe health
 function Get-CodeLines { param([string]$Path) @(Get-Content -LiteralPath $Path | Where-Object { $_ -notmatch '^\s*#' }) }
 $serverControl = '(/v1/(load|unload))|(Stop-Process)|(Start-Process)|(Stop-Service)|(Start-Service)|(Restart-Service)|(taskkill)'
-$codeHits = @(@(Get-CodeLines $selectScript) + @(Get-CodeLines $checkScript) | Select-String -Pattern $serverControl)
-Assert 'no server-control code path in selector/checker' ($codeHits.Count -eq 0) "hits=$($codeHits.Count)"
+$codeHits = @(@(Get-CodeLines $selectScript) + @(Get-CodeLines $checkScript) + @(Get-CodeLines $probeScript) | Select-String -Pattern $serverControl)
+Assert 'no server-control code path in selector/checker/probe' ($codeHits.Count -eq 0) "hits=$($codeHits.Count)"
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
