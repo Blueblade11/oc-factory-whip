@@ -949,9 +949,15 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
+<<<<<<< HEAD
+retitle, checkpoint, event, receipt, merge-admission, restore, stats, digest, update, reap, report, sync`. Self-tests:
+`pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
+on failure; 559 assertions, PS 5.1 + 7). Run after any engine change. The count
+=======
 retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
 on failure; 556 assertions, PS 5.1 + 7). Run after any engine change. The count
+>>>>>>> origin/main
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -979,7 +985,13 @@ suite-reported count (I85F).
   `usage` field) and `verify` (record `usage` field); journal carries the same.
 - **`event`** - journal-only fact recording (dispatch/merge/note) with no state
   mutation; **`stats`** - read-only aggregate (status counts, attempts histogram,
-  tokens recorded, journal window).
+  tokens recorded, journal window); **`digest`** (T241, issue #333) - one compact
+  authoritative status line: every status count (`claimed` = Assigned, zeroes
+  never truncated), claimed-by ownership for each active task
+  (agent/pid/slot/session/claimedAt), total + timestamp; `-Json` for the same
+  record machine-readable. Strictly read-only (`Read-State -ReadOnly`: a
+  corrupt/schema-invalid board exits 2, never repaired) and `report` renders the
+  same script-derived line into PROJECT_STATE.md - no hand-typed counts.
 
 ### Central engine: registry + update check (C002, 2026-12-14, issue #23)
 
