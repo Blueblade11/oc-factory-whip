@@ -19,7 +19,9 @@ lives differs. Same-machine remains a first-class option — the remote variant 
 changes the bootstrap endpoint and which prerequisites you install.
 
 Companion docs: `DEPENDENCIES.md` (what each piece is), `MIGRATION.md` (moving an
-existing install), `BACKUP_AND_RECOVERY.md` (operational state).
+existing install), `BACKUP_AND_RECOVERY.md` (operational state),
+`docs/workflow/windows-defender-guidance.md` (optional, opt-in Defender tuning
+for high-churn build paths).
 
 ---
 
@@ -169,6 +171,14 @@ unavailable (no GPU, no Basalt-Ada needed):
    `config/AGENTS.md`).
 2. **Inference smoke**: send a prompt with `max_tokens >= 64` (the reasoning channel
    can consume tiny budgets) against `basalt/qwen4-local`.
+
+### 2.6 Optional: Windows Defender performance
+
+Defender scanning of high-churn build outputs can slow builds. Any exclusion is
+opt-in and owner-approved; setup never changes Defender policy automatically.
+Measure, inspect, apply and verify with
+`docs/workflow/windows-defender-guidance.md` (keep real-time protection on,
+never exclude drives, project roots or dependency directories).
 
 ## 3. Safe update of an existing install
 
