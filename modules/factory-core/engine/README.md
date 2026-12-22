@@ -436,7 +436,7 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
-| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
 
 - **Worker-death gate** — `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
@@ -899,9 +899,9 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, complete, fail, reopen, block, unblock, pause, resume,
-checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
+retitle, checkpoint, event, receipt, merge-admission, restore, stats, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 381 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 511 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

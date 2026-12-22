@@ -3814,6 +3814,75 @@ Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
 $t237 = Get-T237Task $pT237
 Assert-True 'T237h3 repeat reopen after rebuild preserves deliverable identity' (@($t237.verification | Where-Object { [string]$_.deliverable -eq $fp237 }).Count -eq 2)
 
+# ---------------------------------------------------------------- T308 / #341: retitle
+
+function Get-T308Task {
+    param([string]$Proj, [string]$TaskId)
+    $state = Get-Content (Join-Path $Proj '.harness\tasks.json') -Raw | ConvertFrom-Json
+    return ($state.tasks | Where-Object { $_.id -eq $TaskId })
+}
+function Get-T308JournalCount {
+    param([string]$Proj)
+    return @(Get-Content (Join-Path $Proj '.harness\journal.jsonl') | Where-Object { $_ }).Count
+}
+
+$pT308 = New-TestProject 'proj-t308'
+Run-H $pT308 @('init')
+Run-H $pT308 @('add', '-Id', 'T001', '-Title', 'original title', '-Desc', 'original description', '-Files', 'src/a.ps1', '-Verify', '1,2')
+Run-H $pT308 @('add', '-Id', 'T002', '-Title', 'dependent task', '-Deps', 'T001')
+$t308Before = Get-T308Task $pT308 'T001'
+$createdAt308 = [string]$t308Before.createdAt
+Start-Sleep -Milliseconds 50
+
+Assert-Ok 'T308a retitle updates the title' $pT308 @('retitle', '-Id', 'T001', '-Title', 'renamed title') 'T001 retitled'
+$t308 = Get-T308Task $pT308 'T001'
+Assert-True 'T308a2 title changed' ($t308.title -eq 'renamed title')
+Assert-True 'T308a3 description preserved when -Desc omitted' ($t308.description -eq 'original description')
+Assert-True 'T308a4 other fields preserved (status/files/verify/attempts/createdAt)' (
+    $t308.status -eq $t308Before.status -and (($t308.files) -join ',') -eq 'src/a.ps1' -and
+    (($t308.verify) -join ',') -eq '1,2' -and $t308.attempts -eq 0 -and $t308.maxAttempts -eq 3 -and
+    [string]$t308.createdAt -eq $createdAt308)
+Assert-True 'T308a5 updatedAt refreshed' ([datetime]$t308.updatedAt -gt [datetime]$t308Before.updatedAt)
+$j308 = @(Get-Content (Join-Path $pT308 '.harness\journal.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'retitle' }) | Select-Object -Last 1
+Assert-True 'T308a6 journal records old/new title for the task' (
+    $j308.task -eq 'T001' -and $j308.detail -like "*oldTitle='original title'*" -and $j308.detail -like "*newTitle='renamed title'*")
+
+Assert-Ok 'T308b retitle with -Desc updates both' $pT308 @('retitle', '-Id', 'T001', '-Title', 'renamed title', '-Desc', 'new description') 'description updated'
+$t308 = Get-T308Task $pT308 'T001'
+Assert-True 'T308b2 description changed' ($t308.description -eq 'new description')
+$j308 = @(Get-Content (Join-Path $pT308 '.harness\journal.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'retitle' }) | Select-Object -Last 1
+Assert-True 'T308b3 journal records old/new description' ($j308.detail -like "*oldDesc='original description'*" -and $j308.detail -like "*newDesc='new description'*")
+
+Assert-Ok 'T308b4 retitle round-trips single quotes' $pT308 @('retitle', '-Id', 'T001', '-Title', "owner's title", '-Desc', "it's described") 'description updated'
+$t308 = Get-T308Task $pT308 'T001'
+Assert-True 'T308b5 quoted title/description stored exactly' ($t308.title -eq "owner's title" -and $t308.description -eq "it's described")
+
+$jCount308 = Get-T308JournalCount $pT308
+$t308 = Get-T308Task $pT308 'T001'
+$noopOut308 = & $script:Harness retitle -Project $pT308 -Id T001 -Title "owner's title" -Desc "it's described" | Out-String
+$t308Noop = Get-T308Task $pT308 'T001'
+Assert-True 'T308c identical retitle is a no-op (no journal/state write)' (
+    $noopOut308 -match 'unchanged' -and (Get-T308JournalCount $pT308) -eq $jCount308 -and
+    ([datetime]$t308Noop.updatedAt -eq [datetime]$t308.updatedAt))
+
+Assert-RefusedSideEffectFree 'T308d unknown id refused with no state/journal change' @((Join-Path $pT308 '.harness\tasks.json'), (Join-Path $pT308 '.harness\journal.jsonl')) {
+    Invoke-HInProcess -Proj $pT308 -Cmd @('retitle', '-Id', 'T999', '-Title', 'x')
+} -Throws
+Assert-RefusedSideEffectFree 'T308e empty title refused with no state/journal change' @((Join-Path $pT308 '.harness\tasks.json'), (Join-Path $pT308 '.harness\journal.jsonl')) {
+    Invoke-HInProcess -Proj $pT308 -Cmd @('retitle', '-Id', 'T001', '-Title', '')
+} -Throws
+Assert-RefusedSideEffectFree 'T308e2 whitespace-only title refused with no state/journal change' @((Join-Path $pT308 '.harness\tasks.json'), (Join-Path $pT308 '.harness\journal.jsonl')) {
+    Invoke-HInProcess -Proj $pT308 -Cmd @('retitle', '-Id', 'T001', '-Title', '   ')
+} -Throws
+
+# Journal replay reconstructs the retitled board (corrupt snapshot -> rebuild).
+Set-Content (Join-Path $pT308 '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT308 @('list')
+$t308 = Get-T308Task $pT308 'T001'
+Assert-True 'T308f journal replay reconstructs the new title' ($t308.title -eq "owner's title")
+Assert-True 'T308f2 journal replay reconstructs the new description' ($t308.description -eq "it's described")
+$t308Dep = Get-T308Task $pT308 'T002'
+Assert-True 'T308f3 replay preserves unrelated tasks' ($t308Dep.title -eq 'dependent task' -and ([string]$t308Dep.deps) -eq 'T001')
 # ---------------------------------------------------------------- T313 / #355 bounded report rendering + archive rotation
 # Helpers: an over-cap board is built directly in the engine's JSON schema (no
 # hundreds of engine invocations), and archive chunks are read as text.
