@@ -273,9 +273,9 @@ raises a signal even when no orchestrator turn is active. The stage emits
      `ENOTFOUND`, `EAI_AGAIN`, connection-level 5xx) across **distinct
      dispatches** (session messages or `-TransportEventsPath`);
   2. a local worker in the active chain failing its health probe for >=2
-     consecutive checks (reads the companion
-     `orchestration/state/worker-model-health.json` when present; no script
-     dependency);
+     consecutive checks (defaults `-HealthStatePath` to the companion
+     `orchestration/state/worker-model-health.json` in both the checker shim
+     and the alert stage when present, read-only; no script dependency);
   3. selector chain empty (`tier=none`).
   - HTTP 429 / `provider.rate-limit` is **never** an outage trigger: rate limits
     remain model-level cooldowns in `worker-model-cooldown.json`.
@@ -303,10 +303,11 @@ raises a signal even when no orchestrator turn is active. The stage emits
 
 - **Dry-run / tests:** `-OutageAlertDryRun` (or `-DryRun` on the alert script)
   performs the full trigger/dedupe/clear rehearsal with **zero live GitHub
-  writes** and writes state/evidence only to explicitly supplied
-  `-AlertStatePath` / `-AlertEvidenceDir`. `-NoOutageAlert` restores pure
-  checker output. Tests: `pwsh tools/worker-outage-alert-tests.ps1` (48
-  assertions, PS 7 + PS 5.1, fake `gh` guard).
+  writes**, refuses default state/evidence paths, and writes state/evidence
+  only to explicitly supplied `-AlertStatePath` / `-AlertEvidenceDir`.
+  `-NoOutageAlert` restores pure checker output. Tests:
+  `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1,
+  fake `gh` guard).
 - **Safety:** never kills processes, never loads/unloads or changes model
   residency, never logs credentials; no circular dependency on companion health
   probe / retry / llama-swap watchdog scripts (read-only state inputs only).

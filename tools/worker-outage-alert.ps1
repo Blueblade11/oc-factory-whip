@@ -152,10 +152,17 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 $utc = Get-OutageUtcNow $Now
 $checkedAt = ConvertTo-OutageIso $utc
 $lookbackStart = $utc.AddMinutes(-1 * [Math]::Max(1, $LookbackMinutes))
-if (-not $StatePath) { $StatePath = Get-OutageDefaultStatePath }
-if (-not $EvidenceDir) { $EvidenceDir = Get-OutageDefaultEvidenceDir }
 $stateIsExplicit = ($PSBoundParameters.ContainsKey('StatePath') -and [bool]$StatePath)
 $evidenceIsExplicit = ($PSBoundParameters.ContainsKey('EvidenceDir') -and [bool]$EvidenceDir)
+if ($DryRun -and (-not $stateIsExplicit -or -not $evidenceIsExplicit)) {
+    throw 'DryRun refuses default -StatePath / -EvidenceDir; pass explicit temporary -StatePath and -EvidenceDir'
+}
+if (-not $StatePath) { $StatePath = Get-OutageDefaultStatePath }
+if (-not $EvidenceDir) { $EvidenceDir = Get-OutageDefaultEvidenceDir }
+# T333 (#402) corrective fix A: default to the companion health-probe state so
+# trigger #2 fires on the unattended 10-minute scheduled check (read-only).
+$defaultHealthStatePath = Join-Path (Get-OutageRepoRoot) 'orchestration\state\worker-model-health.json'
+if (-not $HealthStatePath) { $HealthStatePath = $defaultHealthStatePath }
 $writeState = (-not $DryRun) -or $stateIsExplicit
 $writeEvidence = (-not $DryRun) -or $evidenceIsExplicit
 
@@ -212,10 +219,24 @@ if (Test-Path -LiteralPath $StatePath) {
 if (-not $state) {
     $state = [pscustomobject]$defaultState
 } else {
-    # backfill any missing counter fields
-    foreach ($p in $defaultState.counters.PSObject.Properties) {
-        if (-not ($state.counters.PSObject.Properties[$p.Name])) {
-            $state.counters | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value
+    # Backfill any missing counter fields using an explicit KEY NAME list.
+    # Never enumerate PSObject.Properties on an [ordered] dictionary: under
+    # Windows PowerShell 5.1 that yields CLR dictionary properties (Count,
+    # Keys, Values, SyncRoot, ...) which pollute persisted state.
+    $expectedCounterKeys = @(
+        'consecutive_transport_failures',
+        'transport_dispatch_ids',
+        'consecutive_failed_health_checks',
+        'consecutive_healthy_checks',
+        'rate_limits_seen',
+        'last_healthy_probe_at',
+        'last_check_at',
+        'last_issue_comment_at',
+        'last_issue_signature'
+    )
+    foreach ($key in $expectedCounterKeys) {
+        if (-not ($state.counters.PSObject.Properties[$key])) {
+            $state.counters | Add-Member -NotePropertyName $key -NotePropertyValue $defaultState.counters[$key]
         }
     }
     if (-not ($state.PSObject.Properties['history'])) { $state | Add-Member -NotePropertyName 'history' -NotePropertyValue @() }
@@ -708,6 +729,7 @@ $result = [ordered]@{
     issue = $state.issue
     evidence_path = $state.evidence_path
     state_path = $StatePath
+    health_state_path = $HealthStatePath
     dry_run = [bool]$DryRun
     github_actions_planned = @($plannedGh)
     notes = @($notes)

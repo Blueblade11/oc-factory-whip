@@ -48,6 +48,13 @@ $ErrorActionPreference = 'Stop'
 $target = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\worker-rate-limit-check.ps1'
 if (-not (Test-Path -LiteralPath $target)) { Write-Error "module source not found: $target"; exit 2 }
 $alertScript = if ($OutageAlertScript) { $OutageAlertScript } else { Join-Path $PSScriptRoot 'worker-outage-alert.ps1' }
+# T333 (#402) corrective fix A: default -HealthStatePath to the companion
+# health-probe state so trigger #2 is wired into the unattended scheduled check.
+if (-not $HealthStatePath) {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $candidateHealth = Join-Path $repoRoot 'orchestration\state\worker-model-health.json'
+    if (Test-Path -LiteralPath $candidateHealth) { $HealthStatePath = $candidateHealth }
+}
 
 if ($MyInvocation.InvocationName -eq '.') {
     if (Test-Path -LiteralPath $alertScript) { . $alertScript }

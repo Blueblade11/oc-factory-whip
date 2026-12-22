@@ -164,6 +164,53 @@ Assert 'T08 shim 429 fixtures: rate_limits_detected > 0' ([int]$shim429.rate_lim
 Assert 'T08 shim 429 fixtures: no outage alert' ($shim429.worker_outage_alert.triggered -eq $false -and $shim429.worker_outage_alert.status -eq 'idle')
 Assert 'T08 zero live gh calls' (-not (Test-Path -LiteralPath $sentinel))
 
+# --- T10: default -HealthStatePath is wired in both alert script and shim (no -HealthStatePath arg) ---
+$isoRoot = Join-Path $work 'isolated-repo'
+$isoTools = Join-Path $isoRoot 'tools'
+$isoModTools = Join-Path $isoRoot 'modules\factory-tools\tools'
+$isoState = Join-Path $isoRoot 'orchestration\state'
+$isoEvidence = Join-Path $isoRoot 'evidence'
+foreach ($d in @($isoTools, $isoModTools, $isoState, $isoEvidence)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+Copy-Item -LiteralPath $alertScript -Destination (Join-Path $isoTools 'worker-outage-alert.ps1') -Force
+Copy-Item -LiteralPath $checkShim -Destination (Join-Path $isoTools 'worker-rate-limit-check.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $scriptDir '..\modules\factory-tools\tools\worker-rate-limit-check.ps1') -Destination (Join-Path $isoModTools 'worker-rate-limit-check.ps1') -Force
+$defaultHealth = Join-Path $isoState 'worker-model-health.json'
+Write-JsonFile $defaultHealth '{"checked_at":"2026-12-22T15:00:00Z","providers":{"llama-local/qwen3.5-4b":{"healthy":false,"consecutive_failures":1,"last_healthy_at":"2026-12-22T14:50:00Z"}}}'
+$isoAlertState = Join-Path $isoState 'worker-outage-alert.json'
+$isoAlert = Join-Path $isoTools 'worker-outage-alert.ps1'
+$isoShim = Join-Path $isoTools 'worker-rate-limit-check.ps1'
+$a1 = (& $isoAlert -Now '2026-12-22T15:00:00Z' -DryRun -StatePath $isoAlertState -EvidenceDir $isoEvidence 2>&1 | Out-String).Trim() | ConvertFrom-Json
+$a2 = (& $isoAlert -Now '2026-12-22T15:10:00Z' -DryRun -StatePath $isoAlertState -EvidenceDir $isoEvidence 2>&1 | Out-String).Trim() | ConvertFrom-Json
+Assert 'T10 alert script defaults health state path when omitted' ($a1.health_state_path -eq $defaultHealth) ("got=$($a1.health_state_path)")
+Assert 'T10 first default health failure does not trigger' ($a1.triggered -eq $false -and (@($a1.local_health_failed) -contains 'llama-local/qwen3.5-4b'))
+Assert 'T10 second consecutive default health failure triggers local-health-probe' ($a2.triggered -eq $true -and (@($a2.triggers) -contains 'local-health-probe')) ("got=$($a2.triggers -join ',')")
+$isoShimState = Join-Path $isoState 'shim-alert.json'
+$s1 = (& $isoShim -Now '2026-12-22T15:00:00Z' -SkipDetection -NoNextSelection -AlertStatePath $isoShimState -AlertEvidenceDir $isoEvidence -OutageAlertDryRun 2>&1 | Out-String).Trim() | ConvertFrom-Json
+$s2 = (& $isoShim -Now '2026-12-22T15:10:00Z' -SkipDetection -NoNextSelection -AlertStatePath $isoShimState -AlertEvidenceDir $isoEvidence -OutageAlertDryRun 2>&1 | Out-String).Trim() | ConvertFrom-Json
+Assert 'T10 shim defaults health state path when omitted' ($s1.worker_outage_alert.health_state_path -eq $defaultHealth) ("got=$($s1.worker_outage_alert.health_state_path)")
+Assert 'T10 shim (no -HealthStatePath arg) fires local-health-probe on 2nd check' ($s1.worker_outage_alert.triggered -eq $false -and $s2.worker_outage_alert.triggered -eq $true -and (@($s2.worker_outage_alert.triggers) -contains 'local-health-probe')) ("got=$($s2.worker_outage_alert.triggers -join ',')")
+Assert 'T10 zero live gh calls' (-not (Test-Path -LiteralPath $sentinel))
+
+# --- T11: backfill uses fixed key names (no PS5.1 [ordered] PSObject junk) ---
+$partialState = Join-Path $work 'state\partial-counters.json'
+Write-JsonFile $partialState '{"schema_version":"1.0","updated_at":"2026-12-22T16:00:00Z","status":"idle","alert":null,"issue":null,"counters":{"consecutive_transport_failures":1}}'
+& $alertScript -Now '2026-12-22T16:10:00Z' -HealthStatePath $health1 -DryRun -StatePath $partialState -EvidenceDir $evidenceDir | Out-Null
+$backfilledKeys = @((Get-Content -LiteralPath $partialState -Raw | ConvertFrom-Json).counters.PSObject.Properties.Name | Sort-Object)
+$expectedKeys = @('consecutive_failed_health_checks','consecutive_healthy_checks','consecutive_transport_failures','last_check_at','last_healthy_probe_at','last_issue_comment_at','last_issue_signature','rate_limits_seen','transport_dispatch_ids')
+$junkKeys = @('Count','IsReadOnly','Keys','Values','IsFixedSize','SyncRoot','IsSynchronized')
+Assert 'T11 all 9 expected counter keys backfilled' ((@($expectedKeys | Where-Object { $backfilledKeys -notcontains $_ })).Count -eq 0) ("keys=$($backfilledKeys -join ',')")
+Assert 'T11 no CLR/[ordered] dictionary junk keys in persisted state' ((@($junkKeys | Where-Object { $backfilledKeys -contains $_ })).Count -eq 0) ("keys=$($backfilledKeys -join ',')")
+
+# --- T12: -DryRun refuses default state/evidence paths (C) ---
+Remove-Item -LiteralPath $isoAlertState -Force -ErrorAction SilentlyContinue
+try {
+    $refuseOut = (& $isoAlert -DryRun -Now '2026-12-22T17:00:00Z' -HealthProbeStatus 'healthy' 2>&1 | Out-String)
+} catch {
+    $refuseOut = $_.Exception.Message
+}
+Assert 'T12 DryRun refuses default StatePath/EvidenceDir' ($refuseOut -match 'DryRun refuses default') ("out=$refuseOut")
+Assert 'T12 no default state written by refused DryRun' (-not (Test-Path -LiteralPath $isoAlertState))
+
 # --- T09: safety invariants + no alert when no state exists ---
 $alertSource = [System.IO.File]::ReadAllText($alertScript)
 Assert 'T09 no process termination in alert script' ($alertSource -notmatch 'Stop-Process|taskkill|kill\s*-9')
