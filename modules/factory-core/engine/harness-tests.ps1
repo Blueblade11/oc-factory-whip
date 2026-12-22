@@ -3814,6 +3814,117 @@ Run-H $pT237 @('reopen', '-Id', 'T001', '-KeepStages')
 $t237 = Get-T237Task $pT237
 Assert-True 'T237h3 repeat reopen after rebuild preserves deliverable identity' (@($t237.verification | Where-Object { [string]$_.deliverable -eq $fp237 }).Count -eq 2)
 
+# ---------------------------------------------------------------- T313 / #355 bounded report rendering + archive rotation
+# Helpers: an over-cap board is built directly in the engine's JSON schema (no
+# hundreds of engine invocations), and archive chunks are read as text.
+
+function New-T313Board {
+    param([string]$Name, [int]$Count, [int]$TitlePad = 200, [int]$DescPad = 900)
+    $p = New-TestProject $Name
+    Run-H $p @('init')
+    $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+    $list = @()
+    for ($i = 1; $i -le $Count; $i++) {
+        $id = 'T{0:D3}' -f $i
+        $list += [ordered]@{
+            id = $id; title = ("task $id " + ('t' * $TitlePad)); status = 'Completed'; agent = 'implementer'
+            priority = 3; attempts = 0; maxAttempts = 3; deps = @(); files = @("src/$id.txt")
+            verify = @(1, 2, 3)
+            verification = @([ordered]@{ stage = 1; result = 'pass'; note = 'ok'; evidence = "evidence/$id.txt"; by = 'external-verifier' })
+            deliverables = @("out/$id.txt"); description = ("desc $id " + ('d' * $DescPad))
+            outcome = 'done'; accept = 'green'
+        }
+    }
+    $st.tasks = $list
+    ($st | ConvertTo-Json -Depth 12) | Set-Content (Join-Path $p '.harness\tasks.json') -Encoding utf8
+    return $p
+}
+
+function Get-T313ArchiveText {
+    param([string]$Proj, [string]$Base)
+    $txt = ''
+    foreach ($f in @(Get-ChildItem (Join-Path $Proj '.harness\archive') -Filter "$Base-*.md" -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $txt += (Get-Content $f.FullName -Raw -Encoding UTF8)
+    }
+    return $txt
+}
+
+# (a) under-cap board: no archive is created and a repeat report changes nothing.
+$pT313a = New-TestProject 'proj-t313-small'
+Run-H $pT313a @('init')
+Run-H $pT313a @('add', '-Title', 'small task', '-Files', 'a.txt')
+Assert-Ok 'T313a report renders on an under-cap board' $pT313a @('report') 'Report rendered'
+Assert-True 'T313a1 under-cap report creates no archive' (-not (Test-Path (Join-Path $pT313a '.harness\archive')))
+$smallTasks = Get-Content (Join-Path $pT313a '.harness\TASKS.md') -Raw
+Assert-True 'T313a2 under-cap TASKS.md still carries the entry' ($smallTasks.Contains('## T001 ') -and $smallTasks.Contains('small task'))
+$fpSmall = @{}
+foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { $fpSmall[$n] = Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md") }
+Run-H $pT313a @('report')
+$smallNoop = $true
+foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if ((Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md")) -ne $fpSmall[$n]) { $smallNoop = $false } }
+Assert-True 'T313a3 under-cap repeat report is a no-op (same live bytes)' $smallNoop
+
+# (b) over-cap board: oldest entries rotate verbatim into .harness/archive/,
+# the live files stay bounded with a pointer, and a repeat run is a no-op.
+$pT313b = New-T313Board -Name 'proj-t313-big' -Count 60
+Assert-Ok 'T313b report renders on an over-cap board' $pT313b @('report') 'Report rendered'
+$liveTasks = Get-Content (Join-Path $pT313b '.harness\TASKS.md') -Raw
+$liveState = Get-Content (Join-Path $pT313b '.harness\PROJECT_STATE.md') -Raw
+$liveDeliv = Get-Content (Join-Path $pT313b '.harness\DELIVERABLES.md') -Raw
+$archTasks = Get-T313ArchiveText $pT313b 'TASKS'
+$archState = Get-T313ArchiveText $pT313b 'PROJECT_STATE'
+$archDeliv = Get-T313ArchiveText $pT313b 'DELIVERABLES'
+Assert-True 'T313b1 TASKS.md bounded (< 40 KB) and rotated' (((Get-Item (Join-Path $pT313b '.harness\TASKS.md')).Length -lt 40960) -and $archTasks.Length -gt 0)
+Assert-True 'T313b2 TASKS.md carries the archive pointer' ($liveTasks.Contains('Older entries archived under .harness/archive/'))
+Assert-True 'T313b3 oldest TASKS entry left the window, newest stayed' ((-not $liveTasks.Contains('## T001 ')) -and $liveTasks.Contains('## T060 '))
+$desc1 = 'desc T001 ' + ('d' * 900)
+Assert-True 'T313b4 archived TASKS block preserved verbatim' ($archTasks.Contains($desc1) -and $archTasks.Contains('## T001 '))
+$onceTasks = $true
+for ($i = 1; $i -le 60; $i++) { $id = 'T{0:D3}' -f $i; if ([regex]::Matches(($archTasks + $liveTasks), "(?m)^## $id ").Count -ne 1) { $onceTasks = $false } }
+Assert-True 'T313b5 every TASKS entry appears exactly once across live + archive' $onceTasks
+Assert-True 'T313b6 PROJECT_STATE bounded and rotated' (((Get-Item (Join-Path $pT313b '.harness\PROJECT_STATE.md')).Length -lt 40960) -and $archState.Length -gt 0)
+Assert-True 'T313b7 PROJECT_STATE carries the archive pointer' ($liveState.Contains('Older milestones archived under .harness/archive/'))
+$onceState = $true
+for ($i = 1; $i -le 60; $i++) { $id = 'T{0:D3}' -f $i; if ([regex]::Matches(($archState + $liveState), "(?m)^- \*\*$id\*\* ").Count -ne 1) { $onceState = $false } }
+Assert-True 'T313b8 every milestone appears exactly once across live + archive' $onceState
+Assert-True 'T313b9 DELIVERABLES bounded and rotated' (((Get-Item (Join-Path $pT313b '.harness\DELIVERABLES.md')).Length -lt 40960) -and $archDeliv.Length -gt 0)
+Assert-True 'T313b10 DELIVERABLES carries the archive pointer' ($liveDeliv.Contains('Older deliverables archived under .harness/archive/'))
+$onceDeliv = $true
+for ($i = 1; $i -le 60; $i++) { $id = 'T{0:D3}' -f $i; if ([regex]::Matches(($archDeliv + $liveDeliv), "(?m)^## $id ").Count -ne 1) { $onceDeliv = $false } }
+Assert-True 'T313b11 every deliverable appears exactly once across live + archive' $onceDeliv
+$journalB = @(Get-Content (Join-Path $pT313b '.harness\journal.jsonl'))
+$archEvents = @($journalB | Where-Object { $_ -like '*"cmd":"archive"*' })
+$perFile = $true
+foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if (@($archEvents | Where-Object { $_ -match "file=$n " }).Count -lt 1) { $perFile = $false } }
+Assert-True 'T313b12 archive event journalled per rotated file' ($archEvents.Count -ge 3 -and $perFile)
+$snapB = @{}
+foreach ($f in @(Get-ChildItem (Join-Path $pT313b '.harness') -Filter '*.md' -File) + @(Get-ChildItem (Join-Path $pT313b '.harness\archive') -File)) { $snapB[$f.FullName] = Get-FileFingerprint $f.FullName }
+Run-H $pT313b @('report')
+$sameB = $true
+foreach ($k in $snapB.Keys) { if ((Get-FileFingerprint $k) -ne $snapB[$k]) { $sameB = $false } }
+Assert-True 'T313b13 repeat report is a no-op (live + archive bytes unchanged)' $sameB
+$archEventsAfter = @(Get-Content (Join-Path $pT313b '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"archive"*' })
+Assert-True 'T313b14 repeat report journals no further archive event' ($archEventsAfter.Count -eq $archEvents.Count)
+
+# (c) journal-derived rebuild: archive events replay as journal-only metadata.
+$pT313c = New-TestProject 'proj-t313-rebuild'
+Run-H $pT313c @('init')
+for ($i = 1; $i -le 30; $i++) { Run-H $pT313c @('add', '-Title', "rebuild $i", '-Desc', ('r' * 800), '-Files', "src/r$i.txt") }
+Run-H $pT313c @('report')
+$journalC = @(Get-Content (Join-Path $pT313c '.harness\journal.jsonl'))
+Assert-True 'T313c1 rotation journalled an archive event' (@($journalC | Where-Object { $_ -like '*"cmd":"archive"*' }).Count -ge 1)
+$beforeC = Get-Content (Join-Path $pT313c '.harness\tasks.json') -Raw | ConvertFrom-Json
+Set-Content (Join-Path $pT313c '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT313c @('list')
+$afterC = Read-StateJson (Join-Path $pT313c '.harness\tasks.json')
+Assert-True 'T313c2 journal replay accepts archive events and rebuilds' ($null -ne $afterC -and @($afterC.tasks).Count -eq 30)
+$mismatchC = 0
+foreach ($t in $beforeC.tasks) {
+    $a = @($afterC.tasks | Where-Object { $_.id -eq $t.id })
+    if ($a.Count -ne 1 -or $a[0].title -ne $t.title -or $a[0].status -ne $t.status) { $mismatchC++ }
+}
+Assert-True 'T313c3 rebuilt board matches the pre-corruption board' ($mismatchC -eq 0)
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0

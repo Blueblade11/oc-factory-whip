@@ -619,6 +619,16 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^commit='(.*)' branch='(.*)' files=(\d+) applied=(\d+) force=(True|False)(?: reason='(.*)')?$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'restore' journal event for '$id': $detail" }
             }
+            'archive' {
+                # T313/#355: report archive rotation. The archive chunks and the
+                # dedupe index live OUTSIDE tasks.json, so the rebuild never
+                # reconstructs them - this case exists for journal-only
+                # recognition with strict detail validation (fail closed like
+                # every other event type: an unparseable detail refuses the
+                # rebuild). An archive event never alters task state.
+                $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
+            }
             { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
@@ -3436,6 +3446,182 @@ function Reap-StaleTasks {
 
 # ---------------------------------------------------------------- reporting
 
+# Bounded report rendering / archive rotation (T313, issue #355).
+# report is the long-term-memory writer: TASKS.md, DELIVERABLES.md and
+# PROJECT_STATE.md grow with the board, so an unbounded dump becomes a huge
+# context carrier (audit T312: TASKS.md ~140k tokens, DELIVERABLES.md ~55k).
+# Each file is rendered as a bounded recent window (newest entries up to a byte
+# budget; the header is always kept). Entries that fall out of the window are
+# moved VERBATIM into .harness/archive/<FILE>-<nnn>.md - append-only chunks that
+# are never rewritten. Rotation is idempotent: a block is archived at most once,
+# keyed by its SHA-256 in .harness/archive/index.json, so re-running report with
+# nothing new appends nothing and journals nothing. Every rotation journals an
+# 'archive' event (file, entries, bytes, archive path) that journal replay
+# recognises as journal-only metadata. Nothing is deleted: chunks are exact
+# concatenations of the moved blocks and the live file keeps everything not
+# moved plus a pointer to the archive.
+
+$script:ReportFileCaps = @{
+    TASKS         = 24576   # ~6k tokens
+    DELIVERABLES  = 24576   # ~6k tokens
+    PROJECT_STATE = 12288   # ~3k tokens (audit T312 D-2 target: <= 12 KB)
+}
+$script:ArchiveChunkCapBytes = 1048576
+$script:ReportPointerReserve = 512
+$script:ReportStampPattern = '_Generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC_'
+
+function Get-TextSha256 {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text)) }
+    finally { $sha.Dispose() }
+    return (($digest | ForEach-Object { $_.ToString('X2') }) -join '')
+}
+
+function Get-TextByteCount {
+    param([string]$Text)
+    if ($null -eq $Text) { return 0 }
+    return [System.Text.Encoding]::UTF8.GetByteCount($Text)
+}
+
+function Get-ArchiveDir { param([string]$HarnessDir) return (Join-Path $HarnessDir 'archive') }
+
+function Get-ArchiveIndexPath { param([string]$HarnessDir) return (Join-Path (Get-ArchiveDir $HarnessDir) 'index.json') }
+
+function Read-ArchiveIndex {
+    # Dedupe index of already-archived block hashes per rendered file. It is
+    # only a cache: a missing/damaged index costs at most a content re-check
+    # (Invoke-ArchiveRotation also scans the chunks), never a board change.
+    param([string]$HarnessDir)
+    $idx = @{}
+    $p = Get-ArchiveIndexPath $HarnessDir
+    if (Test-Path -LiteralPath $p) {
+        try {
+            $obj = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in $obj.PSObject.Properties) { $idx[$prop.Name] = @($prop.Value) }
+        }
+        catch { $idx = @{} }
+    }
+    return $idx
+}
+
+function Write-ArchiveIndex {
+    param([string]$HarnessDir, [hashtable]$Index)
+    $obj = [ordered]@{}
+    foreach ($k in ($Index.Keys | Sort-Object)) { $obj[$k] = @($Index[$k] | Where-Object { $_ }) }
+    Set-Content -LiteralPath (Get-ArchiveIndexPath $HarnessDir) -Value ($obj | ConvertTo-Json -Depth 5) -Encoding utf8
+}
+
+function Get-ArchiveChunkFiles {
+    param([string]$HarnessDir, [string]$BaseName)
+    return @(Get-ChildItem -LiteralPath (Get-ArchiveDir $HarnessDir) -Filter "$BaseName-*.md" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+}
+
+function Get-ArchiveChunkPath {
+    # Latest chunk for a rendered file; rolls to the next number at the chunk cap.
+    param([string]$HarnessDir, [string]$BaseName)
+    $chunks = @(Get-ArchiveChunkFiles $HarnessDir $BaseName)
+    if (-not $chunks.Count) { return (Join-Path (Get-ArchiveDir $HarnessDir) "$BaseName-001.md") }
+    $last = $chunks[-1]
+    if ($last.Length -ge $script:ArchiveChunkCapBytes) {
+        $n = [int]([regex]::Match($last.BaseName, '(\d+)$').Groups[1].Value) + 1
+        return (Join-Path (Get-ArchiveDir $HarnessDir) ('{0}-{1:D3}.md' -f $BaseName, $n))
+    }
+    return $last.FullName
+}
+
+function Read-ArchiveText {
+    # Concatenated archive content for a rendered file (index-loss healing).
+    param([string]$HarnessDir, [string]$BaseName)
+    $text = ''
+    foreach ($f in @(Get-ArchiveChunkFiles $HarnessDir $BaseName)) {
+        $text += (Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8)
+    }
+    return $text
+}
+
+function Invoke-ArchiveRotation {
+    # Appends blocks that left the live window to the archive (oldest first).
+    # Idempotent: a block whose hash is indexed - or whose exact text already
+    # exists in the archive - is skipped, so a repeat report appends nothing.
+    # Updates $Index in place; returns $true when the index gained hashes.
+    param([string]$HarnessDir, [string]$BaseName, [string[]]$Blocks, [hashtable]$Index)
+    if (-not $Blocks.Count) { return $false }
+    $known = @{}
+    foreach ($h in @($Index[$BaseName])) { if ($h) { $known[[string]$h] = $true } }
+    $archiveText = $null
+    $chunkPath = $null
+    $moved = 0
+    $movedBytes = 0
+    $newHashes = @()
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    foreach ($b in $Blocks) {
+        $h = Get-TextSha256 $b
+        if ($known.ContainsKey($h)) { continue }
+        if ($null -eq $archiveText) { $archiveText = Read-ArchiveText $HarnessDir $BaseName }
+        if ($archiveText.Contains($b)) { $known[$h] = $true; $newHashes += $h; continue }   # index lost/desynced: content already preserved
+        if (-not $chunkPath) {
+            $dir = Get-ArchiveDir $HarnessDir
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            $chunkPath = Get-ArchiveChunkPath -HarnessDir $HarnessDir -BaseName $BaseName
+        }
+        [System.IO.File]::AppendAllText($chunkPath, $b, $utf8)
+        $known[$h] = $true
+        $newHashes += $h
+        $moved++
+        $movedBytes += (Get-TextByteCount $b)
+    }
+    if ($newHashes.Count) {
+        $Index[$BaseName] = @(@($Index[$BaseName] | Where-Object { $_ }) + $newHashes)
+    }
+    if ($moved) {
+        Write-Journal $HarnessDir 'archive' '' ("file=$BaseName entries=$moved bytes=$movedBytes archive='{0}'" -f $chunkPath)
+    }
+    return ($newHashes.Count -gt 0)
+}
+
+function Get-ArchivePointer {
+    # One-line pointer to the archive, rendered in the live file at the cut.
+    param([string]$HarnessDir, [string]$BaseName, [hashtable]$Index, [string]$Label = 'entries')
+    $entries = @($Index[$BaseName] | Where-Object { $_ })
+    if (-not $entries.Count) { return $null }
+    $bytes = 0
+    foreach ($c in @(Get-ArchiveChunkFiles $HarnessDir $BaseName)) { $bytes += $c.Length }
+    return "> Older $Label archived under .harness/archive/ ($BaseName-*.md; $($entries.Count) entries, $bytes bytes)."
+}
+
+function Select-ReportWindow {
+    # Newest contiguous suffix of $Entries that fits the file's byte budget.
+    # Returns KeepFrom (index of the first kept entry).
+    param([string]$BaseName, [int]$PinnedBytes, [string[]]$Entries)
+    $budget = [int]$script:ReportFileCaps[$BaseName] - $PinnedBytes - $script:ReportPointerReserve
+    $keepFrom = $Entries.Count
+    $used = 0
+    for ($i = $Entries.Count - 1; $i -ge 0; $i--) {
+        $n = Get-TextByteCount $Entries[$i]
+        if (($used + $n) -gt $budget) { break }
+        $used += $n
+        $keepFrom = $i
+    }
+    return [pscustomobject]@{ KeepFrom = $keepFrom; Used = $used }
+}
+
+function Write-RenderedMemoryFile {
+    # Writes only when the content changed. The _Generated stamp is volatile,
+    # so content identical modulo the stamp leaves the file untouched - a
+    # repeat report is a true no-op with the same live bytes.
+    param([string]$Path, [string]$Content)
+    if (Test-Path -LiteralPath $Path) {
+        $old = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        if ($null -eq $old) { $old = '' }
+        $a = [regex]::Replace($old, $script:ReportStampPattern, '_Generated: <stamp>_')
+        $b = [regex]::Replace($Content, $script:ReportStampPattern, '_Generated: <stamp>_')
+        if ($a -eq $b) { return $false }
+    }
+    Set-Content -LiteralPath $Path -Value $Content -Encoding utf8
+    return $true
+}
+
 function Update-Report {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -3445,96 +3631,148 @@ function Update-Report {
     $State = Read-State $harnessDir
     $tasks = @($State.tasks | ForEach-Object { [pscustomobject]@{ k = [string]$_.id; t = $_ } } | Sort-Object k | ForEach-Object { $_.t })
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+    $leaf = Split-Path $projectRoot -Leaf
+    $done = @($tasks | Where-Object { $_.status -eq 'Completed' })
+    $notDone = @($tasks | Where-Object { $_.status -ne 'Completed' })
+    $archiveIndex = Read-ArchiveIndex $harnessDir
+    $indexChanged = $false
 
-    # ---- TASKS.md (engine-rendered)
-    $sb = [System.Text.StringBuilder]::new()
-    [void]$sb.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
-    [void]$sb.AppendLine("# Tasks — $(Split-Path $projectRoot -Leaf)")
-    [void]$sb.AppendLine("")
-    [void]$sb.AppendLine("_Generated: ${now}_")
-    [void]$sb.AppendLine("")
-    [void]$sb.AppendLine("| ID | Status | Agent | Prio | Attempts | Deps | Title |")
-    [void]$sb.AppendLine("|----|--------|-------|------|----------|------|-------|")
+    # ---- TASKS.md (engine-rendered): one entry per task = board row + detail
+    # section, so the whole rendered board (not just the sections) is preserved
+    # in the archive when the window moves.
+    $tasksPre = [System.Text.StringBuilder]::new()
+    [void]$tasksPre.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
+    [void]$tasksPre.AppendLine("# Tasks — $leaf")
+    [void]$tasksPre.AppendLine("")
+    [void]$tasksPre.AppendLine("_Generated: ${now}_")
+    [void]$tasksPre.AppendLine("")
+    [void]$tasksPre.AppendLine("| ID | Status | Agent | Prio | Attempts | Deps | Title |")
+    [void]$tasksPre.AppendLine("|----|--------|-------|------|----------|------|-------|")
+    $taskRows = @()
+    $taskSections = @()
+    $taskBlocks = @()
     foreach ($t in $tasks) {
-        [void]$sb.AppendLine("| $($t.id) | $($t.status) | $($t.agent) | $($t.priority) | $($t.attempts)/$($t.maxAttempts) | $(@($t.deps) -join ', ') | $($t.title) |")
-    }
-    [void]$sb.AppendLine("")
-    foreach ($t in $tasks) {
-        [void]$sb.AppendLine("## $($t.id) — $($t.title)")
-        [void]$sb.AppendLine("- **Status:** $($t.status)  |  **Agent:** $($t.agent)  |  **Priority:** $($t.priority)  |  **Attempts:** $($t.attempts)/$($t.maxAttempts)")
-        if ($t.description) { [void]$sb.AppendLine("- **Description:** $($t.description)") }
-        if ($t.outcome) { [void]$sb.AppendLine("- **Expected outcome:** $($t.outcome)") }
-        if ($t.accept) { [void]$sb.AppendLine("- **Acceptance criteria:** $($t.accept)") }
-        if (@($t.files).Count) { [void]$sb.AppendLine("- **Files:** $(@($t.files) -join ', ')") }
+        $row = "| $($t.id) | $($t.status) | $($t.agent) | $($t.priority) | $($t.attempts)/$($t.maxAttempts) | $(@($t.deps) -join ', ') | $($t.title) |"
+        $sec = [System.Text.StringBuilder]::new()
+        [void]$sec.AppendLine("## $($t.id) — $($t.title)")
+        [void]$sec.AppendLine("- **Status:** $($t.status)  |  **Agent:** $($t.agent)  |  **Priority:** $($t.priority)  |  **Attempts:** $($t.attempts)/$($t.maxAttempts)")
+        if ($t.description) { [void]$sec.AppendLine("- **Description:** $($t.description)") }
+        if ($t.outcome) { [void]$sec.AppendLine("- **Expected outcome:** $($t.outcome)") }
+        if ($t.accept) { [void]$sec.AppendLine("- **Acceptance criteria:** $($t.accept)") }
+        if (@($t.files).Count) { [void]$sec.AppendLine("- **Files:** $(@($t.files) -join ', ')") }
         if (@($t.verification).Count) {
-            [void]$sb.AppendLine("- **Verification:**")
+            [void]$sec.AppendLine("- **Verification:**")
             foreach ($v in @($t.verification)) {
-                [void]$sb.AppendLine("  - stage $($v.stage): **$($v.result)**$(if ($v.note) { " — $($v.note)" })$(if ($v.evidence) { " [evidence: $($v.evidence)]" })")
+                [void]$sec.AppendLine("  - stage $($v.stage): **$($v.result)**$(if ($v.note) { " — $($v.note)" })$(if ($v.evidence) { " [evidence: $($v.evidence)]" })")
             }
         }
-        if ($t.blockReason) { [void]$sb.AppendLine("- **Block reason:** $($t.blockReason)") }
-        if ($t.failureReason) { [void]$sb.AppendLine("- **Failure:** $($t.failureReason)$(if ($t.rootCause) { " — root cause: $($t.rootCause)" })") }
-        [void]$sb.AppendLine("")
+        if ($t.blockReason) { [void]$sec.AppendLine("- **Block reason:** $($t.blockReason)") }
+        if ($t.failureReason) { [void]$sec.AppendLine("- **Failure:** $($t.failureReason)$(if ($t.rootCause) { " — root cause: $($t.rootCause)" })") }
+        [void]$sec.AppendLine("")
+        $taskRows += $row
+        $taskSections += $sec.ToString()
+        $taskBlocks += ($row + [Environment]::NewLine + $sec.ToString())
     }
-    Set-Content (Join-Path $projectRoot '.harness\TASKS.md') $sb.ToString() -Encoding utf8
+    $winTasks = Select-ReportWindow -BaseName 'TASKS' -PinnedBytes (Get-TextByteCount $tasksPre.ToString()) -Entries $taskBlocks
+    $olderTasks = @()
+    for ($i = 0; $i -lt $winTasks.KeepFrom; $i++) { $olderTasks += $taskBlocks[$i] }
+    if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'TASKS' -Blocks $olderTasks -Index $archiveIndex) { $indexChanged = $true }
+    $tasksPtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'TASKS' -Index $archiveIndex
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append($tasksPre.ToString())
+    if ($tasksPtr) { [void]$sb.AppendLine($tasksPtr); [void]$sb.AppendLine("") }
+    for ($i = $winTasks.KeepFrom; $i -lt $taskRows.Count; $i++) { [void]$sb.AppendLine($taskRows[$i]) }
+    [void]$sb.AppendLine("")
+    for ($i = $winTasks.KeepFrom; $i -lt $taskSections.Count; $i++) { [void]$sb.Append($taskSections[$i]) }
+    Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\TASKS.md') -Content $sb.ToString()
 
-    # ---- PROJECT_STATE.md (PROJECT.md brief + engine status)
+    # ---- PROJECT_STATE.md (PROJECT.md brief + engine status): the milestone
+    # history rotates; the brief and current-status sections stay.
     $brief = ''
     $briefPath = Join-Path $projectRoot '.harness\PROJECT.md'
     if (Test-Path $briefPath) { $brief = (Get-Content $briefPath -Raw -Encoding UTF8).Trim() }
     $counts = $tasks | Group-Object status | ForEach-Object { "$($_.Name): $($_.Count)" }
     $active = @($tasks | Where-Object { $_.status -in @('Assigned', 'InProgress', 'AwaitingVerification') })
     $blockers = @($tasks | Where-Object { $_.status -in @('Blocked', 'Failed') })
-    $sb2 = [System.Text.StringBuilder]::new()
-    [void]$sb2.AppendLine("<!-- engine-rendered sections by harness.ps1 report; project brief from .harness/PROJECT.md -->")
-    [void]$sb2.AppendLine("# Project State — $(Split-Path $projectRoot -Leaf)")
-    [void]$sb2.AppendLine("")
-    if ($brief) { [void]$sb2.AppendLine($brief); [void]$sb2.AppendLine("") }
-    [void]$sb2.AppendLine("## Status snapshot")
-    [void]$sb2.AppendLine("")
-    [void]$sb2.AppendLine("_Generated: ${now}_  |  $(if ($counts) { $counts -join ' · ' } else { 'no tasks yet' })")
-    [void]$sb2.AppendLine("")
-    [void]$sb2.AppendLine("## Active work")
-    [void]$sb2.AppendLine("")
-    if ($active.Count) { foreach ($t in $active) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title) — $($t.status) ($($t.agent))" ) } }
-    else { [void]$sb2.AppendLine("- (none)") }
-    [void]$sb2.AppendLine("")
-    [void]$sb2.AppendLine("## Blockers / failures")
-    [void]$sb2.AppendLine("")
-    if ($blockers.Count) { foreach ($t in $blockers) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title) — $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
-    else { [void]$sb2.AppendLine("- (none)") }
-    [void]$sb2.AppendLine("")
-    [void]$sb2.AppendLine("## Completed milestones")
-    [void]$sb2.AppendLine("")
-    $done = @($tasks | Where-Object { $_.status -eq 'Completed' })
-    if ($done.Count) { foreach ($t in $done) { [void]$sb2.AppendLine("- **$($t.id)** $($t.title)$(if (@($t.deliverables).Count) { " — deliverables: $(@($t.deliverables) -join ', ')" })") } }
-    else { [void]$sb2.AppendLine("- (none yet)") }
-    Set-Content (Join-Path $projectRoot '.harness\PROJECT_STATE.md') $sb2.ToString() -Encoding utf8
-
-    # ---- DELIVERABLES.md (engine-rendered)
-    $sb3 = [System.Text.StringBuilder]::new()
-    [void]$sb3.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
-    [void]$sb3.AppendLine("# Deliverables — $(Split-Path $projectRoot -Leaf)")
-    [void]$sb3.AppendLine("")
-    [void]$sb3.AppendLine("_Generated: ${now}_")
-    [void]$sb3.AppendLine("")
+    $statePre = [System.Text.StringBuilder]::new()
+    [void]$statePre.AppendLine("<!-- engine-rendered sections by harness.ps1 report; project brief from .harness/PROJECT.md -->")
+    [void]$statePre.AppendLine("# Project State — $leaf")
+    [void]$statePre.AppendLine("")
+    if ($brief) { [void]$statePre.AppendLine($brief); [void]$statePre.AppendLine("") }
+    [void]$statePre.AppendLine("## Status snapshot")
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine("_Generated: ${now}_  |  $(if ($counts) { $counts -join ' · ' } else { 'no tasks yet' })")
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine("## Active work")
+    [void]$statePre.AppendLine("")
+    if ($active.Count) { foreach ($t in $active) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) — $($t.status) ($($t.agent))" ) } }
+    else { [void]$statePre.AppendLine("- (none)") }
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine("## Blockers / failures")
+    [void]$statePre.AppendLine("")
+    if ($blockers.Count) { foreach ($t in $blockers) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) — $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
+    else { [void]$statePre.AppendLine("- (none)") }
+    [void]$statePre.AppendLine("")
+    [void]$statePre.AppendLine("## Completed milestones")
+    [void]$statePre.AppendLine("")
+    $milestoneEntries = @()
     foreach ($t in $done) {
-        [void]$sb3.AppendLine("## $($t.id) — $($t.title)  [Verified]")
-        [void]$sb3.AppendLine("- **What/why:** $($t.description)")
-        [void]$sb3.AppendLine("- **Files:** $(@($t.files) -join ', ')")
-        [void]$sb3.AppendLine("- **Verification:** $(@($t.verification | ForEach-Object { "stage $($_.stage)=$($_.result)" }) -join ', ')")
+        $line = "- **$($t.id)** $($t.title)"
+        if (@($t.deliverables).Count) { $line += " — deliverables: $(@($t.deliverables) -join ', ')" }
+        $milestoneEntries += ($line + [Environment]::NewLine)
+    }
+    $winState = Select-ReportWindow -BaseName 'PROJECT_STATE' -PinnedBytes (Get-TextByteCount $statePre.ToString()) -Entries $milestoneEntries
+    $olderState = @()
+    for ($i = 0; $i -lt $winState.KeepFrom; $i++) { $olderState += $milestoneEntries[$i] }
+    if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Blocks $olderState -Index $archiveIndex) { $indexChanged = $true }
+    $statePtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Index $archiveIndex -Label 'milestones'
+    $sb2 = [System.Text.StringBuilder]::new()
+    [void]$sb2.Append($statePre.ToString())
+    if ($statePtr) { [void]$sb2.AppendLine($statePtr); [void]$sb2.AppendLine("") }
+    for ($i = $winState.KeepFrom; $i -lt $milestoneEntries.Count; $i++) { [void]$sb2.Append($milestoneEntries[$i]) }
+    if (-not $done.Count) { [void]$sb2.AppendLine("- (none yet)") }
+    Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\PROJECT_STATE.md') -Content $sb2.ToString()
+
+    # ---- DELIVERABLES.md (engine-rendered): verified deliverable entries rotate;
+    # the outstanding-work list stays (it is current state, not history).
+    $delivPre = [System.Text.StringBuilder]::new()
+    [void]$delivPre.AppendLine("<!-- engine-rendered by harness.ps1 report; do not edit by hand -->")
+    [void]$delivPre.AppendLine("# Deliverables — $leaf")
+    [void]$delivPre.AppendLine("")
+    [void]$delivPre.AppendLine("_Generated: ${now}_")
+    [void]$delivPre.AppendLine("")
+    $delivEntries = @()
+    foreach ($t in $done) {
+        $eb = [System.Text.StringBuilder]::new()
+        [void]$eb.AppendLine("## $($t.id) — $($t.title)  [Verified]")
+        [void]$eb.AppendLine("- **What/why:** $($t.description)")
+        [void]$eb.AppendLine("- **Files:** $(@($t.files) -join ', ')")
+        [void]$eb.AppendLine("- **Verification:** $(@($t.verification | ForEach-Object { "stage $($_.stage)=$($_.result)" }) -join ', ')")
         $ev = @($t.verification | Where-Object { $_.evidence } | ForEach-Object { $_.evidence }) -join ', '
         if (-not $ev) { $ev = '(inline results in TASKS.md)' }
-        [void]$sb3.AppendLine("- **Evidence:** $ev")
-        [void]$sb3.AppendLine("")
+        [void]$eb.AppendLine("- **Evidence:** $ev")
+        [void]$eb.AppendLine("")
+        $delivEntries += $eb.ToString()
     }
-    $notDone = @($tasks | Where-Object { $_.status -ne 'Completed' })
-    [void]$sb3.AppendLine("## Outstanding work")
-    [void]$sb3.AppendLine("")
-    if ($notDone.Count) { foreach ($t in $notDone) { [void]$sb3.AppendLine("- **$($t.id)** $($t.title) — $($t.status)") } }
-    else { [void]$sb3.AppendLine("- (none)") }
-    Set-Content (Join-Path $projectRoot '.harness\DELIVERABLES.md') $sb3.ToString() -Encoding utf8
+    $delivPost = [System.Text.StringBuilder]::new()
+    [void]$delivPost.AppendLine("## Outstanding work")
+    [void]$delivPost.AppendLine("")
+    if ($notDone.Count) { foreach ($t in $notDone) { [void]$delivPost.AppendLine("- **$($t.id)** $($t.title) — $($t.status)") } }
+    else { [void]$delivPost.AppendLine("- (none)") }
+    $pinnedDeliv = (Get-TextByteCount $delivPre.ToString()) + (Get-TextByteCount $delivPost.ToString())
+    $winDeliv = Select-ReportWindow -BaseName 'DELIVERABLES' -PinnedBytes $pinnedDeliv -Entries $delivEntries
+    $olderDeliv = @()
+    for ($i = 0; $i -lt $winDeliv.KeepFrom; $i++) { $olderDeliv += $delivEntries[$i] }
+    if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Blocks $olderDeliv -Index $archiveIndex) { $indexChanged = $true }
+    $delivPtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Index $archiveIndex -Label 'deliverables'
+    $sb3 = [System.Text.StringBuilder]::new()
+    [void]$sb3.Append($delivPre.ToString())
+    if ($delivPtr) { [void]$sb3.AppendLine($delivPtr); [void]$sb3.AppendLine("") }
+    for ($i = $winDeliv.KeepFrom; $i -lt $delivEntries.Count; $i++) { [void]$sb3.Append($delivEntries[$i]) }
+    [void]$sb3.Append($delivPost.ToString())
+    Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\DELIVERABLES.md') -Content $sb3.ToString()
 
+    if ($indexChanged) { Write-ArchiveIndex $harnessDir $archiveIndex }
     Write-Journal $harnessDir 'report' '' 'rendered TASKS.md, PROJECT_STATE.md, DELIVERABLES.md'
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
