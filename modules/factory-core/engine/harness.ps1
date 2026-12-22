@@ -70,7 +70,6 @@ param(
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
-    [switch]$Keep,           # migrate -Check: keep the temp db
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
@@ -460,6 +459,32 @@ function Repair-StateFromJournal {
             }
             'start' { $t['status'] = 'InProgress'; $t['updatedAt'] = $at }
             'impl-done' {
+                $t['claimedAt'] = $null
+                $t['workerPid'] = $null
+                $t['workerPidStart'] = $null
+                $t['implDoneAt'] = $at
+                $t['status'] = 'AwaitingVerification'
+                $t['updatedAt'] = $at
+            }
+            'doc-fix' {
+                # T242 (issue #334): direct orchestrator prose edit. Strict detail
+                # validation (fail closed); state transition mirrors impl-done.
+                # P008: replay must reconstruct identity + verification reset so a
+                # journal rebuild matches the live doc-fix transition exactly.
+                if ($detail -notmatch 'directEdit=true') { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $m = [regex]::Match($detail, "^files='([^']*)' reason='([^']*)'")
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'doc-fix' journal event for '$id': $detail" }
+                $mi = [regex]::Match($detail, " identity='([^']+)'")
+                if ($mi.Success) {
+                    $t['assignedAgent'] = $mi.Groups[1].Value
+                } elseif ([string]::IsNullOrWhiteSpace([string]$t['assignedAgent'])) {
+                    # Backward compat for pre-identity doc-fix events: deterministic
+                    # direct-edit identity (no implementer claim fabricated).
+                    $t['assignedAgent'] = 'orchestrator-doc-fix'
+                }
+                # doc-fix always resets verification records on the live path
+                # (T237 deliverable changed / full re-verification required).
+                $t['verification'] = @()
                 $t['claimedAt'] = $null
                 $t['workerPid'] = $null
                 $t['workerPidStart'] = $null
@@ -1323,6 +1348,7 @@ $script:OperationRiskTable = [ordered]@{
     'claim'         = 'ordinary write'
     'start'         = 'ordinary write'
     'impl-done'     = 'ordinary write'
+    'doc-fix'       = 'ordinary write'   # T242/#334: orchestrator direct prose edit -> AwaitingVerification (no self-verify)
     'verify'        = 'ordinary write'
     'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
@@ -2508,6 +2534,138 @@ function Complete-Impl {
     Set-TaskStatus $State $t 'AwaitingVerification' $harnessDir 'impl-done' $hd
     if ($collectNote) { Write-Output $collectNote }
     Write-Output "$Id -> AwaitingVerification"
+}
+
+function Normalize-DocFixPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path.Trim().Replace('\', '/')
+    while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+    while ($p.Contains('//')) { $p = $p -replace '//', '/' }
+    return $p.Trim('/')
+}
+
+function Test-DocFixDenied {
+    # Explicit denylist (fail-closed): code, scripts, manifests, G7/infra paths,
+    # agent/config/github trees, board state files and path traversal are never
+    # eligible for the lightweight prose-edit path.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (-not $p) { return $true }
+    if ($p -match '(^|/)\.\.(/|$)') { return $true }
+    $denyPrefixes = @('agents/', '.github/', 'config/', 'modules/', 'tools/', 'orchestration/', 'src/', 'tests/', '.git/')
+    foreach ($pref in $denyPrefixes) { if ($p.StartsWith($pref)) { return $true } }
+    $base = [System.IO.Path]::GetFileName($p)
+    if ($base -in @('tasks.json', 'journal.jsonl', 'manifest.json', 'harness.ps1', 'harness-tests.ps1')) { return $true }
+    if ($p -like '*harness.ps1*') { return $true }
+    $denyExts = @('.ps1', '.psm1', '.psd1', '.json', '.jsonl', '.yml', '.yaml', '.toml', '.cs', '.js', '.ts', '.py', '.sh', '.cmd', '.bat', '.exe', '.dll')
+    $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant()
+    if ($denyExts -contains $ext) { return $true }
+    return $false
+}
+
+function Test-DocFixAllowed {
+    # Explicit allowlist (fail-closed): only prose markdown under .harness/ or docs/.
+    param([string]$Path)
+    $p = Normalize-DocFixPath $Path
+    if (Test-DocFixDenied $p) { return $false }
+    if ($p -match '^\.harness/.+\.md$') { return $true }
+    if ($p -match '^docs/.+\.md$') { return $true }
+    return $false
+}
+
+function Doc-Fix-Task {
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $projectRoot = (Get-Item $harnessDir).Parent.FullName
+    if (-not $Files) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
+    if (-not $Reason) { throw "doc-fix for '$Id' requires -Reason." }
+    $fileList = @(Normalize-FileList -List $Files)
+    if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires at least one file." }
+    foreach ($f in $fileList) {
+        if ($f -match "['`r`n]") { throw "doc-fix refused for '$Id': file path contains unsupported quote/control characters: $f" }
+        if (-not (Test-DocFixAllowed $f)) {
+            throw "doc-fix refused for '$Id': path is not in the prose-only allowlist (or is denylisted): $f"
+        }
+    }
+    if ($Reason -match "['`r`n]") { throw "doc-fix refused for '$Id': -Reason contains unsupported quote/control characters." }
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -in @('Completed', 'Verified', 'Failed', 'Blocked', 'Pending')) {
+        throw "Cannot doc-fix task '$Id' in status $($t.status); task must be Ready/Assigned/InProgress/AwaitingVerification with satisfied deps."
+    }
+    # I85B: do not steal a live worker's claim.
+    if ($t.status -in @('Assigned', 'InProgress')) {
+        Assert-WorkerDead $t 'doc-fix'
+    }
+    # File-claim conflict control is preserved: a direct prose edit must not
+    # overlap an in-flight task's declared scope.
+    $conflicts = @()
+    foreach ($other in (Get-InFlightTasks $State)) {
+        if ($other.id -eq $t.id) { continue }
+        foreach ($f in $fileList) {
+            foreach ($g in @($other.files)) {
+                if (Test-PathOverlap $f $g) { $conflicts += "$($other.id):$g" }
+            }
+        }
+    }
+    $conflicts = @($conflicts | Select-Object -Unique)
+    if ($conflicts.Count -gt 0) {
+        throw "File-ownership conflict for '$Id' with in-flight task(s): $($conflicts -join ', '). Resolve overlap before a direct prose edit."
+    }
+    # I85E (A): best-effort integration identity (nulls are acceptable; restore
+    # fails closed later). An explicit -Ref is a hard error when unresolvable.
+    $identity = Get-IntegrationIdentity -ProjectRoot $projectRoot -Ref $Ref
+    # T237 (issue #324 item D) semantics: a direct edit changes the deliverable.
+    # Invalidate carried-forward verdicts exactly as impl-done does; also reset
+    # any non-carried verification records because they were not issued against
+    # this doc-fix deliverable. Full declared-stage re-verification is required.
+    $newDeliverable = Get-DeliverableFingerprint -Branch $identity.branch -Commit $identity.commit -Files ($fileList -join ',')
+    $carried = @($t.verification | Where-Object { $_['carried'] })
+    if ($carried.Count -gt 0) {
+        $droppedStages = @($carried | Where-Object { [string]$_['deliverable'] -ne $newDeliverable } | ForEach-Object { [int]$_['stage'] } | Sort-Object -Unique)
+        if ($droppedStages.Count -gt 0) {
+            Write-Journal $harnessDir 'carried-invalidated' $Id "stages=[$($droppedStages -join ',')] reason='deliverable changed (doc-fix)' deliverable='$newDeliverable'"
+        }
+    }
+    $hadVerification = @($t.verification).Count -gt 0
+    $t.verification = @()
+    # Release any in-flight claim locks. Do not fabricate an implementer claim;
+    # record a deterministic direct-edit identity only when missing so an
+    # independent verifier can satisfy the T074 identity check.
+    $agentWasMissing = [string]::IsNullOrWhiteSpace([string]$t.assignedAgent)
+    if ($agentWasMissing) { $t.assignedAgent = 'orchestrator-doc-fix' }
+    if ($t.agentSlot) { Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot }
+    $t.agentSlot = $null
+    $t.claimedAt = $null
+    $t.workerPid = $null
+    $t.workerPidStart = $null
+    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.status = 'AwaitingVerification'
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.handoff = [ordered]@{
+        files       = ($fileList -join ',')
+        commands    = $Commands
+        tests       = '(prose-only doc fix; no build/tests run)'
+        failures    = $Failures
+        assumptions = $Reason
+        verifyNeeds = $VerifyNeeds
+        branch      = $identity.branch
+        commit      = $identity.commit
+        directEdit  = $true
+        deliverable = $newDeliverable
+        at          = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $filesStr = $fileList -join ','
+    $agentNote = if ($agentWasMissing) { "assignedAgent set to 'orchestrator-doc-fix' (no implementer dispatch)" } else { "assignedAgent preserved ($($t.assignedAgent))" }
+    $identityValue = [string]$t.assignedAgent
+    $detail = "files='$filesStr' reason='$Reason' directEdit=true identity='$identityValue' verificationReset=true claim='direct-edit (no implementer dispatch)' verifierIndependence='independent verifier required; $agentNote' resetVerification=$hadVerification"
+    # P008 (issue #5): journal-first ordering.
+    Write-Journal $harnessDir 'doc-fix' $Id $detail
+    Write-State $State $harnessDir
+    Write-Output "$Id -> AwaitingVerification (doc-fix direct prose edit recorded)"
 }
 
 function Assert-VerifierIndependence {
@@ -4124,38 +4282,6 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
-# ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
-function Get-StateIndexScriptPath {
-    return (Join-Path $PSScriptRoot 'state_index.py')
-}
-
-function Invoke-StateIndex {
-    param(
-        [string]$ProjectPath,
-        [switch]$Check,
-        [switch]$Force,
-        [switch]$Keep,
-        [switch]$Json
-    )
-    $scriptPath = Get-StateIndexScriptPath
-    if (-not (Test-Path -LiteralPath $scriptPath)) {
-        throw "state_index.py not found: $scriptPath"
-    }
-    $python = $null
-    foreach ($cand in @('python', 'python3', 'py')) {
-        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) { $python = $cand; break }
-    }
-    if (-not $python) { throw "python not found on PATH (required for state-index)" }
-    $args = @($scriptPath, '--project', $ProjectPath)
-    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
-    if ($Force) { $args += '--force' }
-    if ($Keep) { $args += '--keep' }
-    if ($Json) { $args += '--json' }
-    & $python @args
-    if ($LASTEXITCODE -ne 0) { throw "state-index failed (exit $LASTEXITCODE)" }
-}
-
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -4176,6 +4302,7 @@ try {
         'claim'      { Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
+        'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
         'verify'     { Record-Verify -ProjectPath $Project }
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
@@ -4229,14 +4356,6 @@ try {
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
-        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
-        'migrate'    {
-            if ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
-            } else {
-                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
-            }
-        }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -4264,6 +4383,14 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+  doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
+            [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
+            T242/#334: orchestrator direct prose edit on an allowlisted prose-only
+            path (allowlist: .harness/**/*.md, docs/**/*.md; denylist: code,
+            scripts, manifests, agents/, .github/, config/, board state files).
+            Records a 'doc-fix' journal event (claim/verifier-independence note)
+            and marks the task AwaitingVerification for an INDEPENDENT verifier;
+            no implementer dispatch, no self-verification; verification gating intact.
             (FR-10: structured handoff required - files changed + what was run;
             I85E: records the integration identity - -Ref branch (resolved repo-wide,
             hard error when unresolvable) or a best-effort repo probe - on the handoff,
@@ -4350,9 +4477,6 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         unless -Force -Reason (journalled); fail-closed
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
-  state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
-  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
-                                                       T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
   issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
             title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
             board id; read-only; OPEN issues only unless -All)
