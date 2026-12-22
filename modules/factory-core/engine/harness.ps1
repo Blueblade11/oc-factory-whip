@@ -70,7 +70,6 @@ param(
     [string]$Reason,
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
-    [switch]$Keep,           # migrate -Check: keep the temp db
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
@@ -109,7 +108,10 @@ param(
                               #   (mechanical cross-check; requires -Evidence)
     # Issue #66 (D-013): GitHub issue -> board task-ID mapping validation (issue-map verb)
     [string]$Issues,
-    [switch]$All
+    [switch]$All,
+    # T239 (issue #331): GitHub issue linkage on tasks + derived issue comments
+    [int]$Issue = 0,
+    [string]$Since = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -238,10 +240,11 @@ function New-RebuiltTask {
     #                          operations; absent on pre-2.1.6 tasks)
     #   [ correctiveOf=ID ]   (T236/#328: corrective link, NO hard dep edge)
     #   [ taskKind=KIND ]     (T236/#328: task kind preset, e.g. doc-only)
+    #   [ issue=#N ]          (T239/#331: linked GitHub issue number)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -277,6 +280,9 @@ function New-RebuiltTask {
     $taskKind = $null
     if ($full.Groups.Count -ge 12 -and $full.Groups[11].Value) { $correctiveOf = $full.Groups[11].Value }
     if ($full.Groups.Count -ge 13 -and $full.Groups[12].Value) { $taskKind = $full.Groups[12].Value }
+    # T239 (#331): linked GitHub issue number (optional trailing group).
+    $issue = $null
+    if ($full.Groups.Count -ge 14 -and $full.Groups[13].Value) { $issue = [int]$full.Groups[13].Value }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -301,6 +307,7 @@ function New-RebuiltTask {
         receiptOps   = $receiptOps   # T032 (issue #84)
         correctiveOf = $correctiveOf # T236 (#328): corrective link (no hard dep edge)
         taskKind     = $taskKind     # T236 (#328): task kind preset (e.g. doc-only)
+        issue        = $issue        # T239 (#331): linked GitHub issue number (null = none)
         createdAt    = $At
         updatedAt    = $At
     }
@@ -630,6 +637,13 @@ function Repair-StateFromJournal {
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'retitle' journal event for '$id': $detail" }
                 $t['title'] = $m.Groups[2].Value -replace "''", "'"
                 if ($m.Groups[3].Success) { $t['description'] = $m.Groups[4].Value -replace "''", "'" }
+                $t['updatedAt'] = $at
+            }
+            'link-issue' {
+                # T239 (issue #331): cross-link a task to a GitHub issue.
+                $m = [regex]::Match($detail, '^issue=#(\d+)(?: old=#(\d+))?$')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'link-issue' journal event for '$id': $detail" }
+                $t['issue'] = [int]$m.Groups[1].Value
                 $t['updatedAt'] = $at
             }
             'reap' {
@@ -1018,6 +1032,20 @@ function Add-Task {
     $receiptOpsList = @()
     if ($ReceiptOps) { $null = Parse-ReceiptOps $ReceiptOps; $receiptOpsList = @($ReceiptOps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
+    # T239 (issue #331): optional GitHub issue linkage (opt-in). Validate and
+    # fail closed on duplicate mapping against other open/ready (non-terminal)
+    # tasks so one issue number never maps to two active tasks.
+    $issueNum = 0
+    if ($Issue -ne 0) {
+        if ($Issue -lt 0) { throw "Issue number must be a positive integer: $Issue" }
+        $issueNum = [int]$Issue
+        $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+        if ($dup.Count -gt 0) {
+            $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
+            throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
+        }
+    }
+
     $task = [ordered]@{
         id           = $taskId
         title        = $Title
@@ -1042,6 +1070,7 @@ function Add-Task {
         receiptOps   = $receiptOpsList   # T032 (issue #84): empty = gate dormant
         correctiveOf = $correctiveOfId    # T236: corrective link (no hard dep edge)
         taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
+        issue        = $(if ($issueNum -gt 0) { $issueNum } else { $null }) # T239 (#331): linked GitHub issue (null = none)
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -1055,6 +1084,7 @@ function Add-Task {
     if ($receiptOpsList.Count) { $addDetail += " receiptOps=[$($receiptOpsList -join ',')]" }
     if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
     if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
+    if ($issueNum -gt 0) { $addDetail += " issue=#$issueNum" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -1331,6 +1361,7 @@ $script:OperationRiskTable = [ordered]@{
     'pause'         = 'ordinary write'
     'resume'        = 'ordinary write'
     'retitle'       = 'ordinary write'   # T308/#341: title/description update, journal-first
+    'link-issue'    = 'ordinary write'   # T239/#331: cross-link a task to a GitHub issue, journal-first
     'sync'          = 'ordinary write'
     'event'         = 'ordinary write'
     'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
@@ -3174,6 +3205,38 @@ function Retitle-Task {
     Write-Output "$Id retitled: '$oldTitle' -> '$Title'$descNote"
 }
 
+function Link-Issue {
+    # T239 (issue #331): cross-link an already-registered task to a GitHub issue.
+    # Journal-first like every other state mutation. Fails closed on duplicate
+    # mapping against other open/ready (non-terminal) tasks.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'Missing -Id' }
+    if ($Issue -le 0) { throw "Missing or invalid -Issue (positive integer required): $Issue" }
+    $issueNum = [int]$Issue
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    $old = $null
+    if ($null -ne $t.issue -and [int]$t.issue -gt 0) { $old = [int]$t.issue }
+    if ($old -eq $issueNum) {
+        Write-Output "$Id unchanged: issue already #$issueNum; no journal or state write."
+        return
+    }
+    $dup = @($State.tasks | Where-Object { $_.id -ne $Id -and $null -ne $_.issue -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+    if ($dup.Count -gt 0) {
+        $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
+        throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
+    }
+    $t.issue = $issueNum
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $detail = "issue=#$issueNum"
+    if ($null -ne $old) { $detail += " old=#$old" }
+    Write-Journal $harnessDir 'link-issue' $Id $detail
+    Write-State $State $harnessDir
+    $oldText = if ($null -ne $old) { " (was #$old)" } else { '' }
+    Write-Output "$Id linked to issue #$issueNum$oldText"
+}
+
 function Get-NumericTokens {
     # Extract normalized numeric tokens from arbitrary text (CSV cell values).
     param([string]$Text)
@@ -3467,6 +3530,165 @@ function Show-Stats {
             Write-Output "Journal: $($lines.Count) events ($($first.at) .. $($last.at)); complete events: $completes"
         }
         else { Write-Output 'Journal: empty' }
+    }
+}
+
+function Get-IssueCommentTransitions {
+    # T239 (issue #331): read-only derivation of GitHub issue comment bodies
+    # from journal transitions. NO network calls, NO gh, NO state writes.
+    # Emits one object per transition for tasks linked to a GitHub issue.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path (Join-Path $harnessDir 'tasks.json'))) { throw 'No board state found; run init first.' }
+
+    # Board read is strictly read-only (corrupt state -> throw).
+    $State = Read-State $harnessDir -ReadOnly
+    $taskById = @{}
+    foreach ($t in @($State.tasks)) { $taskById[[string]$t.id] = $t }
+
+    $sinceAt = $null
+    if ($Since) {
+        $sinceParsed = [datetimeoffset]::MinValue
+        if (-not [datetimeoffset]::TryParse($Since, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$sinceParsed)) {
+            throw "Invalid -Since timestamp (expected ISO8601): $Since"
+        }
+        $sinceAt = $sinceParsed
+    }
+
+    $jrnPath = Get-JournalPath $harnessDir
+    $events = @()
+    if (Test-Path $jrnPath) {
+        $lines = @(Get-Content $jrnPath -Encoding UTF8)
+        foreach ($line in $lines) {
+            if (-not $line.Trim()) { continue }
+            $e = $null
+            try { $e = ($line | ConvertFrom-Json) } catch { throw "Journal is corrupted/unreadable: $($_.Exception.Message)" }
+            if ($null -eq $e) { continue }
+            $events += $e
+        }
+    }
+
+    $out = @()
+    foreach ($e in $events) {
+        $cmd = [string]$e.cmd
+        $taskId = [string]$e.task
+        $detail = [string]$e.detail
+        $at = [string]$e.at
+
+        $isVerifyFail = $false
+        $isComplete = $false
+        $isAdd = $false
+        if ($cmd -eq 'add') { $isAdd = $true }
+        elseif ($cmd -eq 'verify-fail') { $isVerifyFail = $true }
+        elseif ($cmd -eq 'verify') {
+            # Spec: include verify ... result=fail (in addition to verify-fail cmd events).
+            if ($detail -match '(?:^|\s)result=fail(?:\s|$)') { $isVerifyFail = $true } else { continue }
+        }
+        elseif ($cmd -eq 'complete') { $isComplete = $true }
+        else { continue }
+
+        if ($Id -and $taskId -ne $Id) { continue }
+
+        $task = $null
+        if ($taskById.ContainsKey($taskId)) { $task = $taskById[$taskId] }
+        $issueNum = $null
+        if ($task -and $null -ne $task.issue -and [int]$task.issue -gt 0) { $issueNum = [int]$task.issue }
+        if (-not $issueNum) { continue }
+
+        if ($null -ne $sinceAt) {
+            $eventAt = [datetimeoffset]::MinValue
+            $okAt = [datetimeoffset]::TryParse($at, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$eventAt)
+            if (-not $okAt) { throw "Journal event has invalid timestamp for task '$taskId': $at" }
+            if ($eventAt -lt $sinceAt) { continue }
+        }
+
+        $title = ''
+        if ($task -and $null -ne $task.title) { $title = [string]$task.title }
+        $status = ''
+        if ($task -and $null -ne $task.status) { $status = [string]$task.status }
+
+        $eventName = ''
+        $statusLine = ''
+        $extraLines = @()
+        if ($isAdd) {
+            $eventName = 'add'
+            $statusLine = 'Pending (registered)'
+            $extraLines += "- Status: $statusLine"
+        }
+        elseif ($isVerifyFail) {
+            $eventName = 'verify-fail'
+            $statusLine = 'Failed (verification)'
+            $extraLines += "- Status: $statusLine"
+            $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*?)' evidence='(.*?)' by='(.*?)'(?: tokens='(.*?)')?(?: kind='(transient|permanent|)?')?")
+            if ($m.Success) {
+                $stage = $m.Groups[1].Value; $result = $m.Groups[2].Value; $note = $m.Groups[3].Value; $evidence = $m.Groups[4].Value; $by = $m.Groups[5].Value; $kind = $m.Groups[7].Value
+                $extraLines += "- Verification: stage=$stage result=$result"
+                if ($kind) { $extraLines += "- FailureKind: $kind" }
+                if ($by) { $extraLines += "- By: $by" }
+                if ($note) { $extraLines += "- Note: $note" }
+                if ($evidence) { $extraLines += "- Evidence: $evidence" }
+            }
+        }
+        elseif ($isComplete) {
+            $eventName = 'complete'
+            $statusLine = 'Completed'
+            $extraLines += "- Status: $statusLine"
+            $mDeliv = [regex]::Match($detail, 'deliverables=\[(.*?)\]')
+            if ($mDeliv.Success -and $mDeliv.Groups[1].Value) { $extraLines += "- Deliverables: $($mDeliv.Groups[1].Value)" }
+            $mNote = [regex]::Match($detail, "note='(.*)'$")
+            if ($mNote.Success -and $mNote.Groups[1].Value) { $extraLines += "- Note: $($mNote.Groups[1].Value)" }
+        }
+
+        $marker = "<!-- harness:issue-comment task=$taskId event=$eventName at=$at issue=$issueNum -->"
+        $bodyLines = @()
+        $bodyLines += $marker
+        $bodyLines += "## harness: $taskId $eventName (issue #$issueNum)"
+        $bodyLines += ''
+        $bodyLines += "- Task: $taskId - $title"
+        $bodyLines += "- Issue: #$issueNum"
+        $bodyLines += "- Event: $eventName"
+        $bodyLines += "- At: $at"
+        foreach ($l in $extraLines) { $bodyLines += $l }
+        $bodyLines += "- Detail: $detail"
+        $body = ($bodyLines -join "`n")
+
+        $out += [pscustomobject]@{
+            issue  = $issueNum
+            task   = $taskId
+            title  = $title
+            event  = $eventName
+            at     = $at
+            status = $statusLine
+            detail = $detail
+            body   = $body
+        }
+    }
+    return @($out)
+}
+
+function Show-IssueComments {
+    # T239 (issue #331): read-only verb. Renders derived issue comments.
+    # Exit 0 with empty output (or empty JSON array) when none found.
+    # Exit 2 on corrupt/unreadable state or invalid args.
+    param([string]$ProjectPath)
+    $rows = $null
+    try {
+        $rows = @(Get-IssueCommentTransitions -ProjectPath $ProjectPath)
+    }
+    catch {
+        [Console]::Error.WriteLine("issue-comments: $($_.Exception.Message)")
+        exit 2
+    }
+    if ($Json) {
+        if ($rows.Count -eq 0) { Write-Output '[]'; return }
+        $rows | ConvertTo-Json -Depth 6
+        return
+    }
+    if ($rows.Count -eq 0) { return }
+    foreach ($r in $rows) {
+        Write-Output $r.body
+        Write-Output ''
+        Write-Output '---'
     }
 }
 
@@ -4124,38 +4346,6 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
-# ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
-function Get-StateIndexScriptPath {
-    return (Join-Path $PSScriptRoot 'state_index.py')
-}
-
-function Invoke-StateIndex {
-    param(
-        [string]$ProjectPath,
-        [switch]$Check,
-        [switch]$Force,
-        [switch]$Keep,
-        [switch]$Json
-    )
-    $scriptPath = Get-StateIndexScriptPath
-    if (-not (Test-Path -LiteralPath $scriptPath)) {
-        throw "state_index.py not found: $scriptPath"
-    }
-    $python = $null
-    foreach ($cand in @('python', 'python3', 'py')) {
-        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) { $python = $cand; break }
-    }
-    if (-not $python) { throw "python not found on PATH (required for state-index)" }
-    $args = @($scriptPath, '--project', $ProjectPath)
-    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
-    if ($Force) { $args += '--force' }
-    if ($Keep) { $args += '--keep' }
-    if ($Json) { $args += '--json' }
-    & $python @args
-    if ($LASTEXITCODE -ne 0) { throw "state-index failed (exit $LASTEXITCODE)" }
-}
-
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -4187,6 +4377,8 @@ try {
         'pause'      { Pause-Task -ProjectPath $Project }
         'resume'     { Resume-Task -ProjectPath $Project }
         'retitle'    { Retitle-Task -ProjectPath $Project -HasDesc $PSBoundParameters.ContainsKey('Desc') }
+        'link-issue' { Link-Issue -ProjectPath $Project }
+        'issue-comments' { Show-IssueComments -ProjectPath $Project }
         'global-pause' { 
             $gpPath = Get-GlobalPauseStatePath
             Enter-GlobalPauseLock -Path $gpPath
@@ -4229,14 +4421,6 @@ try {
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
-        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
-        'migrate'    {
-            if ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
-            } else {
-                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
-            }
-        }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
@@ -4253,7 +4437,7 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
             registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused]            register a task
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>]   register a task
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
@@ -4312,6 +4496,9 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         old/new values recorded, every other field
                                                         preserved; identical values are a no-op
                                                         (no journal or state write)
+  link-issue -Project <path> -Id .. -Issue <int>        T239/#331: cross-link an existing task to a
+                                                        GitHub issue (journal-first; duplicate
+                                                        open-task mapping refused)
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
   event     -Project <path> [-Id ..] -Type dispatch|merge|note -Detail ..
                                                        journal-only event (no state mutation); FR-09;
@@ -4350,9 +4537,11 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         unless -Force -Reason (journalled); fail-closed
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
-  state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
-  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
-                                                       T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
+  issue-comments -Project <path> [-Id <task>] [-Since <ISO8601>] [-Json]
+                                                        T239/#331: read-only, deterministic issue
+                                                        comment bodies derived from journal transitions
+                                                        (add / verify-fail / complete); no gh/network;
+                                                        exit 0 empty when none, exit 2 on corrupt state
   issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
             title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
             board id; read-only; OPEN issues only unless -All)
