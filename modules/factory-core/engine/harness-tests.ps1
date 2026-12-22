@@ -4174,6 +4174,153 @@ $r238x2 = Invoke-HFile -Proj $pT238x2 -Cmd @('list')
 Assert-True 'T238g3 manifest id mismatch refuses the rebuild (fail closed)' (
     $r238x2.Exit -ne 0 -and $r238x2.Err -match "carries manifest id 'T002'")
 
+# ---------------------------------------------------------------- T241 / #333 digest verb
+# One compact authoritative status call: every status count ('claimed' = the
+# engine's Assigned), claimed-by ownership (agent/pid/slot/claimedAt) for each
+# active task, total + timestamp. Strictly read-only: no journal/state write of
+# any kind, and a corrupt/schema-invalid board is exit 2 (Read-State -ReadOnly) -
+# never repaired. `report` renders the SAME script-derived line into
+# PROJECT_STATE.md (no hand-typed counts).
+$pD = New-TestProject 'proj-t241-digest'
+Run-H $pD @('init')
+Run-H $pD @('add', '-Title', 'ready one', '-Files', 'a.txt')                       # T001 Ready
+Run-H $pD @('add', '-Title', 'claimed one', '-Files', 'b.txt')                     # T002 claimed
+Run-H $pD @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$PID")
+Run-H $pD @('add', '-Title', 'active one', '-Files', 'c.txt')                      # T003 InProgress
+Run-H $pD @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T003')
+Run-H $pD @('add', '-Title', 'verifying one', '-Files', 'd.txt')                   # T004 AwaitingVerification
+Run-H $pD @('claim', '-Id', 'T004', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T004')
+Run-H $pD @('impl-done', '-Id', 'T004', '-Files', 'd.txt', '-Tests', 'ok')
+Run-H $pD @('add', '-Title', 'failed one', '-Files', 'e.txt')                      # T005 Failed
+Run-H $pD @('claim', '-Id', 'T005', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T005')
+Run-H $pD @('fail', '-Id', 'T005', '-Reason', 'boom')
+Run-H $pD @('add', '-Title', 'blocked one', '-Files', 'f.txt')                     # T006 Blocked
+Run-H $pD @('block', '-Id', 'T006', '-Reason', 'hold')
+Run-H $pD @('add', '-Title', 'pending one', '-Deps', 'T001', '-Files', 'g.txt')    # T007 Pending
+Run-H $pD @('add', '-Title', 'completed one', '-Files', 'h.txt')                   # T008 Completed
+Run-H $pD @('claim', '-Id', 'T008', '-Agent', 'implementer')
+Run-H $pD @('start', '-Id', 'T008')
+Run-H $pD @('impl-done', '-Id', 'T008', '-Files', 'h.txt', '-Tests', 'ok')
+for ($s = 1; $s -le 6; $s++) { Run-H $pD @('verify', '-Id', 'T008', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+Run-H $pD @('complete', '-Id', 'T008', '-Note', 'done')
+
+# a: the human line carries every count (zeroes included), total and timestamp.
+$rD = Invoke-HInProcess $pD @('digest')
+Assert-True 'T-241a digest line carries every count, total and timestamp' (
+    (-not $rD.Threw) -and $rD.Exit -eq 0 -and
+    $rD.Out -match '(?m)^digest: total=8 ' -and
+    $rD.Out -match ' pending=1 ' -and $rD.Out -match ' ready=1 ' -and
+    $rD.Out -match ' claimed=1 ' -and $rD.Out -match ' in-progress=1 ' -and
+    $rD.Out -match ' awaiting-verification=1 ' -and $rD.Out -match ' verified=0 ' -and
+    $rD.Out -match ' failed=1 ' -and $rD.Out -match ' blocked=1 ' -and
+    $rD.Out -match ' completed=1 ' -and
+    $rD.Out -match '\| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z')
+
+# b: claimed-by carries the owner for every active task (workerPid/slot/claimedAt where claimed).
+Assert-True 'T-241b claimed-by carries workerPid + agentSlot + claimedAt' (
+    $rD.Out -match "T002 Assigned agent=implementer pid=$PID slot=slot-\S+ claimedAt=\d{4}-\d{2}-\d{2}T\S+")
+Assert-True 'T-241b2 every active task (claimed/in-progress/awaiting-verification) is listed' (
+    @([regex]::Matches($rD.Out, 'T00[2-4] (Assigned|InProgress|AwaitingVerification)')).Count -eq 3)
+
+# c: -Json is the same record, machine-readable.
+$rC = Invoke-HInProcess $pD @('digest', '-Json')
+$jC = $null; $jsonOk = $false
+try { $jC = $rC.Out | ConvertFrom-Json; $jsonOk = $true } catch { }
+Assert-True 'T-241c -Json emits valid JSON' ($jsonOk -and (-not $rC.Threw) -and $rC.Exit -eq 0)
+$countsOk = $false; $fieldsOk = $false
+if ($jsonOk) {
+    $countsOk = ($jC.total -eq 8 -and $jC.counts.Pending -eq 1 -and $jC.counts.Ready -eq 1 -and
+        $jC.counts.Claimed -eq 1 -and $jC.counts.InProgress -eq 1 -and
+        $jC.counts.AwaitingVerification -eq 1 -and $jC.counts.Verified -eq 0 -and
+        $jC.counts.Failed -eq 1 -and $jC.counts.Blocked -eq 1 -and $jC.counts.Completed -eq 1)
+    $fieldsOk = (@($jC.active).Count -eq 3)
+    foreach ($a in @($jC.active)) {
+        foreach ($f in @('id', 'status', 'assignedAgent', 'workerPid', 'agentSlot', 'session', 'claimedAt')) {
+            if (-not $a.PSObject.Properties[$f]) { $fieldsOk = $false }
+        }
+    }
+    $tC = @($jC.active | Where-Object { $_.id -eq 'T002' })
+    # ConvertFrom-Json turns the ISO claimedAt string back into [datetime] on
+    # read - accept either shape, but the raw text must have been ISO (not a
+    # locale format like '12/22/2026 08:05:35').
+    $claimedAtOk = $false
+    if ($tC.Count -eq 1 -and $null -ne $tC[0].claimedAt) {
+        if ($tC[0].claimedAt -is [datetime]) { $claimedAtOk = $true }
+        elseif ([string]$tC[0].claimedAt -match '^\d{4}-\d{2}-\d{2}T') { $claimedAtOk = $true }
+    }
+    $fieldsOk = $fieldsOk -and $tC.Count -eq 1 -and $tC[0].workerPid -eq $PID -and $tC[0].agentSlot -and $claimedAtOk
+}
+Assert-True 'T-241c2 JSON counts match the board exactly' $countsOk
+Assert-True 'T-241c3 JSON active entries carry id/agent/pid/slot/session/claimedAt' $fieldsOk
+
+# e: report renders the SAME script-derived line (prefix before the volatile
+# timestamp must be identical to the digest verb's own line).
+$rRep = Invoke-HInProcess $pD @('report')
+$stateMd = ''
+if (Test-Path (Join-Path $pD '.harness\PROJECT_STATE.md')) { $stateMd = Get-Content (Join-Path $pD '.harness\PROJECT_STATE.md') -Raw }
+$digestPrefix = ($rD.Out.Trim() -split ' \| at ')[0]
+$rendered = @(($stateMd -split "\r?\n") | Where-Object { $_.StartsWith('digest: ') })
+Assert-True 'T-241e report renders the same digest line into PROJECT_STATE.md' (
+    $rRep.Exit -eq 0 -and $rendered.Count -eq 1 -and (($rendered[0] -split ' \| at ')[0]) -eq $digestPrefix)
+
+# d: zero writes - the whole .harness tree is byte-identical after digest runs
+# (no journal event, no state write, no report render).
+function Get-T241TreeFingerprint {
+    param([string]$Root)
+    return (@(Get-ChildItem -LiteralPath $Root -Recurse -File | Sort-Object FullName |
+        ForEach-Object { "$($_.FullName)=$((Get-FileHash -LiteralPath $_.FullName).Hash)" }) -join ';')
+}
+$fpD0 = Get-T241TreeFingerprint (Join-Path $pD '.harness')
+$null = Invoke-HInProcess $pD @('digest')
+$null = Invoke-HInProcess $pD @('digest', '-Json')
+$fpD1 = Get-T241TreeFingerprint (Join-Path $pD '.harness')
+Assert-True 'T-241d digest writes nothing (.harness tree byte-identical)' ($fpD0 -eq $fpD1)
+
+# f: corrupt tasks.json -> exit 2, state+journal untouched, no repair backup, no
+#    journal replay (a valid journal is present on purpose).
+$stPathD = Join-Path $pD '.harness\tasks.json'
+$jrnPathD = Join-Path $pD '.harness\journal.jsonl'
+Set-Content $stPathD -Value '{"version": 1, "tasks": [ OOPS not json' -Encoding UTF8
+$stHD = (Get-FileHash $stPathD).Hash
+$jrnHD = (Get-FileHash $jrnPathD).Hash
+$bkD0 = @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+$rF = Invoke-HFile $pD @('digest')
+$bkD1 = @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+Assert-True 'T-241f corrupt board -> exit 2, state+journal untouched, no repair backup' (
+    $rF.Exit -eq 2 -and $rF.Err -match 'digest' -and $rF.Err -match 'unparseable' -and $rF.Err -match 'refuses to repair' -and
+    (Get-FileHash $stPathD).Hash -eq $stHD -and (Get-FileHash $jrnPathD).Hash -eq $jrnHD -and
+    $bkD1 -eq $bkD0 -and $bkD1 -eq 0)
+
+# g: schema-invalid tasks.json (valid JSON, required fields missing) -> exit 2, never repaired.
+Set-Content $stPathD -Value '{"version": 1, "project": "x", "maxParallel": 5}' -Encoding UTF8
+$stHG = (Get-FileHash $stPathD).Hash
+$rG = Invoke-HFile $pD @('digest')
+Assert-True 'T-241g schema-invalid board -> exit 2, never repaired' (
+    $rG.Exit -eq 2 -and $rG.Err -match 'digest' -and $rG.Err -match 'schema violation' -and
+    (Get-FileHash $stPathD).Hash -eq $stHG -and
+    @(Get-ChildItem (Join-Path $pD '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count -eq 0)
+
+# h: missing board -> exit 2 with a clear message.
+$pM = New-TestProject 'proj-t241-missing'
+$rM = Invoke-HFile $pM @('digest')
+Assert-True 'T-241h missing board -> exit 2 with a clear message' (
+    $rM.Exit -eq 2 -and $rM.Err -match 'digest' -and $rM.Err -match 'no board state')
+
+# i: empty board -> every bucket present at zero, no active entries.
+$pE = New-TestProject 'proj-t241-empty'
+Run-H $pE @('init')
+$rE = Invoke-HInProcess $pE @('digest', '-Json')
+$jE = $null; try { $jE = $rE.Out | ConvertFrom-Json } catch { }
+Assert-True 'T-241i empty board JSON: total=0, all 9 buckets present, no active' (
+    $null -ne $jE -and $jE.total -eq 0 -and @($jE.counts.PSObject.Properties).Count -eq 9 -and
+    @($jE.active).Count -eq 0 -and $jE.counts.Ready -eq 0)
+$rE2 = Invoke-HInProcess $pE @('digest')
+Assert-True 'T-241i2 empty board human line: total=0 + claimed-by none' (
+    $rE2.Out -match 'digest: total=0 ' -and $rE2.Out -match 'claimed-by: none')
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
