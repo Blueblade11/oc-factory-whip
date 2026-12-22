@@ -28,14 +28,53 @@ the worker on CPU or running two models concurrently:
 6. Feature stays disabled by default: no scheduled task, no config edits, no
    agent wiring, not referenced by any default path.
 
+## Cached quants (verified 2026-12-21)
+
+Both current worker quants live under `C:\Users\Blu\llama.cpp\models\` (no downloads):
+
+| model | file | bytes | SHA-256 |
+|---|---|---:|---|
+| Qwen3.5-4B (IQ4_XS) | `C:\Users\Blu\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf` | 2,477,053,088 | `658A9E7E406DEB06D0179755E3C14F6A82915A4BE4962A2F92A64D948D2E572F` |
+| Qwen3.5-9B (UD-Q4_K_XL) | `C:\Users\Blu\llama.cpp\models\qwen3.5-9b\Qwen3.5-9B-UD-Q4_K_XL.gguf` | 5,966,095,584 | `6F5D30666C2D8AE16A306E616D95341DCF3CC46810DF84D7E6F5A7D1E4C1B293` |
+
+Both files have `GGUF` magic (checked by reading the first four bytes). The
+script default `GgufPath`/`ExpectedSize`/`ExpectedSha256` still refer to the older
+`models\t027-active\qwen3.5-4b\Qwen3.5-4B.gguf` file; for either quant above,
+pass `-GgufPath`, `-ExpectedSize` and `-ExpectedSha256` explicitly so the
+integrity gate validates the file actually being served.
+
+## Concurrency switch (`-Parallel`)
+
+`worker-swap.ps1` accepts `-Parallel N` (N = 1/2/4/8) and `-CtxSize`. It forwards
+these to `llama-server.exe` as `--parallel N --ctx-size N`. In the llama.cpp build
+used here, `--ctx-size` is **per slot** (startup log: `n_slots = N,
+n_ctx_slot = <CtxSize>`), so N=8 at `CtxSize 8192` allocates eight 8192-token
+slots. Both quants are 32-layer `qwen35` hybrids (8 full-attention layers, KV
+heads 4, head dim 256 → 32 KiB/token at fp16 → ~256 MiB KV per 8192-token slot,
+~2 GiB at N=8). Measured 4B VRAM at N=1 / 8192 ctx was 3,872 MiB; the 9B weights
+are 5.56 GiB, so N=8 is expected to fit under the 12 GB card, but VRAM must be
+sampled per config and a too-hot config aborted, never forced.
+
+One config at a time: unload → verify → start → requests → stop (verified
+PID + process name) → restore in `finally` → `GET /v1/models` confirmation.
+Do not run a second engine or benchmark on the GPU during a worker window.
+Concurrency/memory cap and measured fan-out results are in the T315 hill-climb
+workspace: `C:\Users\Blu\Basalt-Ada-hillclimb\concurrent\` (`PLAN.md`, `THEORY.md`,
+`REPORT.md`, `ledger.jsonl`, `configs/`, `concurrency_harness.py`, `run_sweep.ps1`),
+with raw outputs under `.harness\evidence\T315\` in this repo. See issue #367 /
+task T315. **No speed or fan-out claim is made here** — results belong in that
+report and are only valid for the measured configs.
+
 ## Usage
 
 ```powershell
 # Full lifecycle demo + measurement (unload -> serve -> smoke -> restore)
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action smoke
 
-# Manual start (caller manages unload/restore)
-pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action start
+# Manual start (caller manages unload/restore) -- use -Parallel for concurrent slots
+pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action start -Parallel 4 -CtxSize 8192 `
+  -GgufPath 'C:\Users\Blu\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf' `
+  -ExpectedSize 2477053088 -ExpectedSha256 '658A9E7E406DEB06D0179755E3C14F6A82915A4BE4962A2F92A64D948D2E572F'
 
 # Stop a previously started worker by recorded PID
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action stop
@@ -85,7 +124,11 @@ and never prints it. It sends `Authorization: Bearer <key>`.
   until `POST /v1/load` is issued (the script's finally block covers normal
   paths; manual recovery via API is possible).
 - Not wired into agents/config; no scheduled task; default-disabled.
-- Single worker instance on port 8081; no concurrency beyond `--parallel 1`.
+- One worker *server* on port 8081; concurrency is bounded by `-Parallel N`
+  slots (max 8 exercised) and by VRAM, not fixed at 1. Each slot's context is
+  `-CtxSize` tokens; the aggregate KV budget is N × CtxSize. Concurrency is only
+  safe while qwen4-local is unloaded: while it is resident there is no VRAM for
+  a second model (hard rule #1/#2).
 
 ## Evidence
 
