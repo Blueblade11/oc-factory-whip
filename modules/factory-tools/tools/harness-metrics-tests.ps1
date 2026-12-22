@@ -83,7 +83,7 @@ try {
         '{"at":"2026-01-01T01:30:00Z","cmd":"claim","task":"T003","detail":"agent=impl"}',
         '{"at":"2026-01-01T01:35:00Z","cmd":"start","task":"T003","detail":"started"}',
         '{"at":"2026-01-01T01:40:00Z","cmd":"impl-done","task":"T003","detail":"done"}',
-        '{"at":"2026-01-01T01:45:00Z","cmd":"verify","task":"T003","detail":"stage=1 result=fail note=nope"}',
+        '{"at":"2026-01-01T01:45:00Z","cmd":"verify-fail","task":"T003","detail":"stage=1 note=nope"}',
         '{"at":"2026-01-01T01:50:00Z","cmd":"verify","task":"T003","detail":"stage=1 result=pass note=ok"}',
         '{"at":"2026-01-01T02:00:00Z","cmd":"complete","task":"T003","detail":"deliverables=[]"}'
     )
@@ -193,6 +193,34 @@ try {
     Assert '10b text has Caveats header' ($txt -match '## Caveats') "missing"
     Assert '10c text has Lead time' ($txt -match 'Lead time') "missing"
     Assert '10d text has Recovery incidents' ($txt -match 'Recovery incidents') "missing"
+
+    # --- 11. verify-fail cmd events counted as rework + verification time + recovery ---
+    $r11 = New-Root 'verifyfail'
+    Write-Journal -Root $r11 -Lines @(
+        '{"at":"2026-01-01T00:00:00Z","cmd":"add","task":"VF1","detail":"title=x"}',
+        '{"at":"2026-01-01T01:00:00Z","cmd":"claim","task":"VF1","detail":"agent=impl"}',
+        '{"at":"2026-01-01T01:05:00Z","cmd":"start","task":"VF1","detail":"started"}',
+        '{"at":"2026-01-01T01:10:00Z","cmd":"impl-done","task":"VF1","detail":"done"}',
+        '{"at":"2026-01-01T01:20:00Z","cmd":"verify-fail","task":"VF1","detail":"stage=1 note=nope"}',
+        '{"at":"2026-01-01T01:30:00Z","cmd":"verify","task":"VF1","detail":"stage=1 result=pass note=ok"}',
+        '{"at":"2026-01-01T01:40:00Z","cmd":"complete","task":"VF1","detail":"deliverables=[]"}'
+    )
+    $m11 = Get-HarnessMetrics -HarnessDir (Join-Path $r11 '.harness')
+    Assert '11a verify_fail events total 1' ($m11.metrics.rework_per_completed_cycle.verify_fail_events -eq 1) "got=$($m11.metrics.rework_per_completed_cycle.verify_fail_events)"
+    Assert '11b rework count is 1' ($m11.metrics.rework_per_completed_cycle.median -eq 1) "got=$($m11.metrics.rework_per_completed_cycle.median)"
+    Assert '11c verification time computed with verify-fail' ($m11.metrics.verification_time_seconds.n -eq 1) "n=$($m11.metrics.verification_time_seconds.n)"
+
+    # recovery: reap followed by verify-fail counts as suspicious
+    $r12 = New-Root 'reapvf'
+    Write-Journal -Root $r12 -Lines @(
+        '{"at":"2026-01-01T00:00:00Z","cmd":"add","task":"RV1","detail":"title=x"}',
+        '{"at":"2026-01-01T01:00:00Z","cmd":"claim","task":"RV1","detail":"agent=impl"}',
+        '{"at":"2026-01-01T01:05:00Z","cmd":"start","task":"RV1","detail":"started"}',
+        '{"at":"2026-01-01T01:10:00Z","cmd":"reap","task":"RV1","detail":"requeued"}',
+        '{"at":"2026-01-01T01:20:00Z","cmd":"verify-fail","task":"RV1","detail":"stage=1 note=nope"}'
+    )
+    $m12 = Get-HarnessMetrics -HarnessDir (Join-Path $r12 '.harness')
+    Assert '12a suspicious reap via verify-fail counted' ($m12.metrics.recovery_incidents.count -eq 1) "got=$($m12.metrics.recovery_incidents.count)"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
