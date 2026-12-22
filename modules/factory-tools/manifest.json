@@ -162,6 +162,16 @@
       "sha256": "413985A7DDBBCFC6F9D7688D6F1E537A00EE060BEBDEB5FFEA2CF840501A1270"
     },
     {
+      "src": "tools/parallel-throttle-tests.ps1",
+      "dest": "tools/parallel-throttle-tests.ps1",
+      "sha256": "8E90EE4EF49BAE7D1ACF6947B8B664BCD0BD240C6A721FD51673F7134ABAE660"
+    },
+    {
+      "src": "tools/parallel-throttle.ps1",
+      "dest": "tools/parallel-throttle.ps1",
+      "sha256": "7CD693D43BCB21187F9AC2D9F1A07054811A67CFD68708F26D757400CC635355"
+    },
+    {
       "src": "tools/perry-fallback-tests.ps1",
       "dest": "tools/perry-fallback-tests.ps1",
       "sha256": "232456FA00EA64F15E10134452ECFBEAF9AA3E0D30FCB338849F4218AA8DFF15"
