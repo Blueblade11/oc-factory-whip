@@ -1,4 +1,4 @@
-# factory-modules.ps1 - module manifest loader / verifier for the Factory 7-module layout.
+# factory-modules.ps1 - module manifest loader / verifier for the Factory module layout.
 #
 # The module manifests (modules/<name>/manifest.json) are the source of truth for
 # what is installed where. This tool is the single verifier shared by
@@ -30,10 +30,10 @@ $ErrorActionPreference = 'Stop'
 # The canonical module set of this repository (used by doctor's presence check).
 $script:FactoryExpectedModules = @(
     'factory-core', 'factory-agents', 'factory-tools', 'factory-config',
-    'factory-skills', 'factory-commands', 'factory-adapters'
+    'factory-skills', 'factory-commands', 'factory-adapters', 'factory-themes'
 )
 
-$script:FactoryModuleKinds = @('core', 'agents', 'tools', 'config', 'skills', 'commands', 'adapter')
+$script:FactoryModuleKinds = @('core', 'agents', 'tools', 'config', 'skills', 'commands', 'adapter', 'themes')
 
 # Installed-destination roots each module kind may write to (global LiveDir-relative).
 $script:FactoryDestPrefixes = @{
@@ -44,6 +44,7 @@ $script:FactoryDestPrefixes = @{
     skills   = @('skills/')
     commands = @('commands/')
     adapter  = @('factory/adapters/')
+    themes   = @('themes/')
 }
 
 # Compatibility path in the module source tree: the engine and its self-tests
@@ -198,7 +199,7 @@ function Resolve-FactoryModuleOrder {
     $remaining = @($byName.Keys | Sort-Object)
     # Canonical preference: core first, then the tools/config layer, then the rest
     # (dependencies still win - a module is only picked when its requires are met).
-    $priority = @{ 'factory-core' = 0; 'factory-tools' = 1; 'factory-config' = 2; 'factory-agents' = 3; 'factory-skills' = 4; 'factory-commands' = 5; 'factory-adapters' = 6 }
+    $priority = @{ 'factory-core' = 0; 'factory-tools' = 1; 'factory-config' = 2; 'factory-agents' = 3; 'factory-skills' = 4; 'factory-commands' = 5; 'factory-themes' = 6; 'factory-adapters' = 7 }
     while ($remaining.Count -gt 0) {
         $progress = $false
         $candidates = @($remaining | Sort-Object { if ($priority.ContainsKey($_)) { $priority[$_] } else { 99 } }, { $_ })
