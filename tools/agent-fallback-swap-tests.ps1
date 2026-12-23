@@ -1,0 +1,89 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Hermetic tests for the D-224 same-session 429 swap ledger (#513 / T409).
+#>
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$tool = Join-Path $scriptDir 'agent-fallback-swap.ps1'
+$passed = 0; $failed = 0
+function Assert([string]$name,[bool]$cond,[string]$detail = '') {
+    if ($cond) { $script:passed++; Write-Output "  PASS  $name" }
+    else { $script:failed++; Write-Output "  FAIL  $name $detail" }
+}
+$work = Join-Path $env:TEMP ('d224-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+$ledger = Join-Path $work 'ledger.json'
+$budget = Join-Path $work 'budget.json'
+$exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
+# Invoke the swap tool in a fresh child-scope via & with explicit named parameters
+# (avoids native string[] flattening across pwsh / powershell.exe).
+function Invoke-Swap([hashtable]$p) {
+    $all = @{ LedgerPath = $ledger; BudgetPath = $budget }
+    foreach ($k in $p.Keys) { $all[[string]$k] = $p[$k] }
+    return (& $tool @all 2>&1 | Out-String)
+}
+try {
+    [System.IO.File]::WriteAllText($budget,'{"slots":[{"task_id":"T001","owner":"implementer"}]}',(New-Object System.Text.UTF8Encoding($false)))
+
+    # S1: record creates canonical entry
+    $o1 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_orig'; Model='opencode-go/subq-savant-1.4-free'; FallbackChain=@('opencode-go/subq-savant-1.4-free','opencode-go/iceman-contributor-free','opencode-go/hy4-flash'); Now='2026-12-23T00:00:00Z' }
+    $j1 = Get-Content $ledger -Raw | ConvertFrom-Json
+    Assert 'S1 record canonical entry' ($o1 -match 'recorded T001 -> ses_orig' -and $j1.entries.T001.sessionId -eq 'ses_orig' -and $j1.entries.T001.status -eq 'active') $o1
+    $raw = [System.IO.File]::ReadAllText($ledger)
+    Assert 'S1b canonical LF/no BOM' (-not $raw.Contains("`r") -and [System.Text.Encoding]::UTF8.GetBytes($raw)[0] -ne 0xEF)
+
+    # S2: duplicate record with different session refused
+    $o2 = ''
+    try { $o2 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_dup'; Now='2026-12-23T00:01:00Z' } }
+    catch { $o2 = $_.Exception.Message }
+    Assert 'S2 duplicate session refused' ($o2 -match 'D-224 refusal' -and $o2 -match 'ses_orig') $o2
+
+    # S3: 429 swap keeps same sessionID, advances to next fallback model, never spawns
+    $o3 = Invoke-Swap @{ Action='swap'; TaskId='T001'; Reason='HTTP 429'; Now='2026-12-23T00:02:00Z' }
+    $j3 = Get-Content $ledger -Raw | ConvertFrom-Json
+    Assert 'S3 same-session swap to next fallback model' (
+        $o3 -match 'D-224 SAME-SESSION SWAP' -and $o3 -match "ses_orig" -and
+        $o3 -match 'opencode-go/iceman-contributor-free' -and
+        $j3.entries.T001.sessionId -eq 'ses_orig' -and $j3.entries.T001.status -eq 'swapped' -and
+        $j3.entries.T001.nextModel -eq 'opencode-go/iceman-contributor-free' -and
+        @($j3.entries.T001.attemptedModels).Count -eq 2) $o3
+
+    # S4: repeated swap advances to third model, then exhaustion -> explicit escalation
+    $o4 = Invoke-Swap @{ Action='swap'; TaskId='T001'; Reason='HTTP 429'; Now='2026-12-23T00:03:00Z' }
+    Assert 'S4 second swap to hy4-flash' ($o4 -match 'opencode-go/hy4-flash') $o4
+    $o5 = Invoke-Swap @{ Action='swap'; TaskId='T001'; Reason='HTTP 429'; Now='2026-12-23T00:04:00Z' }
+    Assert 'S5 chain exhaustion -> escalation, no new spawn' ($o5 -match 'ESCALATION REQUIRED' -and $o5 -notmatch 'subagent\(') $o5
+
+    # S6: audit reports active session and no stale slots
+    $o6 = Invoke-Swap @{ Action='audit'; Json=$true; Now='2026-12-23T00:05:00Z' }
+    $j6 = $o6 | ConvertFrom-Json
+    Assert 'S6 audit active session, no stale slots' ($j6.activeSessions -eq 1 -and $j6.budgetSlots -eq 1 -and $j6.staleSlots.Count -eq 0) $o6
+
+    # S7: close releases ledger entry; then duplicate claim guard no longer fires
+    $o7 = Invoke-Swap @{ Action='close'; TaskId='T001'; Reason='terminal'; Now='2026-12-23T00:06:00Z' }
+    $j7 = Get-Content $ledger -Raw | ConvertFrom-Json
+    Assert 'S7 close marks closed' ($o7 -match 'closed T001' -and $j7.entries.T001.status -eq 'closed') $o7
+    $o8 = Invoke-Swap @{ Action='audit'; Json=$true; Now='2026-12-23T00:07:00Z' }
+    $j8 = $o8 | ConvertFrom-Json
+    Assert 'S8 closed session becomes stale budget slot for reconciliation' ($j8.activeSessions -eq 0 -and @($j8.staleSlots) -contains 'T001') $o8
+
+    # S9: engine guard refuses claim/start with active ledger entry (temp board)
+    $p9 = Join-Path $work 'proj-d224'
+    New-Item -ItemType Directory -Path $p9 -Force | Out-Null
+    & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" init -Project $p9 | Out-Null
+    & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" add -Project $p9 -Id T999 -Title 'duplicate test' | Out-Null
+    $projLedger = Join-Path $p9 '.harness\agent-fallback-ledger.json'
+    Invoke-Swap @{ Action='record'; TaskId='T999'; SessionId='ses_active'; LedgerPath=$projLedger; Now='2026-12-23T00:08:00Z' } | Out-Null
+    $o9 = ''
+    try { $o9 = & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" claim -Project $p9 -Id T999 -Agent implementer 2>&1 | Out-String }
+    catch { $o9 = $_.Exception.Message }
+    Assert 'S9 harness claim refuses duplicate session' ($o9 -match 'D-224 refusal' -and $o9 -match 'ses_active') $o9
+}
+finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Output ''
+Write-Output "Results: $passed passed, $failed failed"
+if ($failed -gt 0) { exit 1 }
+exit 0
