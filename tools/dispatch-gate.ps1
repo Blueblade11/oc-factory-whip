@@ -118,7 +118,18 @@ param(
     [int]$CpuPercent = -1,
     [int]$WaveThreads = -1,
     [int]$WaveProcs = -1,
-    [int]$LogicalCpus = -1
+    [int]$LogicalCpus = -1,
+    # ---- dispatch queue (T366 / #453) ----
+    [switch]$Enqueue,
+    [switch]$Dequeue,
+    [switch]$NextQueued,
+    [switch]$QueueStatus,
+    [string]$CancelTicket = '',
+    [string]$Ticket = '',
+    [int]$Priority = 0,
+    [int]$MaxQueue = 100,
+    [string]$QueuePath = '',
+    [string]$BriefHash = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -129,7 +140,15 @@ if (-not (Test-Path -LiteralPath $throttlePath)) {
 }
 . $throttlePath
 
+$queueHelperPath = Join-Path $PSScriptRoot 'dispatch-queue.ps1'
+if (-not (Test-Path -LiteralPath $queueHelperPath)) {
+    Write-Error "dispatch queue helper not found: $queueHelperPath"
+    exit 2
+}
+. $queueHelperPath
+
 if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
+if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
 
 $clockValue = $Now
@@ -217,6 +236,20 @@ if ($CaptureBaseline) {
     exit 0
 }
 
+$queueState = Read-DispatchQueue -Path $QueuePath
+
+# Determine the effective child kind for the gate decision. For -Dequeue/-NextQueued
+# the gate must be evaluated against the head ticket's child kind (not the caller's).
+$gateChildKind = @()
+if ($ChildKind) { $gateChildKind = @($ChildKind) }
+$dequeueMode = ($Dequeue -or $NextQueued)
+$queueStatusMode = $QueueStatus
+if (($dequeueMode -or $queueStatusMode) -and @($queueState.Tickets).Count -gt 0) {
+    $sortedQ = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+    if ($sortedQ.Count -gt 0) { $gateChildKind = @([string]$sortedQ[0].childKind) }
+}
+if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('standard') }
+
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
 # Live probes are skipped only for the samples supplied as overrides / snapshot.
@@ -286,7 +319,7 @@ if ($RefreshBaseline) {
 
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
-    -LogicalCpus $cores -ChildKind $ChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
+    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
     -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -RampWindowSec $RampWindowSec `
     -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
 
@@ -324,6 +357,144 @@ $result = [ordered]@{
     reason                = $decision.Reason
     topWave               = @($topWave)
 }
+
+# =========================================================================
+# Dispatch queue handling (T366 / #453)
+# =========================================================================
+$exitCode = if ($decision.Verdict -ne 'GO') { 2 } else { 0 }
+$queueMode = $Enqueue -or $Dequeue -or $NextQueued -or $QueueStatus -or ($CancelTicket -ne '')
+
+if ($QueueStatus) {
+    $sorted = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+    $head = $null
+    if ($sorted.Count -gt 0) { $head = $sorted[0] }
+    $releaseReady = $false
+    if ($head) { $releaseReady = ($decision.Verdict -eq 'GO') }
+    $oldestAge = Get-DispatchQueueOldestAgeSec -State $queueState -Now $nowT
+    $ticketList = @()
+    for ($i = 0; $i -lt $sorted.Count; $i++) {
+        $t = $sorted[$i]
+        $ticketList += [ordered]@{
+            position  = ($i + 1)
+            seq       = [int]$t.seq
+            id        = [string]$t.id
+            ticket    = [string]$t.ticket
+            childKind = [string]$t.childKind
+            priority  = [int]$t.priority
+            timestamp = (Format-DispatchTimestamp $t.timestamp)
+            briefHash = $t.briefHash
+        }
+    }
+    $result = [ordered]@{
+        at             = $decision.At
+        verdict        = 'OK'
+        queueDepth     = $sorted.Count
+        oldestAgeSec   = $oldestAge
+        releaseReady   = [bool]$releaseReady
+        queuePath      = $QueuePath
+        stateCorrupt   = [bool]$queueState.Corrupt
+        tickets        = @($ticketList)
+    }
+    $exitCode = 0
+}
+elseif ($CancelTicket -ne '') {
+    $removed = 0
+    if (-not $NoRecord) {
+        $removed = Remove-DispatchQueueTicketById -State $queueState -Id $CancelTicket
+        Write-DispatchQueue -Path $QueuePath -State $queueState
+    } else {
+        foreach ($t in @($queueState.Tickets)) {
+            if ([string]$t.id -eq $CancelTicket -or [string]$t.ticket -eq $CancelTicket) { $removed++ }
+        }
+    }
+    $result = [ordered]@{
+        at           = $decision.At
+        verdict      = 'OK'
+        cancelled    = $CancelTicket
+        removed      = $removed
+        queueDepth   = @($queueState.Tickets).Count
+        queuePath    = $QueuePath
+        stateCorrupt = [bool]$queueState.Corrupt
+    }
+    $exitCode = 0
+}
+elseif ($dequeueMode) {
+    if (@($queueState.Tickets).Count -eq 0) {
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'GO'
+            released   = @()
+            queueDepth = 0
+            queuePath  = $QueuePath
+        }
+        $exitCode = 0
+    } elseif ($decision.Verdict -eq 'GO') {
+        if (-not $NoRecord) {
+            $head = Remove-DispatchQueueHead -State $queueState
+            Write-DispatchQueue -Path $QueuePath -State $queueState
+        } else {
+            $sorted = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+            $head = if ($sorted.Count -gt 0) { $sorted[0] } else { $null }
+        }
+        $released = @()
+        if ($head) { $released = @([string]$head.ticket) }
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'GO'
+            released   = @($released)
+            queueDepth = @($queueState.Tickets).Count
+            queuePath  = $QueuePath
+        }
+        $exitCode = 0
+    } else {
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'HOLD'
+            released   = @()
+            queueDepth = @($queueState.Tickets).Count
+            queuePath  = $QueuePath
+            reason     = $decision.Reason
+        }
+        $exitCode = 2
+    }
+}
+elseif ($Enqueue) {
+    if ($decision.Verdict -eq 'GO') {
+        $result['queueDepth'] = @($queueState.Tickets).Count
+        $exitCode = 0
+    } else {
+        if ($NoRecord) {
+            $result['verdict'] = 'QUEUED'
+            $result['ticket'] = $Ticket
+            $result['queuePosition'] = $(if ((Get-DispatchQueuePosition -State $queueState -Id $Ticket) -gt 0) { (Get-DispatchQueuePosition -State $queueState -Id $Ticket) } else { @($queueState.Tickets).Count + 1 })
+            $result['estimatedWaitSec'] = $decision.RecommendedDelaySec
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $exitCode = 3
+        } elseif (@($queueState.Tickets).Count -ge $MaxQueue) {
+            $result['verdict'] = 'HOLD'
+            $result['ticket'] = $Ticket
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $result['reason'] = "queue full ($MaxQueue)"
+            $exitCode = 2
+        } else {
+            $added = Add-DispatchQueueTicket -State $queueState -Id $Ticket -Ticket $Ticket -ChildKind ($gateChildKind -join '+') -Priority $Priority -Now $nowT -BriefHash $(if ($BriefHash) { $BriefHash } else { $null })
+            if ($null -ne $added) {
+                Write-DispatchQueue -Path $QueuePath -State $queueState
+            }
+            $pos = Get-DispatchQueuePosition -State $queueState -Id $Ticket
+            $result['verdict'] = 'QUEUED'
+            $result['ticket'] = $Ticket
+            $result['queuePosition'] = $pos
+            $result['estimatedWaitSec'] = $decision.RecommendedDelaySec
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $exitCode = 3
+        }
+    }
+}
+
 if ($Json) {
     $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
     $enc = New-Object System.Text.UTF8Encoding($false)
@@ -341,4 +512,4 @@ else {
 if ($Wait -and $decision.Verdict -eq 'GO' -and $decision.RecommendedDelaySec -gt 0) {
     Start-Sleep -Seconds ([Math]::Min($decision.RecommendedDelaySec, $StaggerSec * 2))
 }
-if ($decision.Verdict -ne 'GO') { exit 2 }
+exit $exitCode
