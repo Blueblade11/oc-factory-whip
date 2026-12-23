@@ -41,6 +41,12 @@ python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py 
     --run-id exp001b-pilot --tasks-file modules/factory-adapters/adapters/reasoning-language/benchmark/tasks-edge.json `
     --modes english --trials 3 --model qwen4-local
 
+# tool-selection with JSON schema grammar (structured output)
+python modules/factory-adapters/adapters/reasoning-language/benchmark/runner.py `
+    --run-id exp004-toolsel-schema --tasks tool-selection-01,tool-selection-02 `
+    --modes english --trials 1 --response-format json_schema `
+    --schema-file path/to/tool-selection.schema.json
+
 # summarize any run
 python modules/factory-adapters/adapters/reasoning-language/benchmark/summarize.py --run-id smoke1
 ```
@@ -48,10 +54,14 @@ python modules/factory-adapters/adapters/reasoning-language/benchmark/summarize.
 Outputs land in `results/<run-id>/`:
 
 - `calls.jsonl` — one record per completed call (appended; resumable — on
-  restart, already-done `(mode, task, trial)` pairs are skipped).
+  restart, already-done `(mode, task, trial)` pairs are skipped). Each record
+  includes the applied `response_format` type (`none`, `json_object`, or
+  `json_schema`) for that call.
 - `props.json` — server `/props` snapshot (effective sampling defaults) taken
   once at run start.
-- `meta.json` — python version, git commit, modes/trials/task ids.
+- `meta.json` — python version, git commit, modes/trials/task ids, plus
+  `response_format` and `schema_sha256` (SHA-256 of the schema file bytes, or
+  `null` when no schema is used).
 - `summary.md` — written by `summarize.py`.
 
 ## Tasks & checks (`tasks.json`)
@@ -74,6 +84,32 @@ Check types:
   keyword/phrase coverage of the response. **Weaker evidence** than executable
   checks — keyword presence is not behavioural correctness; samples should be
   spot-reviewed before drawing conclusions.
+
+## Structured output (grammar)
+
+The runner supports OpenAI-compatible structured output via `--response-format`:
+
+- `none` (default): payload is unchanged (no `response_format` field is sent).
+- `json_object`: sends `"response_format": {"type": "json_object"}`.
+- `json_schema`: sends `"response_format": {"type": "json_schema", ...}` using the
+  JSON schema loaded from `--schema-file` (required). The schema file's SHA-256
+  is recorded in `meta.json` for reproducibility.
+
+**Grammar on by default (server-side):** when a structured format is selected,
+the server enforces the constraint via its built-in grammar/decoding support.
+The runner does **not** ship or request custom GBNF grammars — keep schema-driven
+constraints in the `response_format` payload and let the server apply grammar.
+
+**Scope / free-text tasks:** structured formats are applied only to JSON-targeted
+tasks (`exact` checks with `mode: "json"`, e.g. tool-selection). Rubric tasks
+stay free text (no `response_format` is attached), because rubric scoring
+expects natural-language prose. Plain-text exact tasks and pytest tasks also
+remain unchanged.
+
+**Errors:** a server rejection (e.g. HTTP 400 for an unsupported schema) is
+recorded in the call record (`ok: false`, error detail including the response
+body) and the run continues without crashing. This makes format compatibility
+issues visible in `calls.jsonl` rather than aborting a resumable run.
 
 ## Metric definitions (per call)
 

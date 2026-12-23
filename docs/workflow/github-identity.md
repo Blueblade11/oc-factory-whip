@@ -26,7 +26,10 @@ authored by `Blu` and are **not** retroactively reassigned.
 
 1. **Repository creation** — all new GitHub repositories are created under
    `Blueblade11`. Never under `OscarOcHarness`. Ownership and admin control stay
-   with `Blueblade11`; no ownership transfers.
+   with `Blueblade11`; no ownership transfers. **New project repos are PRIVATE by
+   default** (`gh repo create --private` / `visibility=private`; owner directive
+   #553, 2026-12-23) — making a new project public, or adding it to shared factory
+   surfaces (factory board, factory issues), requires explicit owner approval.
 2. **Access** — when a new repo appears under `Blueblade11`, `OscarOcHarness` is
    invited as a collaborator with **Write (push)** access, the invitation is
    accepted, and access is **verified** before any assumption of activity

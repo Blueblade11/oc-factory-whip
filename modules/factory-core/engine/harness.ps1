@@ -1028,9 +1028,111 @@ function Init-Harness {
     Write-Output "Harness initialized: $harnessDir"
 }
 
+function Assert-NotOneOffProject {
+    # T430 (#530): shift-left one-off project guard. A project marked oneOff=true
+    # in the central projects registry must NEVER create board tasks or issues
+    # through the factory engine. Deterministic (canonical registry by default,
+    # env override for tests) and fail-closed on a corrupt registry.
+    param([string]$ProjectPath)
+    $regPath = $env:OPENCODE_FACTORY_PROJECT_REGISTRY
+    if (-not $regPath) {
+        $default = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json'
+        if (-not (Test-Path -LiteralPath $default)) { return }
+        $regPath = $default
+    }
+    if (-not (Test-Path -LiteralPath $regPath)) { return }
+    try { $reg = Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json }
+    catch {
+        throw "ONE-OFF PROJECT GUARD: central registry is corrupt or unreadable ($regPath): $($_.Exception.Message). Restore or fix the registry; board operations are blocked fail-closed."
+    }
+    if ($null -eq $reg -or $null -eq $reg.projects) {
+        throw "ONE-OFF PROJECT GUARD: central registry invalid (missing projects): $regPath"
+    }
+    $n = ([System.IO.Path]::GetFullPath($ProjectPath)).TrimEnd('\','/')
+    foreach ($p in @($reg.projects | Where-Object { $_ })) {
+        $pp = ([System.IO.Path]::GetFullPath([string]$p.path)).TrimEnd('\','/')
+        if ($pp -ieq $n -and $null -ne $p.PSObject.Properties['oneOff'] -and [bool]$p.oneOff -eq $true) {
+            throw "ONE-OFF PROJECT REFUSAL: '$n' is marked oneOff=true in the project registry ($regPath). Refusing to add/claim/start board tasks through the factory engine. Use the project's own local .harness/ board with a project-local harness copy (T361 task-scope isolation)."
+        }
+    }
+}
+function Resolve-ProjectBase {
+    # T448 (#553): maps a workspace path to its base project. A worktree path
+    # <base>.worktrees\<name> resolves to <base>; anything else normalizes to itself.
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    $full = ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\','/')
+    $idx = $full.LastIndexOf('.worktrees\', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($idx -gt 0) {
+        $base = $full.Substring(0, $idx)
+        if ($base) { return $base }
+    }
+    return $full
+}
+function Get-CallerProjectBase {
+    # T448 (#553): the caller's base project. OPENCODE_FACTORY_CALLER (hermetic
+    # tests / explicit dispatch only) overrides the working directory.
+    $caller = $env:OPENCODE_FACTORY_CALLER
+    if (-not $caller) { $caller = (Get-Location).Path }
+    return Resolve-ProjectBase $caller
+}
+function Assert-BoardIsolation {
+    # T448 (#553): caller-context board isolation - default-deny (owner directive
+    # #553: new projects/one-offs must NEVER add tasks to the factory board; a new
+    # workspace stays local). The engine repo's own board (the factory board) is
+    # guarded registry-independently via the engine self-root: only a factory-scoped
+    # caller (inside <engineRoot> or its .worktrees) may mutate it. Registered
+    # non-engine boards require caller base == target base (board isolation).
+    # Unregistered targets (project-local boards, hermetic fixtures) stay permissive.
+    param([string]$ProjectPath)
+    $target = Resolve-ProjectBase $ProjectPath
+    $engineRoot = $null
+    $dir = $PSScriptRoot
+    for ($i = 0; $i -lt 6 -and $dir; $i++) {
+        if (Test-Path -LiteralPath (Join-Path $dir '.git')) { $engineRoot = $dir; break }
+        $parent = Split-Path -Parent $dir
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+    if ($engineRoot) {
+        $engineBase = Resolve-ProjectBase $engineRoot
+        if ($target -ieq $engineBase) {
+            $callerBase = Get-CallerProjectBase
+            if ($callerBase -ine $engineBase) {
+                throw "BOARD ISOLATION REFUSAL: '$ProjectPath' is the engine repo board ($engineBase). Caller project '$callerBase' is not factory-scoped. New projects/one-offs must NEVER add tasks to the factory board - a new workspace stays local (project-local .harness/ board, T361). Factory-board tasks require a caller inside $engineBase (or its .worktrees)."
+            }
+            return
+        }
+    }
+    $regPath = $env:OPENCODE_FACTORY_PROJECT_REGISTRY
+    if (-not $regPath) {
+        $default = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json'
+        if (-not (Test-Path -LiteralPath $default)) { return }
+        $regPath = $default
+    }
+    if (-not (Test-Path -LiteralPath $regPath)) { return }
+    $reg = $null
+    try { $reg = Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json }
+    catch {
+        throw "BOARD ISOLATION GUARD: central registry is corrupt or unreadable ($regPath): $($_.Exception.Message). Board operations are blocked fail-closed."
+    }
+    if ($null -eq $reg -or $null -eq $reg.projects) { return }
+    $entry = $null
+    foreach ($p in @($reg.projects | Where-Object { $_ })) {
+        $pp = Resolve-ProjectBase ([string]$p.path)
+        if ($pp -ieq $target) { $entry = $p; break }
+    }
+    if ($null -eq $entry) { return }
+    $callerBase = Get-CallerProjectBase
+    if ($callerBase -ine $target) {
+        throw "BOARD ISOLATION REFUSAL: '$ProjectPath' is a registered project board ($([string]$entry.path)); caller project '$callerBase' may not mutate it. Each project's board is mutated only from within that project (or its .worktrees). New workspaces stay local."
+    }
+}
 function Add-Task {
     param([string]$ProjectPath)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     $State = Read-State $harnessDir
 
@@ -2838,6 +2940,8 @@ function Assert-D224NoDuplicateSession {
 }
 function Claim-Task {
     param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
@@ -2894,6 +2998,8 @@ function Claim-Task {
 
 function Start-Task {
     param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
@@ -3986,6 +4092,8 @@ function Retitle-Task {
     # No-op (identical values) writes nothing - neither journal nor state.
     param([string]$ProjectPath, [bool]$HasDesc)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     if (-not $Title.Trim()) { throw 'Title must not be empty' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T361 (issue #442): task-scope isolation guard.

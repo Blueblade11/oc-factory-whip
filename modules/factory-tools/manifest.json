@@ -137,6 +137,16 @@
       "sha256": "8313AD2AC9372A1B90611007BC18AD04D3E3478107C1DAB271E3DB0AF101616F"
     },
     {
+      "src": "tools/hung-worker-scanner-tests.ps1",
+      "dest": "tools/hung-worker-scanner-tests.ps1",
+      "sha256": "26D419560EAFDE6FB4B68B23951ED948BB9F15E4A0186CEBC7391452F47027C1"
+    },
+    {
+      "src": "tools/hung-worker-scanner.ps1",
+      "dest": "tools/hung-worker-scanner.ps1",
+      "sha256": "9BB83C946F0FA17B7C3977FB231EB296C3D06A3FC528E13627F933E565AB85AB"
+    },
+    {
       "src": "tools/idle-batch-reencode-tests.ps1",
       "dest": "tools/idle-batch-reencode-tests.ps1",
       "sha256": "770A3161F3BE9DA212E7856E948863A0A613AA2B504A0C906D66E0A087D99ED0"
