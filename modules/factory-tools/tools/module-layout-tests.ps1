@@ -273,6 +273,23 @@ try {
     }
 
     # ========================================================================
+    Write-Host 'N2. shipped AGENTS.md carries no host inference identity'
+    $agentsCopies = @('config\AGENTS.md', 'modules\factory-config\config\AGENTS.md')
+    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\Blu', 'USERPROFILE')
+    foreach ($ac in $agentsCopies) {
+        $af = Join-Path $repoRoot $ac
+        Assert "N2: $ac exists" (Test-Path -LiteralPath $af)
+        if (Test-Path -LiteralPath $af) {
+            $atext = [System.IO.File]::ReadAllText($af)
+            foreach ($hp in $hostIdPatterns) {
+                $matches = [regex]::Matches($atext, $hp, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                Assert "N2: $ac contains no '$hp'" ($matches.Count -eq 0) "found $($matches.Count)"
+            }
+            Assert "N2: $ac has no model: frontmatter" (-not ([regex]::IsMatch($atext, '^\s*model\s*:', [System.Text.RegularExpressions.RegexOptions]::Multiline)))
+        }
+    }
+
+    # ========================================================================
     Write-Host 'O. boundary-check default root resolves from the script location'
     $boundaryOld = Join-Path $repoRoot 'tools\boundary-check.ps1'
     $boundaryModule = Join-Path $repoModulesRoot 'factory-tools\tools\boundary-check.ps1'
