@@ -3300,8 +3300,34 @@ $p3 = New-TestProject 'gp-idle'
 $regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
 @{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
-if ($out2 -match 'Would POST') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
+# A lifecycle endpoint is host-supplied: pass one explicitly to exercise the unload path.
+$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
+if ($out2 -match 'Would POST http://localhost:1/v1/unload') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
+
+# T030p (T346/#427): no lifecycle endpoint configured -> pause state written, zero HTTP intent
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$outP = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
+$stPauseP = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outP -notmatch 'Would POST' -and $outP -match 'No inference lifecycle endpoint' -and $stPauseP.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030p no endpoint: state written, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030p'; Write-Host "FAIL  T030p out='$outP'" }
+
+# T030q (T346/#427): full -UnloadUri overrides the base URL/path contract
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$outQ = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -UnloadUri 'http://localhost:4321/custom/unload' -DryRun 2>&1 | Out-String
+if ($outQ -match 'Would POST http://localhost:4321/custom/unload') { $script:Pass++; Write-Host 'PASS  T030q explicit -UnloadUri honoured' } else { $script:Fail++; $script:Failures += 'T030q'; Write-Host "FAIL  T030q out='$outQ'" }
+
+# T030r (T346/#427): play with no endpoint clears state without any HTTP call
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+$outR = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 2>&1 | Out-String
+$stPlayR = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outR -match 'Global pause CLEARED' -and $outR -match 'No inference lifecycle endpoint' -and $stPlayR.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030r play no endpoint: cleared, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030r'; Write-Host "FAIL  T030r out='$outR'" }
+
+# T030s (T346/#427): play load failure -> explicit warning, state still cleared
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+$outS = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
+$stPlayS = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outS -match 'Inference load call failed' -and $stPlayS.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030s play load failure warned, state cleared' } else { $script:Fail++; $script:Failures += 'T030s'; Write-Host "FAIL  T030s out='$outS'" }
 
 # T030o (#193): C002 object-schema registry entries ({path,registeredAt}) must not crash the tool
 $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
@@ -3325,9 +3351,9 @@ else { $script:Fail++; $script:Failures += 'T030o'; Write-Host "FAIL  T030o thre
 # T030n: unload failure -> explicit safe error + pause remains
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # point to unreachable url to force failure
-& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' 2>&1 | Out-Null
+$outN = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
 $st = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
-if ($st.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host 'FAIL  T030n' }
+if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host "FAIL  T030n out='$outN'" }
 
 # cleanup global state
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
