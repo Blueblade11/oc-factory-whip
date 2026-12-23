@@ -115,6 +115,7 @@ param(
     [switch]$Json,
     [switch]$Wait,
     [switch]$Lightweight,
+    [switch]$DispatchExempt,
     [int]$CpuPercent = -1,
     [int]$WaveThreads = -1,
     [int]$WaveProcs = -1,
@@ -320,7 +321,7 @@ if ($RefreshBaseline) {
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
     -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
-    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -RampWindowSec $RampWindowSec `
+    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
     -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
 
 $topWave = @($wave | Select-Object -First 5 | ForEach-Object {
