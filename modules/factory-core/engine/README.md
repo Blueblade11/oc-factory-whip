@@ -407,6 +407,42 @@ never replaces an issue.
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
+### Task-scope isolation (T361, issue #442)
+
+The harness board and the `Blueblade11/oc-factory-whip` tracker belong to the
+**canonical harness source repository**. A session whose active project is a
+project-local copy of the harness (a project with its own `.factory/` layer or a
+copied `.harness/` engine) must never create, claim, start, verify or complete
+harness/factory tasks (`Tnnn` from the canonical board) and must never file or
+comment on canonical-repo issues/PRs. Project-local boards hold only that
+project's tasks, scoped to that project's own issue tracker.
+
+The engine decides this deterministically and fail-closed: every state/journal
+mutation verb (`add`, `claim`, `start`, `impl-done`, `doc-fix`, `verify`,
+`verify-batch`, `complete`, `fail`, `reopen`, `block`, `unblock`, `pause`,
+`resume`, `retitle`, `link-issue`, `receipt`, `merge-admission`, `restore`,
+`claims-check`) and the board-wide `sync`/`reap` refuse a `Tnnn` id that exists
+on the canonical board and refuse canonical-repo issue targets when the project
+is a project-local harness copy. The inputs are injectable and hermetic (project
+path, git remote, `.harness/engine-pin`, `.factory/factory.json`,
+`.harness/canonical-source`, target task/issue), so the decision has no network
+or clock dependency.
+
+- **Canonical source** is detected by marker, never by a hardcoded machine path:
+  git remote `Blueblade11/oc-factory-whip`, `.harness/canonical-source` =
+  `canonical` (or its slug), or explicit `-CanonicalSource <path|owner/repo>`.
+- **Project-local copy** = non-canonical project with a `.factory/factory.json`
+  layer, a `.harness/canonical-source` pointer, or an engine pin while a
+  canonical source is resolvable.
+- **Ordinary projects** (no Factory layer / canonical pointer) are never
+  compared to the harness board: their own `T001` numbering is untouched.
+- Point a project at the canonical board with `.harness/canonical-source`
+  (absolute path or `owner/repo`) or `-CanonicalSource`. An explicit
+  `-CanonicalSource` never downgrades a detected marker: it only selects an
+  additional source to compare against. A designated board that is missing,
+  empty or unreadable fails closed (no canonical id is ever allowed through an
+  unusable pointer).
+
 ### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
 
 Every issue created for a board task carries the task's canonical board ID in
