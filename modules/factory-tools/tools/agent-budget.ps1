@@ -37,7 +37,9 @@ param(
     [string]$StatePath,
     [int]$MaxTotal = 20,
     [int]$MaxChildrenPerParent = 2,
-    [int]$LeaseSeconds = 3600
+    [int]$LeaseSeconds = 3600,
+    [switch]$DispatchExempt,
+    [string]$GateScriptPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +61,61 @@ if (-not $StatePath) {
 }
 
 $lockPath = "$StatePath.lock"
+
+if (-not $GateScriptPath) {
+    # dispatch-gate.ps1 lives in <repoRoot>/tools/ (not the module tools dir).
+    $GateScriptPath = Join-Path $repoRoot 'tools\dispatch-gate.ps1'
+}
+
+function Invoke-DispatchGateCheck {
+    param(
+        [string]$Action
+    )
+    # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
+    # Honored locally so missing gate script cannot block an exempt caller.
+    if ($DispatchExempt) { return }
+
+    if (-not (Test-Path -LiteralPath $GateScriptPath)) {
+        [Console]::Error.WriteLine("dispatch gate HOLD: dispatch gate script not found: $GateScriptPath (fail-closed)")
+        exit 2
+    }
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-Json', '-NoRecord')
+    if ($DispatchExempt) { $gateArgs += '-DispatchExempt' }
+    $o = [System.IO.Path]::GetTempFileName()
+    $e = [System.IO.Path]::GetTempFileName()
+    try {
+        $proc = Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        $outRaw = Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue
+        $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue
+    }
+    $verdict = $null
+    $reason = $null
+    if ($outRaw) {
+        try {
+            $gateObj = $outRaw | ConvertFrom-Json
+            if ($null -ne $gateObj) {
+                if ($gateObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$gateObj.verdict }
+                if ($gateObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$gateObj.reason }
+            }
+        } catch {
+            # fail closed below
+        }
+    }
+    if ($proc.ExitCode -eq 0 -and $verdict -eq 'GO') {
+        return
+    }
+    if (-not $reason) {
+        $reason = "dispatch gate denied $Action (exit $($proc.ExitCode))"
+        $errText = ''
+        if ($errRaw) { $errText = ([string]$errRaw).Trim() }
+        if ($errText) { $reason = "$reason; $errText" }
+    }
+    [Console]::Error.WriteLine("dispatch gate HOLD: $reason")
+    exit 2
+}
 
 function Acquire-Lock {
     param([string]$Path, [int]$TimeoutSec = 30)
@@ -185,6 +242,8 @@ try {
 
     if ($Renew) {
         if (-not $Slot) { throw "Missing -Slot" }
+        # Re-check the gate on renew: a long lease must not outlive a saturated host.
+        Invoke-DispatchGateCheck -Action 'renew'
         $found = $false
         $newExpiry = (Get-Date).ToUniversalTime().AddSeconds($LeaseSeconds).ToString('o')
         foreach ($s in @($state.slots)) {
@@ -205,6 +264,11 @@ try {
         if (-not $TaskId) { throw "Missing -TaskId" }
         # reap expired first
         $state = Reap-Expired $state
+
+        # Fail-closed dispatch gate precondition (T446 / #540): refuse new
+        # acquisition on HOLD. Exemptions: -DispatchExempt passthrough and the
+        # gate's own dispatch-exempt.json policy (D-236/D-238).
+        Invoke-DispatchGateCheck -Action 'acquire'
 
         # idempotency: existing active slot same owner/task/kind/parent
         foreach ($s in @($state.slots)) {
