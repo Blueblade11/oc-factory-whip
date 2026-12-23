@@ -79,12 +79,12 @@
     {
       "src": "tools/docs-linter-tests.ps1",
       "dest": "tools/docs-linter-tests.ps1",
-      "sha256": "FE7D94078BE346AE9F4AE0E3BC68F3FF7A67AB14854A48878B95C7254BADCC39"
+      "sha256": "8A69BC6DFB093D13A639BDAE3BA8B0DA437B0022C535951F7B72A6E7A868631A"
     },
     {
       "src": "tools/docs-linter.ps1",
       "dest": "tools/docs-linter.ps1",
-      "sha256": "8C2C13621864638316976AA3FA92AEB423EB3F17D193F468D0FB7A9CC16C9F4D"
+      "sha256": "DC6C19D60CF0804142A83F9B6A4FE5B7CC82B316918E291CA66BDA3442E50645"
     },
     {
       "src": "tools/doctor.ps1",
