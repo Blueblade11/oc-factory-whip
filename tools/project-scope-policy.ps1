@@ -6,7 +6,14 @@
 .DESCRIPTION
     Shift-left guard: work started in a project marked oneOff=true in the central
     projects registry must NEVER create issues or board tasks in the factory repo
-    (Blueblade11/oc-factory-whip). Canonical LF/UTF-8-no-BOM JSON. Live registry
+    (Blueblade11/oc-factory-whip). T448 (#553): `decide` is factory-scoped-only -
+    ONLY the factory root or its `.worktrees` may create factory issues / add
+    factory board tasks / edit factory code; one-off, unregistered and registered
+    non-factory callers all DENY (owner directive: new projects/one-offs must
+    NEVER add tasks to the factory board; a new workspace stays local and is
+    private by default). `audit` additionally flags registered projects whose git
+    `origin` points at the factory repo without factory scope (push-leak).
+    Canonical LF/UTF-8-no-BOM JSON. Live registry
     is NEVER mutated by `decide`/`audit`; `mark` requires explicit -RegistryPath.
 
     Verbs:
@@ -58,16 +65,20 @@ function Get-ScopeDecision([string]$Path, [string]$Intent, $Reg, [string]$Factor
     $n = Normalize-Path $Path
     $f = Normalize-Path $FactoryRoot
     $entry = Get-ProjectEntry $Reg $Path
-    $isFactory = ($n -ieq $f)
     $oneOff = if ($null -ne $entry -and $null -ne $entry.PSObject.Properties['oneOff']) { [bool]$entry.oneOff } else { $false }
-    # Unregistered non-factory project fails closed (treated as one-off until explicitly registered + marked)
-    $isOneOff = $oneOff -or (-not $isFactory -and $null -eq $entry)
-    if ($isOneOff -and $Intent -in @('create-issue','add-board-task','factory-edit')) {
+    # T448 (#553): ONLY factory-scoped callers (factory root or its .worktrees) may
+    # create factory issues / add factory board tasks / edit factory code. One-off
+    # marks, unregistered workspaces and registered non-factory projects all fail
+    # closed: new projects/one-offs must NEVER add tasks to the factory board and a
+    # new workspace stays local (owner directive #553).
+    $isFactoryScoped = ($n -ieq $f) -or
+        $n.StartsWith($f + '.worktrees\', [System.StringComparison]::OrdinalIgnoreCase)
+    if (($oneOff -or -not $isFactoryScoped) -and $Intent -in @('create-issue','add-board-task','factory-edit')) {
         return [ordered]@{
             verdict = 'DENY'
             project = $n
             action  = $Intent
-            reason  = "One-off/local project '$n' (oneOff=$isOneOff, registered=$($null -ne $entry)) is forbidden from creating factory issues or board tasks. Use the project's own local .harness/ board; mark oneOff=true in the central projects registry."
+            reason  = "Project '$n' is not factory-scoped (oneOff=$oneOff, registered=$($null -ne $entry), factoryScoped=$isFactoryScoped). New projects/one-offs must NEVER add tasks to the factory board; a new workspace stays local. Use the project-local .harness/ board; mark oneOff=true via -Action mark to make one-off status explicit."
         }
     }
     return [ordered]@{ verdict='ALLOW'; project=$n; action=$Intent; reason='Factory-scoped project' }
@@ -107,11 +118,26 @@ switch ($Action) {
     'audit' {
         if (-not $RegistryPath) { $RegistryPath = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json' }
         $reg = Load-Registry $RegistryPath
+        $fRootN = Normalize-Path $FactoryRoot
+        $gitAvailable = [bool](Get-Command git -ErrorAction SilentlyContinue)
         $rows = @($reg.projects | Where-Object { $_ } | ForEach-Object {
+            # T448 (#553): push-leak audit - a registered project whose git origin
+            # remote points at the factory repo but which is NOT factory-scoped must
+            # never be pushed up; flag it read-only here.
+            $rowPath = [string]$_.path
+            $rowNorm = Normalize-Path $rowPath
+            $rowFactoryScoped = ($rowNorm -ieq $fRootN) -or
+                $rowNorm.StartsWith($fRootN + '.worktrees\', [System.StringComparison]::OrdinalIgnoreCase)
+            $leak = $false
+            if ($gitAvailable -and -not $rowFactoryScoped -and (Test-Path -LiteralPath (Join-Path $rowPath '.git'))) {
+                $originUrl = (& git -C $rowPath remote get-url origin 2>$null | Out-String).Trim()
+                if ($originUrl -imatch 'Blueblade11/oc-factory-whip') { $leak = $true }
+            }
             [ordered]@{
-                path = [string]$_.path
+                path = $rowPath
                 oneOff = if ($null -ne $_.PSObject.Properties['oneOff']) { [bool]$_.oneOff } else { $false }
                 issueTarget = if ($null -ne $_.PSObject.Properties['issueTarget']) { $_.issueTarget } else { $null }
+                factoryRemoteLeak = $leak
             }
         })
         $report = [ordered]@{
@@ -119,12 +145,13 @@ switch ($Action) {
             factoryRoot = (Normalize-Path $FactoryRoot)
             total = $rows.Count
             oneOffCount = @($rows | Where-Object { $_.oneOff }).Count
+            factoryRemoteLeakCount = @($rows | Where-Object { $_.factoryRemoteLeak }).Count
             projects = $rows
         }
         if ($Json) { $report | ConvertTo-Json -Depth 8 }
         else {
-            Write-Output "project-scope audit: total=$($report.total) oneOff=$($report.oneOffCount)"
-            foreach ($r in $rows) { Write-Output "  oneOff=$($r.oneOff) issueTarget=$($r.issueTarget) $($r.path)" }
+            Write-Output "project-scope audit: total=$($report.total) oneOff=$($report.oneOffCount) factoryRemoteLeak=$($report.factoryRemoteLeakCount)"
+            foreach ($r in $rows) { Write-Output "  oneOff=$($r.oneOff) issueTarget=$($r.issueTarget) remoteLeak=$($r.factoryRemoteLeak) $($r.path)" }
         }
     }
 }
