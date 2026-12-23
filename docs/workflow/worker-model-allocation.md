@@ -16,14 +16,14 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **2** — child of a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4-flash` |
+| **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation, so consecutive
-  depth-1 dispatches cycle through all eligible ones. `basalt/qwen4-local` (Basalt-Ada local) is first fallback
-  after free rotation at depth 1 and first candidate at depth 2; `opencode-go/hy4-flash` is the paid fallback
-  after it. `llama-local/qwen3.5-4b` is no longer in any chain (#279).
+  depth-1 dispatches cycle through all eligible ones. `opencode-go/hy4-flash` is the paid fallback after free
+  rotation. `basalt/qwen4-local` (Basalt-Ada local) and `llama-local/qwen3.5-4b` are no longer in the default
+  dispatch chains (#279).
 - Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict;
   swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for

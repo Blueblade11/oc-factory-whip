@@ -24,12 +24,12 @@
     {
       "src": "tools/agent-session-gc-tests.py",
       "dest": "tools/agent-session-gc-tests.py",
-      "sha256": "063D5DA2DE899DFDF93276A07E291966077D015B07411006893E689770A53878"
+      "sha256": "6CAC065B79E62514F10A8946FA6924A3F3F12160AB61A3C7CE7E1AFE2DEEF092"
     },
     {
       "src": "tools/agent-session-gc.py",
       "dest": "tools/agent-session-gc.py",
-      "sha256": "3C22418A28D07D19B19508377F65E4AF4C849466EADE5CFA5D1521D63E69CE8C"
+      "sha256": "5332A95C5591703D55A0B48ADDC401F88C7501C2B4458D19A0122F9A6A1768C0"
     },
     {
       "src": "tools/backup.ps1",
@@ -189,7 +189,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "B32AE95904AE9859E52B516901B52E4CBB9FCAF5AD8B4D1EA52163951527294D"
+      "sha256": "8522094B2850255C43F0C9BC1FBA81BA9243404F5B8B772F6CA7C0F7BAE4AB3E"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
