@@ -1,79 +1,107 @@
 <#
 .SYNOPSIS
-    Automatic Basalt-Ada fallback for the read-only `plan` (Perry) agent when the
-    external OpenCode Go provider is unreachable (board task T058, issue #115,
-    design record D-019).
+    Host-adapter-driven model fallback watchdog for a read-only planner agent.
 
 .DESCRIPTION
-    OpenCode v2 defines an agent `model` as a single value - there is no per-agent
-    fallback field, and an unavailable model fails with "Model unavailable".
-    OpenCode Go (`opencode-go`) is the one owner-approved external exception for
-    Perry (`opencode-go/kimi-k3.1-pro`, D-018); every other agent and the
-    top-level default stay on `basalt/qwen4-local`.
+    OpenCode defines an agent `model` as a single value - there is no per-agent
+    fallback field - so an unavailable provider leaves the agent failing with
+    "Model unavailable". This tool keeps ONE agent's `model` field aligned with
+    provider reachability by rewriting exactly one field of the OpenCode config:
 
-    This script probes OpenCode Go reachability with a FREE, no-inference GET of
-    the public models endpoint (https://opencode.ai/inference/go/v1/models -
-    no completions, no auth, no keys touched) and then rewrites exactly ONE
-    field of the OpenCode config:
+        agents.<AgentId>.model = <primary model>   when the probe is reachable
+        agents.<AgentId>.model = <fallback model>  when it is unreachable
 
-        agents.plan.model = <external model>   when OpenCode Go is reachable
-        agents.plan.model = <fallback model>   when OpenCode Go is unavailable
+    The tool is provider-agnostic: it ships with NO host identity - no provider,
+    model, endpoint, port, key path or user path is named here. Host identity is
+    supplied at run time and only by explicit opt-in:
+      * a host adapter file (-AdapterPath, JSON; schema below), and/or
+      * explicit parameters (-ExternalModel, -FallbackModel, -ProbeUrl, ...).
+    Adapter values fill parameters that were not passed; explicit parameters
+    always win. When neither an adapter nor the required model parameters are
+    present the tool does nothing (exit 0) - the fallback feature is opt-in.
 
-    OpenCode watches its config files and hot-reloads them (no restart needed;
-    same mechanism as the D-015 deepseek gate). Nothing else is touched:
+    Host adapter file (JSON object; model keys required when the adapter is used):
+      {
+        "schema": 1,
+        "agent": "<agent id>",
+        "primaryModel": "<provider>/<model>",
+        "fallbackModel": "<provider>/<model>",
+        "probeUrl": "<models endpoint URL>",
+        "probeKeyFile": "<path to a bearer token file>",
+        "timeoutSec": 10
+      }
+    Every key is optional at parse time; unknown keys, an unsupported schema,
+    a wrong value type or a malformed file fail closed (exit 1) - an installed
+    adapter is never silently half-applied. A missing adapter file is not an
+    error (not installed = feature off).
+
+    The probe is an OPTIONAL, free GET of the configured models endpoint (no
+    completion request, no inference). Only an HTTP 2xx counts as reachable;
+    4xx/5xx and network errors count as unavailable. When no probe URL is
+    configured there is no outage evidence, so the primary model is enforced.
+    A key file, when configured, is read at run time only; it is never printed,
+    copied or committed.
+
+    OpenCode watches its config files and hot-reloads them (no restart needed).
+    Nothing else is touched:
       - no other agent, no top-level `model`, no provider blocks, no plugins;
-      - no Basalt-Ada process/config/endpoint interaction whatsoever - the
-        fallback points Perry AT the existing local default, so single-resident
-        Basalt rules are unaffected (qwen4-local is already the global default);
-      - formatting of the config is preserved by a targeted in-place edit of
-        the `agents.plan.model` string (brace-aware, string-aware), with a
-        post-edit structural guard that fails closed if anything besides that
-        one field would change;
+      - no inference-server process/config interaction beyond the optional GET;
+      - formatting is preserved by a targeted in-place edit of the model string
+        (brace-aware, string-aware), with a post-edit structural guard that
+        fails closed if anything besides that one field would change;
       - every write is preceded by a timestamped backup and performed
         atomically (temp file + Move-Item in the same directory).
 
     Safety rails:
       - Idempotent: no change needed -> no write, no backup.
-      - Operator-change protection: if `agents.plan.model` currently holds a
-        value that is neither the external nor the fallback model (someone
-        pinned something else deliberately), the script REFUSES to write
-        (exit 1) unless -Force is given.
-      - Fail closed: corrupt config, missing agents/plan block, probe errors or
+      - Operator-change protection: if the field currently holds a value that
+        is neither the primary nor the fallback model, the tool REFUSES to
+        write (exit 1) unless -Force is given.
+      - Fail closed: corrupt config, missing agent block, probe errors or
         structural-guard mismatch => no write, non-zero exit.
-      - -HoldFallback: once the fallback is applied, never auto-recover (owner
-        override; recovery then happens only by removing the switch / manual
-        edit). Default behaviour auto-recovers when the provider returns.
+      - -HoldFallback: once the fallback is applied, never auto-recover
+        (recovery then happens only by removing the switch / manual edit).
+
+.PARAMETER AdapterPath
+    Optional host adapter JSON. Default:
+    ~/.config/opencode\adapters\plan-fallback.json.
+    A missing file is not an error (opt-in); an invalid file fails closed.
 
 .PARAMETER ConfigPath
-    OpenCode config file. Default: %USERPROFILE%\.config\opencode\opencode.json.
-    Point at a temp copy for offline testing (see perry-fallback-tests.ps1).
+    OpenCode config file. Default: ~/.config/opencode\opencode.json.
+    Point at a temp copy for offline testing.
 
 .PARAMETER AgentId
-    Agent whose `model` field is managed. Default: plan.
+    Agent whose `model` field is managed. Default: plan (the adapter `agent`
+    key overrides it when the parameter is not passed).
 
 .PARAMETER ExternalModel
-    Model used when OpenCode Go is reachable. Default: opencode-go/kimi-k3.1-pro.
+    Primary model used when the probe is reachable (alias: -PrimaryModel).
+    No default - supplied by parameter or adapter.
 
 .PARAMETER FallbackModel
-    Model used when OpenCode Go is unreachable. Default: basalt/qwen4-local.
+    Model used when the probe is unreachable. No default - supplied by
+    parameter or adapter.
 
 .PARAMETER ProbeUrl
-    Reachability probe URL. Default: https://opencode.ai/inference/go/v1/models
-    (public models listing; free; no inference). Override for offline tests
-    (e.g. a local mock) or if the endpoint moves.
+    Optional reachability probe URL (models listing; free GET). No default.
+
+.PARAMETER ProbeKeyFile
+    Optional bearer-token file for the probe. Read at run time only.
 
 .PARAMETER TimeoutSec
     Probe timeout in seconds. Default: 10.
 
 .PARAMETER ProbeOnly
-    Probe and report only - NEVER writes. Exit 0 if reachable, 4 if not.
+    Probe and report only - NEVER writes. Exit 0 if reachable (or no probe
+    configured), 4 if not.
 
 .PARAMETER HoldFallback
-    Do not auto-recover to the external model once the fallback is applied.
+    Do not auto-recover to the primary model once the fallback is applied.
 
 .PARAMETER Force
-    Write even if the current agents.<id>.model is neither the external nor the
-    fallback value (operator change present).
+    Write even if the current model is neither the primary nor the fallback
+    value (operator change present).
 
 .PARAMETER BackupDir
     Backup location. Default: <config dir>\backups\perry-fallback\<UTC stamp>\.
@@ -82,38 +110,41 @@
     Suppress progress output (suitable for scheduled-task runs).
 
 .EXAMPLE
-    # Diagnose (read-only, no writes):
+    # Diagnose (read-only, no writes) with a host adapter installed:
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\perry-fallback.ps1 -ProbeOnly
 
 .EXAMPLE
-    # One-shot enforce (what the scheduled task runs):
+    # One-shot enforce (what a host scheduled task runs):
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\perry-fallback.ps1 -Quiet
 
 .EXAMPLE
-    # Deployment as a scheduled task (every 5 minutes; created by the
-    # orchestrator/owner AFTER verification - never by this script):
-    schtasks /Create /F /TN "Perry Model Fallback" /SC MINUTE /MO 5 ^
-      /TR "powershell -NoProfile -ExecutionPolicy Bypass -File \"D:\opencode-harness\tools\perry-fallback.ps1\" -Quiet"
+    # Explicit host values, no adapter file:
+    pwsh tools\perry-fallback.ps1 -ExternalModel 'provider/model-a' `
+        -FallbackModel 'provider/model-b' -ProbeUrl 'https://example.invalid/v1/models'
 
 .OUTPUTS
     Exit codes: 0 = ok/no-op; 1 = error (no write); 2 = fallback applied this
-    run; 3 = recovery applied this run; 4 = -ProbeOnly found provider
-    unreachable (diagnostic).
+    run; 3 = recovery (primary) applied this run; 4 = -ProbeOnly found the
+    provider unreachable (diagnostic).
 
 .NOTES
-    T058 (issue #115) - design record D-019 in .harness\DECISIONS.md.
-    Related: D-018 (Perry external-model exception), D-015 (live-config rewrite
-    precedent: backup + JSON validation + OpenCode hot reload).
-    Never logs API keys or config contents containing secrets; this script
-    reads/writes opencode.json only and performs one unauthenticated GET.
+    T058 (issue #115) / T351 (issue #432) - design records D-019 and the
+    provider-agnostic harness directive. The host adapter contract is
+    documented in docs/workflow/model-fallback-adapter.md.
+    Never logs API keys or config contents containing secrets; this tool reads
+    opencode.json, an optional adapter and an optional key file, and performs
+    at most one GET.
 #>
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
-    [string]$AgentId = 'plan',
-    [string]$ExternalModel = 'opencode-go/kimi-k3.1-pro',
-    [string]$FallbackModel = 'basalt/qwen4-local',
-    [string]$ProbeUrl = 'https://opencode.ai/inference/go/v1/models',
+    [string]$AdapterPath = (Join-Path $HOME '.config\opencode\adapters\plan-fallback.json'),
+    [string]$ConfigPath = (Join-Path $HOME '.config\opencode\opencode.json'),
+    [string]$AgentId,
+    [Alias('PrimaryModel')]
+    [string]$ExternalModel,
+    [string]$FallbackModel,
+    [string]$ProbeUrl,
+    [string]$ProbeKeyFile,
     [int]$TimeoutSec = 10,
     [string]$BackupDir,
     [switch]$ProbeOnly,
@@ -124,19 +155,129 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$script:AdapterKeys = @('schema', 'agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile', 'timeoutSec')
+
 function Write-Info {
     param([string]$Message)
     if (-not $Quiet) { Write-Host "[perry-fallback] $Message" }
+}
+
+function Import-HostAdapter {
+    # Reads and validates a host adapter JSON file. Returns a hashtable or
+    # $null when the file is absent. Throws (caller fails closed) when the file
+    # exists but is malformed, has unknown keys or wrong value types.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $raw = [System.IO.File]::ReadAllText($Path)
+    if ([string]::IsNullOrWhiteSpace($raw)) { throw "adapter file is empty: $Path" }
+    try { $doc = $raw | ConvertFrom-Json }
+    catch { throw "adapter is not valid JSON ($Path): $($_.Exception.Message)" }
+    if ($null -eq $doc -or $doc -isnot [pscustomobject]) { throw "adapter must be a JSON object: $Path" }
+    $map = @{}
+    foreach ($p in $doc.PSObject.Properties) {
+        if ($script:AdapterKeys -notcontains $p.Name) {
+            throw "adapter has unknown key '$($p.Name)' (allowed: $($script:AdapterKeys -join ', '))"
+        }
+        $map[$p.Name] = $p.Value
+    }
+    if ($map.ContainsKey('schema')) {
+        $schema = [string]$map['schema']
+        if ($schema -ne '1') { throw "adapter schema '$schema' is not supported (expected 1)" }
+    }
+    foreach ($k in @('agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile')) {
+        if ($map.ContainsKey($k)) {
+            $v = $map[$k]
+            if ($null -eq $v -or $v -isnot [string] -or [string]::IsNullOrWhiteSpace($v)) {
+                throw "adapter key '$k' must be a non-empty string"
+            }
+        }
+    }
+    if ($map.ContainsKey('timeoutSec')) {
+        $t = 0
+        if (-not [int]::TryParse([string]$map['timeoutSec'], [ref]$t) -or $t -le 0) {
+            throw "adapter key 'timeoutSec' must be a positive integer"
+        }
+    }
+    return $map
+}
+
+function Get-AdapterValue {
+    param($Adapter, [string]$Key)
+    if ($null -eq $Adapter) { return $null }
+    if ($Adapter.ContainsKey($Key)) { return [string]$Adapter[$Key] }
+    return $null
+}
+
+# ------------------------------------------------- host adapter resolution ----
+
+$adapter = $null
+try { $adapter = Import-HostAdapter -Path $AdapterPath }
+catch {
+    Write-Host "[perry-fallback] ERROR: $($_.Exception.Message) - refusing to run."
+    exit 1
+}
+
+if ([string]::IsNullOrWhiteSpace($AgentId)) {
+    $AgentId = Get-AdapterValue $adapter 'agent'
+    if ([string]::IsNullOrWhiteSpace($AgentId)) { $AgentId = 'plan' }
+}
+if ([string]::IsNullOrWhiteSpace($ExternalModel)) { $ExternalModel = Get-AdapterValue $adapter 'primaryModel' }
+if ([string]::IsNullOrWhiteSpace($FallbackModel)) { $FallbackModel = Get-AdapterValue $adapter 'fallbackModel' }
+if ([string]::IsNullOrWhiteSpace($ProbeUrl)) { $ProbeUrl = Get-AdapterValue $adapter 'probeUrl' }
+if ([string]::IsNullOrWhiteSpace($ProbeKeyFile)) { $ProbeKeyFile = Get-AdapterValue $adapter 'probeKeyFile' }
+if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) {
+    $adapterTimeout = Get-AdapterValue $adapter 'timeoutSec'
+    if (-not [string]::IsNullOrWhiteSpace($adapterTimeout)) { $TimeoutSec = [int]$adapterTimeout }
+}
+
+$missing = @()
+if ([string]::IsNullOrWhiteSpace($ExternalModel)) { $missing += 'primary model (-ExternalModel / adapter primaryModel)' }
+if ([string]::IsNullOrWhiteSpace($FallbackModel)) { $missing += 'fallback model (-FallbackModel / adapter fallbackModel)' }
+if ($missing.Count -gt 0) {
+    if ($null -eq $adapter) {
+        Write-Info "no host adapter installed at '$AdapterPath' and no model parameters supplied - fallback is opt-in; nothing to do."
+        exit 0
+    }
+    Write-Host "[perry-fallback] ERROR: adapter '$AdapterPath' is missing required value(s): $($missing -join '; ')."
+    exit 1
+}
+
+function Read-ProbeKey {
+    # Returns the trimmed bearer token, or $null when no key file is
+    # configured/missing/unreadable. Never prints or logs the key.
+    param([string]$KeyFile)
+    try {
+        if ([string]::IsNullOrWhiteSpace($KeyFile) -or -not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { return $null }
+        $raw = [System.IO.File]::ReadAllText($KeyFile)
+        if ($null -eq $raw) { return $null }
+        $k = $raw.Trim()
+        if ([string]::IsNullOrWhiteSpace($k)) { return $null }
+        return $k
+    }
+    catch {
+        return $null
+    }
 }
 
 function Test-ProviderReachable {
     # Returns @{ Reachable = bool; Detail = string }. Any HTTP response is
     # consumed (never a completion request); only 2xx counts as reachable -
     # 4xx/5xx (e.g. revoked key, gateway error) fail closed to "unavailable".
+    # With no probe URL configured the probe is skipped and the primary model
+    # is assumed (no outage evidence).
+    param([string]$Url, [string]$KeyFile, [int]$Timeout)
     $result = [ordered]@{ Reachable = $false; Detail = '' }
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        $result.Reachable = $true
+        $result.Detail = 'no probe configured (primary assumed)'
+        return $result
+    }
+    $headers = @{}
+    $key = Read-ProbeKey $KeyFile
+    if ($null -ne $key) { $headers['Authorization'] = "Bearer $key" }
     try {
-        $resp = Invoke-WebRequest -Uri $ProbeUrl -Method Get -UseBasicParsing `
-                    -TimeoutSec $TimeoutSec -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri $Url -Method Get -UseBasicParsing `
+                    -Headers $headers -TimeoutSec $Timeout -ErrorAction Stop
         $code = [int]$resp.StatusCode
         $result.Reachable = ($code -ge 200 -and $code -lt 300)
         $result.Detail = "HTTP $code"
@@ -208,8 +349,8 @@ if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
     exit 1
 }
 
-$probe = Test-ProviderReachable
-Write-Info ("probe {0} => {1} ({2})" -f $ProbeUrl, $(if ($probe.Reachable) { 'REACHABLE' } else { 'UNAVAILABLE' }), $probe.Detail)
+$probe = Test-ProviderReachable -Url $ProbeUrl -KeyFile $ProbeKeyFile -Timeout $TimeoutSec
+Write-Info ("probe {0} => {1} ({2})" -f $(if ([string]::IsNullOrWhiteSpace($ProbeUrl)) { '<none>' } else { $ProbeUrl }), $(if ($probe.Reachable) { 'REACHABLE' } else { 'UNAVAILABLE' }), $probe.Detail)
 
 if ($ProbeOnly) {
     exit $(if ($probe.Reachable) { 0 } else { 4 })
@@ -251,7 +392,7 @@ if ($HoldFallback -and $probe.Reachable -and $current -eq $FallbackModel) {
 
 if ($null -ne $current -and $current -ne $ExternalModel -and $current -ne $FallbackModel) {
     if (-not $Force) {
-        Write-Host "[perry-fallback] ERROR: agents.$AgentId.model is currently '$current' - neither the external ('$ExternalModel') nor the fallback ('$FallbackModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
+        Write-Host "[perry-fallback] ERROR: agents.$AgentId.model is currently '$current' - neither the primary ('$ExternalModel') nor the fallback ('$FallbackModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
         exit 1
     }
     Write-Info "FORCE: overwriting operator value '$current' with '$desired'."
