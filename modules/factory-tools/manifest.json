@@ -114,12 +114,12 @@
     {
       "src": "tools/global-pause.ps1",
       "dest": "tools/global-pause.ps1",
-      "sha256": "8C74739564D9BD5F8CDA25CB8DE027448C13E4B0219FFAD4A525B49E6B9B9CD8"
+      "sha256": "046AD78A64C38CBC2FEFC7BC40585594FCAEC4D27C85EFB7296255D6EC88473B"
     },
     {
       "src": "tools/global-play.ps1",
       "dest": "tools/global-play.ps1",
-      "sha256": "C3F9C532F43D86FCD129ECE7710D614FC5AC0607A6E2F134084E8C8848A11B6C"
+      "sha256": "28EFD46CADD25E224D604B33E731F34F09946F0F583CD9DA2175C269AF311654"
     },
     {
       "src": "tools/grant-new-repo-access.ps1",
