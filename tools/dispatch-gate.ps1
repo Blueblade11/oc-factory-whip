@@ -250,8 +250,8 @@ if ($liveNeeded) {
     $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
     if ($waveCount -lt 0) { $waveCount = @($wave).Count }
     if ($waveThreads -lt 0) {
-        $sum = ($wave | Measure-Object -Property ThreadCount -Sum).Sum
-        if ($null -eq $sum) { $sum = 0 }
+        $sum = 0
+        foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
         $waveThreads = [int]$sum
     }
 }
@@ -284,6 +284,7 @@ if ($RefreshBaseline) {
     }
 }
 
+if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
     -LogicalCpus $cores -ChildKind $ChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
     -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -RampWindowSec $RampWindowSec `

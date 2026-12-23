@@ -501,7 +501,7 @@ function Invoke-DispatchThrottleDecision {
     # Lightweight read-only verifier exemption (D-234): when -Lightweight is set and
     # the only blockers are wave-proc count or cooldown (NOT CPU saturation or ramp-up),
     # allow GO with minimal delay and record NO heavy-child lease.
-    if ($Lightweight -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp) {
+    if ($Lightweight -and $profile.CostClass -eq 'light' -and $profile.Threads -lt 8 -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp) {
         $verdict = 'GO'
         $delay = 1
         $reason = "lightweight verifier exemption: $reason (no heavy child lease recorded)"
@@ -534,7 +534,7 @@ function Invoke-DispatchThrottleDecision {
                 $exp = ConvertTo-DispatchTime $l.expiresAt
                 if ($null -ne $exp -and $exp -gt $nowT) { $leases += $l }
             }
-            if ($verdict -eq 'GO') {
+            if ($verdict -eq 'GO' -and -not $Lightweight) {
                 $leaseSec = [Math]::Max([int]$profile.CooldownSec, [int][Math]::Ceiling($StaggerSec * $profile.StaggerMultiplier))
                 $leases += [ordered]@{
                     at        = (Format-DispatchTimestamp $nowT)
