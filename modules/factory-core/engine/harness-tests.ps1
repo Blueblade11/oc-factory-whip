@@ -4812,6 +4812,40 @@ Run-H $pT361p @('init')
 Set-Content -LiteralPath (Join-Path $pT361p '.harness\engine-pin') -Value '>=1.0' -Encoding utf8
 Assert-Ok 'T361j engine pin alone keeps the board usable' $pT361p @('add', '-Id', 'T001', '-Title', 'pinned project') 'T001 -> Ready'
 
+# Regression (verifier FAIL stage 6): EVERY state/journal mutation verb is guarded,
+# and a refusal writes neither state nor journal.
+$manT361 = Join-Path $script:TmpRoot 't361-batch.json'
+'{"id":"T361","by":"external-verifier","stages":[{"stage":1,"result":"pass"}]}' | Set-Content -LiteralPath $manT361 -Encoding utf8
+$watchT361 = @((Join-Path $pT361copy '.harness\tasks.json'), (Join-Path $pT361copy '.harness\journal.jsonl'))
+Assert-RefusedSideEffectFree -Name 'T361k verify-batch refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('verify-batch', '-Manifest', $manT361, '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k2 block refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('block', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k3 fail refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('fail', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k4 retitle refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('retitle', '-Id', 'T361', '-Title', 'y', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k5 pause refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('pause', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k6 resume refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('resume', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k7 unblock refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('unblock', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k8 restore refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('restore', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k9 sync refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('sync', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k10 reap refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('reap', '-CanonicalSource', $pT361c) }
+
+# Hardening: -CanonicalSource must not downgrade a detected marker.
+Assert-RefusedWith 'T361l slug -CanonicalSource keeps the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', 'Blueblade11/oc-factory-whip') 'canonical harness board task ID'
+$pT361empty = New-TestProject 'proj-t361-empty-canonical'
+Run-H $pT361empty @('init')
+Assert-RefusedWith 'T361m empty -CanonicalSource board falls back to the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical harness board task ID'
+Assert-RefusedWith 'T361n self -CanonicalSource does not bypass the marker' $pT361m @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361m) 'canonical harness board task ID'
+
+# Fail closed: a designated canonical board that is empty or unreadable refuses.
+$pT361e2 = New-TestProject 'proj-t361-empty-failclosed'
+Run-H $pT361e2 @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361e2 '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'e2'; path = $pT361e2 }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361e2 '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361o empty designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical board is unreadable or empty'
+$pT361bad = New-TestProject 'proj-t361-corrupt-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361bad '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361bad '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Assert-RefusedWith 'T361p corrupt designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-002', '-Title', 'x', '-CanonicalSource', $pT361bad) 'canonical board is unreadable or empty'
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
