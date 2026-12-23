@@ -4919,6 +4919,120 @@ $st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-
 $t448k = $st448.tasks | Where-Object { $_.id -eq 'T009' }
 Assert-True 'T-448k -Deps string still accepted' ((($t448k.deps | ForEach-Object { "$_" }) -join ',') -eq 'T006')
 
+# ---------------------------------------------------------------- T-325 SQLite dual-write mirror (Phase 2, #389)
+# The mirror is opt-in per board (.harness\state.db exists). Once created it is
+# maintained by state_index.py (python) on EVERY harness mutation under a
+# SHA-256 hash guard, while tasks.json + journal.jsonl stay authoritative for
+# all readers. These tests need python (the same optional runtime dependency as
+# state-index/migrate); without it the legacy JSON backend is exercised by the
+# rest of the suite and this block records a single skip pass.
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyCmd) {
+    $script:Pass++; Write-Host 'PASS  T-325 python unavailable - SQLite mirror tests skipped (legacy JSON backend)'
+}
+else {
+    $pT325 = New-TestProject 'proj-t325'
+    Run-H $pT325 @('init')
+    Run-H $pT325 @('add', '-Title', 'dual one', '-Files', 'a.txt')
+    $h325 = Join-Path $pT325 '.harness'
+    $db325 = Join-Path $h325 'state.db'
+    $tj325 = Join-Path $h325 'tasks.json'
+    $jj325 = Join-Path $h325 'journal.jsonl'
+
+    # D2: the mirror is never created implicitly - without state.db the engine is
+    # the plain legacy JSON backend (no python involved at all).
+    Assert-True 'T-325a no state.db is created implicitly (JSON backend unchanged)' (-not (Test-Path $db325))
+
+    Assert-Ok 'T-325b migrate builds the dual-write mirror' $pT325 @('migrate') 'state-index:'
+    Assert-True 'T-325b2 state.db exists after migrate' (Test-Path $db325)
+    Assert-Ok 'T-325c migrate -VerifyMirror passes on a fresh mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # dual-write on add
+    Run-H $pT325 @('add', '-Title', 'dual two', '-Files', 'b.txt')
+    Assert-Ok 'T-325d dual-write on add (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"tasks": 2,'
+
+    # dual-write on claim
+    Run-H $pT325 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Assert-Ok 'T-325e dual-write on claim (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"Assigned": 1'
+
+    # dual-write on verify (journal + verification child rows)
+    Run-H $pT325 @('start', '-Id', 'T001')
+    $jN = @(Get-Content $jj325).Count
+    Run-H $pT325 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+    Assert-Ok 'T-325f dual-write on verify (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') ('"journal_events": ' + ($jN + 1) + ',')
+
+    # dual-write on complete (single declared stage -> short path)
+    Run-H $pT325 @('add', '-Title', 'quick task', '-Verify', '1')
+    Run-H $pT325 @('claim', '-Id', 'T003', '-Agent', 'implementer')
+    Run-H $pT325 @('start', '-Id', 'T003')
+    Run-H $pT325 @('impl-done', '-Id', 'T003', '-Files', 'c.txt', '-Tests', 'ok')
+    Run-H $pT325 @('verify', '-Id', 'T003', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+    Run-H $pT325 @('complete', '-Id', 'T003')
+    Assert-Ok 'T-325g dual-write on complete (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"Completed": 1'
+
+    # migrate -Check is a dry run: no side effects on mirror or legacy files
+    $fpCheck = @{ db = (Get-FileFingerprint $db325); tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325) }
+    Assert-Ok 'T-325h migrate -Check dry run succeeds' $pT325 @('migrate', '-Check') 'state-index:'
+    Assert-True 'T-325h2 migrate -Check left everything untouched' (
+        (Get-FileFingerprint $db325) -eq $fpCheck.db -and
+        (Get-FileFingerprint $tj325) -eq $fpCheck.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpCheck.journal)
+
+    # hash-guard trip: legacy edited behind the mirror -> mutation refused, nothing written
+    Copy-Item $tj325 "$tj325.bak" -Force
+    Set-Content $tj325 -Value ((Get-Content $tj325 -Raw) -replace 'dual one', 'tampered') -Encoding utf8
+    $fpTrip = @{ tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325); db = (Get-FileFingerprint $db325) }
+    Assert-Throws 'T-325i hash-guard trip refuses the mutation' $pT325 @('add', '-Title', 'must not land')
+    Assert-True 'T-325i2 hash-guard refusal wrote nothing (zero corruption)' (
+        (Get-FileFingerprint $tj325) -eq $fpTrip.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpTrip.journal -and
+        (Get-FileFingerprint $db325) -eq $fpTrip.db)
+    Move-Item "$tj325.bak" $tj325 -Force
+    Assert-Ok 'T-325i3 byte-identical legacy restore re-verifies' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # parity check: the MIRROR is corrupted (hashes still match) -> refused, nothing written
+    $corruptPy = Join-Path $script:TmpRoot 't325-corrupt.py'
+    @'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("DELETE FROM tasks WHERE id=?", (sys.argv[2],))
+con.commit()
+con.close()
+'@ | Set-Content -Path $corruptPy -Encoding ascii
+    & $pyCmd.Path $corruptPy $db325 'T002'
+    $fpPar = @{ tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325); db = (Get-FileFingerprint $db325) }
+    Assert-Throws 'T-325j parity check refuses a mirror that disagrees with legacy' $pT325 @('add', '-Title', 'must not land either')
+    Assert-True 'T-325j2 parity refusal wrote nothing (zero corruption)' (
+        (Get-FileFingerprint $tj325) -eq $fpPar.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpPar.journal -and
+        (Get-FileFingerprint $db325) -eq $fpPar.db)
+    Run-H $pT325 @('migrate', '-Force')
+    Assert-Ok 'T-325j3 migrate -Force repairs a corrupted mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # mid-write failure: the mirror cannot be written (read-only) AFTER the legacy
+    # journal append -> command fails, the legacy write is kept, the mirror is not
+    # half-written, and the guard refuses until an explicit rebuild (rollback safety).
+    (Get-Item $db325).IsReadOnly = $true
+    $fpMid = @{ tasks = (Get-FileFingerprint $tj325); db = (Get-FileFingerprint $db325) }
+    $jBefore = @(Get-Content $jj325).Count
+    $midRes = Invoke-HInProcess -Proj $pT325 -Cmd @('add', '-Title', 'mid-write')
+    (Get-Item $db325).IsReadOnly = $false
+    Assert-True 'T-325k unwritable mirror fails the command (no silent skip)' ($midRes.Threw -or $midRes.Exit -ne 0)
+    Assert-True 'T-325k2 failed sync left the mirror untouched (no partial write)' ((Get-FileFingerprint $db325) -eq $fpMid.db)
+    Assert-True 'T-325k3 tasks.json intact and parseable after the failure' (
+        (Get-FileFingerprint $tj325) -eq $fpMid.tasks -and $null -ne (Read-StateJson $tj325))
+    Assert-True 'T-325k4 journal kept the legacy write and stays parseable' (
+        @(Get-Content $jj325).Count -eq ($jBefore + 1) -and
+        @(Get-Content $jj325 | ForEach-Object { $_ | ConvertFrom-Json }).Count -eq ($jBefore + 1))
+    Assert-Throws 'T-325k5 guard refuses after the failed sync' $pT325 @('add', '-Title', 'still refusing')
+    Run-H $pT325 @('migrate', '-Force')
+    Assert-Ok 'T-325k6 rollback: migrate -Force restores a verified mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # the Phase 1 read-only index command still builds its own DB
+    Assert-Ok 'T-325l state-index still builds the read-only index' $pT325 @('state-index', '-Force') 'state-index:'
+    Assert-True 'T-325l2 state.index.db exists' (Test-Path (Join-Path $h325 'state.index.db'))
+}
+
 # ---------------------------------------------------------------- T-SG impl-done syntax gate (T370 / #457)
 # The engine parses every changed .ps1 (full tree when an engine/tool path
 # changed) via the AST parser before accepting a handoff, and a refusal must
