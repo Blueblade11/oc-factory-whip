@@ -1,124 +1,6 @@
 {
 	"$schema": "https://opencode.ai/config.json",
 	"default_agent": "orchestrator",
-	"model": "opencode-go/hy4-flash",
-	"providers": {
-		"basalt": {
-			"name": "Basalt Local",
-			"package": "@opencode/ai/providers/openai-compatible",
-			"settings": {
-				"baseURL": "{{INFERENCE_BASE_URL}}",
-				"apiKey": "{file:{{API_KEY_FILE}}}",
-				"headerTimeout": 900000,
-				"chunkTimeout": 1800000
-			},
-			"models": {
-				"qwen4-local": {
-					"name": "Qwen4 35B-A3B IQ3_XXS",
-					"modelID": "qwen4-local",
-					"limit": {
-						"context": 262144,
-						"input": 262144,
-						"output": 65536
-					},
-					"capabilities": {
-						"input": [
-							"text",
-							"image",
-							"video"
-						],
-						"output": [
-							"text"
-						]
-					}
-				},
-				"qwen4-q5-legacy": {
-					"name": "Qwen4 35B-A3B UD-Q5_K_XL",
-					"modelID": "qwen4-q5-legacy",
-					"limit": {
-						"context": 262144,
-						"input": 262144,
-						"output": 65536
-					},
-					"capabilities": {
-						"input": [
-							"text",
-							"image",
-							"video"
-						],
-						"output": [
-							"text"
-						]
-					}
-				}
-			}
-		},
-		"qwen35-worker": {
-			"name": "Qwen3.5 Worker (local llama-server)",
-			"package": "@opencode/ai/providers/openai-compatible",
-			"settings": {
-				"baseURL": "http://127.0.0.1:8081/v1",
-				"apiKey": "not-required"
-			},
-			"models": {
-				"qwen3.5-4b": {
-					"name": "Qwen3.5 4B (worker)",
-					"modelID": "qwen3.5-4b",
-					"limit": {
-						"context": 32768,
-						"output": 8192
-					},
-					"capabilities": {
-						"input": [
-							"text"
-						],
-						"output": [
-							"text"
-						]
-					}
-				}
-			}
-		}
-	},
-	"agents": {
-		"build": {
-			"steps": 500,
-			"model": "basalt/qwen4-local"
-		},
-		"plan": {
-			"steps": 500,
-			"model": "opencode-go/deepseek-v4.1-flash"
-		},
-		"general": {
-			"steps": 500,
-			"model": "basalt/qwen4-local"
-		},
-		"explore": {
-			"steps": 500,
-			"model": "basalt/qwen4-local"
-		},
-		"implementer": {
-			"model": "basalt/qwen4-local"
-		},
-		"verifier": {
-			"model": "basalt/qwen4-local"
-		},
-		"documenter": {
-			"model": "basalt/qwen4-local"
-		},
-		"orchestrator": {
-			"model": "opencode-go/hy4-flash"
-		},
-		"vice": {
-			"model": "qwen35-worker/qwen3.5-4b"
-		},
-		"qwen35-worker": {
-			"model": "qwen35-worker/qwen3.5-4b"
-		},
-		"time-routed": {
-			"model": "opencode-go/deepseek-v4.1-flash"
-		}
-	},
 	"compaction": {
 		"auto": true,
 		"background": true,
@@ -172,61 +54,11 @@
 		"subagent_depth": 2
 	},
 	"plugins": [
-		"-opencode.provider.ollama",
 		{
 			"package": "github:KelpHect/opencode-worktrees#v0.2.2",
 			"options": {
 				"isolatedAgents": ["implementer", "general", "build"]
 			}
 		}
-	],
-	"mcp": {
-		"timeout": {
-			"startup": 180000
-		},
-		"servers": {
-			"godot-ai": {
-				"command": [
-					"{{PYTHONW_PATH}}",
-					"-c",
-					"import subprocess,sys; raise SystemExit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=0x08000000))",
-					"{{UVX_PATH}}",
-					"--isolated",
-					"--no-config",
-					"--no-env-file",
-					"--no-sources",
-					"--no-build",
-					"--index-strategy",
-					"first-index",
-					"--keyring-provider",
-					"disabled",
-					"--exclude-newer",
-					"2026-12-07T18:30:00Z",
-					"--exclude-newer-package",
-					"godot-ai=false",
-					"--python",
-					">=3.11,<3.15",
-					"--index",
-					"https://pypi.org/simple",
-					"--default-index",
-					"https://pypi.org/simple",
-					"--find-links",
-					"https://pypi.org/simple/godot-ai/",
-					"--link-mode",
-					"copy",
-					"--from",
-					"godot-ai==4.5.3",
-					"godot-ai",
-					"attach",
-					"--port",
-					"8000",
-					"--ws-port",
-					"9500",
-					"--disable-telemetry"
-				],
-				"type": "local",
-				"protocol": "legacy"
-			}
-		}
-	}
+	]
 }
