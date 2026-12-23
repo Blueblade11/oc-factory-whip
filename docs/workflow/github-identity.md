@@ -46,6 +46,15 @@ authored by `Blu` and are **not** retroactively reassigned.
    earlier direct-to-main practice and the interim human-only-merge rule.
 5. **Human authority** — `Blueblade11` retains repository settings/permissions,
    product direction, and final approval unconditionally.
+6. **Task/issue scope follows the project (T361, issue #442)** — a session whose
+   active project is not the canonical harness source repository
+   (`Blueblade11/oc-factory-whip`, identified by its git remote,
+   `.harness/canonical-source` or `-CanonicalSource`) must never create, claim,
+   start, verify or complete harness/factory tasks (`Tnnn` from the harness
+   board) and must never file or comment on `Blueblade11/oc-factory-whip` issues
+   or PRs. Project-local boards hold only that project's tasks, scoped to its
+   own issue tracker; the harness engine refuses such mutations
+   deterministically.
 
 ## Access automation routine
 
