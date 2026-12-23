@@ -122,5 +122,5 @@ TEMP fixture tree, fake `ffprobe`/`ffmpeg` shims injected via
 no `R:`/`E:` access. It asserts selection/skips, source hashes unchanged in
 every mode, dry-run side-effect freedom, the exact ffmpeg argument list,
 gate blocking/allowing/re-checking, hard stop without interrupting an encode,
-resume, failure continuation and the missing-ffprobe error. Run it with either
-edition; exit code 0 means all passed.
+resume, failure continuation and the missing-ffprobe error. Run it with
+`pwsh`; exit code 0 means all passed.

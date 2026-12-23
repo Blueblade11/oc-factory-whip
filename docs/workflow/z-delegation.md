@@ -60,7 +60,7 @@ Refusal semantics: when disabled, `-Test` prints
 the gate before acting and refuses to proceed if disabled.
 
 Automated tests: `tools/z-delegation-gate-tests.ps1` (temp paths only; 25
-pass on both Windows PowerShell 5.1 and pwsh 7).
+pass on PowerShell 7).
 
 ## Safety rules
 
