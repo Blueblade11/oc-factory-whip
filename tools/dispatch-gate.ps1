@@ -115,6 +115,7 @@ param(
     [switch]$Json,
     [switch]$Wait,
     [switch]$Lightweight,
+    [switch]$DispatchExempt,
     [int]$CpuPercent = -1,
     [int]$WaveThreads = -1,
     [int]$WaveProcs = -1,
@@ -132,6 +133,41 @@ param(
     [string]$BriefHash = ''
 )
 $ErrorActionPreference = 'Stop'
+# D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
+# Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
+# or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
+# tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
+# ticket, brief, priority, queue entry, agent role, child kind, cost class,
+# or file claims. Cap 20 is enforced solely by agent-budget.ps1.
+$exemptPolicyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
+$exemptPolicyOn = $false
+if (Test-Path -LiteralPath $exemptPolicyPath) {
+    try {
+        $exemptPolicyJson = Get-Content -LiteralPath $exemptPolicyPath -Raw | ConvertFrom-Json
+        $exemptPolicyOn = ($null -ne $exemptPolicyJson -and $exemptPolicyJson.dispatch_exempt -eq $true)
+    } catch { $exemptPolicyOn = $false }
+}
+if ($DispatchExempt -or $exemptPolicyOn) {
+    $exemptReason = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $exemptReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+    }
+    exit 0
+}
 
 $throttlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
 if (-not (Test-Path -LiteralPath $throttlePath)) {
@@ -320,7 +356,7 @@ if ($RefreshBaseline) {
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
     -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
-    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -RampWindowSec $RampWindowSec `
+    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
     -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
 
 $topWave = @($wave | Select-Object -First 5 | ForEach-Object {

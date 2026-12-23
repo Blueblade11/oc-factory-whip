@@ -62,6 +62,15 @@ For multi-step project work, run the harness
   (metadata retained in session), not all OPEN issue bodies; the validator is
   unchanged. Cross-link issue ↔ board id; commits reference `#N`, PRs use
   `Closes #N`.
+- **Task/issue scope (T361, issue #442)**: only work on harness/factory tasks
+  (`Tnnn`) and `Blueblade11/oc-factory-whip` issues/PRs when the active project
+  is the canonical harness source repository. A project-local harness copy (a
+  project with its own `.factory/` layer or copied `.harness/` engine) must
+  never be used for harness tasks: its board holds only that project's tasks and
+  its GitHub work goes to that project's own tracker. The engine refuses such
+  mutations deterministically (`-CanonicalSource` / `.harness/canonical-source`
+  identify the canonical source; ordinary projects keep their own `T001`
+  numbering).
 - **Lean issue context**: Oscar owns all GitHub state. Put the issue number,
   title, acceptance criteria and status in each worker's brief; workers do not
   run `gh issue*` and report issue-relevant facts to Oscar, who posts updates.
