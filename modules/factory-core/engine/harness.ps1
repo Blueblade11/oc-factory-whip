@@ -78,6 +78,9 @@ param(
     [switch]$Json,
     [switch]$Paused,
     [string]$Objective,
+    [switch]$Dispatch,
+    [switch]$DryRun,
+    [switch]$StrictAutoDispatch,
     # FR-10 handoff contract (impl-done) + verifier identity (verify)
     [string]$Commands,
     [string]$Tests,
@@ -704,7 +707,7 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'auto-dispatch') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -2864,6 +2867,111 @@ function Start-Task {
     Write-Output "$Id -> InProgress"
 }
 
+function Get-PsParseErrors {
+    # T370 (#457): self-contained PowerShell AST parse for the impl-done syntax
+    # gate. Deliberately reimplemented INSIDE the engine (same
+    # [System.Management.Automation.Language.Parser]::ParseFile contract as
+    # tools/syntax-guard.ps1) so the engine never depends on a tools/ shim path:
+    # engine files install standalone into an orchestration/harness tree.
+    # ParseFile only reads the file - the target script is NEVER executed.
+    # Returns @() of @{ File; Line; Column; Message } for every parse error.
+    param([string]$FilePath)
+    $errs = @()
+    if ([string]::IsNullOrWhiteSpace($FilePath)) { return $errs }
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $errs }
+    $resolved = (Resolve-Path -LiteralPath $FilePath).Path
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($resolved, [ref]$tokens, [ref]$parseErrors)
+    foreach ($e in @($parseErrors)) {
+        if ($null -eq $e) { continue }
+        $line = 0
+        $col = 0
+        if ($null -ne $e.Extent) { $line = [int]$e.Extent.StartLineNumber; $col = [int]$e.Extent.StartColumnNumber }
+        $errs += [PSCustomObject]@{ File = $resolved; Line = $line; Column = $col; Message = [string]$e.Message }
+    }
+    return $errs
+}
+
+function Test-ImplDoneSyntaxFullTree {
+    # T370 (#457): full-tree parse trigger - any changed path is an engine or
+    # tool path (source or installed layout: engine, harness install dir,
+    # tools/, factory-tools module).
+    param([string[]]$ChangedFiles)
+    foreach ($f in @($ChangedFiles)) {
+        $norm = ([string]$f).Replace('\', '/').ToLowerInvariant()
+        while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+        if ($norm.StartsWith('modules/factory-core/engine/') -or
+            $norm.StartsWith('orchestration/harness/') -or
+            $norm.StartsWith('tools/') -or
+            $norm.StartsWith('modules/factory-tools/')) { return $true }
+    }
+    return $false
+}
+
+function Get-ImplDoneSyntaxTargets {
+    # T370 (#457): which .ps1 files impl-done must parse.
+    #   changed-file mode: every changed .ps1 that still exists on disk (a
+    #                      deleted file has nothing to parse);
+    #   FULL-TREE mode   : when any changed path is an engine/tool path, the
+    #                      whole project tree is parsed - a syntax error
+    #                      anywhere would ship with the change.
+    # Deterministic: Get-ChildItem order, no duplicates.
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = [System.Collections.Generic.List[string]]::new()
+    $fullTree = Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles
+    if ($fullTree) {
+        $rootResolved = (Resolve-Path -LiteralPath $ProjectRoot).Path
+        # Same skip set as tools/syntax-guard.ps1 defaults (no generated/VCS trees).
+        $skipDirs = @('.git', '.harness', 'node_modules', 'worktrees')
+        $items = @(Get-ChildItem -LiteralPath $rootResolved -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { [System.IO.Path]::GetExtension($_.Name) -ieq '.ps1' })
+        foreach ($item in $items) {
+            $full = [string]$item.FullName
+            $rel = $full
+            if ($full.StartsWith($rootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $rel = $full.Substring($rootResolved.Length).TrimStart('\', '/')
+            }
+            $skip = $false
+            foreach ($seg in @($rel -split '[\\/]')) {
+                if ($skipDirs -contains $seg) { $skip = $true; break }
+            }
+            if ($skip) { continue }
+            if (-not $targets.Contains($full)) { $targets.Add($full) }
+        }
+    }
+    else {
+        foreach ($f in @($ChangedFiles)) {
+            $rel = ([string]$f).Replace('\', '/')
+            if ([System.IO.Path]::GetExtension($rel) -ine '.ps1') { continue }
+            $full = Join-Path $ProjectRoot ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                if (-not $targets.Contains($full)) { $targets.Add($full) }
+            }
+        }
+    }
+    return @($targets.ToArray())
+}
+
+function Assert-ImplDoneSyntax {
+    # T370 (#457): refuse impl-done when a .ps1 in scope does not parse.
+    # Runs BEFORE any state/journal/checkpoint mutation: a refusal leaves the
+    # board, the journal and the checkpoint manifest untouched (fail closed).
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = @(Get-ImplDoneSyntaxTargets -ProjectRoot $ProjectRoot -ChangedFiles $ChangedFiles)
+    $lines = @()
+    foreach ($path in $targets) {
+        foreach ($e in @(Get-PsParseErrors -FilePath $path)) {
+            $lines += ('{0}:{1}:{2}: {3}' -f $e.File, $e.Line, $e.Column, $e.Message)
+        }
+    }
+    if ($lines.Count -gt 0) {
+        $mode = 'changed .ps1'
+        if (Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles) { $mode = 'full tree (engine/tool change)' }
+        throw ("impl-done refused: syntax error ({0} parse error(s) in {1} file(s) checked, {2} mode):`n{3}" -f $lines.Count, $targets.Count, $mode, ($lines -join [Environment]::NewLine))
+    }
+}
+
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2879,6 +2987,11 @@ function Complete-Impl {
     if (-not $FilesList.Count) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     $Files = ($FilesList -join ',')
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
+    # T370 (#457): SYNTAX GATE - every changed .ps1 (full tree when an engine/tool
+    # path changed) must parse before the handoff is accepted. Runs before the
+    # receipt gate and before any journal/state/checkpoint write: a refusal
+    # leaves the board, the journal and the manifest untouched.
+    Assert-ImplDoneSyntax -ProjectRoot $projectRoot -ChangedFiles $FilesList
     # T032 (issue #84): the RECEIPT GATE - when the task declares expected tool
     # operations, a success handoff requires authoritative execution receipts
     # (invoke + result [+ outcome-verification for :verify ops]) for EVERY
@@ -3476,6 +3589,30 @@ function Record-VerifyBatch {
     }
 }
 
+function Invoke-AutoDispatch {
+    # T393 (issue #483): thin forwarder to tools/auto-dispatch.ps1. The helper
+    # only READS the board and emits directives - it never spawns workers (the
+    # orchestrator's subagent tool is the only launcher).
+    param([string]$ProjectPath)
+    $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    $adScript = Join-Path $repoRoot 'tools\auto-dispatch.ps1'
+    if (-not (Test-Path -LiteralPath $adScript)) {
+        if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+        Write-Output "auto-dispatch helper missing: $adScript"
+        return
+    }
+    $fwd = @('-Project', $ProjectPath)
+    if ($Json) { $fwd += '-Json' }
+    if ($Dispatch) { $fwd += '-Dispatch' }
+    if ($DryRun) { $fwd += '-DryRun' }
+    if (Get-Command powershell -ErrorAction SilentlyContinue) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript @fwd
+    }
+    else {
+        & pwsh -NoProfile -File $adScript @fwd
+    }
+}
+
 function Complete-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -3546,6 +3683,50 @@ function Complete-Task {
     # Release dependents immediately.
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    # T393 (#483): automatic dependency-aware dispatch hook.
+    # Fail-soft by default: a missing/broken helper never blocks a verified
+    # completion (the plan is advisory - workers are launched by the
+    # orchestrator's subagent tool only). -StrictAutoDispatch makes it fail
+    # closed instead.
+    $adScript = Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) 'tools\auto-dispatch.ps1'
+    $adIds = @()
+    $adPlanCount = 0
+    $adVerdict = 'none'
+    $dependents = @($State.tasks | Where-Object {
+            $_.status -notin @('Completed', 'Failed', 'Blocked') -and (@($_.deps) -contains $Id)
+        })
+    if ($dependents.Count -gt 0) {
+        if (-not (Test-Path -LiteralPath $adScript)) {
+            if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+            $adVerdict = 'helper-missing'
+        }
+        else {
+            try {
+                if (Get-Command powershell -ErrorAction SilentlyContinue) {
+                    $adOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript -Project $Project -Json 2>$null
+                }
+                else {
+                    $adOut = & pwsh -NoProfile -File $adScript -Project $Project -Json 2>$null
+                }
+                $adJson = (@($adOut | ForEach-Object { [string]$_ }) -join "`n")
+                if ($adJson.Trim()) {
+                    $adPlan = $adJson | ConvertFrom-Json
+                    $adPlanCount = @($adPlan.tasks).Count
+                    if ($adPlan.tasks) {
+                        $depIds = @($dependents | ForEach-Object { $_.id })
+                        $adIds = @($adPlan.tasks | ForEach-Object { $_.id } | Where-Object { $depIds -contains $_ })
+                    }
+                    $adVerdict = [string]$adPlan.gate_verdict
+                }
+            } catch {
+                if ($StrictAutoDispatch) { throw }
+                $adVerdict = 'error'
+            }
+        }
+    }
+    $idsStr = ($adIds -join ',')
+    Write-Journal $harnessDir 'auto-dispatch' '' "ids=[$idsStr] plan=$adPlanCount verdict=$adVerdict"
+    if ($adIds.Count -gt 0) { Write-Output "auto-dispatch: newly unblocked=[$idsStr] verdict=$adVerdict" }
     Write-Output "$Id -> Completed"
 }
 
@@ -5137,6 +5318,7 @@ try {
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
         'complete'   { Complete-Task -ProjectPath $Project }
+        'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
         'reopen'     { Reopen-Task -ProjectPath $Project }
         'block'      { Block-Task -ProjectPath $Project }
@@ -5260,11 +5442,23 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         skip note, verifier independence); malformed
                                                         manifests and unknown task/stage refuse with
                                                         no writes.
-  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
+  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..] [-StrictAutoDispatch]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09;
                                                         T032/#84: receipt-verified tasks re-checked at
                                                         acceptance - UNVERIFIED/FAILED receipts are
-                                                        never completed)
+                                                        never completed; T393/#483: after the transition it
+                                                        syncs statuses, computes the auto-dispatch plan for
+                                                        newly-unblocked dependents and journals an
+                                                        'auto-dispatch' event; fail-soft unless
+                                                        -StrictAutoDispatch)
+  auto-dispatch -Project <path> [-Json] [-Dispatch] [-DryRun]
+                                                       T393/#483: deterministic dispatch plan for Ready,
+                                                        conflict-free tasks (maxParallel/agent-budget/pause/
+                                                        pin/health aware; model hint from worker-model-select
+                                                        -Depth 1; fast dispatch gate verdict). -Dispatch emits
+                                                        self-contained subagent directives (agent, model,
+                                                        brief) for the orchestrator to launch - this engine
+                                                        never spawns workers. -DryRun = plan only.
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
             (worker-death gate: refused while the recorded worker pid is alive - I85B)
   reopen    -Project <path> -Id .. [-Note ..] [-KeepStages]
