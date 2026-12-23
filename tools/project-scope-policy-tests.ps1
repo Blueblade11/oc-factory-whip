@@ -15,6 +15,8 @@
     P10-P14 issue-target-guard: factory ALLOW, one-off DENY, unregistered DENY,
            missing/corrupt registry DENY, worktree-prefix ALLOW (dry-run only;
            gh is never invoked by these tests).
+    P15-P16 mark requires explicit -RegistryPath (zero mutation, verifier T430
+           blocker regression); decide/audit fall back to the canonical registry.
 
     Every fixture lives under a fresh TEMP directory and is removed afterwards.
     Run with either edition:
@@ -149,6 +151,37 @@ try {
     $toolRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
     $g14 = Invoke-IssueGuard @{ Project = ($toolRoot + '.worktrees\feat-1'); Title = 't'; DryRun = $true }
     Assert 'P14 issue-target-guard ALLOW worktree prefix (unregistered)' ($g14.Code -eq 0 -and $g14.Out -match '\[ALLOW\]') "$($g14.Out) code=$($g14.Code)"
+
+    # --- P15-P16: mark requires explicit -RegistryPath; decide/audit default to canonical ---
+    $regHashBefore = (Get-FileHash -LiteralPath $reg -Algorithm SHA256).Hash
+    $bakBefore = @(Get-ChildItem -LiteralPath $work -Filter 'projects.json.bak-*' -ErrorAction SilentlyContinue).Count
+    $m15 = ''; $m15Out = ''
+    try { $m15Out = (& $policy -Action mark -Project $oneOff -OneOff -FactoryRoot $factory 2>&1 | Out-String) } catch { $m15 = "$_" }
+    $regHashAfter = (Get-FileHash -LiteralPath $reg -Algorithm SHA256).Hash
+    $bakAfter = @(Get-ChildItem -LiteralPath $work -Filter 'projects.json.bak-*' -ErrorAction SilentlyContinue).Count
+    Assert 'P15 mark without -RegistryPath throws + zero registry mutation' (
+        ($m15 -match 'mark requires explicit -RegistryPath' -or $m15Out -match 'mark requires explicit -RegistryPath') -and
+        $regHashBefore -eq $regHashAfter -and $bakBefore -eq $bakAfter
+    ) "$m15 | $m15Out hashBefore=$regHashBefore hashAfter=$regHashAfter baks=$bakBefore->$bakAfter"
+
+    $canonDir = Join-Path $work 'canon\.config\opencode\orchestration\state'
+    New-Item -ItemType Directory -Path $canonDir -Force | Out-Null
+    $canonReg = Join-Path $canonDir 'projects.json'
+    $canonJson = @{ version = 1; projects = @(
+        @{ path = $factory; registeredAt = '2026-12-23T00:00:00Z'; oneOff = $true; issueTarget = $null }
+    ) } | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($canonReg, $canonJson, (New-Object System.Text.UTF8Encoding($false)))
+    $oldProfile = $env:USERPROFILE
+    try {
+        $env:USERPROFILE = Join-Path $work 'canon'
+        $a16 = (& $policy -Action audit -Json -FactoryRoot $factory 2>&1 | Out-String)
+        $d16 = (& $policy -Action decide -Project $factory -Intent create-issue -FactoryRoot $factory 2>&1 | Out-String)
+    } finally { $env:USERPROFILE = $oldProfile }
+    $j16 = $null
+    try { $j16 = $a16 | ConvertFrom-Json } catch { }
+    Assert 'P16 decide/audit default to canonical registry (USERPROFILE redirect)' (
+        $null -ne $j16 -and $j16.total -eq 1 -and $j16.oneOffCount -eq 1 -and $d16 -match '\[DENY\]'
+    ) "$a16 | $d16"
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output ''

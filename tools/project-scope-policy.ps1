@@ -28,7 +28,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
-if (-not $RegistryPath) { $RegistryPath = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json' }
+# NOTE: registry defaulting is action-scoped below - only `decide`/`audit` fall
+# back to the canonical registry; `mark` REQUIRES an explicit -RegistryPath so it
+# can never implicitly mutate the live registry (verifier T430 blocker fix).
 function Normalize-Path([string]$p) {
     if (-not $p) { return '' }
     return ([System.IO.Path]::GetFullPath($p)).TrimEnd('\','/')
@@ -95,6 +97,7 @@ switch ($Action) {
     }
     'decide' {
         if (-not $Project -or -not $Intent) { throw "decide requires -Project and -Intent" }
+        if (-not $RegistryPath) { $RegistryPath = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json' }
         $reg = Load-Registry $RegistryPath
         $d = Get-ScopeDecision $Project $Intent $reg $FactoryRoot
         if ($Json) { $d | ConvertTo-Json -Compress }
@@ -102,6 +105,7 @@ switch ($Action) {
         if ($d.verdict -eq 'DENY') { exit 2 }
     }
     'audit' {
+        if (-not $RegistryPath) { $RegistryPath = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json' }
         $reg = Load-Registry $RegistryPath
         $rows = @($reg.projects | Where-Object { $_ } | ForEach-Object {
             [ordered]@{
