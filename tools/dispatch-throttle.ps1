@@ -72,6 +72,141 @@ function Format-DispatchTimestamp {
     return $t.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Get-DispatchSortedPids {
+    # Canonical PID set: numeric ascending, unique, ints only.
+    param($Pids)
+    $seen = @{}
+    $out = @()
+    foreach ($p in @($Pids)) {
+        if ($null -eq $p) { continue }
+        $n = 0
+        try { $n = [int]$p } catch { continue }
+        if (-not $seen.ContainsKey($n)) { $seen[$n] = $true; $out += $n }
+    }
+    return @($out | Sort-Object)
+}
+
+function Get-DispatchSortedWave {
+    # Canonical diagnostic/top-wave ordering: ThreadCount desc, ProcessId asc.
+    param($Wave)
+    return @(@($Wave) | Where-Object { $_ } | Sort-Object -Property @{ Expression = { [int]$_.ThreadCount }; Descending = $true }, @{ Expression = { [int]$_.ProcessId }; Descending = $false })
+}
+
+function ConvertTo-DispatchJsonValue {
+    # Minimal canonical JSON serializer for deterministic cross-edition output.
+    # Supports: null, bool, int/long/double/decimal, string, arrays, ordered dicts,
+    # hashtables, PSCustomObject. Indentation: 2 spaces. LF line endings.
+    param($Value, [int]$Depth = 8, [int]$Level = 0)
+    $indent = '  ' * $Level
+    $childIndent = '  ' * ($Level + 1)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or $Value -is [uint32] -or $Value -is [uint64]) { return ([Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture)) }
+    if ($Value -is [double] -or $Value -is [single] -or $Value -is [decimal]) { return ([Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture)) }
+    if ($Value -is [string]) {
+        $s = $Value.Replace('\', '\\').Replace('"', '\"').Replace("`b", '\b').Replace("`f", '\f').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
+        return '"' + $s + '"'
+    }
+    # DateTime/DateTimeOffset - should not appear (we normalize), but be safe
+    if ($Value -is [DateTime] -or $Value -is [DateTimeOffset]) {
+        return (ConvertTo-DispatchJsonValue -Value (Format-DispatchTimestamp $Value) -Depth $Depth -Level $Level)
+    }
+    if ($Depth -le 0) { return 'null' }
+    # Array / enumerable (but not string/dict)
+    $isDict = ($Value -is [System.Collections.IDictionary]) -or ($Value -is [System.Management.Automation.PSCustomObject])
+    if (-not $isDict) {
+        $isEnum = $false
+        try { if ($Value -is [System.Collections.IEnumerable]) { $isEnum = $true } } catch { $isEnum = $false }
+        if ($isEnum) {
+            $items = @()
+            foreach ($item in $Value) { $items += (ConvertTo-DispatchJsonValue -Value $item -Depth ($Depth - 1) -Level ($Level + 1)) }
+            if ($items.Count -eq 0) { return '[]' }
+            return "[`n" + ($childIndent + ($items -join (",`n" + $childIndent))) + "`n" + $indent + "]"
+        }
+    }
+    # Object / dict
+    $pairs = @()
+    if ($Value -is [System.Collections.IDictionary]) {
+        foreach ($k in $Value.Keys) {
+            $pairs += ($childIndent + (ConvertTo-DispatchJsonValue -Value ([string]$k) -Depth ($Depth - 1) -Level ($Level + 1)) + ': ' + (ConvertTo-DispatchJsonValue -Value $Value[$k] -Depth ($Depth - 1) -Level ($Level + 1)))
+        }
+    } else {
+        foreach ($p in $Value.PSObject.Properties) {
+            $pairs += ($childIndent + (ConvertTo-DispatchJsonValue -Value ([string]$p.Name) -Depth ($Depth - 1) -Level ($Level + 1)) + ': ' + (ConvertTo-DispatchJsonValue -Value $p.Value -Depth ($Depth - 1) -Level ($Level + 1)))
+        }
+    }
+    if ($pairs.Count -eq 0) { return '{}' }
+    return "{`n" + ($pairs -join (",`n")) + "`n" + $indent + "}"
+}
+
+function ConvertTo-DispatchCanonicalJson {
+    # Canonical JSON: deterministic serializer, 2-space indent, LF line endings, single trailing LF.
+    # Callers are responsible for fixed key order via [ordered] objects.
+    param($Object, [int]$Depth = 8)
+    $json = ConvertTo-DispatchJsonValue -Value $Object -Depth $Depth -Level 0
+    if ($null -eq $json) { $json = '' }
+    $json = $json -replace "`r`n", "`n"
+    $json = $json -replace "`r", "`n"
+    if (-not $json.EndsWith("`n")) { $json += "`n" }
+    return $json
+}
+
+function Write-DispatchCanonicalText {
+    # Deterministic file write: UTF-8 without BOM, LF line endings.
+    param([string]$Path, [string]$Text)
+    if (-not $Path) { throw 'dispatch path is required' }
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $t = [string]$Text
+    $t = $t -replace "`r`n", "`n"
+    $t = $t -replace "`r", "`n"
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $t, $enc)
+}
+
+function Read-DispatchSnapshot {
+    # Read an injectable gate snapshot (for deterministic replay / tests).
+    # Accepts cpuPercent/waveThreads/waveProcs/logicalCpus, baselinePids, and
+    # waveProcesses (or topWave) entries with ProcessId/Name/ThreadCount/MB.
+    param([string]$Path)
+    if (-not $Path) { throw 'snapshot path is required' }
+    $raw = Get-Content -LiteralPath $Path -Raw
+    $j = $raw | ConvertFrom-Json
+    $wave = @()
+    $rawWave = @()
+    if ($null -ne $j.waveProcesses) { $rawWave = @($j.waveProcesses) }
+    elseif ($null -ne $j.topWave) { $rawWave = @($j.topWave) }
+    foreach ($w in $rawWave) {
+        if (-not $w) { continue }
+        $wave += [ordered]@{
+            ProcessId   = [int]$w.ProcessId
+            Name        = [string]$w.Name
+            ThreadCount = [int]$w.ThreadCount
+            MB          = [int]$w.MB
+        }
+    }
+    $cpu = 0; $waveThreads = 0; $waveProcs = 0; $cores = 1; $basePids = @()
+    if ($null -ne $j.cpuPercent) { $cpu = [int]$j.cpuPercent }
+    if ($null -ne $j.waveThreads) { $waveThreads = [int]$j.waveThreads }
+    if ($null -ne $j.waveProcs) { $waveProcs = [int]$j.waveProcs }
+    if ($null -ne $j.logicalCpus) { $cores = [int]$j.logicalCpus }
+    if ($null -ne $j.baselinePids) { $basePids = @(Get-DispatchSortedPids $j.baselinePids) }
+    if ($wave.Count -gt 0 -and $null -eq $j.waveProcs) { $waveProcs = $wave.Count }
+    if ($wave.Count -gt 0 -and $null -eq $j.waveThreads) {
+        $sum = ($wave | Measure-Object -Property ThreadCount -Sum).Sum
+        if ($null -eq $sum) { $sum = 0 }
+        $waveThreads = [int]$sum
+    }
+    return [pscustomobject]@{
+        CpuPercent   = $cpu
+        WaveThreads  = $waveThreads
+        WaveProcs    = $waveProcs
+        LogicalCpus  = $cores
+        BaselinePids = @($basePids)
+        Wave         = @(Get-DispatchSortedWave $wave)
+    }
+}
+
 function Get-DispatchChildCostProfile {
     # Aggregate the cost profile of the child kinds about to be dispatched.
     # Known names (light/standard/harness/serve/godot) and plain thread counts
@@ -153,20 +288,48 @@ function Read-DispatchThrottleState {
     return $state
 }
 
+function ConvertTo-DispatchCanonicalLease {
+    param($Lease)
+    if ($null -eq $Lease) { return $null }
+    return [ordered]@{
+        at        = (Format-DispatchTimestamp $Lease.at)
+        expiresAt = (Format-DispatchTimestamp $Lease.expiresAt)
+        childKind = [string]$Lease.childKind
+        costClass = [string]$Lease.costClass
+        threads   = [int]$Lease.threads
+    }
+}
+
+function ConvertTo-DispatchCanonicalSample {
+    param($Sample)
+    if ($null -eq $Sample) { return $null }
+    return [ordered]@{
+        at          = (Format-DispatchTimestamp $Sample.at)
+        cpuPercent  = [int]$Sample.cpuPercent
+        waveThreads = [int]$Sample.waveThreads
+        waveProcs   = [int]$Sample.waveProcs
+    }
+}
+
 function Write-DispatchThrottleState {
     # Persist the state file (parent directory created on demand).
+    # Canonical: fixed key order, LF line endings, UTF-8 no BOM.
     param([string]$Path, $State)
     if (-not $Path) { throw 'dispatch throttle state path is required' }
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $leases = @()
+    foreach ($l in @($State.Leases)) { if ($l) { $leases += (ConvertTo-DispatchCanonicalLease $l) } }
+    $samples = @()
+    foreach ($s in @($State.Samples)) { if ($s) { $samples += (ConvertTo-DispatchCanonicalSample $s) } }
+    $lastDispatchAt = $null
+    if ($null -ne $State.LastDispatchAt) { $lastDispatchAt = Format-DispatchTimestamp $State.LastDispatchAt }
     $out = [ordered]@{
         schemaVersion  = $script:DispatchThrottleSchemaVersion
-        lastDispatchAt = $State.LastDispatchAt
-        leases         = @($State.Leases)
-        samples        = @($State.Samples)
+        lastDispatchAt = $lastDispatchAt
+        leases         = @($leases)
+        samples        = @($samples)
     }
-    $json = $out | ConvertTo-Json -Depth 8
-    Set-Content -LiteralPath $Path -Value $json -Encoding utf8
+    $json = ConvertTo-DispatchCanonicalJson -Object $out -Depth 8
+    Write-DispatchCanonicalText -Path $Path -Text $json
 }
 
 function Read-DispatchBaseline {
@@ -180,7 +343,7 @@ function Read-DispatchBaseline {
             if ($raw -and $raw.Trim()) {
                 $j = $raw | ConvertFrom-Json
                 $b.CapturedAt = ConvertTo-DispatchTime $j.capturedAt
-                $b.Pids = @($j.baselinePids | ForEach-Object { [int]$_ })
+                $b.Pids = @(Get-DispatchSortedPids $j.baselinePids)
             }
         }
         catch {
@@ -194,17 +357,17 @@ function Read-DispatchBaseline {
 
 function Write-DispatchBaseline {
     # Write the idle-host PID snapshot (explicit capture or a safe refresh).
+    # Canonical: sorted PIDs (numeric asc, unique), normalized timestamp, LF + UTF-8 no BOM.
     param([string]$Path, [int[]]$Pids, $Now)
     if (-not $Path) { throw 'dispatch baseline path is required' }
     $at = ConvertTo-DispatchTime $Now
     if ($null -eq $at) { $at = [DateTimeOffset]::UtcNow }
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     $obj = [ordered]@{
         capturedAt   = (Format-DispatchTimestamp $at)
-        baselinePids = @(@($Pids) | ForEach-Object { [int]$_ })
+        baselinePids = @(Get-DispatchSortedPids $Pids)
     }
-    Set-Content -LiteralPath $Path -Value ($obj | ConvertTo-Json -Depth 4) -Encoding utf8
+    $json = ConvertTo-DispatchCanonicalJson -Object $obj -Depth 4
+    Write-DispatchCanonicalText -Path $Path -Text $json
     return $obj
 }
 
@@ -259,7 +422,8 @@ function Invoke-DispatchThrottleDecision {
         [int]$RampThreadsDelta = 20,
         [string]$StatePath,
         $Now,
-        [switch]$NoRecord
+        [switch]$NoRecord,
+        [switch]$Lightweight
     )
     if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
     $nowT = ConvertTo-DispatchTime $Now
@@ -334,6 +498,14 @@ function Invoke-DispatchThrottleDecision {
         $reason = "cooldown ${cooldownRemaining}s from a recent dispatch; $reason"
     }
 
+    # Lightweight read-only verifier exemption (D-234): when -Lightweight is set and
+    # the only blockers are wave-proc count or cooldown (NOT CPU saturation or ramp-up),
+    # allow GO with minimal delay and record NO heavy-child lease.
+    if ($Lightweight -and $profile.CostClass -eq 'light' -and $profile.Threads -lt 8 -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp) {
+        $verdict = 'GO'
+        $delay = 1
+        $reason = "lightweight verifier exemption: $reason (no heavy child lease recorded)"
+    }
     # Record the sample (always) and a lease (GO only); prune expired entries.
     $stateWriteError = $null
     if (-not $NoRecord -and $StatePath) {
@@ -362,7 +534,7 @@ function Invoke-DispatchThrottleDecision {
                 $exp = ConvertTo-DispatchTime $l.expiresAt
                 if ($null -ne $exp -and $exp -gt $nowT) { $leases += $l }
             }
-            if ($verdict -eq 'GO') {
+            if ($verdict -eq 'GO' -and -not $Lightweight) {
                 $leaseSec = [Math]::Max([int]$profile.CooldownSec, [int][Math]::Ceiling($StaggerSec * $profile.StaggerMultiplier))
                 $leases += [ordered]@{
                     at        = (Format-DispatchTimestamp $nowT)
