@@ -1,15 +1,35 @@
 <#
 .SYNOPSIS
   Global factory resume (T030 / issue #82). Only clears a deliberate pause.
+
+.DESCRIPTION
+  Provider-agnostic lifecycle contract: clearing the pause state is the
+  factory contract; restoring inference availability is an OPTIONAL inference
+  lifecycle endpoint supplied by the host. No endpoint, port or provider is
+  assumed or configured by default - when no endpoint is supplied the pause
+  state is still cleared and no HTTP request is made. Host identity enters
+  only via the caller: -ServiceUrl (base URL) plus -LoadPath, or a full
+  -LoadUri.
 #>
 param(
     [string]$StatePath,
     [string]$Registry,
-    [string]$BasaltUrl = 'http://127.0.0.1:8080',
+    # Optional inference lifecycle endpoint (host-supplied; no default).
+    [string]$ServiceUrl,
+    [string]$LoadPath = '/v1/load',
+    # Full load URI; when set it wins over -ServiceUrl/-LoadPath.
+    [string]$LoadUri,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Resolve the optional load target: an explicit full URI wins, otherwise a
+# host-supplied base URL is combined with the (overridable) lifecycle path.
+$target = $LoadUri
+if (-not $target -and $ServiceUrl) {
+    $target = $ServiceUrl.TrimEnd('/') + '/' + $LoadPath.TrimStart('/')
+}
 
 # Install root: live install = parent of tools/; module source checkout =
 # <repo>/modules/factory-tools/tools -> <repo> (the orchestration/ marker decides).
@@ -56,15 +76,20 @@ try {
     Move-Item -LiteralPath $tmp -Destination $StatePath -Force
     Write-Output "Global pause CLEARED."
 
+    if (-not $target) {
+        Write-Output "No inference lifecycle endpoint configured (-ServiceUrl or -LoadUri); inference reload skipped."
+        Write-Output "Reconcile persisted task state/checkpoints before dispatch resumes (run harness reap/sync as needed)."
+        return
+    }
     if ($DryRun) {
-        Write-Output "[DryRun] Would restore inference via $BasaltUrl/v1/load."
+        Write-Output "[DryRun] Would POST $target to restore inference."
         return
     }
     try {
-        $resp = Invoke-RestMethod -Method Post -Uri "$BasaltUrl/v1/load" -TimeoutSec 60 -ErrorAction Stop
-        Write-Output "Inference availability restored via Basalt lifecycle (auto-load also applies on first request)."
+        $resp = Invoke-RestMethod -Method Post -Uri $target -TimeoutSec 60 -ErrorAction Stop
+        Write-Output "Inference availability restored via the configured lifecycle endpoint (servers may also auto-load on first request)."
     } catch {
-        Write-Warning "Model load call failed: $_. Inference may auto-load on first request; state cleared."
+        Write-Warning "Inference load call failed: $_. Inference may auto-load on first request; state cleared."
     }
 
     Write-Output "Reconcile persisted task state/checkpoints before dispatch resumes (run harness reap/sync as needed)."
