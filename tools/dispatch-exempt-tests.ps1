@@ -60,7 +60,20 @@ try {
     # E5: existing gate tests preserved via direct CLI smoke with -DispatchExempt
     $exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
     $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -Json -CpuPercent 99 -WaveProcs 200 -WaveThreads 9000 -LogicalCpus 4 2>&1 | Out-String
-    Assert 'E5 CLI -DispatchExempt -Json -> verdict GO and delay 0' ($out -match '"Verdict"\s*:\s*"GO"' -and $out -match '"RecommendedDelaySec"\s*:\s*0') $out
+    Assert 'E5 CLI -DispatchExempt -Json -> verdict GO and delay 0' ($out -match '"verdict"\s*:\s*"GO"' -and $out -match '"recommendedDelaySec"\s*:\s*0' -and $out -match '"taskAgnostic"\s*:\s*true') $out
+
+    # E6: no queue/state mutation on exempt + -Dequeue / -CancelTicket (Defect A regression)
+    $q6 = Join-Path $work 'queue-e6.json'
+    $qorig = '{`"queue`":[{`"seq`":1,`"ticket`":`"T-KEEP`",`"priority`":1}]}'
+    [System.IO.File]::WriteAllText($q6,$qorig,(New-Object System.Text.UTF8Encoding($false)))
+    & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -Dequeue -QueuePath $q6 2>&1 | Out-Null
+    & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -CancelTicket 'T-KEEP' -QueuePath $q6 2>&1 | Out-Null
+    Assert 'E6 exempt + Dequeue/CancelTicket leaves queue untouched' ([System.IO.File]::ReadAllText($q6) -match 'T-KEEP')
+
+    # E7: probe-independent (Defect B regression) - JSON has zeroed host metrics
+    $e7 = & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -Json 2>&1 | Out-String
+    Assert 'E7 exempt JSON reports no CIM host probing (cpu/cores/waveTrees=0)' (
+        $e7 -match '"cpuPercent"\s*:\s*0' -and $e7 -match '"logicalCpus"\s*:\s*0' -and $e7 -match '"waveProcessTrees"\s*:\s*0') $e7
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output ''
