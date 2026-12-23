@@ -3289,7 +3289,7 @@ if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 $regTmp = Join-Path $script:TmpRoot 'reg.json'
 @{ projects = @($p1) } | ConvertTo-Json | Set-Content $regTmp -Encoding UTF8
 # in-flight exists -> tool should not attempt unload; output mentions in-flight
-$out = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regTmp -DryRun 2>&1 | Out-String
+$out = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regTmp -DryRun 2>&1 | Out-String
 if ($out -match 'In-flight work' -and $out -notmatch 'Would POST') { $script:Pass++; Write-Host 'PASS  T030l unload not attempted while in-flight' } else { $script:Fail++; $script:Failures += 'T030l'; Write-Host "FAIL  T030l out='$out'" }
 # complete the task (reopen? just fail? Actually mark completed via impl-done impossible; reset by removing in-flight via pause? Instead claim a fresh board with no in-flight)
 $p3 = New-TestProject 'gp-idle'
@@ -3301,30 +3301,30 @@ $regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
 @{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # A lifecycle endpoint is host-supplied: pass one explicitly to exercise the unload path.
-$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
+$out2 = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
 if ($out2 -match 'Would POST http://localhost:1/v1/unload') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
 
 # T030p (T346/#427): no lifecycle endpoint configured -> pause state written, zero HTTP intent
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-$outP = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
+$outP = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
 $stPauseP = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
 if ($outP -notmatch 'Would POST' -and $outP -match 'No inference lifecycle endpoint' -and $stPauseP.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030p no endpoint: state written, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030p'; Write-Host "FAIL  T030p out='$outP'" }
 
 # T030q (T346/#427): full -UnloadUri overrides the base URL/path contract
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-$outQ = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -UnloadUri 'http://localhost:4321/custom/unload' -DryRun 2>&1 | Out-String
+$outQ = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -UnloadUri 'http://localhost:4321/custom/unload' -DryRun 2>&1 | Out-String
 if ($outQ -match 'Would POST http://localhost:4321/custom/unload') { $script:Pass++; Write-Host 'PASS  T030q explicit -UnloadUri honoured' } else { $script:Fail++; $script:Failures += 'T030q'; Write-Host "FAIL  T030q out='$outQ'" }
 
 # T030r (T346/#427): play with no endpoint clears state without any HTTP call
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+& "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
 $outR = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 2>&1 | Out-String
 $stPlayR = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
 if ($outR -match 'Global pause CLEARED' -and $outR -match 'No inference lifecycle endpoint' -and $stPlayR.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030r play no endpoint: cleared, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030r'; Write-Host "FAIL  T030r out='$outR'" }
 
 # T030s (T346/#427): play load failure -> explicit warning, state still cleared
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+& "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
 $outS = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
 $stPlayS = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
 if ($outS -match 'Inference load call failed' -and $stPlayS.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030s play load failure warned, state cleared' } else { $script:Fail++; $script:Failures += 'T030s'; Write-Host "FAIL  T030s out='$outS'" }
@@ -3341,7 +3341,7 @@ $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 $outObj = ''
 $objThrew = $false
-try { $outObj = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regObj -DryRun 2>&1 | Out-String } catch { $objThrew = $true; $outObj = "$_" }
+try { $outObj = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regObj -DryRun 2>&1 | Out-String } catch { $objThrew = $true; $outObj = "$_" }
 # $p1 still holds an in-flight task (claimed in T030l); object entries must be resolved, non-path entries skipped
 if (-not $objThrew -and $outObj -match 'In-flight work' -and $outObj -notmatch 'Cannot find drive') {
     $script:Pass++; Write-Host 'PASS  T030o object-schema registry handled without crash'
@@ -3351,7 +3351,7 @@ else { $script:Fail++; $script:Failures += 'T030o'; Write-Host "FAIL  T030o thre
 # T030n: unload failure -> explicit safe error + pause remains
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # point to unreachable url to force failure
-$outN = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
+$outN = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
 $st = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
 if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host "FAIL  T030n out='$outN'" }
 
@@ -4756,6 +4756,121 @@ if ($py328) {
 } else {
   Assert-True 'T-328i python available for meta check (skipped if missing)' $true
 }
+
+# ---------------------------------------------------------------- T361 / #442: project-local harness-copy task-scope isolation
+# A session in a project using a copy of the harness must never work on harness/
+# factory tasks (Tnnn from the canonical board) or the canonical repo's issues.
+# Ordinary projects keep their own T001 numbering (never compared).
+$pT361c = New-TestProject 'proj-t361-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361c '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361c '.harness\canonical-source') -Value 'canonical' -Encoding utf8
+Run-H $pT361c @('init')
+Assert-Ok 'T361a canonical source allows a harness task id' $pT361c @('add', '-Id', 'T361', '-Title', 'harness task', '-Issue', '442') 'T361 -> Ready'
+Assert-Ok 'T361a2 canonical board also carries T001' $pT361c @('add', '-Id', 'T001', '-Title', 'first harness task') 'T001 -> Ready'
+
+$pT361copy = New-TestProject 'proj-t361-copy'
+Run-H $pT361copy @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361copy '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'copy'; path = $pT361copy }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361copy '.factory\factory.json') -Encoding utf8
+Set-Content -LiteralPath (Join-Path $pT361copy '.harness\engine-pin') -Value '>=2.0' -Encoding utf8
+Assert-RefusedWith 'T361b project-local copy refuses a canonical harness task id' $pT361copy @('add', '-Id', 'T361', '-Title', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-Ok 'T361b2 project-local copy keeps its own non-canonical id' $pT361copy @('add', '-Id', 'PROJ-001', '-Title', 'own task', '-CanonicalSource', $pT361c) 'PROJ-001 -> Ready'
+Assert-RefusedWith 'T361b3 project-local copy refuses a canonical issue number' $pT361copy @('add', '-Id', 'PROJ-002', '-Title', 'x', '-Issue', '442', '-CanonicalSource', $pT361c) 'linked to a canonical harness task'
+Assert-RefusedWith 'T361b4 project-local copy refuses an explicit canonical repo issue' $pT361copy @('add', '-Id', 'PROJ-003', '-Title', 'x', '-Issue', '7', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-CanonicalSource', $pT361c) 'belongs to the canonical harness repository'
+
+# A canonical id already on the copy board (board edited directly - add refused it) is refused by every mutation verb.
+Run-H $pT361copy @('add', '-Id', 'PROJ-004', '-Title', 'rename', '-CanonicalSource', $pT361c)
+$stT361 = Get-Content (Join-Path $pT361copy '.harness\tasks.json') -Raw | ConvertFrom-Json
+($stT361.tasks | Where-Object { $_.id -eq 'PROJ-004' }).id = 'T361'
+$stT361 | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $pT361copy '.harness\tasks.json') -Encoding utf8
+Assert-RefusedWith 'T361c claim refuses a canonical harness task id' $pT361copy @('claim', '-Id', 'T361', '-Agent', 'implementer', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c2 start refuses a canonical harness task id' $pT361copy @('start', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c3 event refuses a canonical harness task id' $pT361copy @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c4 verify refuses a canonical harness task id' $pT361copy @('verify', '-Id', 'T361', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c5 complete refuses a canonical harness task id' $pT361copy @('complete', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c6 link-issue refuses a canonical harness task id' $pT361copy @('link-issue', '-Id', 'T361', '-Issue', '999', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+
+$pT361o = New-TestProject 'proj-t361-ordinary'
+Run-H $pT361o @('init')
+Assert-Ok 'T361d ordinary project keeps its own T001 numbering' $pT361o @('add', '-Id', 'T001', '-Title', 'own first task') 'T001 -> Ready'
+Assert-Ok 'T361d2 ordinary project claims its own T001' $pT361o @('claim', '-Id', 'T001', '-Agent', 'implementer') 'T001 -> Assigned'
+
+# Determinism: identical inputs -> byte-identical refusal text, no wall-clock content.
+$msgT361 = @()
+$paramsT361 = @{ Command = 'add'; Project = $pT361copy; Id = 'T001'; Title = 'x'; CanonicalSource = $pT361c }
+foreach ($i in 1..2) {
+    try { $null = & $script:Harness @paramsT361 2>&1 }
+    catch { $msgT361 += "$($_.Exception.Message)" }
+}
+Assert-True 'T361e decision is deterministic (identical refusal twice)' (($msgT361.Count -eq 2) -and ($msgT361[0] -eq $msgT361[1]))
+Assert-True 'T361e2 refusal carries no timestamp' (($msgT361.Count -eq 2) -and ($msgT361[0] -notmatch '\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}'))
+
+# Canonical-source marker (no -CanonicalSource on the command line).
+$pT361m = New-TestProject 'proj-t361-marker'
+Run-H $pT361m @('init')
+Set-Content -LiteralPath (Join-Path $pT361m '.harness\canonical-source') -Value $pT361c -Encoding utf8
+Assert-RefusedWith 'T361f canonical-source marker pointer refuses a harness id' $pT361m @('add', '-Id', 'T361', '-Title', 'x') 'canonical harness board task ID'
+
+# git remote detection: the canonical slug identifies the canonical source.
+$pT361g = New-TestProject 'proj-t361-gitremote'
+git -C $pT361g init -q 2>$null
+git -C $pT361g remote add origin https://github.com/Blueblade11/oc-factory-whip.git 2>$null
+Run-H $pT361g @('init')
+Assert-Ok 'T361g git remote identifies the canonical source' $pT361g @('add', '-Id', 'T361', '-Title', 'remote canonical') 'T361 -> Ready'
+
+# Cross-project board path: the Factory layer records another project path.
+$pT361x = New-TestProject 'proj-t361-cross'
+Run-H $pT361x @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361x '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'cross'; path = $pT361c }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361x '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361h cross-project board path refused' $pT361x @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361c) 'Board path and Factory layer disagree'
+
+# Fail closed: a designated canonical source whose board is missing refuses (scope cannot be decided).
+$pT361u = New-TestProject 'proj-t361-unreadable'
+Run-H $pT361u @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361u '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'unreadable'; path = $pT361u }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361u '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361i unreadable canonical board fails closed' $pT361u @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', (Join-Path $script:TmpRoot 'no-such-canonical')) 'canonical board not found'
+
+# Conservative: an engine pin alone (no canonical pointer) never triggers the guard.
+$pT361p = New-TestProject 'proj-t361-pin-only'
+Run-H $pT361p @('init')
+Set-Content -LiteralPath (Join-Path $pT361p '.harness\engine-pin') -Value '>=1.0' -Encoding utf8
+Assert-Ok 'T361j engine pin alone keeps the board usable' $pT361p @('add', '-Id', 'T001', '-Title', 'pinned project') 'T001 -> Ready'
+
+# Regression (verifier FAIL stage 6): EVERY state/journal mutation verb is guarded,
+# and a refusal writes neither state nor journal.
+$manT361 = Join-Path $script:TmpRoot 't361-batch.json'
+'{"id":"T361","by":"external-verifier","stages":[{"stage":1,"result":"pass"}]}' | Set-Content -LiteralPath $manT361 -Encoding utf8
+$watchT361 = @((Join-Path $pT361copy '.harness\tasks.json'), (Join-Path $pT361copy '.harness\journal.jsonl'))
+Assert-RefusedSideEffectFree -Name 'T361k verify-batch refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('verify-batch', '-Manifest', $manT361, '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k2 block refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('block', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k3 fail refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('fail', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k4 retitle refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('retitle', '-Id', 'T361', '-Title', 'y', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k5 pause refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('pause', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k6 resume refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('resume', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k7 unblock refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('unblock', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k8 restore refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('restore', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k9 sync refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('sync', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k10 reap refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('reap', '-CanonicalSource', $pT361c) }
+
+# Hardening: -CanonicalSource must not downgrade a detected marker.
+Assert-RefusedWith 'T361l slug -CanonicalSource keeps the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', 'Blueblade11/oc-factory-whip') 'canonical harness board task ID'
+$pT361empty = New-TestProject 'proj-t361-empty-canonical'
+Run-H $pT361empty @('init')
+Assert-RefusedWith 'T361m empty -CanonicalSource board falls back to the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical harness board task ID'
+Assert-RefusedWith 'T361n self -CanonicalSource does not bypass the marker' $pT361m @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361m) 'canonical harness board task ID'
+
+# Fail closed: a designated canonical board that is empty or unreadable refuses.
+$pT361e2 = New-TestProject 'proj-t361-empty-failclosed'
+Run-H $pT361e2 @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361e2 '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'e2'; path = $pT361e2 }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361e2 '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361o empty designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical board is unreadable or empty'
+$pT361bad = New-TestProject 'proj-t361-corrupt-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361bad '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361bad '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Assert-RefusedWith 'T361p corrupt designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-002', '-Title', 'x', '-CanonicalSource', $pT361bad) 'canonical board is unreadable or empty'
 # ---------------------------------------------------------------- T448 / issue #448: -Verify/-Deps/-Files tolerate unquoted array forms
 # Root cause: `[string]$Verify` rejected PowerShell-parsed arrays (e.g. -Verify 1,2,3,6).
 # Fix: accept string/array forms and normalize deterministically (sorted unique stages 1..6).

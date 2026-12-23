@@ -7,6 +7,7 @@ mutating call. No real OpenCode service or database is touched.
 """
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,39 @@ def fixture(**overrides):
     fx = base_fixture()
     fx.update(overrides)
     return fx
+
+
+class EnvPatched(object):
+    """Temporarily set/unset environment variables (None removes a variable)."""
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+        self.saved = {}
+
+    def __enter__(self):
+        for key, value in self.mapping.items():
+            self.saved[key] = os.environ.get(key)
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        return self
+
+    def __exit__(self, *exc):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        return False
+
+
+def touch(path):
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("")
 
 
 def run_tool(fx, args, opencode=None):
@@ -430,6 +464,65 @@ def main():
     check(o["eligible_children"] == ["ses_child_old", "ses_other_child"],
           ".cmd shim sees same plan (got %r)" % (o["eligible_children"],))
     check(calls == [], ".cmd shim dry-run performs no mutations")
+
+    # 16. portable opencode executable resolution (no hardcoded host path).
+    with open(TOOL, encoding="utf-8") as f:
+        tool_src = f.read()
+    check("C:\\Users\\" not in tool_src and "C:/Users/" not in tool_src,
+          "tool source carries no hardcoded user profile path")
+    resolve = runpy.run_path(TOOL)["resolve_opencode_executable"]
+
+    home = os.path.join(TMP, "home")
+    home_exe = os.path.join(home, ".opencode", "bin", "opencode.exe")
+    touch(home_exe)
+    path_dir = os.path.join(TMP, "path-bin")
+    path_exe = os.path.join(path_dir, "opencode.exe")
+    touch(path_exe)
+    empty_path = os.path.join(TMP, "empty-path")
+    os.makedirs(empty_path, exist_ok=True)
+    no_home = os.path.join(TMP, "no-home")
+    os.makedirs(no_home, exist_ok=True)
+    clean = {"OPENCODE_BIN": None, "HOME": home, "USERPROFILE": home}
+
+    with EnvPatched(dict(clean, PATH=path_dir)):
+        check(resolve("C:/explicit/opencode.exe") == "C:/explicit/opencode.exe",
+              "explicit --opencode path wins")
+        check(os.path.normcase(resolve()) == os.path.normcase(path_exe),
+              "PATH discovery when no explicit path/env (got %r)" % resolve())
+    with EnvPatched(dict(clean, OPENCODE_BIN="C:/env/opencode.exe", PATH=path_dir)):
+        check(resolve() == "C:/env/opencode.exe", "OPENCODE_BIN wins over PATH")
+        check(resolve("C:/explicit/opencode.exe") == "C:/explicit/opencode.exe",
+              "explicit path wins over OPENCODE_BIN")
+        check(resolve("   ") == "C:/env/opencode.exe",
+              "blank explicit path falls through to OPENCODE_BIN")
+    with EnvPatched(dict(clean, PATH=empty_path)):
+        check(resolve() == home_exe,
+              "~/.opencode/bin fallback when not on PATH (got %r)" % resolve())
+    with EnvPatched({"OPENCODE_BIN": None, "HOME": no_home,
+                     "USERPROFILE": no_home, "PATH": empty_path}):
+        try:
+            resolve()
+            raised = False
+        except RuntimeError:
+            raised = True
+        check(raised, "unresolvable executable fails closed (RuntimeError)")
+
+    # 16b. full CLI run without --opencode: OPENCODE_BIN selects the shim.
+    with open(FIXTURE, "w", encoding="utf-8") as f:
+        json.dump(fixture(), f)
+    env = os.environ.copy()
+    env["SHIM_FIXTURE"] = FIXTURE
+    env["SHIM_LOG"] = LOG
+    env["SHIM_STATE"] = STATE
+    env["OPENCODE_BIN"] = SHIM
+    r = subprocess.run([PY, TOOL, "--now", str(BASE)],
+                       capture_output=True, text=True, env=env)
+    check(r.returncode == 0,
+          "no --opencode: OPENCODE_BIN shim resolves and runs (%s %s)"
+          % (r.stdout, r.stderr))
+    o = out(r)
+    check(o["eligible_children"] == ["ses_child_old", "ses_other_child"],
+          "no --opencode: same plan (got %r)" % (o["eligible_children"],))
 
     print("PASS=%d FAIL=%d" % (passed, failed))
     if failed:
