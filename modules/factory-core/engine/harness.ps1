@@ -78,6 +78,9 @@ param(
     [switch]$Json,
     [switch]$Paused,
     [string]$Objective,
+    [switch]$Dispatch,
+    [switch]$DryRun,
+    [switch]$StrictAutoDispatch,
     # FR-10 handoff contract (impl-done) + verifier identity (verify)
     [string]$Commands,
     [string]$Tests,
@@ -704,7 +707,7 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'auto-dispatch') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -3586,6 +3589,30 @@ function Record-VerifyBatch {
     }
 }
 
+function Invoke-AutoDispatch {
+    # T393 (issue #483): thin forwarder to tools/auto-dispatch.ps1. The helper
+    # only READS the board and emits directives - it never spawns workers (the
+    # orchestrator's subagent tool is the only launcher).
+    param([string]$ProjectPath)
+    $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    $adScript = Join-Path $repoRoot 'tools\auto-dispatch.ps1'
+    if (-not (Test-Path -LiteralPath $adScript)) {
+        if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+        Write-Output "auto-dispatch helper missing: $adScript"
+        return
+    }
+    $fwd = @('-Project', $ProjectPath)
+    if ($Json) { $fwd += '-Json' }
+    if ($Dispatch) { $fwd += '-Dispatch' }
+    if ($DryRun) { $fwd += '-DryRun' }
+    if (Get-Command powershell -ErrorAction SilentlyContinue) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript @fwd
+    }
+    else {
+        & pwsh -NoProfile -File $adScript @fwd
+    }
+}
+
 function Complete-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -3656,6 +3683,50 @@ function Complete-Task {
     # Release dependents immediately.
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    # T393 (#483): automatic dependency-aware dispatch hook.
+    # Fail-soft by default: a missing/broken helper never blocks a verified
+    # completion (the plan is advisory - workers are launched by the
+    # orchestrator's subagent tool only). -StrictAutoDispatch makes it fail
+    # closed instead.
+    $adScript = Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) 'tools\auto-dispatch.ps1'
+    $adIds = @()
+    $adPlanCount = 0
+    $adVerdict = 'none'
+    $dependents = @($State.tasks | Where-Object {
+            $_.status -notin @('Completed', 'Failed', 'Blocked') -and (@($_.deps) -contains $Id)
+        })
+    if ($dependents.Count -gt 0) {
+        if (-not (Test-Path -LiteralPath $adScript)) {
+            if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+            $adVerdict = 'helper-missing'
+        }
+        else {
+            try {
+                if (Get-Command powershell -ErrorAction SilentlyContinue) {
+                    $adOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript -Project $Project -Json 2>$null
+                }
+                else {
+                    $adOut = & pwsh -NoProfile -File $adScript -Project $Project -Json 2>$null
+                }
+                $adJson = (@($adOut | ForEach-Object { [string]$_ }) -join "`n")
+                if ($adJson.Trim()) {
+                    $adPlan = $adJson | ConvertFrom-Json
+                    $adPlanCount = @($adPlan.tasks).Count
+                    if ($adPlan.tasks) {
+                        $depIds = @($dependents | ForEach-Object { $_.id })
+                        $adIds = @($adPlan.tasks | ForEach-Object { $_.id } | Where-Object { $depIds -contains $_ })
+                    }
+                    $adVerdict = [string]$adPlan.gate_verdict
+                }
+            } catch {
+                if ($StrictAutoDispatch) { throw }
+                $adVerdict = 'error'
+            }
+        }
+    }
+    $idsStr = ($adIds -join ',')
+    Write-Journal $harnessDir 'auto-dispatch' '' "ids=[$idsStr] plan=$adPlanCount verdict=$adVerdict"
+    if ($adIds.Count -gt 0) { Write-Output "auto-dispatch: newly unblocked=[$idsStr] verdict=$adVerdict" }
     Write-Output "$Id -> Completed"
 }
 
@@ -5247,6 +5318,7 @@ try {
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
         'complete'   { Complete-Task -ProjectPath $Project }
+        'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
         'reopen'     { Reopen-Task -ProjectPath $Project }
         'block'      { Block-Task -ProjectPath $Project }
@@ -5370,11 +5442,23 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         skip note, verifier independence); malformed
                                                         manifests and unknown task/stage refuse with
                                                         no writes.
-  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
+  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..] [-StrictAutoDispatch]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09;
                                                         T032/#84: receipt-verified tasks re-checked at
                                                         acceptance - UNVERIFIED/FAILED receipts are
-                                                        never completed)
+                                                        never completed; T393/#483: after the transition it
+                                                        syncs statuses, computes the auto-dispatch plan for
+                                                        newly-unblocked dependents and journals an
+                                                        'auto-dispatch' event; fail-soft unless
+                                                        -StrictAutoDispatch)
+  auto-dispatch -Project <path> [-Json] [-Dispatch] [-DryRun]
+                                                       T393/#483: deterministic dispatch plan for Ready,
+                                                        conflict-free tasks (maxParallel/agent-budget/pause/
+                                                        pin/health aware; model hint from worker-model-select
+                                                        -Depth 1; fast dispatch gate verdict). -Dispatch emits
+                                                        self-contained subagent directives (agent, model,
+                                                        brief) for the orchestrator to launch - this engine
+                                                        never spawns workers. -DryRun = plan only.
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
             (worker-death gate: refused while the recorded worker pid is alive - I85B)
   reopen    -Project <path> -Id .. [-Note ..] [-KeepStages]
