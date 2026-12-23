@@ -4730,6 +4730,80 @@ if ($py328) {
 } else {
   Assert-True 'T-328i python available for meta check (skipped if missing)' $true
 }
+# ---------------------------------------------------------------- T448 / issue #448: -Verify/-Deps/-Files tolerate unquoted array forms
+# Root cause: `[string]$Verify` rejected PowerShell-parsed arrays (e.g. -Verify 1,2,3,6).
+# Fix: accept string/array forms and normalize deterministically (sorted unique stages 1..6).
+
+$p448 = Join-Path $script:TmpRoot 'proj-t448-verify-forms'
+New-Item -ItemType Directory -Force -Path $p448 | Out-Null
+& $script:Harness init -Project $p448 -MaxParallel 2 | Out-Null
+
+# direct in-process invocation: unquoted array (PowerShell parses 1,2,3,6 as int array)
+& $script:Harness -Command add -Project $p448 -Title 'unquoted verify' -Verify 1,2,3,6 -Files 'a.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448a = $st448.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-448a unquoted -Verify 1,2,3,6 accepted' ($null -ne $t448a)
+Assert-True 'T-448a unquoted verify normalizes to [1,2,3,6]' ((($t448a.verify | ForEach-Object { [int]$_ }) -join ',') -eq '1,2,3,6')
+
+# quoted string form
+& $script:Harness -Command add -Project $p448 -Title 'quoted verify' -Verify '1,2,3,6' -Files 'b.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448b = $st448.tasks | Where-Object { $_.id -eq 'T002' }
+Assert-True 'T-448b quoted -Verify "1,2,3,6" accepted' ((($t448b.verify | ForEach-Object { [int]$_ }) -join ',') -eq '1,2,3,6')
+
+# explicit array form
+& $script:Harness -Command add -Project $p448 -Title 'array verify' -Verify @(1,2,3,6) -Files 'c.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448c = $st448.tasks | Where-Object { $_.id -eq 'T003' }
+Assert-True 'T-448c array -Verify @(1,2,3,6) accepted' ((($t448c.verify | ForEach-Object { [int]$_ }) -join ',') -eq '1,2,3,6')
+
+# -File invocation form (native process boundary)
+$r448d = Invoke-HFile -Proj $p448 -Cmd @('add', '-Title', 'file-form verify', '-Verify', '1,2,3,6', '-Files', 'd.txt')
+Assert-True 'T-448d -File form exits 0' ($r448d.Exit -eq 0)
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448d = $st448.tasks | Where-Object { $_.id -eq 'T004' }
+Assert-True 'T-448d -File form verify normalizes to [1,2,3,6]' ((($t448d.verify | ForEach-Object { [int]$_ }) -join ',') -eq '1,2,3,6')
+
+# unsorted/duped input normalizes to sorted unique
+& $script:Harness -Command add -Project $p448 -Title 'dupe verify' -Verify @(6,3,2,3,1) -Files 'e.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448e = $st448.tasks | Where-Object { $_.id -eq 'T005' }
+Assert-True 'T-448e unsorted/duped verify normalizes to sorted unique [1,2,3,6]' ((($t448e.verify | ForEach-Object { [int]$_ }) -join ',') -eq '1,2,3,6')
+
+# invalid stage rejection (no silent coercion)
+$threw448f = $false; $msg448f = ''
+try { & $script:Harness -Command add -Project $p448 -Title 'bad verify' -Verify @(1,9) -Files 'f.txt' 2>&1 | Out-Null } catch { $threw448f = $true; $msg448f = "$_" }
+Assert-True 'T-448f invalid stage 9 rejected' $threw448f
+Assert-True 'T-448f invalid stage message is actionable' ($msg448f -match 'Invalid -Verify stage')
+
+$threw448g = $false; $msg448g = ''
+try { & $script:Harness -Command add -Project $p448 -Title 'bad verify text' -Verify '1,two,3' -Files 'g.txt' 2>&1 | Out-Null } catch { $threw448g = $true; $msg448g = "$_" }
+Assert-True 'T-448g non-integer stage rejected' $threw448g
+Assert-True 'T-448g non-integer message names bad value' ($msg448g -match "Invalid -Verify value 'two'")
+
+$threw448h = $false
+try { & $script:Harness -Command add -Project $p448 -Title 'empty verify' -Verify '' -Files 'h.txt' 2>&1 | Out-Null } catch { $threw448h = $true }
+Assert-True 'T-448h empty -Verify rejected' $threw448h
+
+# -Deps and -Files array forms
+& $script:Harness -Command add -Project $p448 -Title 'dep base 1' -Verify 1 -Files @('dep1.txt','dep2.txt') | Out-Null
+& $script:Harness -Command add -Project $p448 -Title 'dep base 2' -Verify 1 -Files @('dep3.txt') | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448i = $st448.tasks | Where-Object { $_.id -eq 'T006' }
+Assert-True 'T-448i -Files array accepted (2 files)' ((@($t448i.files).Count -eq 2) -and (@($t448i.files) -contains 'dep1.txt') -and (@($t448i.files) -contains 'dep2.txt'))
+
+& $script:Harness -Command add -Project $p448 -Title 'deps array' -Deps @('T006','T007') -Verify 1 -Files 'z.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448j = $st448.tasks | Where-Object { $_.id -eq 'T008' }
+Assert-True 'T-448j -Deps array accepted' ((($t448j.deps | ForEach-Object { "$_" }) -join ',') -eq 'T006,T007')
+Assert-True 'T-448j task with satisfied? no (pending dep) stays Pending' ($t448j.status -eq 'Pending')
+
+# single-value Deps string still works
+& $script:Harness -Command add -Project $p448 -Title 'dep string' -Deps 'T006' -Verify 1 -Files 'y.txt' | Out-Null
+$st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t448k = $st448.tasks | Where-Object { $_.id -eq 'T009' }
+Assert-True 'T-448k -Deps string still accepted' ((($t448k.deps | ForEach-Object { "$_" }) -join ',') -eq 'T006')
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
