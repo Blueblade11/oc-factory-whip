@@ -20,11 +20,13 @@
       docs/investigation/**/DECISIONS.md (canonical investigation decision record)
       orchestration/harness/HARNESS_AUDIT_REPORT.md (canonical audit report)
       Additional paths may be skipped with -ExcludePath (repo-relative, '/' separators).
+      Retired-stack identifiers are supplied with -StaleModelPatterns (regex strings, case-insensitive);
+      the shipped default names none (host identity enters via a host profile or caller).
 
     Per-file checks:
       size             bytes <= MaxBytes (24576) AND lines <= MaxLines (300)
       stale-refs       retired-stack identifier count <= MaxStaleRefs (3)
-                       (swift-qwen4, ollama, continue-continue)
+                       (patterns supplied via -StaleModelPatterns; default none)
       snapshot-markers dated snapshot/queue/frozen markers <= MaxSnapshotMarkers (1)
       canonical-link   when stale-refs + snapshot-markers > 0, the doc must link
                        to a canonical record (issue/PR, .harness/evidence/, or
@@ -50,6 +52,8 @@ param(
     [int]$MaxStaleRefs = 3,
     [int]$MaxSnapshotMarkers = 1,
     [string[]]$ExcludePath = @(),
+    [Alias('StalePatterns', 'StalePattern', 'StaleModelPattern', 'StaleRefsPattern', 'StaleRefsPatterns', 'StaleModels', 'RetiredPatterns', 'RetiredModelPatterns', 'StaleIdentifiers', 'StaleRegex')]
+    [string[]]$StaleModelPatterns = @(),
     [switch]$Json
 )
 
@@ -62,6 +66,23 @@ if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
 if ($MaxBytes -le 0 -or $MaxLines -le 0 -or $MaxStaleRefs -lt 0 -or $MaxSnapshotMarkers -lt 0) {
     Write-Output 'docs-linter: ERROR: thresholds must be positive (or zero for counts)'
     exit 2
+}
+
+# Compile the caller-supplied stale model patterns into one case-insensitive regex.
+# A shipped default deliberately names NO provider/model/endpoint (T340/FU-13):
+# host-specific retired identifiers enter only via this parameter (or a host
+# profile / rules file). An empty list disables the stale-refs check.
+$stalePatterns = @($StaleModelPatterns | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$stalePattern = $null
+if ($stalePatterns.Count -gt 0) {
+    try {
+        $stalePattern = '(?i)(?:' + ($stalePatterns -join ')|(?:') + ')'
+        [void][regex]::new($stalePattern)
+    }
+    catch {
+        Write-Output ("docs-linter: ERROR: invalid stale model pattern: {0}" -f $_.Exception.Message)
+        exit 2
+    }
 }
 
 $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
@@ -101,7 +122,6 @@ function Test-Excluded {
     return $false
 }
 
-$stalePattern = '(?i)\bswift-qwen4\b|\bollama\b|\bcontinue-continue\b'
 $snapshotPattern = '(?m)(?i)^\s*(?:[-*>]\s*)?(?:#{1,4}\s*)?(?:historical snapshot|audit snapshot|historical baseline snapshot|merged this cycle|queue status|frozen\b|status:\s*rejected)'
 $canonicalLinkPattern = '(?i)(github\.com/Blueblade11/oc-factory-whip/(?:issues|pull)/\d+|\.harness/evidence/|docs/DECISIONS\.md|\.harness/DECISIONS\.md|#\d+\b)'
 
@@ -120,7 +140,12 @@ foreach ($file in ($files | Sort-Object FullName)) {
     $text = [System.IO.File]::ReadAllText($file.FullName)
     $lines = (@($text -split "`r?`n")).Count
     if ($text.EndsWith("`n")) { $lines-- }
-    $staleCount = @([regex]::Matches($text, $stalePattern)).Count
+    if ($stalePattern) {
+        $staleCount = @([regex]::Matches($text, $stalePattern)).Count
+    }
+    else {
+        $staleCount = 0
+    }
     $snapCount = @([regex]::Matches($text, $snapshotPattern)).Count
     $hasLink = [regex]::IsMatch($text, $canonicalLinkPattern)
 

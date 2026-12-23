@@ -37,7 +37,7 @@ file, defaults are:
 |---|---|
 | File size | 24,576 bytes |
 | Line count | 300 lines |
-| Retired-stack identifier mentions | 3 per file |
+| Retired-stack identifier mentions | 3 per file (patterns via `-StaleModelPatterns`; default none) |
 | Dated snapshot / frozen / queue-status markers | 1 per file |
 | Canonical link when historical markers exist | required |
 

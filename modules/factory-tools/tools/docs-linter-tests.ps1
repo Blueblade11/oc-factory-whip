@@ -84,13 +84,13 @@ try {
     $stale = New-Fixture 'stale'
     $body = "# Legacy`n`n" + ('swift-qwen4 ' * 5) + "`nSee #346 for canonical decision.`n"
     Write-Md (Join-Path $stale 'docs\legacy.md') $body
-    $r = Invoke-Linter $stale
+    $r = Invoke-Linter $stale @{ StaleModelPatterns = @('swift-qwen4') }
     Assert 'D1 stale refs over threshold fail' ($r.Code -eq 1) $r.Output
     Assert 'D2 stale violation reported' ($r.Output -match 'stale-refs 5 > 3') $r.Output
-    $r = Invoke-Linter $stale @{ MaxStaleRefs = 5 }
+    $r = Invoke-Linter $stale @{ MaxStaleRefs = 5; StaleModelPatterns = @('swift-qwen4') }
     Assert 'D3 raised threshold passes with canonical link' ($r.Code -eq 0) $r.Output
     Write-Md (Join-Path $stale 'docs\nolink.md') "# Legacy`n`nswift-qwen4 note without any canonical reference.`n"
-    $r = Invoke-Linter $stale @{ MaxStaleRefs = 5 }
+    $r = Invoke-Linter $stale @{ MaxStaleRefs = 5; StaleModelPatterns = @('swift-qwen4') }
     Assert 'D4 stale narration without canonical link fails' ($r.Code -eq 1 -and $r.Output -match 'without canonical link') $r.Output
 
     Write-Host 'E. historical snapshot markers'
@@ -111,7 +111,7 @@ try {
     Write-Md (Join-Path $canon 'docs\investigation\foo\DECISIONS.md') $huge
     Write-Md (Join-Path $canon 'orchestration\harness\HARNESS_AUDIT_REPORT.md') $huge
     Write-Md (Join-Path $canon 'docs\ok.md') "# OK`n"
-    $r = Invoke-Linter $canon
+    $r = Invoke-Linter $canon @{ StaleModelPatterns = @('swift-qwen4', 'ollama') }
     Assert 'F1 canonical records skipped, clean doc passes' ($r.Code -eq 0 -and $r.Output -match '1 passed, 0 failed \(1 checked\)') $r.Output
 
     Write-Host 'G. -ExcludePath and -Json'
