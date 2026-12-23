@@ -71,7 +71,7 @@
     {
       "src": "engine/state_index.py",
       "dest": "orchestration/harness/state_index.py",
-      "sha256": "D49FAE25045EB7CF7BC4FE6DF6AAC56F3F0ED8267E14F765F951F1EB0F84F279"
+      "sha256": "52DD09BF2D3A59A23A48080E78BDC63379F2242C4F151804BA8B34EEB3394EF6"
     }
   ]
 }
