@@ -1,0 +1,32 @@
+{
+  "provider": {
+    "basalt": {
+      "models": {
+        "qwen4-local": {
+          "capabilities": {
+            "reasoning": true
+          },
+          "variants": {
+            "none": {
+              "reasoningEffort": "none"
+            },
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            },
+            "xhigh": {
+              "reasoningEffort": "xhigh"
+            },
+            "deterministic": {
+              "reasoningEffort": "none",
+              "temperature": 0,
+              "seed": 3407
+            }
+          }
+        }
+      }
+    }
+  }
+}
