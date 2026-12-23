@@ -78,7 +78,7 @@ Options:
 
 | Flag | Default | Meaning |
 | ---- | ------- | ------- |
-| `--opencode PATH` | `C:\Users\Blu\.opencode\bin\opencode.exe` | opencode executable; `.py` runs via `sys.executable`, `.bat`/`.cmd` via `cmd /c` |
+| `--opencode PATH` | resolved from PATH / `OPENCODE_BIN` / `~/.opencode/bin` | opencode executable; `.py` runs via `sys.executable`, `.bat`/`.cmd` via `cmd /c` |
 | `--apply` | off | perform mutations (PATCH archive / DELETE) |
 | `--now ISO-OR-EPOCH_MS` | now | evaluate ages at a fixed time |
 | `--max-age-hours FLOAT` | `24.0` | tier 1 child delete threshold |
@@ -118,9 +118,9 @@ or mutation failures are recorded in `errors` and produce exit 1.
 
 ## Scheduling (deployment)
 
-The 6-hourly OpenCode automation invokes the wrapper
-`C:\Users\Blu\AppData\Local\oc-factory-whip\agent-session-gc\run-gc.ps1`,
-which runs:
+The 6-hourly OpenCode automation invokes a deployment-local wrapper script
+(`<deployment dir>/agent-session-gc/run-gc.ps1`; the exact location is defined
+by the host deployment, not by this tool), which runs:
 
 ```
 python tools/agent-session-gc.py --apply
@@ -135,7 +135,10 @@ archived sessions.
 `tools/agent-session-gc-tests.py` is hermetic (stdlib only): it drives the tool
 with a fake `opencode` shim over a JSON fixture (paginated sessions, active set,
 pending input, projects) and asserts selection, skips, mutation calls, exit
-codes and failure handling. No real service or database is touched.
+codes and failure handling. It also covers the portable executable resolution
+order (explicit `--opencode` > `OPENCODE_BIN` > PATH > `~/.opencode/bin`, fail
+closed when nothing resolves) and checks that the tool carries no hardcoded
+host path. No real service or database is touched.
 
 ```
 python tools/agent-session-gc-tests.py
