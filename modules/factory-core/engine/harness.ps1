@@ -2821,6 +2821,21 @@ function Release-AgentBudgetSlot {
     Invoke-AgentBudget -Arguments $args | Out-Null
 }
 
+function Assert-D224NoDuplicateSession {
+    # T409 (#513): fail-closed D-224 guard. If the canonical 429-swap ledger has
+    # an active/swapped session for this task, refuse to claim/start a duplicate
+    # worker; the orchestrator must resume that sessionID with the next model.
+    param([string]$TaskId, [string]$HarnessDir)
+    $ledgerPath = Join-Path $HarnessDir 'agent-fallback-ledger.json'
+    if (-not (Test-Path -LiteralPath $ledgerPath)) { return }
+    try { $ledger = Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json } catch { return }
+    if ($null -eq $ledger -or $null -eq $ledger.entries) { return }
+    $entryProp = $ledger.entries.PSObject.Properties[$TaskId]
+    $e = if ($null -ne $entryProp) { $entryProp.Value } else { $null }
+    if ($null -eq $e -or $e.status -notin @('active','swapped')) { return }
+    $next = if ($e.nextModel) { $e.nextModel } else { $e.originalModel }
+    throw "D-224 refusal: task '$TaskId' already has active session '$($e.sessionId)' (status=$($e.status), next_model=$next). Resume that sessionID with the next fallback_chain model instead of spawning a duplicate worker; close the session ledger entry only after terminal completion."
+}
 function Claim-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2837,6 +2852,7 @@ function Claim-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Ready') { throw "Cannot claim task '$Id' in status $($t.status); must be Ready." }
+    Assert-D224NoDuplicateSession -TaskId $Id -HarnessDir $harnessDir
     if (-not $Agent) { throw 'Missing -Agent' }
     $conflicts = Test-FileConflict $State $t
     if ($conflicts.Count -gt 0 -and -not $Force) {
@@ -2886,6 +2902,7 @@ function Start-Task {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
+    Assert-D224NoDuplicateSession -TaskId $Id -HarnessDir $harnessDir
     Set-TaskStatus $State $t 'InProgress' $harnessDir 'start' "started by $($t.assignedAgent)"
     Write-Output "$Id -> InProgress"
 }
