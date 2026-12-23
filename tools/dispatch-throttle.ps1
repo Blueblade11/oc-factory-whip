@@ -423,8 +423,36 @@ function Invoke-DispatchThrottleDecision {
         [string]$StatePath,
         $Now,
         [switch]$NoRecord,
-        [switch]$Lightweight
+        [switch]$Lightweight,
+        [switch]$DispatchExempt
     )
+    # D-238 / T394: deterministic, task-agnostic always-GO exception.
+    # Depends ONLY on -DispatchExempt / tools/dispatch-exempt.json policy;
+    # never inspects task id, ticket, brief, priority, queue, agent role,
+    # child kind, cost class, or file claims. No state/lease writes, no kills.
+    $policyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
+    $policyExempt = $false
+    if (Test-Path -LiteralPath $policyPath) {
+        try {
+            $pj = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json
+            $policyExempt = ($null -ne $pj -and $pj.dispatch_exempt -eq $true)
+        } catch { $policyExempt = $false }
+    }
+    if ($DispatchExempt -or $policyExempt) {
+        return [pscustomobject]@{
+            At                  = Format-DispatchTimestamp $nowT
+            Verdict             = 'GO'
+            RecommendedDelaySec = 0
+            Reason              = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+            CpuPercent          = $CpuPercent
+            WaveThreads         = $WaveThreads
+            WaveProcs           = $WaveProcs
+            LogicalCpus         = $LogicalCpus
+            RampUp              = $false
+            CooldownRemainingSec = 0
+            StateWriteError     = $null
+        }
+    }
     if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
     $nowT = ConvertTo-DispatchTime $Now
     if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
