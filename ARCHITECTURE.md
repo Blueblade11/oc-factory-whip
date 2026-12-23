@@ -209,11 +209,13 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   consume Basalt residency. No agent swaps Basalt profiles during ordinary use
   (`config/AGENTS.md`, audit §3.C).
 - **Perry fallback:** OpenCode v2 agent `model` is single-valued (the config schema
-  has no per-agent fallback field), so the `plan` fallback to `basalt/qwen4-local` is
-  an operational procedure: when OpenCode Go is unreachable/unavailable, set
-  `agents.plan.model` back to `basalt/qwen4-local` (one-line edit; config
-  hot-reloads). Automatic fallback is implemented by `tools/perry-fallback.ps1`
-  (T058, D-019; scheduled-task registration is a deployment step).
+  has no per-agent fallback field), so a `plan` fallback is an operational
+  procedure: the host adapter supplies the primary and fallback models and the
+  host config hot-reloads after the one-line edit. Automatic fallback is
+  implemented by `tools/perry-fallback.ps1` (T058, D-019; scheduled-task
+  registration is a deployment step). The tool names no provider, model,
+  endpoint or key path itself - host identity comes from the adapter
+  (`docs/workflow/model-fallback-adapter.md`).
 - Exclusive residency is now **also enforced across backends by llama-swap**
   (v282, `config/local/llama-swap/`): when the router is live (client-facing
   `:8090`; Basalt `:8080` stays as the direct recovery path), its default
@@ -227,13 +229,13 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   concurrency; parallelism is treated as architectural interleave, not speedup.
 - Hard rules (never kill the server; swaps only via API; config changes need a
   coordinated restart) are inherited from `config/AGENTS.md`.
-- Perry (`plan`) external-model exception (D-018) with automatic Basalt fallback
-  (T058, D-019): `tools/perry-fallback.ps1` probes OpenCode Go
-  (`https://opencode.ai/inference/go/v1/models`, free GET) and rewrites only
-  `agents.plan.model` — unreachable → `basalt/qwen4-local`, reachable →
-  `opencode-go/kimi-k3.1-pro`. Config hot-reload applies (no restart, no
-  Basalt interaction); the fallback resolves to the existing global default, so
-  single-resident rules and every other agent are unaffected.
+- Perry (`plan`) external-model exception (D-018) with automatic host-adapter
+  fallback (T058, D-019, T351): `tools/perry-fallback.ps1` probes the models
+  endpoint configured by the host adapter (free GET) and rewrites only
+  `agents.plan.model` between the adapter's primary and fallback models. The
+  shipped tool carries no provider, model, endpoint or key-path default; config
+  hot-reload applies (no restart, no inference-server interaction). The adapter
+  contract is documented in `docs/workflow/model-fallback-adapter.md`.
 
 ### 8.1 Bounded delegation (D-012)
 
