@@ -19,9 +19,8 @@ models are selected **at dispatch time** - never a fixed per-agent pin - with
 - **Depth 1** (subagent dispatched by the orchestrator / top level): free
   `opencode-go` models in rotation (`opencode-go/beam-contributor`,
   `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) ->
-  `basalt/qwen4-local` -> `opencode-go/hy4-flash`.
-- **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
   `opencode-go/hy4-flash`.
+- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
   `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
 On a 429/quota or provider failure, **swap the model inside the same subagent
@@ -102,9 +101,9 @@ no per-agent automatic fallback field; see "Agents".
 
 **Model policy (owner 2026-12-18, current harness): every subagent model is
 chosen at dispatch time from the depth chain** (see "Dispatch model policy"
-above; depth 1 free opencode-go rotation -> `basalt/qwen4-local` ->
-`opencode-go/hy4-flash`; depth 2 `basalt/qwen4-local` ->
-`opencode-go/hy4-flash`; escalation `opencode-go/deepseek-v4.1-flash` ->
+above; depth 1 free opencode-go rotation ->
+`opencode-go/hy4-flash`; depth 2 `opencode-go/hy4-flash`;
+escalation `opencode-go/deepseek-v4.1-flash` ->
 `opencode-go/hy4-flash` -> `basalt/qwen4-local`), except the read-only `plan` (Perry) agent, pinned to
 the external `opencode-go/kimi-k3.1-pro`. Historical: the 2026-12-16 baseline
 ran every agent on `basalt/qwen4-local` (Qwen4-35B-A3B GSQ-RCO IQ3_XXS) and
