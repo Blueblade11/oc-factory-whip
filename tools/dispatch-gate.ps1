@@ -66,6 +66,18 @@
 .PARAMETER Now
     Injectable UTC clock for tests/replays (default: current UTC time).
 
+.PARAMETER Clock
+    Alias for -Now (injectable UTC clock) for deterministic replay.
+
+.PARAMETER SnapshotPath
+    Injectable load snapshot JSON for deterministic replay (no CIM reads).
+    Schema: cpuPercent,waveThreads,waveProcs,logicalCpus,baselinePids,
+    waveProcesses[{ProcessId,Name,ThreadCount,MB}].
+
+.PARAMETER IdleOnly
+    For -CaptureBaseline/-RefreshBaseline: require no active wave (waveProcs==0).
+    Refresh already enforces this; CaptureBaseline refuses when set and a wave exists.
+
 .PARAMETER NoRecord
     Do not write a sample/lease to the state file (pure status check).
 
@@ -96,6 +108,9 @@ param(
     [string]$BaselinePath,
     [int]$MaxBaselineAgeMin = 1440,
     [string]$Now,
+    [string]$Clock,
+    [string]$SnapshotPath,
+    [switch]$IdleOnly,
     [switch]$NoRecord,
     [switch]$Json,
     [switch]$Wait,
@@ -116,39 +131,123 @@ if (-not (Test-Path -LiteralPath $throttlePath)) {
 if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
 
-$nowT = ConvertTo-DispatchTime $Now
+$clockValue = $Now
+if ($Clock) { $clockValue = $Clock }
+$nowT = ConvertTo-DispatchTime $clockValue
 if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
 
+$snapshot = $null
+if ($SnapshotPath) {
+    if (-not (Test-Path -LiteralPath $SnapshotPath)) {
+        Write-Error "dispatch snapshot not found: $SnapshotPath"
+        exit 2
+    }
+    $snapshot = Read-DispatchSnapshot -Path $SnapshotPath
+}
+
+function Get-DispatchLivePids {
+    # Sorted numeric PID list from CIM (live only). Used for capture/refresh.
+    return @(Get-DispatchSortedPids @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId }))
+}
+
+function Get-DispatchLiveHeavyProcesses {
+    # Live heavy process list (unsorted; caller sorts canonically).
+    return @(Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -match '^(godot|godot\.engine|pwsh|powershell|opencode|python|node|ffmpeg|sox|whisper)' -and
+        ($_.ThreadCount -ge 12 -or $_.WorkingSetSize -gt 300MB)
+    } | ForEach-Object {
+        [ordered]@{
+            ProcessId   = [int]$_.ProcessId
+            Name        = [string]$_.Name
+            ThreadCount = [int]$_.ThreadCount
+            MB          = [int][Math]::Round($_.WorkingSetSize/1MB)
+        }
+    })
+}
+
 if ($CaptureBaseline) {
-    $pids = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
-    Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
-    "Captured $($pids.Count) baseline PIDs -> $BaselinePath"
+    $capPids = $null
+    $capWaveProcs = 0
+    if ($snapshot) {
+        $capPids = @(Get-DispatchSortedPids $snapshot.BaselinePids)
+        $capWaveProcs = [int]$snapshot.WaveProcs
+    }
+    else {
+        $capPids = @(Get-DispatchLivePids)
+        # For idle validation we need wave count; compute from live unless overridden.
+        if ($IdleOnly) {
+            if ($WaveProcs -ge 0) { $capWaveProcs = $WaveProcs }
+            else {
+                $baseForCap = Read-DispatchBaseline -Path $BaselinePath
+                $basePidsForCap = @($baseForCap.Pids)
+                $capWave = @(Get-DispatchLiveHeavyProcesses | Where-Object { $basePidsForCap -notcontains [int]$_.ProcessId })
+                $capWaveProcs = @($capWave).Count
+            }
+        }
+    }
+    if ($IdleOnly -and $capWaveProcs -gt 0) {
+        $msg = "baseline capture refused: wave active ($capWaveProcs process trees) - capture only when idle"
+        if ($Json) {
+            $out = [ordered]@{ at = (Format-DispatchTimestamp $nowT); verdict = 'HOLD'; reason = $msg; baselineRefreshed = $false; baselineRefreshReason = 'capture-refused-wave-active' }
+            $jsonText = ConvertTo-DispatchCanonicalJson -Object $out -Depth 6
+            $enc = New-Object System.Text.UTF8Encoding($false)
+            $bytes = $enc.GetBytes($jsonText)
+            $stream = [System.Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+        } else {
+            $msg
+        }
+        exit 2
+    }
+    if ($NoRecord) {
+        $msg = "baseline capture skipped (-NoRecord): $(@($capPids).Count) PIDs would be written -> $BaselinePath"
+        if ($Json) {
+            $out = [ordered]@{ at = (Format-DispatchTimestamp $nowT); verdict = 'GO'; reason = $msg; baselinePids = @($capPids).Count; baselineCapturedAt = (Format-DispatchTimestamp $nowT); baselineRefreshed = $false; baselineRefreshReason = 'norecord' }
+            $jsonText = ConvertTo-DispatchCanonicalJson -Object $out -Depth 6
+            $enc = New-Object System.Text.UTF8Encoding($false)
+            $bytes = $enc.GetBytes($jsonText)
+            $stream = [System.Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+        } else {
+            $msg
+        }
+        exit 0
+    }
+    Write-DispatchBaseline -Path $BaselinePath -Pids $capPids -Now $nowT | Out-Null
+    "Captured $($capPids.Count) baseline PIDs -> $BaselinePath"
     exit 0
 }
 
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
-# Live probes are skipped only for the samples supplied as overrides.
+# Live probes are skipped only for the samples supplied as overrides / snapshot.
 $cpu = $CpuPercent
 $cores = $LogicalCpus
 $wave = @()
 $waveCount = $WaveProcs
 $waveThreads = $WaveThreads
-$liveNeeded = ($cpu -lt 0 -or $cores -lt 0 -or $waveCount -lt 0 -or $waveThreads -lt 0)
 
+if ($snapshot) {
+    if ($cpu -lt 0) { $cpu = [int]$snapshot.CpuPercent }
+    if ($cores -lt 0) { $cores = [int]$snapshot.LogicalCpus }
+    if ($waveCount -lt 0) { $waveCount = [int]$snapshot.WaveProcs }
+    if ($waveThreads -lt 0) { $waveThreads = [int]$snapshot.WaveThreads }
+    $wave = @(Get-DispatchSortedWave $snapshot.Wave)
+    if (@($baseline.Pids).Count -eq 0 -and @($snapshot.BaselinePids).Count -gt 0) {
+        # Snapshot carries baseline PIDs for deterministic replay when no baseline file is present.
+        $baseline = [pscustomobject]@{ CapturedAt = $baseline.CapturedAt; Pids = @(Get-DispatchSortedPids $snapshot.BaselinePids); Exists = $baseline.Exists; Corrupt = $baseline.Corrupt }
+    }
+}
+
+$liveNeeded = ($cpu -lt 0 -or $cores -lt 0 -or $waveCount -lt 0 -or $waveThreads -lt 0)
 if ($liveNeeded) {
     if ($cpu -lt 0) {
         $cpu = [int][Math]::Round(((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average))
     }
     if ($cores -lt 0) { $cores = [int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors }
-    $basePids = @($baseline.Pids)
-    $allHeavy = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match '^(godot|godot\.engine|pwsh|powershell|opencode|python|node|ffmpeg|sox|whisper)' -and
-        ($_.ThreadCount -ge 12 -or $_.WorkingSetSize -gt 300MB)
-    } | Select-Object ProcessId, Name, ThreadCount, @{N='MB';E={[Math]::Round($_.WorkingSetSize/1MB)}})
+    $basePids = @(Get-DispatchSortedPids $baseline.Pids)
+    $allHeavy = @(Get-DispatchLiveHeavyProcesses)
     # Wave = heavy processes NOT present in the idle baseline PID snapshot
-    $wave = @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId })
-    if ($waveCount -lt 0) { $waveCount = $wave.Count }
+    $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+    if ($waveCount -lt 0) { $waveCount = @($wave).Count }
     if ($waveThreads -lt 0) {
         $sum = ($wave | Measure-Object -Property ThreadCount -Sum).Sum
         if ($null -eq $sum) { $sum = 0 }
@@ -160,17 +259,27 @@ if ($cores -lt 1) { $cores = 1 }
 if ($waveCount -lt 0) { $waveCount = 0 }
 if ($waveThreads -lt 0) { $waveThreads = 0 }
 
+# If overrides/snapshot gave counts but no wave list, keep wave as empty list (deterministic).
+$wave = @(Get-DispatchSortedWave $wave)
+
 $baselineRefreshed = $false
 $baselineRefreshReason = ''
 if ($RefreshBaseline) {
     $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT
     $baselineRefreshReason = $refresh.Reason
     if ($refresh.ShouldRefresh) {
-        $pids = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
-        Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
-        $baseline = Read-DispatchBaseline -Path $BaselinePath
-        $baselineRefreshed = $true
-        $baselineRefreshReason = 'refreshed'
+        if ($NoRecord) {
+            $baselineRefreshReason = "$($refresh.Reason); refresh skipped (-NoRecord)"
+        } else {
+            $pids = $null
+            if ($snapshot -and @($snapshot.BaselinePids).Count -gt 0) { $pids = @(Get-DispatchSortedPids $snapshot.BaselinePids) }
+            elseif ($snapshot) { $pids = @(Get-DispatchSortedPids @($snapshot.Wave | ForEach-Object { $_.ProcessId })) }
+            else { $pids = @(Get-DispatchLivePids) }
+            Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
+            $baseline = Read-DispatchBaseline -Path $BaselinePath
+            $baselineRefreshed = $true
+            $baselineRefreshReason = 'refreshed'
+        }
     }
 }
 
@@ -179,32 +288,48 @@ $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCou
     -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -RampWindowSec $RampWindowSec `
     -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
 
+$topWave = @($wave | Select-Object -First 5 | ForEach-Object {
+    [ordered]@{
+        ProcessId   = [int]$_.ProcessId
+        Name        = [string]$_.Name
+        ThreadCount = [int]$_.ThreadCount
+        MB          = [int]$_.MB
+    }
+})
+
 $result = [ordered]@{
-    at                   = $decision.At
-    verdict              = $decision.Verdict
-    cpuPercent           = $decision.CpuPercent
-    logicalCpus          = $decision.LogicalCpus
-    baselinePids         = @($baseline.Pids).Count
-    baselineCapturedAt   = (Format-DispatchTimestamp $baseline.CapturedAt)
-    baselineRefreshed    = $baselineRefreshed
+    at                    = $decision.At
+    verdict               = $decision.Verdict
+    cpuPercent            = $decision.CpuPercent
+    logicalCpus           = $decision.LogicalCpus
+    baselinePids          = @($baseline.Pids).Count
+    baselineCapturedAt    = (Format-DispatchTimestamp $baseline.CapturedAt)
+    baselineRefreshed     = [bool]$baselineRefreshed
     baselineRefreshReason = $baselineRefreshReason
-    waveProcessTrees     = $decision.WaveProcs
-    waveThreads          = $decision.WaveThreads
-    childKinds           = @($decision.ChildKinds)
-    childThreads         = $decision.ChildThreads
-    costClass            = $decision.CostClass
-    recommendedDelaySec  = $decision.RecommendedDelaySec
-    cooldownRemainingSec = $decision.CooldownRemainingSec
-    rampUp               = $decision.RampUp
-    rampDeltaThreads     = $decision.RampDeltaThreads
-    rampDeltaCpu         = $decision.RampDeltaCpu
-    statePath            = $StatePath
-    stateCorrupt         = $decision.StateCorrupt
-    stateWriteError      = $decision.StateWriteError
-    reason               = $decision.Reason
-    topWave              = @($wave | Sort-Object -Property ThreadCount -Descending | Select-Object -First 5)
+    waveProcessTrees      = $decision.WaveProcs
+    waveThreads           = $decision.WaveThreads
+    childKinds            = @($decision.ChildKinds)
+    childThreads          = $decision.ChildThreads
+    costClass             = $decision.CostClass
+    recommendedDelaySec   = $decision.RecommendedDelaySec
+    cooldownRemainingSec  = $decision.CooldownRemainingSec
+    rampUp                = [bool]$decision.RampUp
+    rampDeltaThreads      = $decision.RampDeltaThreads
+    rampDeltaCpu          = $decision.RampDeltaCpu
+    statePath             = $StatePath
+    stateCorrupt          = [bool]$decision.StateCorrupt
+    stateWriteError       = $decision.StateWriteError
+    reason                = $decision.Reason
+    topWave               = @($topWave)
 }
-if ($Json) { $result | ConvertTo-Json -Depth 6 }
+if ($Json) {
+    $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $enc.GetBytes($jsonText)
+    $stream = [System.Console]::OpenStandardOutput()
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+}
 else {
     "[$($result.verdict)] cpu=$($result.cpuPercent)% cores=$($result.logicalCpus) waveTrees=$($result.waveProcessTrees) waveThreads=$($result.waveThreads) baseline=$($result.baselinePids) child=$($result.costClass) delay=$($result.recommendedDelaySec)s cooldown=$($result.cooldownRemainingSec)s - $($result.reason)"
     foreach ($h in @($result.topWave)) { "  pid=$($h.ProcessId) $($h.Name) threads=$($h.ThreadCount) $($h.MB)MB" }
