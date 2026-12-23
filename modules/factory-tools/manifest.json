@@ -189,7 +189,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "B32AE95904AE9859E52B516901B52E4CBB9FCAF5AD8B4D1EA52163951527294D"
+      "sha256": "8522094B2850255C43F0C9BC1FBA81BA9243404F5B8B772F6CA7C0F7BAE4AB3E"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
