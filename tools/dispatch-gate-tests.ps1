@@ -189,7 +189,7 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 2 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'E11 CLI stale baseline + wave -> deferred' ((-not $j.baselineRefreshed) -and $j.baselineRefreshReason -match 'wave active') "reason=$($j.baselineRefreshReason)"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'E12 CLI stale baseline + idle -> refreshed' ($j.baselineRefreshed -and $j.baselineRefreshReason -eq 'refreshed') "reason=$($j.baselineRefreshReason)"
 
@@ -288,6 +288,160 @@ try {
         Assert 'H4 other PowerShell edition agrees (GO/delay 4)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.recommendedDelaySec -eq 4) "exit=$code"
     }
     else { Write-Host '  SKIP  H4 other PowerShell edition (not installed)' }
+
+    # ========================================================================
+    Write-Host 'I. determinism (canonical ordering / byte-identical replay)'
+
+    function Invoke-GateRaw {
+        param([string]$Exe, [string[]]$ArgList)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Exe
+        $psi.Arguments = (($ArgList | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ }
+        }) -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
+        $psi.CreateNoWindow = $true
+        $p = New-Object System.Diagnostics.Process
+        $p.StartInfo = $psi
+        [void]$p.Start()
+        $stdout = $p.StandardOutput.ReadToEnd()
+        $stderr = $p.StandardError.ReadToEnd()
+        $p.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $p.ExitCode; Stdout = $stdout; Stderr = $stderr }
+    }
+    function Get-FileBytesHex {
+        param([string]$Path)
+        if (-not (Test-Path -LiteralPath $Path)) { return '' }
+        return ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($Path)))
+    }
+
+    # I1 tie-break: same ThreadCount, different PIDs -> PID asc
+    $tieWave = @(
+        [ordered]@{ ProcessId = 400; Name = 'pwsh'; ThreadCount = 20; MB = 100 },
+        [ordered]@{ ProcessId = 200; Name = 'node'; ThreadCount = 20; MB = 90 },
+        [ordered]@{ ProcessId = 300; Name = 'godot'; ThreadCount = 38; MB = 500 },
+        [ordered]@{ ProcessId = 100; Name = 'pwsh'; ThreadCount = 20; MB = 80 }
+    )
+    $sorted = @(Get-DispatchSortedWave $tieWave)
+    $order = (($sorted | ForEach-Object { "$($_.ThreadCount):$($_.ProcessId)" }) -join ',')
+    Assert 'I1 tie-break sorts by ThreadCount desc then ProcessId asc' ($order -eq '38:300,20:100,20:200,20:400') "order=$order"
+
+    # I2 PID sort numeric ascending + unique
+    $pids = Get-DispatchSortedPids @(33, 2, 10, 2, 1, 100)
+    Assert 'I2 PIDs sorted numerically ascending and unique' ((@($pids) -join ',') -eq '1,2,10,33,100') "pids=$(@($pids) -join ',')"
+
+    # I3 baseline capture writes sorted PIDs and canonical JSON (LF, no BOM)
+    $bp = Join-Path $work 'baseline-canon.json'
+    Write-DispatchBaseline -Path $bp -Pids @(33, 2, 10, 2, 1) -Now $now | Out-Null
+    $bytes = [System.IO.File]::ReadAllBytes($bp)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    $text = [System.IO.File]::ReadAllText($bp)
+    $hasCr = $text.Contains("`r")
+    $j = $text | ConvertFrom-Json
+    $tsOk = ($text -match '"capturedAt": "2026-12-22T10:00:00Z"')
+    Assert 'I3 baseline canonical: no BOM, LF-only, sorted PIDs, normalized timestamp' ((-not $hasBom) -and (-not $hasCr) -and ((@($j.baselinePids) -join ',') -eq '1,2,10,33') -and $tsOk) "bom=$hasBom cr=$hasCr pids=$(@($j.baselinePids) -join ',') ts=$($j.capturedAt)"
+
+    # I4 repeated baseline writes are byte-identical
+    $bpA = Join-Path $work 'baseline-a.json'
+    $bpB = Join-Path $work 'baseline-b.json'
+    Write-DispatchBaseline -Path $bpA -Pids @(5, 3, 4, 1, 2) -Now $now | Out-Null
+    Write-DispatchBaseline -Path $bpB -Pids @(5, 3, 4, 1, 2) -Now $now | Out-Null
+    Assert 'I4 repeated baseline writes byte-identical' ((Get-FileBytesHex $bpA) -eq (Get-FileBytesHex $bpB))
+
+    # I5 CLI JSON output byte-identical across two runs with identical snapshot+clock+state
+    $snap = Join-Path $work 'snapshot.json'
+    $snapObj = [ordered]@{
+        cpuPercent   = 10
+        logicalCpus  = 16
+        waveProcs    = 3
+        waveThreads  = 58
+        baselinePids = @(100, 200, 300)
+        waveProcesses = @(
+            [ordered]@{ ProcessId = 400; Name = 'pwsh'; ThreadCount = 20; MB = 100 },
+            [ordered]@{ ProcessId = 2000; Name = 'node'; ThreadCount = 20; MB = 90 },
+            [ordered]@{ ProcessId = 300; Name = 'godot'; ThreadCount = 38; MB = 500 }
+        )
+    }
+    $snapJson = ConvertTo-DispatchCanonicalJson -Object $snapObj -Depth 6
+    Write-DispatchCanonicalText -Path $snap -Text $snapJson
+    $stateFixed = New-StatePath 'idem-fixed'
+    $baseArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-SnapshotPath',$snap,'-StatePath',$stateFixed,'-Now',$now,'-NoRecord','-Json','-ChildKind','harness')
+    $r1 = Invoke-GateRaw -Exe $hostExe -ArgList $baseArgs
+    $r2 = Invoke-GateRaw -Exe $hostExe -ArgList $baseArgs
+    Assert 'I5 identical snapshot+clock -> byte-identical JSON stdout' ($r1.ExitCode -eq $r2.ExitCode -and $r1.Stdout -eq $r2.Stdout -and $r1.Stdout.Length -gt 0) "exit1=$($r1.ExitCode) exit2=$($r2.ExitCode) len1=$($r1.Stdout.Length) len2=$($r2.Stdout.Length)"
+    Assert 'I5b JSON is LF-only and no BOM' ((-not $r1.Stdout.Contains("`r")) -and ($r1.Stdout.Length -eq 0 -or [int]$r1.Stdout[0] -ne 0xFEFF)) "cr=$($r1.Stdout.Contains("`r")) bom=$($r1.Stdout.Length -gt 0 -and [int]$r1.Stdout[0] -eq 0xFEFF)"
+    $j = $r1.Stdout | ConvertFrom-Json
+    $topOrder = (($j.topWave | ForEach-Object { "$($_.ThreadCount):$($_.ProcessId)" }) -join ',')
+    Assert 'I5c topWave tie-break in JSON is deterministic' ($topOrder -eq '38:300,20:400,20:2000') "order=$topOrder"
+
+    # I6 no wall-clock dependence when clock injected (same clock, different real invocation times)
+    $r3 = Invoke-GateRaw -Exe $hostExe -ArgList $baseArgs
+    Assert 'I6 repeated run with injected clock is byte-identical' ($r3.Stdout -eq $r1.Stdout -and $r3.ExitCode -eq $r1.ExitCode)
+
+    # I7 snapshot replay with explicit clock produces same verdict/delay as overrides
+    $spOver = New-StatePath 'override-ref'
+    $spSnap = New-StatePath 'snapshot-ref'
+    $outOver = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 58 -WaveProcs 3 -LogicalCpus 16 -ChildKind harness -StatePath $spOver -Now $now -NoRecord -Json 2>&1 | Out-String
+    $outSnap = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -SnapshotPath $snap -ChildKind harness -StatePath $spSnap -Now $now -NoRecord -Json 2>&1 | Out-String
+    $jOver = $outOver | ConvertFrom-Json
+    $jSnap = $outSnap | ConvertFrom-Json
+    Assert 'I7 snapshot replay matches override decision' ($jOver.verdict -eq $jSnap.verdict -and $jOver.recommendedDelaySec -eq $jSnap.recommendedDelaySec -and $jOver.costClass -eq $jSnap.costClass -and $jOver.waveProcessTrees -eq $jSnap.waveProcessTrees -and $jOver.waveThreads -eq $jSnap.waveThreads) "over=$($jOver.verdict)/$($jOver.recommendedDelaySec) snap=$($jSnap.verdict)/$($jSnap.recommendedDelaySec)"
+
+    # I8 PS5.1 == PS7 byte-identical JSON for same fixture
+    $otherHost2 = $null
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $c2 = Get-Command powershell -ErrorAction SilentlyContinue
+        if ($c2) { $otherHost2 = $c2.Source }
+    } else {
+        $c2 = Get-Command pwsh -ErrorAction SilentlyContinue
+        if ($c2) { $otherHost2 = $c2.Source }
+    }
+    if ($otherHost2) {
+        $rOther = Invoke-GateRaw -Exe $otherHost2 -ArgList $baseArgs
+        Assert 'I8 PS5.1 == PS7 byte-identical JSON stdout' ($rOther.ExitCode -eq $r1.ExitCode -and $rOther.Stdout -eq $r1.Stdout) "hostExit=$($r1.ExitCode) otherExit=$($rOther.ExitCode) hostLen=$($r1.Stdout.Length) otherLen=$($rOther.Stdout.Length)"
+    } else {
+        Write-Host '  SKIP  I8 other PowerShell edition (not installed)'
+    }
+
+    # I9 canonical JSON helper emits LF-only + trailing LF
+    $canon = ConvertTo-DispatchCanonicalJson -Object ([ordered]@{ b = 2; a = 1 }) -Depth 2
+    Assert 'I9 canonical JSON LF-only with trailing LF' ((-not $canon.Contains("`r")) -and $canon.EndsWith("`n") -and $canon.Contains('"b"'))
+
+    # I10 -NoRecord on refresh does not write baseline
+    $bpNr = Join-Path $work 'baseline-norecord.json'
+    Write-DispatchBaseline -Path $bpNr -Pids @(9, 8) -Now $nowT.AddHours(-48) | Out-Null
+    $before = Get-FileBytesHex $bpNr
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -RefreshBaseline -BaselinePath $bpNr -StatePath (New-StatePath 'nr-refresh') -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    $after = Get-FileBytesHex $bpNr
+    Assert 'I10 -NoRecord refresh does not write baseline file' ((-not $j.baselineRefreshed) -and $j.baselineRefreshReason -match 'norecord' -and $before -eq $after) "reason=$($j.baselineRefreshReason)"
+
+    # I11 -IdleOnly capture refuses when wave active
+    $bpBusy = Join-Path $work 'baseline-busy.json'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CaptureBaseline -IdleOnly -BaselinePath $bpBusy -SnapshotPath $snap -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'I11 -IdleOnly capture refuses when wave active' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and (-not (Test-Path -LiteralPath $bpBusy))) "exit=$code verdict=$($j.verdict) exists=$(Test-Path -LiteralPath $bpBusy)"
+
+    # I12 -IdleOnly capture succeeds when idle
+    $bpIdle = Join-Path $work 'baseline-idle.json'
+    $snapIdle = Join-Path $work 'snapshot-idle.json'
+    $idleObj = [ordered]@{ cpuPercent = 5; logicalCpus = 16; waveProcs = 0; waveThreads = 0; baselinePids = @(30, 10, 20); waveProcesses = @() }
+    Write-DispatchCanonicalText -Path $snapIdle -Text (ConvertTo-DispatchCanonicalJson -Object $idleObj -Depth 6)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CaptureBaseline -IdleOnly -BaselinePath $bpIdle -SnapshotPath $snapIdle -Now $now 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $b = Read-DispatchBaseline -Path $bpIdle
+    Assert 'I12 -IdleOnly capture succeeds when idle with sorted PIDs' ($code -eq 0 -and ((@($b.Pids) -join ',') -eq '10,20,30')) "exit=$code pids=$(@($b.Pids) -join ',')"
+
+    # I13 -NoRecord capture does not write baseline
+    $bpNr2 = Join-Path $work 'baseline-norecord-cap.json'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CaptureBaseline -BaselinePath $bpNr2 -SnapshotPath $snapIdle -Now $now -NoRecord 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    Assert 'I13 -NoRecord capture does not write baseline' ($code -eq 0 -and (-not (Test-Path -LiteralPath $bpNr2)) -and $out -match 'skipped') "exit=$code exists=$(Test-Path -LiteralPath $bpNr2) out=$out"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
