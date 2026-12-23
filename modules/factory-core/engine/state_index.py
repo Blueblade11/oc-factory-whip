@@ -978,10 +978,31 @@ def validate_board(conn, legacy, include_evidence=True, mismatch_limit=20):
         if proj is None:
             mismatches.append('%s: missing from db' % tid)
             continue
-        if canon_task(t) != canon_task(proj):
+        # Superseded verification history: legacy may carry several records for
+        # the same stage (the engine keeps only the last as current), while the
+        # mirror retains every record as history. Compare the current view.
+        tcmp = t
+        vals = t.get('verification')
+        if isinstance(vals, list):
+            last_pos = {}
+            for i, v in enumerate(vals):
+                if isinstance(v, dict) and v.get('stage') is not None:
+                    last_pos[str(v['stage'])] = i
+            if len(last_pos) != len(vals):
+                kept = []
+                for i, v in enumerate(vals):
+                    if isinstance(v, dict) and v.get('stage') is not None:
+                        if last_pos[str(v['stage'])] == i:
+                            kept.append(v)
+                    else:
+                        kept.append(v)
+                tcmp = dict(t)
+                tcmp['verification'] = kept
+        if canon_task(tcmp) != canon_task(proj):
             mismatches.append('%s: %s' % (tid, '; '.join(diff_paths(canon_task(t), canon_task(proj), limit=4))))
     report['task_projection_mismatches'] = mismatches[:mismatch_limit]
     report['task_projection_mismatch_count'] = len(mismatches)
+    report['per_task_canonical_equality'] = (len(mismatches) == 0)
     if mismatches:
         hard.append('per-task projection mismatch (%d)' % len(mismatches))
 
@@ -1031,6 +1052,7 @@ def validate_board(conn, legacy, include_evidence=True, mismatch_limit=20):
     src_vcount = sum(len(_as_list(t.get('verification'))) for t in tasks_list if isinstance(t, dict))
     report['verification_records_db'] = vcount
     report['verification_records_src'] = src_vcount
+    report['receipt_verdict_mismatches'] = []
     if vcount != src_vcount:
         hard.append('verification record count mismatch (db=%d src=%d)' % (vcount, src_vcount))
 
@@ -1126,6 +1148,7 @@ def validate_board(conn, legacy, include_evidence=True, mismatch_limit=20):
         if bad:
             hard.append('admission record_json mismatch (%d)' % bad)
 
+    report['round_trip'] = {'checked': True, 'ok': (len(hard) == 0)}
     report['hard_errors'] = hard
     return report
 
@@ -1272,8 +1295,10 @@ def run_build(args, legacy):
 def _compact_validation(report):
     keys = ('task_set_match', 'task_count_src', 'task_count_db', 'status_counts',
             'task_projection_mismatch_count', 'task_projection_mismatches',
+            'per_task_canonical_equality',
             'self_deps', 'missing_dep_targets', 'has_cycle', 'verification_records_db',
-            'verification_records_src', 'file_rows_db', 'file_rows_src', 'handoffs',
+            'verification_records_src', 'receipt_verdict_mismatches', 'round_trip',
+            'file_rows_db', 'file_rows_src', 'handoffs',
             'usage', 'deliverables', 'receipt_ops_tasks', 'journal_events_db',
             'journal_events_src', 'replayable_count', 'not_replayable_count',
             'checkpoint_manifests_disk', 'checkpoint_manifests_db',

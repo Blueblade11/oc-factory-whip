@@ -157,3 +157,9 @@ opt-in adapter modules under the design.
   templates only) — the refactor generalizes this, it does not widen it.
 - `orchestration/retired/` and `orchestration/state/` are immutable history
   (retired stack / campaign records) and must not be re-pointed or altered.
+
+## Canonical records
+- [`DECISIONS.md`](DECISIONS.md), [`HANDOVER.md`](HANDOVER.md),
+  [`07-findings-index.md`](07-findings-index.md), [`README.md`](README.md)
+- Repo decisions: `.harness/DECISIONS.md`, [`../../DECISIONS.md`](../../DECISIONS.md)
+- Issues/PRs: https://github.com/Blueblade11/oc-factory-whip/issues

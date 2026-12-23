@@ -11,7 +11,7 @@ documented exception, pinned by the device policy.
 
 Installed at: `%USERPROFILE%\.config\opencode\orchestration\harness\`
 Agent definitions: `%USERPROFILE%\.config\opencode\agents\{orchestrator,implementer,verifier,documenter}.md`
-Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` — untouched.
+Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\` ΓÇö untouched.
 
 ## Components
 
@@ -21,6 +21,16 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 | Engine self-tests | `harness-tests.ps1` | Deterministic tests of every engine rule (run after any engine change) |
 | Templates | `templates\` | `PROJECT.md`, `DECISIONS.md`, `TEST_RESULTS.md`, `CHANGELOG.md` seeds + `task-brief.md` dispatch template |
 | Agents | `..\..\agents\*.md` | orchestrator (primary), implementer / verifier / documenter (subagents); models resolved from the active profile at dispatch time |
+
+## Edit safety (engine files)
+
+Engine edits (`harness.ps1`, `harness-tests.ps1`, templates, README) must be made with exact-string edits or a parse-checked write. **Do not** use PowerShell `-replace` piped into `[IO.File]::WriteAllText` with a malformed regex ΓÇö this can silently truncate the target file to 0 bytes (observed on `harness.ps1`, issue #309), and a backup created in the same pipeline can also be 0 bytes.
+
+Mandatory before any engine edit:
+1. Take a backup copy outside the write pipeline (separate command, verified non-zero).
+2. Apply the change with an exact-string edit / validated transform.
+3. Read back and validate before moving on: file length > 0, expected content present, and a parse/`-?` check succeeds where applicable.
+4. Run `harness-tests.ps1` (PS7 + PS5.1) before commit.
 
 ## Per-project state
 
@@ -32,10 +42,10 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
   DECISIONS.md      append-only decision log                  (agent-authored, preserved)
   TEST_RESULTS.md   test-run log                              (agent-authored, preserved)
   CHANGELOG.md      meaningful changes                        (agent-authored, preserved)
-  tasks.json        task graph — THE source of truth           (engine-managed)
+  tasks.json        task graph ΓÇö THE source of truth           (engine-managed)
   journal.jsonl     append-only audit trail of every mutation  (engine-managed)
   evidence\<TASK>\  verification evidence (verifier writes)    (verifier)
-  evidence\checkpoints\<id>\  per-task checkpoint manifest     (engine, at impl-done — I85E)
+  evidence\checkpoints\<id>\  per-task checkpoint manifest     (engine, at impl-done ΓÇö I85E)
   TASKS.md          rendered task board                        (engine `report`)
   PROJECT_STATE.md  rendered state (PROJECT.md + engine data)  (engine `report`)
   DELIVERABLES.md   rendered deliverables                      (engine `report`)
@@ -44,7 +54,7 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
 
 State lives on disk, so work **survives session restarts and context
 compaction**: after any interruption, run `list` / `next` / `report` and
-continue from persisted status — never from memory.
+continue from persisted status ΓÇö never from memory.
 
 ### Optional SQLite mirror (Phase 2 dual-write, T325 / issue #389)
 
@@ -77,14 +87,14 @@ verification stages, deliverable references, attempt counter.
 Statuses and transitions (enforced by the engine):
 
 ```
-Pending ──deps satisfied──▶ Ready ──claim (conflict-checked)──▶ Assigned
-   ──start──▶ InProgress ──impl-done──▶ AwaitingVerification
-   ──all declared stages resolved──▶ Verified ──complete──▶ Completed
+Pending ΓöÇΓöÇdeps satisfiedΓöÇΓöÇΓû╢ Ready ΓöÇΓöÇclaim (conflict-checked)ΓöÇΓöÇΓû╢ Assigned
+   ΓöÇΓöÇstartΓöÇΓöÇΓû╢ InProgress ΓöÇΓöÇimpl-doneΓöÇΓöÇΓû╢ AwaitingVerification
+   ΓöÇΓöÇall declared stages resolvedΓöÇΓöÇΓû╢ Verified ΓöÇΓöÇcompleteΓöÇΓöÇΓû╢ Completed
 side states: Blocked (block/unblock), Failed (fail / verify-fail)
-Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
+Failed ΓöÇΓöÇreopen (attempts < maxAttempts)ΓöÇΓöÇΓû╢ Ready; at limit ΓåÆ Blocked + escalation
 ```
 
-`complete` is **refused unless the task is Verified** — no completion without
+`complete` is **refused unless the task is Verified** ΓÇö no completion without
 evidence. `skip` verdicts require a written justification; acceptance
 criteria are never downgraded to manufacture success.
 
@@ -94,12 +104,64 @@ criteria are never downgraded to manufacture success.
 2. Static validation (syntax/type/lint/config)
 3. Automated tests (unit/integration/regression)
 4. Build verification (real build, captured output)
-5. Runtime verification (launch, exercise, logs — where supported)
+5. Runtime verification (launch, exercise, logs ΓÇö where supported)
 6. Independent review (separate agent inspects diff + evidence)
 
 Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
-default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
+default; e.g. docs-only tasks: `-Verify 1,6`). Both quoted (`-Verify '1,2,3,6'`)
+and unquoted (`-Verify 1,2,3,6` / `-Verify @(1,2,3,6)`) forms are accepted; values
+are normalized to sorted unique stages 1..6 and invalid stages are rejected with a
+clear error. The same list-form tolerance applies to `-Deps` and `-Files`. The
+verifier records each stage with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
+
+### Lightweight doc-fix path (`doc-fix`, T242 / issue #334)
+
+For a prose-only change (e.g. a 5-number fix in evidence/docs) the orchestrator
+may edit the allowlisted file directly and record the edit with
+`doc-fix` instead of dispatching an implementer worktree. The task then goes
+straight to `AwaitingVerification` for an **independent** verifier; all real
+verification gating (stages, verifier identity, completion gate) stays intact.
+
+Command:
+```
+harness.ps1 doc-fix -Project <p> -Id <task> -Files <paths> -Reason <text>
+```
+
+Allowlist (fail-closed, project-relative, normalised to `/`):
+- `.harness/**/*.md` (includes `.harness/evidence/**/*.md`, `.harness/DECISIONS.md`, etc.)
+- `docs/**/*.md`
+
+Denylist (always refused, even if they look like markdown): any code or script
+(`.ps1`, `.js`, ...), `harness.ps1` / `harness-tests.ps1`, manifests
+(`manifest.json`), `agents/**`, `.github/**`, `config/**`, `modules/**`,
+`tools/**`, `orchestration/**`, board state files (`tasks.json`,
+`journal.jsonl`), and any path with traversal or an unknown extension.
+
+Conditions for use:
+- The change is prose-only and touches only allowlisted paths.
+- No code, configuration, manifest, agent definition or board state is changed.
+- The task is Ready/Assigned/InProgress/AwaitingVerification (not Pending/dep-blocked, and not Completed/Verified/Failed/Blocked). A live claimed worker is never stolen (worker-liveness check).
+- The edited files do not overlap an in-flight task's declared scope
+  (file-claim conflict control is preserved).
+
+When a full implementer dispatch is still mandatory:
+- Any non-prose change, or any file outside the allowlist.
+- Changes to code, scripts, manifests, agents, `.github`, `config`, or board state.
+- Anything requiring build/test/runtime verification beyond stages 1 and 6.
+- When file-claim conflicts cannot be resolved.
+
+The command writes a `doc-fix` journal event (with a claim/verifier-independence
+note: `directEdit=true`, `claim='none (orchestrator direct prose edit)'`,
+`verifierIndependence='independent verifier required; ...'`), records a deterministic
+direct-edit identity (`orchestrator-doc-fix`) only when `assignedAgent` is missing
+(no implementer claim fabricated), preserves an existing `assignedAgent` otherwise,
+releases any in-flight claim locks, and transitions the task to `AwaitingVerification`.
+It resets verification records (including carried verdicts, T237 deliverable semantics)
+so the edited deliverable requires full declared-stage re-verification.
+It never self-verifies: verification stages must still be recorded by an
+independent verifier via `verify`/`verify-batch` (same-agent verification is refused),
+and `complete` remains gated on all declared stages resolving with independent verifier identities.
 
 ### Batched verdicts (`verify-batch`, T238 / issue #330)
 
@@ -145,7 +207,7 @@ optional and must match the manifest id.
 
 - **Corrective link (no hard dep edge):** `add -CorrectiveOf <ID>` records a
   corrective relationship on the task (`correctiveOf`) WITHOUT adding a `Deps`
-  edge. A corrective must never gate on the task it corrects — reopening the
+  edge. A corrective must never gate on the task it corrects ΓÇö reopening the
   corrected task would otherwise wedge the corrective (the T232/T230 failure
   mode). The target must exist; `-CorrectiveOf` cannot reference the task
   itself and cannot be combined with the same ID in `-Deps`.
@@ -201,19 +263,19 @@ agents, no onboarding command, no drift detection. Full operator doc:
 
 1. Inspect state: `harness.ps1 list` / `report`; read `.harness\PROJECT_STATE.md`.
 2. Generate/update tasks for outstanding objectives (`add`; update `PROJECT.md`/`DECISIONS.md`).
-3. `next` → dispatchable tasks (dependency-ready, conflict-free, within
-   `maxParallel` budget — default 5; lower it if the runtime is loaded).
+3. `next` ΓåÆ dispatchable tasks (dependency-ready, conflict-free, within
+   `maxParallel` budget ΓÇö default 5; lower it if the runtime is loaded).
 4. Dispatch one subagent per task with a self-contained brief
    (`templates\task-brief.md`). Subagent depth is 2 (`experimental.subagent_depth`):
    a top-level worker may sponsor up to 2 children; children cannot spawn.
-5. Collect results → `impl-done` → dispatch **verifier** (independent of the
-   implementer) → record stage verdicts + evidence.
+5. Collect results ΓåÆ `impl-done` ΓåÆ dispatch **verifier** (independent of the
+   implementer) ΓåÆ record stage verdicts + evidence.
 6. Failures: capture, root-cause, corrective task or `reopen`; at the attempt
-   limit the engine escalates to Blocked — re-strategise or raise an
+   limit the engine escalates to Blocked ΓÇö re-strategise or raise an
    owner-decision question prompt (see "Owner decision prompts").
 7. Integrate verified work in dependency order; re-run affected stages after
    merging; never destructive git ops without explicit user authorisation.
-8. `report` → refreshed TASKS/PROJECT_STATE/DELIVERABLES; documenter updates
+8. `report` ΓåÆ refreshed TASKS/PROJECT_STATE/DELIVERABLES; documenter updates
    DECISIONS/TEST_RESULTS/CHANGELOG.
 9. Continue with the next highest-priority work until objectives are met,
    nothing actionable remains, or a genuine blocker requires the user (raise a
@@ -243,7 +305,7 @@ plain-text question, a silent stall, or a buried mention in a status report.
 - **Record the answer:** append a harness journal event (`event -Type note`)
   with the question, options and chosen answer; record architecture-level
   choices in `.harness/DECISIONS.md`; for authorization-bound operations use
-  the `human-auth` skill ledger — EXCEPT PR merges into `Blueblade11`-owned
+  the `human-auth` skill ledger ΓÇö EXCEPT PR merges into `Blueblade11`-owned
   repos (2026-12-21 owner directive D-220 / issue #343: ledger waived,
   auto-approve when gates pass; G7 paths still human-gated). Update task
   notes/status accordingly.
@@ -257,11 +319,11 @@ plain-text question, a silent stall, or a buried mention in a status report.
 
 ## Dispatch rules
 
-- Independent tasks → parallel (bounded by `maxParallel`); dependent → sequential.
+- Independent tasks ΓåÆ parallel (bounded by `maxParallel`); dependent ΓåÆ sequential.
 - File-ownership claims prevent conflicting concurrent writes (engine refuses
   overlapping claims between Assigned/InProgress tasks; `-Force` overrides only
   with a required `-Reason` justification, journalled alongside the conflicts
-  detail — destructive/bypass class, I85B).
+  detail ΓÇö destructive/bypass class, I85B).
 - One subagent per task; never spawn agents to inflate activity counts.
 - Prefer dedicated agents (`implementer`/`verifier`/`documenter`); if unavailable
   in the current session, use `general`/`explore` with the same role brief.
@@ -293,7 +355,7 @@ Corrective work does not have to be a fresh dispatch. OpenCode's `subagent` tool
 returns a `sessionID`; passing it back continues that child conversation, and the
 `opencode-worktrees` plugin (v0.2.2) supports continuing a finished isolated child:
 it re-prepends the isolation note and re-creates the worktree on the SAME branch
-(`git worktree add <path> <branch>` — kept commits survive) when the resuming caller
+(`git worktree add <path> <branch>` ΓÇö kept commits survive) when the resuming caller
 is the SAME parent session that dispatched the child (source-verified in the vendored
 plugin, `~/.config/opencode/orchestration/vendor/opencode-worktrees/src/manager.ts`).
 Protocol:
@@ -304,25 +366,25 @@ Protocol:
 - **Severity routing:** verifier findings carry `blocker`/`major`/`minor` severity
   (vocabulary: the `verify-work` skill review checklist,
   `~/.config/opencode/skills/verify-work/references/review-checklist.md`), each with
-  `file:line` and a smallest-fix direction. blocker/major → corrective task,
+  `file:line` and a smallest-fix direction. blocker/major ΓåÆ corrective task,
   dispatched as a resume-repair of the original implementer session when possible;
-  minor → logged to evidence/backlog. No hard filter: every finding is reported,
-  including out-of-scope defects. Verification gates are untouched — a failed stage
+  minor ΓåÆ logged to evidence/backlog. No hard filter: every finding is reported,
+  including out-of-scope defects. Verification gates are untouched ΓÇö a failed stage
   still blocks completion; severity routes the fix, it never downgrades a gate.
 - **Attempt budget is unchanged:** a resumed repair consumes the SAME attempt budget
-  as a fresh dispatch — every repair is a journalled fail/reopen cycle
-  (`fail`/`verify-fail` → attempts++ → corrective task). The attempt-limit
+  as a fresh dispatch ΓÇö every repair is a journalled fail/reopen cycle
+  (`fail`/`verify-fail` ΓåÆ attempts++ ΓåÆ corrective task). The attempt-limit
   escalation to Blocked (FR-03) stays authoritative; resumption never bypasses a
   gate or an escalation.
-- **Keep the worktree branch** until the repair completes (existing convention —
+- **Keep the worktree branch** until the repair completes (existing convention ΓÇö
   see "Worktree isolation for coding subagents"): the plugin can only recreate the
   worktree on the same branch while that branch exists.
-- **Fallback:** if resumption is unavailable — a different parent session resumes
+- **Fallback:** if resumption is unavailable ΓÇö a different parent session resumes
   (the plugin treats it as a new child), or the child is compacted/evicted or
-  otherwise unusable — fall back to a fresh dispatch carrying the same brief plus
+  otherwise unusable ΓÇö fall back to a fresh dispatch carrying the same brief plus
   the defect list.
 - **Cache note:** resuming reuses the child's prompt prefix (KV-cache benefit), but
-  a compacted/evicted child pays a full re-read of its context — size the repair
+  a compacted/evicted child pays a full re-read of its context ΓÇö size the repair
   brief accordingly.
 
 ## Escalation policy (Z-workstream)
@@ -337,12 +399,12 @@ delegation gate; delegation refused unless the gate is enabled.
 
 GitHub Issues are the **tracking layer**; the board (`tasks.json`) stays the
 **execution engine** and single source of truth for task state. The two are
-linked, never duplicated — an issue never replaces a board task, a board task
+linked, never duplicated ΓÇö an issue never replaces a board task, a board task
 never replaces an issue.
 
 - **Intake**: every new task, feature request, improvement, bug report,
   refactoring, or tech-debt item gets a GitHub Issue **before implementation
-  begins** — including tasks the orchestrator identifies on its own, not just
+  begins** ΓÇö including tasks the orchestrator identifies on its own, not just
   user-requested ones. Issue tracking is part of task intake, not optional
   administration.
 - **No duplicates**: before creating an issue, run ONE targeted search
@@ -352,7 +414,7 @@ never replaces an issue.
   dumping the whole backlog.
 - **Issue contents**: descriptive title; problem/objective; expected outcome;
   acceptance criteria; relevant labels (`harness`, `experiment`, `bug`,
-  `enhancement`, `documentation`, …).
+  `enhancement`, `documentation`, ΓÇª).
 - **Cross-link**: put the board id in the issue title/body (e.g. "board Y001")
   and the issue number in the board task's notes/desc. Commits reference `#N`;
   PRs use `Closes #N` / `Refs #N`.
@@ -361,24 +423,24 @@ never replaces an issue.
   completed and verified; concise close evidence. No comment per minor step,
   and fetch full issue details (`gh issue view`) only when necessary (duplicate
   ambiguity, mapping repair, close evidence). **Close only after implementation
-  and verification are complete** — never on merge alone if verification is
+  and verification are complete** ΓÇö never on merge alone if verification is
   pending.
 - **Independent findings**: additional independent tasks discovered during
   development get their **own** issues (then their own board tasks).
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
-### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
+### Task-ID mapping (mandatory ΓÇö issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
 
 Every issue created for a board task carries the task's canonical board ID in
-its title: `<BoardID>: Category — Description`. Auto-generated board IDs take
+its title: `<BoardID>: Category ΓÇö Description`. Auto-generated board IDs take
 the `Tnnn:` form; manually allocated IDs keep their own form (`F005:`, `PH3:`,
-`I85C:`, …). The enforced core is a **board match**, not a `T\d+` grammar
-(F008 / issue #90): the validator extracts the prefix token — the exact text
-before the first `:` — and requires it to be an exact, case-sensitive member
+`I85C:`, ΓÇª). The enforced core is a **board match**, not a `T\d+` grammar
+(F008 / issue #90): the validator extracts the prefix token ΓÇö the exact text
+before the first `:` ΓÇö and requires it to be an exact, case-sensitive member
 of the board's task IDs (the engine's `add -Id` grammar is exactly the set of
-board IDs — no separate prefix list), plus a whole-token reference to that ID
-in the issue body. `Category — Description` is the canonical recommended style
+board IDs ΓÇö no separate prefix list), plus a whole-token reference to that ID
+in the issue body. `Category ΓÇö Description` is the canonical recommended style
 (historical titles are preserved, not rewritten).
 
 - **Allocate first**: allocate/confirm the board task ID before creating the
@@ -393,14 +455,14 @@ in the issue body. `Category — Description` is the canonical recommended style
   resolve and record the task ID on the board before implementation/dispatch,
   then update the issue title/body.
 - **Validate before dispatch**: `harness.ps1 -Project <p> issue-map -Issues
-  <gh-export.json> [-All]` takes a gh JSON export — an array of
+  <gh-export.json> [-All]` takes a gh JSON export ΓÇö an array of
   `{number,title,body,state}` objects, or an object with an `issues` array;
   it checks OPEN issues by default (`-All` includes closed), matches each
   title's prefix token (exact text before the first `:`) against the board's
-  task IDs — exact, case-sensitive, any board-ID form counts, `T###` included —
+  task IDs ΓÇö exact, case-sensitive, any board-ID form counts, `T###` included ΓÇö
   requires a whole-token body reference to the matched ID, and exits 0
   (all pass) / 1 (any failure) / 2 (malformed input or unreadable board
-  state — a corrupt/schema-invalid `tasks.json` is reported, never repaired)
+  state ΓÇö a corrupt/schema-invalid `tasks.json` is reported, never repaired)
   with a per-issue report.
   It must pass for every issue referenced by dispatched work.
   Build the export from ONLY the issues whose titles carry the board IDs being
@@ -413,28 +475,38 @@ in the issue body. `Category — Description` is the canonical recommended style
   actionable issues lacking task IDs: edit title/body (`gh issue edit`),
   record the board ID first, never renumber tasks, never duplicate issues,
   preserve history.
+- **Linkage + derived comments (T239/#331, opt-in)**: `add -Issue <int>` stores a
+  linked GitHub issue number on the task record (and `issue=#N` in the `add`
+  journal detail) and fails closed on a duplicate mapping against another
+  non-terminal task. `link-issue -Project <p> -Id <task> -Issue <int>` cross-links
+  an already-registered task (journal-first; same duplicate guard). `issue-comments
+  -Project <p> [-Id <task>] [-Since <ISO8601>] [-Json]` is a read-only, deterministic
+  renderer that derives comment bodies for `add`, `verify-fail` (from `verify-fail`
+  and `verify ... result=fail` events), and `complete` transitions for linked tasks
+  from the journal + task record ΓÇö no network calls, no `gh` inside the engine.
+  Exit 0 with empty output/`[]` when none; exit 2 on corrupt state.
 
 ## Reliability features (2026-12-14 upgrade)
 
-- **Atomic state writes** — `tasks.json` is serialized to a temp file then renamed
+- **Atomic state writes** ΓÇö `tasks.json` is serialized to a temp file then renamed
   over the target; a crash mid-write can never leave a truncated state file.
 - **Journal-derived rebuild (IMP-005, issue #5, 2026-12-15; made universal by
-  I85D, issue #85 batch 3, 2026-12-16)** — `journal.jsonl` is the authority:
-  journal-first is a UNIVERSAL rule (P008) — every state-changing path, including
+  I85D, issue #85 batch 3, 2026-12-16)** ΓÇö `journal.jsonl` is the authority:
+  journal-first is a UNIVERSAL rule (P008) ΓÇö every state-changing path, including
   the `init` base state, the health-config/health-probe caches and the
   `init -Register` registry write, journals its event BEFORE the state/registry
   write (I85D fixed the last four outliers; static guards T-85m pin the
   ordering). Crash semantics follow from the rule: a mutation that exists in
   state but NOT in the journal (state-ahead, the pre-fix write shape) is DROPPED
-  on rebuild — never resurrected; an event journalled but missing from state
+  on rebuild ΓÇö never resurrected; an event journalled but missing from state
   (journal-ahead, the window every journal-first write now has) is recovered
-  FORWARD — never lost.
+  FORWARD ΓÇö never lost.
   If `tasks.json` is corrupt, unparseable, or schema-invalid (compatible schema
   version), the next command rebuilds the whole board by replaying the journal:
   the corrupt snapshot is preserved as `tasks.json.corrupt-<timestamp>`, the
   rebuilt snapshot is written atomically (temp + rename), and replay is
-  idempotent (same journal → identical task content; the top-level `updatedAt`
-  is the one documented exception — it is stamped with the rebuild wall clock
+  idempotent (same journal ΓåÆ identical task content; the top-level `updatedAt`
+  is the one documented exception ΓÇö it is stamped with the rebuild wall clock
   by Write-State, exactly as every live write does; the journal is never
   rewritten).
   Add-details carry every task field (agent/priority/desc/outcome/accept) and
@@ -443,77 +515,77 @@ in the issue body. `Category — Description` is the canonical recommended style
   ENTIRE journal is validated before anything is written; a missing or invalid
   journal (no events, unknown event type, unparseable line, unknown task,
   malformed detail) hard-stops the command with `Recovery refused` and writes
-  nothing — no clobbering, no guessing. Boards from a NEWER schema version are
+  nothing ΓÇö no clobbering, no guessing. Boards from a NEWER schema version are
   refused (C001 gate runs first), never rebuilt.
-- **Worker process tracking** — `claim -WorkerPid <pid>` records the worker's OS
+- **Worker process tracking** ΓÇö `claim -WorkerPid <pid>` records the worker's OS
   process id (+ start time for identity), so `reap` can tell a live worker from
-  an abandoned claim — and `block`/`fail` refuse while the recorded worker is
-  still alive (worker-death gate, I85B — see "Operation policy & risk classes").
-- **Stale-claim recovery (`reap`)** — reconciles Assigned/InProgress claims with
-  actual worker liveness. A dead pid = conclusively abandoned → requeued to Ready;
-  a live pid → held; no pid + young → held; no pid + old (≥ `-ThresholdMinutes`,
-  default 120) → requeued. Idempotent, never touches Completed tasks, never marks
+  an abandoned claim ΓÇö and `block`/`fail` refuse while the recorded worker is
+  still alive (worker-death gate, I85B ΓÇö see "Operation policy & risk classes").
+- **Stale-claim recovery (`reap`)** ΓÇö reconciles Assigned/InProgress claims with
+  actual worker liveness. A dead pid = conclusively abandoned ΓåÆ requeued to Ready;
+  a live pid ΓåÆ held; no pid + young ΓåÆ held; no pid + old (ΓëÑ `-ThresholdMinutes`,
+  default 120) ΓåÆ requeued. Idempotent, never touches Completed tasks, never marks
   a task complete, and journals every decision. Recovered tasks keep their attempts,
   verification history and deliverables.
-- **Health-aware admission (opt-in)** — `init -HealthUrl <url> [-HealthTtlSec N]
+- **Health-aware admission (opt-in)** ΓÇö `init -HealthUrl <url> [-HealthTtlSec N]
   [-HealthFailOpen]` makes `next` probe the inference service before dispatching.
-  Unreachable + `failOpen=false` → dispatch paused (work stays queued, resumes
-  automatically); `failOpen=true` → dispatch proceeds with a warning. Any HTTP
+  Unreachable + `failOpen=false` ΓåÆ dispatch paused (work stays queued, resumes
+  automatically); `failOpen=true` ΓåÆ dispatch proceeds with a warning. Any HTTP
   answer (even 4xx/5xx) counts as "up"; only connection-level failures count as
   down. Absent `-HealthUrl`, behaviour is unchanged. No GPU metrics are used.
   The health config and every probe result are journalled BEFORE their state
   writes (I85D journal-first); the probe cache itself (`lastProbe`/`lastOk`)
-  is deliberately NOT replayed — a rebuild leaves it empty so the next dispatch
+  is deliberately NOT replayed ΓÇö a rebuild leaves it empty so the next dispatch
   re-probes (only the write ORDER changed; T-85o4/o5).
-- **PowerShell 5.1 + 7 compatibility** — the engine and self-tests run on both
+- **PowerShell 5.1 + 7 compatibility** ΓÇö the engine and self-tests run on both
   Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
   sorting, UTF-8 BOM for 5.1 parsing).
 
 ### Hardening (2026-12-14, audit issue #20)
 
-- **Single-writer state lock** — every command serialises through an exclusive
+- **Single-writer state lock** ΓÇö every command serialises through an exclusive
   OS lock (`.harness/state.lock`, 10 s bounded wait, clear error on timeout).
   Concurrent claims/adds/reaps can no longer silently lose mutations
   (previously whole-file last-writer-wins; two simultaneous claims both
-  "succeeded" and one was lost — double-dispatch). Proven by a real
+  "succeeded" and one was lost ΓÇö double-dispatch). Proven by a real
   two-process race test (T-17a).
-- **Pause/resume (reap-proof holds)** — `pause -Id .. [-Reason ..]` marks a
+- **Pause/resume (reap-proof holds)** ΓÇö `pause -Id .. [-Reason ..]` marks a
   task as a deliberate hold (status unchanged); `reap` never requeues paused
   tasks; `resume` releases. Use for intentionally parked workers (e.g. paused
   cycles) instead of leaving an unmarked claim that reap would reclaim.
-- **Unknown command exits non-zero** — typos in automation fail loudly instead
+- **Unknown command exits non-zero** ΓÇö typos in automation fail loudly instead
   of printing help with exit 0.
-- **Orphan tmp GC** — stale `tasks.json.tmp-*` files (>1 h, from crashed
+- **Orphan tmp GC** ΓÇö stale `tasks.json.tmp-*` files (>1 h, from crashed
   writes) are removed on every command; live writers' tmp files untouched.
 
 ### Operation policy & risk classes (I85B, issue #85 batch 1, 2026-12-16)
 
 The documented risk classes are **codified in one in-engine table**
-(`$script:OperationRiskTable` in `harness.ps1`) and enforced by engine code —
+(`$script:OperationRiskTable` in `harness.ps1`) and enforced by engine code ΓÇö
 not by prompts/docs. Lookup refuses by default: an unclassified consequential
 operation is an error, never a silent pass (`Get-OperationRiskClass`).
 
 | Risk class | Engine operations | Enforcement (engine code) |
 |---|---|---|
-| destructive | `claim -Force`, `block`, `fail`, `reap`, `restore -Force` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity; `restore -Force` requires `-Reason` (conflict bypass; reason journalled with the restore event — I85E) |
+| destructive | `claim -Force`, `block`, `fail`, `reap`, `restore -Force` | `claim -Force` requires `-Reason` (refusal is side-effect free; reason journalled with the conflicts detail); `block`/`fail` pass the **worker-death gate** (`Assert-WorkerDead`, shared pid+start-time identity logic of `reap`); `reap` holds fail-safe on unconfirmable identity; `restore -Force` requires `-Reason` (conflict bypass; reason journalled with the restore event ΓÇö I85E) |
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
-| deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
+| deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) ΓÇö unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
 | ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
 
-- **Worker-death gate** — `block`/`fail` refuse while the task's recorded
+- **Worker-death gate** ΓÇö `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
   "safely blocked" task must not have a live worker continuing to write. The
-  engine **never terminates processes** (hard rule) — the error tells the
+  engine **never terminates processes** (hard rule) ΓÇö the error tells the
   operator to stop the worker externally and retry after death evidence
   (pid gone, reap-style). Allowed: dead pid, start-time mismatch (pid reuse =
   original owner gone), no recorded pid. **Fail closed**: indeterminate
   liveness (access denied, corrupt/unparseable recorded start time, legacy
   record with a live pid) refuses, same as reap's holds.
-- **Force justification** — `claim -Force` without `-Reason` is a hard error
+- **Force justification** ΓÇö `claim -Force` without `-Reason` is a hard error
   with no state change and no journal write; with `-Reason` the claim proceeds
   and the reason is journalled next to the `conflicts=[...]` detail.
-- Negative regression tests: T-06e (reasoned force), T-85a–h (force without
+- Negative regression tests: T-06e (reasoned force), T-85aΓÇôh (force without
   reason, side-effect-free refusal, journalled reason, live-worker block/fail
   refusal, fail-closed indeterminate liveness, pid-reuse allowance, gates
   clearing on worker death).
@@ -525,15 +597,15 @@ order 2; inventory gap #3). `harness.ps1 merge-admission -Project <p> -Id <task>
 -Ref <ref> (-Files a,b | -Base <ref> -Head <ref>)` derives the changed-file set
 from the diff (explicit list, or `git diff --name-status -M`), then:
 
-- **Overlap vs in-flight claims** — reuses the claim-time conflict logic
+- **Overlap vs in-flight claims** ΓÇö reuses the claim-time conflict logic
   (`Test-FileConflict`/`Get-InFlightTasks`, directory-aware) against every
   Assigned/InProgress task's `files`; any overlap is a hard reject reason.
-- **Interface/compatibility flags** (mechanically checkable subset, advisory —
+- **Interface/compatibility flags** (mechanically checkable subset, advisory ΓÇö
   recorded for review, not auto-reject): rename/delete of an in-flight claimed
   file; changes under shared-state/config paths (`.harness/`, `config/`,
   `agents/`, `opencode.json`, `AGENTS.md`); dependency-manifest changes
-  (`package.json`, `requirements.txt`, `go.mod`, …).
-- **Test-coverage evidence** — the owning task's impl-done handoff must carry
+  (`package.json`, `requirements.txt`, `go.mod`, ΓÇª).
+- **Test-coverage evidence** ΓÇö the owning task's impl-done handoff must carry
   `tests` (missing = hard reject); absent `commands` is an advisory flag.
 - Verdict **ACCEPT/REJECT with reasons**, persisted to
   `.harness\evidence\admission\<id>-<ref>\record.json` (linked to task + ref,
@@ -541,10 +613,10 @@ from the diff (explicit list, or `git diff --name-status -M`), then:
   but writes no journal/state and exits **non-zero**; ACCEPT journals a
   `merge-admission` event referencing the record. Board state is never mutated.
 - **Required wiring:** `tools\merge-readiness.ps1` REQUIRES a passing (ACCEPT)
-  admission record — `-Project/-AdmissionTask/-AdmissionRef` — and fails closed
-  when it is absent (missing evidence = reject, never a skip). The G1–G8 policy
+  admission record ΓÇö `-Project/-AdmissionTask/-AdmissionRef` ΓÇö and fails closed
+  when it is absent (missing evidence = reject, never a skip). The G1ΓÇôG8 policy
   doc remains the human layer; the engine/tool layer now has teeth.
-- Negative regression tests: T-85i–l (overlap reject + non-zero exit + no
+- Negative regression tests: T-85iΓÇôl (overlap reject + non-zero exit + no
   journal write, interface flags recorded, missing-evidence fail-closed +
   tool fail-closed, clean ACCEPT + persisted record + journal reference).
 
@@ -553,48 +625,48 @@ from the diff (explicit list, or `git diff --name-status -M`), then:
 Engine 2.1.3. The journal-first rule (P008) is now UNIVERSAL and crash-tested
 at every boundary (issue #85 work order 3):
 
-- **Ordering fixes (T-85m static guards)** — the three remaining
+- **Ordering fixes (T-85m static guards)** ΓÇö the three remaining
   state-before-journal outliers were reordered journal-first: the `init` base
   state write, the `init -HealthUrl` config write, and the `next` health-probe
   cache write. The health cache stays deliberately NON-replayed (a rebuild
-  leaves it empty so the next dispatch re-probes) — only the write ORDER
+  leaves it empty so the next dispatch re-probes) ΓÇö only the write ORDER
   changed. Each guard is a source-order assertion (the journal call must
   precede the state/registry write inside the function body) and is proven to
   fail against the pre-fix engine.
-- **Journalled registration** — `init -Register` was the last unjournaled
+- **Journalled registration** ΓÇö `init -Register` was the last unjournaled
   state-changing path; it now journals a `register` event (`project='..'
   registry='..'`) BEFORE the atomic registry write. The registry lives outside
   `tasks.json`, so replay only validates the event (fail closed: an
   unparseable detail refuses the rebuild, T-85n4) and never writes the
   registry; a crash between the two writes loses nothing on the board and
   re-running `init -Register` is idempotent (single event/entry, T-85n2).
-- **Replay fixes** — four latent defects in the recovery replay, exposed by
+- **Replay fixes** ΓÇö four latent defects in the recovery replay, exposed by
   the new crash-boundary data and fixed: (1) the `verify-fail` regex was
   missing the closing quote on the `kind` group, so NO engine-written
-  verify-fail event could ever match — every journal containing one was
+  verify-fail event could ever match ΓÇö every journal containing one was
   refused on rebuild; (2) the `by` group in the `verify`/`verify-fail` regexes
   was greedy and swallowed a trailing `tokens='..'` (polluted `by`, lost
   usage); (3) the `verify-fail` replay body read its capture groups off by one
-  (fields shifted, `lastFailureKind` always null — latent while the regex
+  (fields shifted, `lastFailureKind` always null ΓÇö latent while the regex
   could never match); (4) `complete`'s strip-from-the-END loop left the
   `usage='..'` text in place, polluting `tokens` when both were passed.
-- **Crash-boundary regression tests (deterministic, no real process killing)** —
+- **Crash-boundary regression tests (deterministic, no real process killing)** ΓÇö
   T-85o: state-AHEAD-of-journal (an unjournaled state mutation is never
-  resurrected — journal authority wins; corrupt snapshot preserved
+  resurrected ΓÇö journal authority wins; corrupt snapshot preserved
   byte-identical) and journal-AHEAD-of-state (the exact crash window between
   the two writes, reproduced by rolling the state file back to its pre-event
   snapshot: the journalled event is recovered FORWARD, never lost);
   health-probe cache non-replay + config restore. T-85q: truncated journal
-  (partial last line) → refusal naming the line number, zero side effects;
-  the restored journal rebuilds. T-85p: replay determinism + idempotency —
+  (partial last line) ΓåÆ refusal naming the line number, zero side effects;
+  the restored journal rebuilds. T-85p: replay determinism + idempotency ΓÇö
   two rebuilds from the same journal produce identical task content and the
   journal file hash never changes (the top-level `updatedAt` is the one
   documented exception: stamped at rebuild wall clock by Write-State, exactly
   as every live write does). T-85r: full metadata preservation across
-  recovery — add-detail fields, claim metadata (workerPid; workerPidStart is
+  recovery ΓÇö add-detail fields, claim metadata (workerPid; workerPidStart is
   non-recoverable by design), attempts + failure records, verification
   records (stage/result/note/evidence/by/usage), block/pause markers,
-  completion telemetry, dependency promotion — on a board exercising every
+  completion telemetry, dependency promotion ΓÇö on a board exercising every
   fixed path (including verify-fail records carrying tokens).
 
 ### Reversible integration checkpoints (I85E, issue #85 batch 4, 2026-12-16)
@@ -603,28 +675,28 @@ Engine 2.1.4. Issue #85 work order 4 (underlying requirement #19): a completed
 task's changes are recoverable from a recorded checkpoint **without disturbing
 anything else**. Three pieces:
 
-- **Integration identity at `impl-done`** — the task's branch + full HEAD commit
+- **Integration identity at `impl-done`** ΓÇö the task's branch + full HEAD commit
   are recorded on the handoff (`handoff.branch`/`handoff.commit`) and journalled
-  with the handoff. Source: `-Ref <branch>` (resolved REPO-WIDE — a kept
+  with the handoff. Source: `-Ref <branch>` (resolved REPO-WIDE ΓÇö a kept
   worktree branch resolves from the board's repo; unresolvable = hard error,
   never a silent null) or a best-effort probe of the project's checkout (the
-  Write-Checkpoint pattern: not a repo / no commits → nulls and impl-done still
+  Write-Checkpoint pattern: not a repo / no commits ΓåÆ nulls and impl-done still
   proceeds; `restore` then fails closed). Write-Checkpoint's probe stays
   project-level and unlinked; this one is TASK-linked.
-- **Checkpoint manifest** — `.harness\evidence\checkpoints\<id>\manifest.json`
+- **Checkpoint manifest** ΓÇö `.harness\evidence\checkpoints\<id>\manifest.json`
   (the I85C evidence-tree convention), written at impl-done: joins
-  task ↔ branch ↔ commit ↔ declared files (add-time scope) ↔ changed files
-  (impl-done handoff — what `restore` owns) ↔ merge record. It is the DURABLE
+  task Γåö branch Γåö commit Γåö declared files (add-time scope) Γåö changed files
+  (impl-done handoff ΓÇö what `restore` owns) Γåö merge record. It is the DURABLE
   identity carrier: a journal rebuild does not reconstruct handoff blocks, so
   identity recorded only on tasks.json would not survive recovery. Merge
   linkage is additive and journal-first: `merge-admission` ACCEPT and
   `event -Type merge -Id ..` stamp the `merge` field (ref / admissionRecord /
   detail) when a manifest exists; a task without a manifest stays
   record/journal-only.
-- **`restore -Id <task> [-Check] [-Force -Reason ..]`** — task-scoped restore of
+- **`restore -Id <task> [-Check] [-Force -Reason ..]`** ΓÇö task-scoped restore of
   ONLY the task's owned changes (the manifest's CHANGED files, not the declared
   scope) from the recorded commit: files present in the commit are restored from
-  it (git checkout — content-exact, staged so the restored set is visible as a
+  it (git checkout ΓÇö content-exact, staged so the restored set is visible as a
   diff against HEAD); a file the task deleted is removed; the board is NEVER
   mutated (a journal-only `restore` event, replay-validated fail-closed like
   every I85D event type). Safety:
@@ -632,16 +704,16 @@ anything else**. Three pieces:
     identity, unresolvable commit, or empty changed-file list;
   - **refuses** while an owned file carries uncommitted/untracked work the
     restore would clobber (per-file `git status --porcelain`), unless `-Force`;
-  - **`-Force` requires `-Reason`** (conflict bypass = destructive class — the
+  - **`-Force` requires `-Reason`** (conflict bypass = destructive class ΓÇö the
     claim-force gate, I85B); the reason is journalled with the event;
   - **`-Check`** = dry-run classification report with ZERO side effects.
   - Scope note (issue #19): restore RECOVERS/re-applies task-owned work from the
-    recorded identity; it is not `git revert` — the pre-task base commit is not
+    recorded identity; it is not `git revert` ΓÇö the pre-task base commit is not
     recorded, so undoing an integration goes through normal git tooling.
   The kept-worktree-branch convention is the restore SOURCE: a kept branch's
   manifest commit identity locates the exact content to restore (never delete a
   kept branch before the orchestrator's review/merge is done with it).
-- Regression tests: T-85s — manifest linkage + identity on handoff/journal;
+- Regression tests: T-85s ΓÇö manifest linkage + identity on handoff/journal;
   `-Ref` repo-wide resolution + unresolvable-refusal side-effect freedom; the
   mandated rollback round-trip (unrelated committed AND uncommitted work
   preserved, board untouched); dirty-tree refusal; force justification;
@@ -655,10 +727,10 @@ claims that can be mechanically checked are checked mechanically, and the
 #28-residual coverage gaps that protect lifecycle/recovery/safety invariants are
 closed. Enforcement boundaries for the new checks (what enforces what):
 
-- **`tools\doctor.ps1` (read-only health tool — reports, never enforces):**
+- **`tools\doctor.ps1` (read-only health tool ΓÇö reports, never enforces):**
   - `-CompareLive` now also hash-compares `config\AGENTS.md` against the live
     `AGENTS.md` (the mapping `tools\bootstrap.ps1` deploys), so fresh installs
-    get drift detection for the global agent instructions too — alongside the
+    get drift detection for the global agent instructions too ΓÇö alongside the
     existing `agents\` + `orchestration\harness\` tree comparisons (untouched).
   - Always-on **doc/engine claim consistency** (repo-internal): the README's
     canonical engine-version pin must equal `$script:EngineVersion` (FAIL on
@@ -666,7 +738,7 @@ closed. Enforcement boundaries for the new checks (what enforces what):
     once (FAIL on missing/ambiguous), and its VALUE is verified under
     `-SelfTest` against the suite-reported count (passed + failed).
   - **Stale repo-name claims** (`oc-harness-whip`; current name
-    `oc-factory-whip`): report-only WARN everywhere, never FAIL — design call,
+    `oc-factory-whip`): report-only WARN everywhere, never FAIL ΓÇö design call,
     because the repo-wide name sweep is PR #91's job (unmerged) and issue #85
     forbids failing on pre-existing old-name lines outside the change areas
     (e.g. `orchestration\harness\SKILLS.md` carries one from before the
@@ -680,7 +752,7 @@ closed. Enforcement boundaries for the new checks (what enforces what):
   verification gating, journal-first ordering). I85F adds detection + tests,
   no new engine behaviour.
 - **Coverage close-out (T-85t, issue #28 residual, inventory 5.6):** the
-  still-untested invariant paths are now tested — lock-TIMEOUT error path
+  still-untested invariant paths are now tested ΓÇö lock-TIMEOUT error path
   (bounded wait ends in a side-effect-free refusal naming the lock; T-17a only
   proved the race serialises); stage re-run REPLACEMENT on the live path (one
   record per stage, latest verdict; T-27/T-85r5 covered the rebuild path only);
@@ -689,12 +761,12 @@ closed. Enforcement boundaries for the new checks (what enforces what):
   `init -Force` on corrupt state (never clobbers the snapshot; the journal
   stays authoritative and the board still rebuilds); `fail -Note` rootCause
   live-path persistence + journal detail (rebuild-side preservation was already
-  asserted by T-85r8 — not duplicated); `start` wrong-status guard (Ready and
+  asserted by T-85r8 ΓÇö not duplicated); `start` wrong-status guard (Ready and
   double-start refusals); path-overlap normalisation variants (case/slash/
   leading-separator bypass attempts refused; lookalike directories do NOT
   false-positive); fresh-tmp GC direction (a live writer's non-stale tmp
   survives; T-17d covered stale-removal only). Skipped as low-value padding:
-  none of the inventory items were skipped — each protects a named invariant.
+  none of the inventory items were skipped ΓÇö each protects a named invariant.
 - **Documented limitation (not deferred silently):** suite-result ARCHIVING is
   NOT automated. A safe minimal archive needs decisions this architecture does
   not have (where results live, retention, format) and would add a write path
@@ -709,84 +781,84 @@ Engine 2.1.6. False tool-completion prevention: it must be mechanically
 impossible to accept or report a tool operation as successfully completed
 without authoritative evidence that the tool actually executed and the intended
 outcome was verified. Enforcement is mechanical (engine code + journal), not
-prompting — narration is never evidence.
+prompting ΓÇö narration is never evidence.
 
 **Root cause (trace-level evidence, `%TEMP%\opencode\cap-eval\trace-e3.json` +
 `REPORT.md` addendum).** The originating E3 evaluation (capability eval,
 reproduced 2/2) was initially read as model confabulation. Trace capture
 overturned that reading: round 1 shows the model emitted **all three tool calls
 as parallel `tool_calls`** (correct behaviour); the eval runner processed only
-the FIRST call and dropped the other two **without tool responses** → invalid
+the FIRST call and dropped the other two **without tool responses** ΓåÆ invalid
 conversation history. Classification against the issue #84 taxonomy:
 
-1. *claimed-but-never-dispatched* — **NO**: all three invocations were real
+1. *claimed-but-never-dispatched* ΓÇö **NO**: all three invocations were real
    (dispatched by the model as parallel tool_calls).
-2. *fabricated/misrepresented result* — **YES (the exhibit)**: the original
-   run's synthesis asserted results never returned ("17×23 equals 391",
+2. *fabricated/misrepresented result* ΓÇö **YES (the exhibit)**: the original
+   run's synthesis asserted results never returned ("17├ù23 equals 391",
    "/etc/app.conf was read successfully"); the trace run flagged the gap
    honestly. Both reactions occurred under the SAME corrupt history.
-3. *real error read as success* — NO: no failed tool responses existed.
-4. *success-but-state-not-verified* — not directly exhibited; the guard
+3. *real error read as success* ΓÇö NO: no failed tool responses existed.
+4. *success-but-state-not-verified* ΓÇö not directly exhibited; the guard
    covers it (see `:verify` ops below).
 
-**Primary root cause = runner/harness defect** (single-tool-call processing →
-missing tool responses → malformed history — a runtime/orchestration defect,
+**Primary root cause = runner/harness defect** (single-tool-call processing ΓåÆ
+missing tool responses ΓåÆ malformed history ΓÇö a runtime/orchestration defect,
 NOT model behaviour); **secondary = model behaviour under corrupt history**
 (fabricated-result assertions in 1 of 2 runs). The Factory-side safeguard is
 this receipt guard; the runner defect itself was fixed in the cap-eval runner
-(all-calls processing, `eval.py`/`run-suite.py`) — outside the Factory tree.
+(all-calls processing, `eval.py`/`run-suite.py`) ΓÇö outside the Factory tree.
 
 **Mechanism (reuses journal + handoff + verification-gating; no parallel
 system):**
 
-- **`add -ReceiptOps <ops>`** — the task declares its expected tool operations:
+- **`add -ReceiptOps <ops>`** ΓÇö the task declares its expected tool operations:
   `<name>[:verify][~artifact(|artifact)...]`. `:verify` marks a state-changing
   op needing an outcome-verification receipt; `~tokens` feed the forensic claim
   scan (e.g. `run_python~391`). Declared at add; rides the `add` journal event,
   so it survives journal-derived rebuilds. Tasks without it are unaffected
-  (gate dormant — pre-2.1.6 boards behave exactly as before).
-- **`receipt` verb** — records ONE piece of authoritative runtime evidence per
+  (gate dormant ΓÇö pre-2.1.6 boards behave exactly as before).
+- **`receipt` verb** ΓÇö records ONE piece of authoritative runtime evidence per
   call, as three DISTINCT record kinds: `invoke` (dispatch), `result` (what the
   tool actually returned: `-Status ok|error|ambiguous`), `verify` (the resulting
   state was independently checked). The journal IS the receipt store (append-
-  only, engine-written, single-writer-lock-serialised → audit-preserving;
-  journal-first ordering per I85D). `-Detail` is REQUIRED (payload — narration
+  only, engine-written, single-writer-lock-serialised ΓåÆ audit-preserving;
+  journal-first ordering per I85D). `-Detail` is REQUIRED (payload ΓÇö narration
   without a payload is not a receipt); `-Evidence` must be a real artifact and
-  `-Expect` a marker that artifact must contain — both checked mechanically,
+  `-Expect` a marker that artifact must contain ΓÇö both checked mechanically,
   fail closed (a receipt asserting an outcome its evidence artifact does not
   contain is refused). Without `-Op`, `receipt` is read-only: per-op
   **COMPLETED / FAILED / UNVERIFIED** status + verdict (the clear outcome
   exposure the issue requires).
-- **Operation statuses** — `UNVERIFIED`: no invocation receipt (claimed but
+- **Operation statuses** ΓÇö `UNVERIFIED`: no invocation receipt (claimed but
   never dispatched), no result receipt, ambiguous result, or missing required
   verification; `FAILED`: tool error result or failed verification;
   `COMPLETED`: invoked + result ok (+ outcome verified when required). Last
   record of a kind wins (a retry supersedes); full history stays auditable.
-- **`impl-done` receipt gate** — when the task declared ops, a success handoff
+- **`impl-done` receipt gate** ΓÇö when the task declared ops, a success handoff
   requires EVERY op COMPLETED from the receipt journal. Missing receipts, tool
   errors, or ambiguous results are refused (UNVERIFIED is never accepted as
   completed); the refusal is journalled (`receipt-gate` event) BEFORE the
-  throw — a false-completion attempt stays auditable, no board state changes.
+  throw ΓÇö a false-completion attempt stays auditable, no board state changes.
   The handoff + journal carry the `receipts='COMPLETED (n ops)'` stamp.
-- **`complete` acceptance re-check** — defence in depth: completion is accepted
+- **`complete` acceptance re-check** ΓÇö defence in depth: completion is accepted
   only while every declared op still derives to COMPLETED; a board that reached
   `Verified` without passing the gate can never be closed out on narration.
-- **Forensic claim scan** — success-framed sentences naming a not-completed op
+- **Forensic claim scan** ΓÇö success-framed sentences naming a not-completed op
   (or its artifact tokens) are recorded as fabricated success claims in the
-  refusal + `receipt-gate` journal event (E3 confabulation shape: "…equals 391
-  …read successfully" with no receipts). A negation guard keeps honest
+  refusal + `receipt-gate` journal event (E3 confabulation shape: "ΓÇªequals 391
+  ΓÇªread successfully" with no receipts). A negation guard keeps honest
   "could not be read" reporting out of the fabrication flag. The scan is
-  forensic DETAIL ONLY — the authoritative gate is the op-status derivation,
+  forensic DETAIL ONLY ΓÇö the authoritative gate is the op-status derivation,
   which never depends on the scan.
 
-**Enforcement boundary (documented limitations — these stay UNVERIFIED, never
+**Enforcement boundary (documented limitations ΓÇö these stay UNVERIFIED, never
 represented as completed):**
 
 1. The engine does not dispatch tools. OpenCode's built-in delegation tool loop
    is outside the engine's control (same boundary as the cap-eval guard's
    limitation #3): receipts are recorded by the orchestrator from observed
    runtime activity. Receipt truthfulness beyond artifact existence/`-Expect`
-   containment cannot be machine-verified here — a fabricated receipt WITH a
+   containment cannot be machine-verified here ΓÇö a fabricated receipt WITH a
    matching artifact is indistinguishable from a real one at this layer.
 2. The claim scan is a heuristic (word-boundary success tokens + negation
    guard); paraphrased assertions can slip through. The all-ops-COMPLETED gate
@@ -794,16 +866,16 @@ represented as completed):**
 3. The `-ReceiptOps` declaration is the contract: a tool operation that was
    executed but never declared is not gated (the engine cannot know the full
    set of tools run inside a delegation loop).
-4. `:verify` receipts prove a verification record exists and is well-formed —
+4. `:verify` receipts prove a verification record exists and is well-formed ΓÇö
    the physical state check itself is performed by whoever records the receipt
    (verifier/orchestrator), exactly like the existing stage-1..6 evidence
    convention.
 
-**Regression coverage (suite T-84 — 40 new regression checks, both editions):** claimed-
+**Regression coverage (suite T-84 ΓÇö 40 new regression checks, both editions):** claimed-
 without-dispatch; fabricated/mismatched result (+ evidence/`-Expect` refusal at
 the receipt layer); error-claimed-success; success-without-state-change;
 ambiguous-stays-unverified; genuine-execution-verified-outcome accepted end to
-end (impl-done → verify → complete); the **E3 scenario reproduced** from the
+end (impl-done ΓåÆ verify ΓåÆ complete); the **E3 scenario reproduced** from the
 trace (confabulated summary refused, verdict + fabrication flags journalled,
 task stays InProgress; the honest-variant narration refused too but WITHOUT a
 fabrication flag); rebuild tolerance (receipt/receipt-gate events recognised,
@@ -817,19 +889,19 @@ multi-op 2-COMPLETED+1-missing mix.
 
 ### Recovery & continuation (FR-07, 2026-12-14, issue #15)
 
-- **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` — a
+- **`checkpoint [-Objective ..]`** renders `.harness/CHECKPOINT.md` ΓÇö a
   board-derived continuation snapshot (active work with ownership, outstanding
   verification stages, blockers, dispatchable-now list, git state, resume
   procedure). It is a **reconstruction aid, never the authority**: the board
   (`tasks.json`) remains the single source of truth; CHECKPOINT.md is
   regenerated on demand and every render is journalled. Use it before context
   compaction, after interruptions, and when handing a project to a fresh
-  session. Recovery flow: run `checkpoint` → read it → `reap` to reconcile
-  stale claims (paused holds are protected) → validate the git state it
-  reports against reality → continue with the dispatchable list.
+  session. Recovery flow: run `checkpoint` ΓåÆ read it ΓåÆ `reap` to reconcile
+  stale claims (paused holds are protected) ΓåÆ validate the git state it
+  reports against reality ΓåÆ continue with the dispatchable list.
 - **Task work lost after an interruption?** `restore -Id <task> [-Check]`
   re-applies exactly that task's owned changes from its checkpoint manifest
-  (branch + commit recorded at impl-done), preserving all unrelated work —
+  (branch + commit recorded at impl-done), preserving all unrelated work ΓÇö
   see "Reversible integration checkpoints" (I85E). `-Check` first to see the
   plan without side effects.
 
@@ -837,14 +909,14 @@ multi-op 2-COMPLETED+1-missing mix.
 
 Coding subagents run in their own git worktree + branch via the global
 `opencode-worktrees` plugin (v0.2.2, pinned in `~/.config/opencode/opencode.json`
-`plugins` — the single source of truth; no per-project configuration needed).
+`plugins` ΓÇö the single source of truth; no per-project configuration needed).
 
 - **Isolated agents** (`isolatedAgents` option): `implementer`, `general`, `build`.
   Not isolated: `orchestrator` (primary), `plan`/`explore` (read-only), `verifier`
-  (analysis; writes confined to `.harness/evidence/` — mechanically enforced for
+  (analysis; writes confined to `.harness/evidence/` ΓÇö mechanically enforced for
   edit/write/patch tools by the agent's frontmatter `permissions` block (deny
   `edit` on `*`, allow on `.harness/evidence/**`, last match wins); shell side
-  effects remain prompt-level, defense-in-depth not a sandbox — must see live
+  effects remain prompt-level, defense-in-depth not a sandbox ΓÇö must see live
   state), `documenter` (maintains `.harness/` records in place; a fresh worktree
   would strand them).
 - **Mechanism:** each `subagent` launch of an isolated agent creates
@@ -853,8 +925,8 @@ Coding subagents run in their own git worktree + branch via the global
   there is no remote), moves the child session into it, and refuses edits/commands/
   git operations targeting the main checkout. The bundled `worktree-isolation`
   skill teaches the full workflow (briefing, merge, discard).
-- **Lifecycle:** finished clean → worktree and branch removed automatically;
-  changes present → both kept (locked) for review; failure/interruption never
+- **Lifecycle:** finished clean ΓåÆ worktree and branch removed automatically;
+  changes present ΓåÆ both kept (locked) for review; failure/interruption never
   loses work. Branch names are fixed by the plugin (`worktree-<agent>-<rand>`);
   task identification travels in the subagent `description` and status lines.
 - **Orchestrator duties:** review each kept branch (log + diff), run relevant
@@ -862,7 +934,7 @@ Coding subagents run in their own git worktree + branch via the global
   checkout), re-verify affected stages, then `git worktree remove <path>` and
   `git branch -d <branch>`. Never merge unreviewed subagent changes.
 - **Kept branches are the restore source (I85E):** a kept worktree branch is
-  what `restore` recovers from — record its identity at `impl-done`
+  what `restore` recovers from ΓÇö record its identity at `impl-done`
   (`impl-done -Ref worktree-<agent>-<id>`, resolved repo-wide from the board's
   repo), keep the branch until review/merge is done with it, and link the merge
   via `event -Type merge -Id <task>` / `merge-admission` (both stamp the task's
@@ -962,19 +1034,19 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
-retitle, checkpoint, event, receipt, merge-admission, restore, stats, state-index, migrate, update, reap, report, sync`. Self-tests:
+retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 570 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 635 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
 ### Telemetry & handoff (FR-09/FR-10, 2026-12-14, issues #17/#18)
 
-- **Structured handoff (`impl-done`)** — requires `-Files` (what changed) and
+- **Structured handoff (`impl-done`)** ΓÇö requires `-Files` (what changed) and
   `-Tests` (what was run); optional `-Commands/-Failures/-Assumptions/
   -VerifyNeeds` persist on the task and journal. Verifiers get a machine-checkable
   completion report instead of prose. I85E: the handoff also carries the task's
-  integration identity (`branch`/`commit` — `-Ref <branch>` or a best-effort repo
+  integration identity (`branch`/`commit` ΓÇö `-Ref <branch>` or a best-effort repo
   probe) and writes the checkpoint manifest
   `.harness\evidence\checkpoints\<id>\manifest.json` (see "Reversible
   integration checkpoints").
@@ -985,22 +1057,28 @@ suite-reported count (I85F).
   verification record for the declared stages and refuses on any missing or
   same-agent identity. Legacy Completed tasks are untouched; legacy/unattributed
   records can no longer be completed. Attribution preserved over journal rebuild.
-- **Board authority for failures (L8 process rule)** — every verifier FAIL must be
+- **Board authority for failures (L8 process rule)** ΓÇö every verifier FAIL must be
   recorded via `verify -Result fail`; a failure that exists only in a report file
   is invisible to reap, stats and attempt-limit escalation (observed: X005).
-- **Token telemetry (FR-09)** — optional `-Tokens`/`-Usage` on `complete` (task
+- **Token telemetry (FR-09)** ΓÇö optional `-Tokens`/`-Usage` on `complete` (task
   `usage` field) and `verify` (record `usage` field); journal carries the same.
 - **`event`** - journal-only fact recording (dispatch/merge/note) with no state
   mutation; **`stats`** - read-only aggregate (status counts, attempts histogram,
-  tokens recorded, journal window).
+  tokens recorded, journal window); **`digest`** (T241, issue #333) - one compact
+  authoritative status line: every status count (`claimed` = Assigned, zeroes
+  never truncated), claimed-by ownership for each active task
+  (agent/pid/slot/session/claimedAt), total + timestamp; `-Json` for the same
+  record machine-readable. Strictly read-only (`Read-State -ReadOnly`: a
+  corrupt/schema-invalid board exits 2, never repaired) and `report` renders the
+  same script-derived line into PROJECT_STATE.md - no hand-typed counts.
 
 ### Central engine: registry + update check (C002, 2026-12-14, issue #23)
 
 - **`init -Register [-Registry <path>]`** - adds the project to the central
   registry `orchestration\state\projects.json` beside the engine (default;
-  `-Registry` overrides — e.g. to target the live deploy). Idempotent;
+  `-Registry` overrides ΓÇö e.g. to target the live deploy). Idempotent;
   corrupted registry is refused, never guessed over. The registration intent
-  is journalled first (`register` event — I85D; see "Journal integrity &
+  is journalled first (`register` event ΓÇö I85D; see "Journal integrity &
   crash recovery"). All 6 discovered projects registered 2026-12-14.
 - **`doctor.ps1 -EngineUpdate`** - read-only repo-vs-live engine version +
   hash comparison; reports current / update available / live-newer-than-repo /
@@ -1037,7 +1115,7 @@ suite-reported count (I85F).
 
 ### Central engine: per-project engine pins (C004, 2026-12-14, issue #25)
 
-- **`.harness\engine-pin`** — one line: `>=X.Y[.Z]` (minimum) or exact `X.Y[.Z]`.
+- **`.harness\engine-pin`** ΓÇö one line: `>=X.Y[.Z]` (minimum) or exact `X.Y[.Z]`.
   Exact pins refuse newer engines (breaking-version protection); adopt deliberately
   by editing the pin.
 - **Enforced at dispatch:** `next` and `claim` refuse when the live engine
@@ -1048,7 +1126,7 @@ suite-reported count (I85F).
 
 ### Central engine: multi-project demonstration (C005, 2026-12-14, issue #26)
 
-- **`tools/demo-central-engine.ps1`** (repo root `tools/`, not deployed) — mission
+- **`tools/demo-central-engine.ps1`** (repo root `tools/`, not deployed) ΓÇö mission
   test 7: two independent sandbox projects + one shared fake live engine; the
   `update` verb applied once; asserts both projects' `tasks.json` byte-identical,
   one `engine-update` journal event each (prior lines intact), updated engine

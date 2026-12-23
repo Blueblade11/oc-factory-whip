@@ -42,3 +42,7 @@ models/
 # === OS noise ===
 Thumbs.db
 desktop.ini
+
+# === Machine-local dispatch-gate state (D-232 / #386) ===
+tools/dispatch-baseline.json
+tools/dispatch-gate-state.json

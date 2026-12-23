@@ -110,3 +110,10 @@ no config/log-flag changes).
 Feature branch `feat/adaptive-multilingual-reasoning` → PR with overview,
 research refs, methodology, measured results, limitations, enable/disable
 instructions. Docs synced; OSCAR_STATUS + backlog updated; verifier pass.
+
+## Canonical records
+- [`EXP-001-results.md`](EXP-001-results.md),
+  [`../research/MULTILINGUAL-REASONING.md`](../research/MULTILINGUAL-REASONING.md),
+  [`../research/RESEARCH_JOURNAL.md`](../research/RESEARCH_JOURNAL.md)
+- Decisions: `.harness/DECISIONS.md`, [`../DECISIONS.md`](../DECISIONS.md)
+- Issues/PRs: https://github.com/Blueblade11/oc-factory-whip/issues

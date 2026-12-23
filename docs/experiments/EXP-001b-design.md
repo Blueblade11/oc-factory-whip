@@ -6,13 +6,13 @@
 
 ## 1. Subject-change disclosure (D-211, explicit)
 
-**The experimental subject changed from legacy `swift-qwen4` to current `qwen4-local`.**
-
-- EXP-001 / full1 (2026-12-14) ran on `swift-qwen4` (Swift-Qwen4-35B-A3B Q4_K_XL, basalt 0.7.3) which was the resident Basalt-Ada profile at the time.
-- That profile no longer exists. The only resident/available Basalt-Ada model at the time of this work (2026-12-21) is `qwen4-local` (confirmed by read-only `GET /v1/models`).
-- Per owner decision D-211, the runner was retargeted to `qwen4-local` (default), with an optional `--model` CLI override. The runner now probes `/v1/models` read-only and **refuses to run** if the requested model is not resident; it never calls `/v1/load` or `/v1/unload`, never starts/stops/restarts any server, and never changes Basalt config.
-- **Cross-run comparisons between EXP-001 (swift-qwen4) and EXP-001b (qwen4-local) are confounded by model change.** They must not be read as mode/language effects. EXP-001b calibration exists to characterize the *current* subject's capability edge only.
-- The API key is read at runtime from `%LOCALAPPDATA%\Basalt-Ada\api-key.txt` and is never logged/printed; raw result JSONL records contain no API key, no CSV, no request/user identifiers beyond the server-returned `request_id` already recorded by the existing harness format.
+Per owner decision D-211 the runner was retargeted from the retired EXP-001
+subject to `qwen4-local` (default, with `--model` override); it probes
+`/v1/models` read-only and refuses to run if the model is not resident (never
+calls `/v1/load`/`/v1/unload`, never restarts servers or changes config).
+**Cross-run comparisons between EXP-001 and EXP-001b are confounded by the
+model change and must not be read as mode/language effects.** The API key is
+read at runtime from `%LOCALAPPDATA%\Basalt-Ada\api-key.txt` and never logged.
 
 ## 2. Purpose
 
