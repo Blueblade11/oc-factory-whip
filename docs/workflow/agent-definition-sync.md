@@ -1,11 +1,10 @@
 # Agent definition sync: canonical source and drift check (T417 / issue #524)
 
-Status: 2026-12-23. The canonical-source rule below is the **recommended**
-resolution of #524; the owner decision is still open (see the last section).
-The read-only drift check is implemented regardless and enforces whatever the
-owner approves.
+Status: 2026-12-23. **D524 resolved (owner decision: option A, repo canonical /
+live mirror)** — journalled on T417; see the Decision section at the end.
+The read-only drift check enforces visibility without automatic sync.
 
-## The rule (recommended)
+## The rule (D524)
 
 **Version-controlled repository artifacts are canonical. The live user config is
 a deployed, host-specific mirror - never the source of truth.**
@@ -89,12 +88,13 @@ credential safety, board state, verification stages, server safety). Extend it
 when a rule becomes canonical; never remove an entry just to make the check
 pass.
 
-Known warnings on 2026-12-23:
+Known warnings (advisory, non-blocking):
 
-- `R-MERGE-ADMISSION` (advisory): the rule exists in the live prompt but not in
-  the canonical skill yet - add it to the skill.
-- `AGENTS-SHIPPED-ONLY`: the shipped portable default still contains much more
-  than the slim host prompt. Expected until T411 lands the slim canonical file.
+- `AGENTS-SHIPPED-ONLY`: canonical portable `config/AGENTS.md` carries rules
+  that the slim host-prompt mirror offloads to the `harness-rules` skill.
+  Expected under D524 (T411/#518 landed the slim canonical form).
+- `R-MERGE-ADMISSION`: resolved — canonical `skills/harness-rules/SKILL.md`
+  now contains the marker; no warning on current `-Check`.
 
 Limitations: line/token comparison is a heuristic (wording changes can mask
 semantic change), and the check compares artifacts, not agent behaviour. It
@@ -106,7 +106,15 @@ pwsh -NoProfile -File tools/agent-definition-sync-tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/agent-definition-sync-tests.ps1
 ```
 
-## DECISION-REQUIRED (#524)
+## Decision D524 (#524) — RESOLVED 2026-12-23
+
+Owner selected **A) Repo canonical, live mirror**. Journalled on T417.
+Result: version-controlled repo is canonical; live user config is the deployed
+host mirror; read-only `tools/agent-definition-sync.ps1 -Check` detects drift;
+no automatic sync in either direction; `skills/harness-rules/SKILL.md` is the
+accepted canonical baseline.
+
+### Recorded decision prompt
 
 - id: D524
 - context: Rules live in both `D:\oc-factory-whip` (versioned) and
