@@ -49,15 +49,15 @@ param(
     [string]$Outcome,
     [string]$Accept,
     [string]$Agent,
-    [string]$Deps,          # comma-separated task ids
+    [string[]]$Deps,        # task ids (comma-separated string or string array)
     [int]$Priority = 5,
     [int]$WorkerPid = 0,      # worker process id recorded at claim (0 = not recorded)
     [int]$ThresholdMinutes = 120,  # stale threshold for reap when no pid recorded
     [string]$HealthUrl,            # inference-service URL probed for dispatch admission (opt-in)
     [int]$HealthTtlSec = 300,      # probe result cache lifetime
     [switch]$HealthFailOpen,       # dispatch anyway when the probe says unreachable
-    [string]$Files,         # comma-separated project-relative paths
-    [string]$Verify,        # comma-separated stage numbers, default 1,2,3,4,5,6
+    [string[]]$Files,       # project-relative paths (comma-separated string or string array)
+    [string[]]$Verify,      # stage numbers 1-6 (comma-separated string, string array, or int array)
     [string]$CorrectiveOf,  # corrective link to another task ID (NO hard dep edge; records relationship only)
     [string]$TaskKind,      # task kind preset (e.g. doc-only) - presets verify stages at add time
     [int]$MaxParallel = 20,
@@ -1029,8 +1029,7 @@ function Add-Task {
     if ($Issue -gt 0) { $scopeIssue = $(if ($IssueRepo) { "$IssueRepo#$Issue" } else { "#$Issue" }) }
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $taskId -IssueTarget $scopeIssue
 
-    $depList = @()
-    if ($Deps) { $depList = @($Deps -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    $depList = @(ConvertTo-NameList -Value $Deps -Name 'Deps')
     foreach ($d in $depList) {
         if (-not ($State.tasks | Where-Object { $_.id -eq $d })) { throw "Dependency not found: $d" }
     }
@@ -1050,8 +1049,9 @@ function Add-Task {
     $taskKindValue = $null
     if ($TaskKind) { $taskKindValue = $TaskKind.Trim().ToLowerInvariant() }
     $verifyStages = $null
-    if ($Verify) {
-        $verifyStages = @($Verify -split ',' | ForEach-Object { [int]$_.Trim() })
+    $normalizedVerify = ConvertTo-VerifyStages -Value $Verify
+    if ($null -ne $normalizedVerify) {
+        $verifyStages = @($normalizedVerify)
     }
     elseif ($taskKindValue) {
         switch ($taskKindValue) {
@@ -1063,8 +1063,7 @@ function Add-Task {
         }
     }
     if (-not $verifyStages) { $verifyStages = @(1, 2, 3, 4, 5, 6) }
-    $fileList = @()
-    if ($Files) { $fileList = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    $fileList = @(Normalize-FileList -List $Files)
     # T032 (issue #84): expected tool operations - the receipt-gate contract.
     # Validated eagerly (grammar errors refuse at add, not at impl-done time).
     $receiptOpsList = @()
@@ -1820,14 +1819,14 @@ function Get-AdmissionRefDirName {
 function Get-AdmissionChangedFiles {
     # Derive the diff's changed files (issue #85 work order 2: "branch/diff ref
     # or file list"). Two sources:
-    #   -Files     : explicit comma-separated list (every entry treated as modified);
+    #   -Files     : explicit list (comma-separated string or string array; every entry treated as modified);
     #   -Base/-Head: git diff --name-status -M (A/M/D/R with rename detection).
     # Returns an array of [ordered]@{ path; status; oldPath }. Throws when no
     # usable diff source exists - no diff, no admission (fail closed).
     param([string]$ProjectRoot)
-    if ($Files) {
-        return @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } |
-                ForEach-Object { [ordered]@{ path = $_; status = 'M'; oldPath = $null } })
+    $fileList = @(Normalize-FileList -List $Files)
+    if ($fileList.Count -gt 0) {
+        return @($fileList | ForEach-Object { [ordered]@{ path = $_; status = 'M'; oldPath = $null } })
     }
     if (-not $Base -or -not $Head) {
         throw 'merge-admission needs a diff source: -Files <list>, or -Base <ref> -Head <ref> (git diff). Refusing (fail closed).'
@@ -2098,12 +2097,72 @@ function Update-CheckpointManifest {
     return $true
 }
 
+function ConvertTo-NameList {
+    # Accepts $null, a scalar string, a comma-separated string, or a string/int
+    # array (PowerShell binds unquoted `-Deps T001,T002` as an array). Returns a
+    # trimmed, de-duped list preserving first-seen order. Empty tokens (from
+    # trailing/double commas) are ignored; a null element is rejected.
+    param([object]$Value, [string]$Name = 'Value')
+    if ($null -eq $Value) { return @() }
+    $raw = @($Value)
+    if ($raw.Count -eq 0) { return @() }
+    if ($raw.Count -eq 1 -and $null -eq $raw[0]) { return @() }
+    if ($raw.Count -eq 1 -and [string]::IsNullOrWhiteSpace([string]$raw[0])) { return @() }
+    $items = @()
+    foreach ($v in $raw) {
+        if ($null -eq $v) { throw "Invalid -${Name} value: null element. Expected a comma-separated string or string array (e.g. -${Name} a,b or -${Name} @('a','b'))." }
+        foreach ($piece in ([string]$v -split ',')) {
+            $trimmed = $piece.Trim()
+            if ($trimmed -eq '') { continue }
+            $items += $trimmed
+        }
+    }
+    return @($items | Select-Object -Unique)
+}
+
+function ConvertTo-VerifyStages {
+    # Accepts $null (not provided), a scalar string, a comma-separated string, or
+    # a string/int array (PowerShell binds unquoted `-Verify 1,2,3,6` as an array).
+    # Returns sorted unique [int] stages in 1..6. Rejects invalid/empty values
+    # with a clear actionable message; never silently coerces to a wrong stage list.
+    param([object]$Value)
+    if ($null -eq $Value) { return $null }
+    $raw = @($Value)
+    if ($raw.Count -eq 0) { return $null }
+    $stages = @()
+    $sawToken = $false
+    foreach ($v in $raw) {
+        if ($null -eq $v) { throw "Invalid -Verify value: null element. Expected stage numbers 1-6 (e.g. -Verify 1,2,3,6 or -Verify '1,2,3,6')." }
+        $text = [string]$v
+        if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        foreach ($piece in ($text -split ',')) {
+            $trimmed = $piece.Trim()
+            if ($trimmed -eq '') { continue }
+            $sawToken = $true
+            $n = 0
+            if (-not [int]::TryParse($trimmed, [ref]$n)) {
+                throw "Invalid -Verify value '$trimmed'. Expected integers 1-6, comma-separated (e.g. -Verify 1,2,3,6 or -Verify '1,2,3,6')."
+            }
+            if ($n -lt 1 -or $n -gt 6) {
+                throw "Invalid -Verify stage '$n'. Allowed stages are 1-6 only (e.g. -Verify 1,2,3,6)."
+            }
+            $stages += $n
+        }
+    }
+    if (-not $sawToken) {
+        throw "Invalid -Verify value: no stages specified. Expected integers 1-6 (e.g. -Verify 1,2,3,6)."
+    }
+    $stages = @($stages | Sort-Object -Unique)
+    return ,$stages
+}
+
 function Normalize-FileList {
-    # -Files convention: comma-separated project-relative paths -> a normalised
-    # unique array (forward slashes, trimmed; git pathspec compatible).
-    param([string]$List)
-    if (-not $List) { return @() }
-    return @($List -split ',' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ } | Select-Object -Unique)
+    # -Files convention: comma-separated project-relative paths or string array ->
+    # a normalised unique array (forward slashes, trimmed; git pathspec compatible).
+    param([object]$List)
+    $items = @(ConvertTo-NameList -Value $List -Name 'Files')
+    if (-not $items.Count) { return @() }
+    return @($items | ForEach-Object { $_.Replace('\', '/') } | Where-Object { $_ } | Select-Object -Unique)
 }
 
 function Get-TaskEvidenceDir {
@@ -2816,7 +2875,9 @@ function Complete-Impl {
     if ($t.status -ne 'InProgress') { throw "Cannot mark impl-done for '$Id' in status $($t.status); must be InProgress." }
     # FR-10 (issue #18): structured completion report is REQUIRED before acceptance -
     # an implementer must declare what changed, what was run, and what verification needs.
-    if (-not $Files) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
+    $FilesList = @(Normalize-FileList -List $Files)
+    if (-not $FilesList.Count) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
+    $Files = ($FilesList -join ',')
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
     # T032 (issue #84): the RECEIPT GATE - when the task declares expected tool
     # operations, a success handoff requires authoritative execution receipts
@@ -2961,10 +3022,9 @@ function Doc-Fix-Task {
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
-    if (-not $Files) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
-    if (-not $Reason) { throw "doc-fix for '$Id' requires -Reason." }
     $fileList = @(Normalize-FileList -List $Files)
-    if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires at least one file." }
+    if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
+    if (-not $Reason) { throw "doc-fix for '$Id' requires -Reason." }
     foreach ($f in $fileList) {
         if ($f -match "['`r`n]") { throw "doc-fix refused for '$Id': file path contains unsupported quote/control characters: $f" }
         if (-not (Test-DocFixAllowed $f)) {
@@ -3463,8 +3523,7 @@ function Complete-Task {
         }
     }
 
-    $deliverableRefs = @()
-    if ($Files) { $deliverableRefs = @($Files -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    $deliverableRefs = @(Normalize-FileList -List $Files)
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
