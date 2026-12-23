@@ -1,23 +1,24 @@
 <#
 .SYNOPSIS
-    Hermetic inheritance test for the token-cost rules (#303).
+    Hermetic inheritance test for the portable base config template (#303, T340/#423).
 
 .DESCRIPTION
     A fresh factory project gets its OpenCode config from the Factory template
     (modules/factory-config/template/opencode.json.template; the config/
     copy is the compatibility copy and must stay byte-identical). This suite
-    renders the template with dummy machine values - never the live config -
-    and asserts the inherited token-cost rules:
+    renders the template with no machine-specific values - never the live config -
+    and asserts the inherited portable, provider-neutral contract:
 
-      1. Oscar (orchestrator) is on opencode-go/hy4-flash, and so is the
-         top-level default model (cheaper orchestrator, #300).
-      2. Worker agent pins stay free-first (unchanged basalt local pins; no
-         paid model promoted ahead of them).
-      3. DeepSeek is assigned the evidence-based Perry (plan) role, not kimi.
-      4. experimental.subagent_depth stays 2.
-      5. The template still bootstraps: every {{PLACEHOLDER}} and provider
-         block survives rendering.
-      6. No model identifier leaks into agents/** or modules/factory-core/**
+      1. The template carries no provider blocks, no top-level model pin, no agent
+         model pins, and no MCP server entries (host identity flows from profile /
+         live config, never the shipped default).
+      2. The template keeps only the provider-neutral base: $schema, default_agent,
+         permissions, compaction, experimental.subagent_depth, and portable plugins.
+      3. No model/provider/endpoint/port/key/user-path host identity leaks into the
+         rendered text (no weakening of the host-leak guard).
+      4. The template still bootstraps: it renders through the legacy renderer with
+         no unresolved {{PLACEHOLDER}} tokens.
+      5. No model identifier leaks into agents/** or modules/factory-core/**
          (T067/Q-2 boundary invariant).
 
     Run with either edition:
@@ -56,10 +57,27 @@ function Get-AgentConfig {
     return (Get-ObjectMember (Get-ObjectMember $Config 'agents') $Name)
 }
 
-$legacyPlaceholders = @('INFERENCE_BASE_URL', 'API_KEY_FILE', 'PYTHONW_PATH', 'UVX_PATH')
-# Free-first baseline for worker defaults: local Basalt model, never a paid pin.
-$freeWorkerModel = 'basalt/qwen4-local'
-$workerAgents = @('build', 'general', 'explore', 'implementer', 'verifier', 'documenter')
+# Host-identity markers that must never appear in a shipped default template.
+# (Model ids, provider names, local endpoints, key paths, user paths.)
+$forbiddenPatterns = @(
+    'opencode-go/',
+    'basalt/',
+    'llama-local/',
+    'qwen35-worker/',
+    'qwen4-local',
+    'deepseek-v4',
+    'iceman-contributor-free',
+    'kimi-k2.5',
+    'http://127.0.0.1',
+    'localhost:',
+    'api-key.txt',
+    'C:\\Users\\',
+    'C:/Users/',
+    '\{\{INFERENCE_BASE_URL\}\}',
+    '\{\{API_KEY_FILE\}\}',
+    '\{\{PYTHONW_PATH\}\}',
+    '\{\{UVX_PATH\}\}'
+)
 
 $renders = @{}
 foreach ($entry in $templatePaths) {
@@ -71,46 +89,58 @@ foreach ($entry in $templatePaths) {
     if (-not (Test-Path -LiteralPath $templatePath)) { continue }
 
     $raw = Get-Content -LiteralPath $templatePath -Raw
-
-    # Rule 5: the template must stay bootstrappable - placeholders and blocks.
-    foreach ($ph in $legacyPlaceholders) {
-        Assert "$label keeps {{$ph}}" ($raw -match [regex]::Escape('{{' + $ph + '}}'))
-    }
     $rawDoc = $raw | ConvertFrom-Json
-    $rawProviders = Get-ObjectMember $rawDoc 'providers'
-    Assert "$label keeps the basalt provider block" ($null -ne (Get-ObjectMember $rawProviders 'basalt'))
-    Assert "$label keeps the qwen35-worker provider block" ($null -ne (Get-ObjectMember $rawProviders 'qwen35-worker'))
 
-    # Render with dummy values only - hermetic, no live config is read or written.
-    $cfg = Convert-TemplateToConfig -TemplatePath $templatePath -InferenceBaseUrl 'http://127.0.0.1:9999/v1' `
-        -ApiKeyFile 'C:/keys/api-key.txt' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' `
-        -Warn { param($m) }
+    # Rule 1: no host identity / provider / model / MCP in the shipped template.
+    Assert "$label has no top-level model pin" (-not (Test-ObjectMember $rawDoc 'model')) ([string](Get-ObjectMember $rawDoc 'model'))
+    Assert "$label has no providers block" (-not (Test-ObjectMember $rawDoc 'providers'))
+    $rawAgents = Get-ObjectMember $rawDoc 'agents'
+    $agentNames = @(Get-ObjectMemberNames $rawAgents)
+    Assert "$label has no agent model pins" ($agentNames.Count -eq 0) (($agentNames) -join ',')
+    $rawMcp = Get-ObjectMember $rawDoc 'mcp'
+    $mcpServers = $null
+    if ($rawMcp) { $mcpServers = Get-ObjectMember $rawMcp 'servers' }
+    $mcpServerNames = @(Get-ObjectMemberNames $mcpServers)
+    Assert "$label has no MCP server entries" ($mcpServerNames.Count -eq 0) (($mcpServerNames) -join ',')
+
+    # Rule 2: provider-neutral portable base is present.
+    Assert "$label keeps `$schema" ((Get-ObjectMember $rawDoc '$schema') -eq 'https://opencode.ai/config.json') ([string](Get-ObjectMember $rawDoc '$schema'))
+    Assert "$label keeps default_agent=orchestrator" ((Get-ObjectMember $rawDoc 'default_agent') -eq 'orchestrator') ([string](Get-ObjectMember $rawDoc 'default_agent'))
+    Assert "$label keeps compaction block" ($null -ne (Get-ObjectMember $rawDoc 'compaction'))
+    $perms = Get-ObjectMember $rawDoc 'permissions'
+    if ($perms -is [System.Array] -and $perms.Length -eq 1 -and $perms[0] -is [System.Array]) { $perms = $perms[0] }
+    $perms = @($perms)
+    Assert "$label keeps permissions" ($perms.Count -gt 0) ("count=$($perms.Count)")
+    $experimental = Get-ObjectMember $rawDoc 'experimental'
+    if ($experimental -is [System.Array] -and $experimental.Length -eq 1) { $experimental = $experimental[0] }
+    Assert "$label keeps experimental.subagent_depth = 2" ((Get-ObjectMember $experimental 'subagent_depth') -eq 2) ([string](Get-ObjectMember $experimental 'subagent_depth'))
+    $plugins = Get-ObjectMember $rawDoc 'plugins'
+    if ($plugins -is [System.Array] -and $plugins.Length -eq 1 -and $plugins[0] -is [System.Array]) { $plugins = $plugins[0] }
+    $plugins = @($plugins)
+    $hasWorktrees = $false
+    foreach ($p in $plugins) {
+        $pkg = Get-ObjectMember $p 'package'
+        if ($pkg -is [System.Array] -and $pkg.Length -eq 1) { $pkg = $pkg[0] }
+        $pkg = [string]$pkg
+        if ($pkg -match 'opencode-worktrees') { $hasWorktrees = $true }
+    }
+    Assert "$label keeps portable worktrees plugin" $hasWorktrees
+
+    # Rule 3: no host-identity marker leaks into the raw template text.
+    foreach ($pat in $forbiddenPatterns) {
+        Assert "$label has no host marker ($pat)" (-not ($raw -match $pat)) $pat
+    }
+
+    # Rule 4: template still bootstraps through the legacy renderer with no
+    # unresolved placeholders (no machine values required for a neutral template).
+    $cfg = Convert-TemplateToConfig -TemplatePath $templatePath -Warn { param($m) }
     $renders[$label] = $cfg
     $text = ConvertTo-CanonicalJson $cfg
     $left = [regex]::Matches($text, '\{\{[A-Za-z_][A-Za-z0-9_]*\}\}')
     Assert "$label renders with no placeholder left" ($left.Count -eq 0) (($left | ForEach-Object { $_.Value }) -join ',')
-
-    # Rule 1: cheaper Oscar - top-level default and orchestrator on hy4-flash.
-    Assert "$label top-level model is opencode-go/hy4-flash" ((Get-ObjectMember $cfg 'model') -eq 'opencode-go/hy4-flash') ([string](Get-ObjectMember $cfg 'model'))
-    $orchestrator = Get-AgentConfig $cfg 'orchestrator'
-    Assert "$label orchestrator model is opencode-go/hy4-flash" ((Get-ObjectMember $orchestrator 'model') -eq 'opencode-go/hy4-flash') ([string](Get-ObjectMember $orchestrator 'model'))
-
-    # Rule 2: worker pins stay free-first (unchanged local pins, no paid promotion).
-    foreach ($worker in $workerAgents) {
-        $agentCfg = Get-AgentConfig $cfg $worker
-        $model = [string](Get-ObjectMember $agentCfg 'model')
-        Assert "$label $worker stays on the free-first pin ($freeWorkerModel)" ($model -eq $freeWorkerModel) $model
+    foreach ($pat in $forbiddenPatterns) {
+        Assert "$label rendered has no host marker ($pat)" (-not ($text -match $pat)) $pat
     }
-
-    # Rule 3: DeepSeek owns the evidence-based Perry (plan) role.
-    $plan = Get-AgentConfig $cfg 'plan'
-    $planModel = [string](Get-ObjectMember $plan 'model')
-    Assert "$label plan (Perry) is opencode-go/deepseek-v4.1-flash" ($planModel -eq 'opencode-go/deepseek-v4.1-flash') $planModel
-    Assert "$label plan (Perry) is no longer kimi" ($planModel -notmatch 'kimi')
-
-    # Rule 4: delegation depth for the harness.
-    $experimental = Get-ObjectMember $cfg 'experimental'
-    Assert "$label experimental.subagent_depth is 2" ((Get-ObjectMember $experimental 'subagent_depth') -eq 2) ([string](Get-ObjectMember $experimental 'subagent_depth'))
 }
 
 Write-Host '=== compatibility copy ==='
@@ -128,7 +158,6 @@ $modelIdPattern = 'opencode-go/|basalt/|llama-local/|qwen35-worker/'
 foreach ($entry in $boundaryRoots) {
     $hits = @(Get-ChildItem -LiteralPath $entry.Path -Recurse -File | Select-String -Pattern $modelIdPattern)
     Assert "no model identifier under $($entry.Label)" ($hits.Count -eq 0) (($hits | ForEach-Object { $_.Path }) -join ',')
-
 }
 
 Write-Host ''

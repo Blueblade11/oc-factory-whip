@@ -219,7 +219,7 @@
     {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
-      "sha256": "2E0805BDD209D74C16C5B0892A67E4BE6225C2238FE406FAEB281FDE6453F0EE"
+      "sha256": "256028BA235D92A0A55290F585450DF829EE98422FBB3546725D51652412B2C1"
     },
     {
       "src": "tools/project-issue-intake-tests.ps1",
