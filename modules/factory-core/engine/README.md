@@ -39,11 +39,34 @@ Historic (retired) multi-model stack: `..\README.md`, `..\retired\`, `..\state\`
   TASKS.md          rendered task board                        (engine `report`)
   PROJECT_STATE.md  rendered state (PROJECT.md + engine data)  (engine `report`)
   DELIVERABLES.md   rendered deliverables                      (engine `report`)
+  state.db          OPTIONAL SQLite dual-write mirror          (engine, T325/#389)
 ```
 
 State lives on disk, so work **survives session restarts and context
 compaction**: after any interruption, run `list` / `next` / `report` and
 continue from persisted status — never from memory.
+
+### Optional SQLite mirror (Phase 2 dual-write, T325 / issue #389)
+
+`tasks.json` + `journal.jsonl` remain the **authoritative** state for every
+reader. A board may additionally carry a SQLite mirror, created explicitly with
+`harness.ps1 migrate -Project <path>` (requires Python 3; `-Check` is a dry run):
+
+- Once `.harness\state.db` exists, **every mutation dual-writes it** in the same
+  command, after the legacy write, while the single-writer lock is still held.
+  The mirror is synced and re-validated against the legacy files (per-task
+  projection parity, journal byte parity, dependency/claim/count checks).
+- **Hash guard**: the mirror stores the SHA-256 of both legacy files at its last
+  sync. A write first proves the files still match those hashes; any divergence
+  (legacy edited behind the mirror, mirror damaged) **fails closed** - the
+  command exits non-zero, nothing is written, and the legacy files stay intact.
+- Recovery is explicit, never automatic: `migrate -VerifyMirror` inspects,
+  `migrate -Force` rebuilds the mirror from the authoritative legacy files.
+  Deleted/killed mid-write? The legacy write is kept (authoritative) and the
+  mirror transaction rolls back; rebuild with `migrate -Force`.
+- The mirror never changes engine reads (no cutover), and `authoritative_store`
+  stays `legacy-json`. On hosts without Python the engine runs the plain JSON
+  backend unchanged (D2); Windows PowerShell 5.1 keeps working without SQLite.
 
 ## Task model
 
@@ -941,7 +964,7 @@ Rules for a billable session:
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
 retitle, checkpoint, event, receipt, merge-admission, restore, stats, state-index, migrate, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 546 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 570 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

@@ -94,6 +94,7 @@ param(
     [string]$Source,
     [string]$TargetDir,
     [switch]$Check,
+    [switch]$VerifyMirror,  # migrate: verify .harness\state.db against the legacy files (T325/#389; no writes)
     # I85C merge admission (issue #85 batch 2)
     [string]$Ref,             # diff reference label (branch name / diff id) - required by merge-admission;
                               # impl-done (I85E): optional explicit integration branch (resolved repo-wide,
@@ -698,7 +699,10 @@ function Repair-StateFromJournal {
     catch { throw "Recovery failed: could not preserve the corrupt snapshot as '$backupPath': $($_.Exception.Message)" }
 
     # ---- 6. Atomic write of the rebuilt snapshot (temp + rename).
-    Write-State $state $HarnessDir
+    # T325/#389: -MirrorRebase reimports the rebuilt board into the SQLite mirror
+    # (the legacy snapshot was just rebuilt from the journal, so the mirror's
+    # stored hashes are stale by definition - rebase, never a silent skip).
+    Write-State $state $HarnessDir -MirrorRebase
 
     # ---- 7. Notify on stderr; the invoking command continues on the rebuilt board.
     [Console]::Error.WriteLine("[harness] tasks.json corrupted ($CorruptReason) - rebuilt from journal.jsonl ($($events.Count) event(s), $($tasks.Count) task(s)). Corrupt snapshot preserved at: $backupPath")
@@ -706,7 +710,11 @@ function Repair-StateFromJournal {
 }
 
 function Write-State {
-    param($State, [string]$HarnessDir)
+    param($State, [string]$HarnessDir, [switch]$MirrorRebase)
+    # T325/#389: the SQLite mirror is a second write target. Capture the legacy
+    # hashes BEFORE the write so the sync can prove the mirror was in step.
+    $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
+    $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
     $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
     $json = $State | ConvertTo-Json -Depth 25
     $final = Get-StatePath $HarnessDir
@@ -722,10 +730,18 @@ function Write-State {
         Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
         throw "Atomic state write failed for '$final': $($_.Exception.Message)"
     }
+    if ($mirrorActive) {
+        Sync-StateMirror -HarnessDir $HarnessDir -Rebase:$MirrorRebase -ExpectTasks $mirrorPre.Tasks -ExpectJournal $mirrorPre.Journal
+    }
 }
 
 function Write-Journal {
     param([string]$HarnessDir, [string]$Cmd, [string]$TaskId, [string]$Detail)
+    # T325/#389: dual-write hook (see Write-State). Evidence artifacts are written
+    # around impl-done/restore/merge-admission events, so their index is reindexed
+    # on those journal writes.
+    $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
+    $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
     $entry = [ordered]@{
         at   = (Get-Date).ToUniversalTime().ToString('o')
         cmd  = $Cmd
@@ -733,6 +749,10 @@ function Write-Journal {
         detail = $Detail
     }
     Add-Content -Path (Get-JournalPath $HarnessDir) -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+    if ($mirrorActive) {
+        $evidence = $Cmd -in @('impl-done', 'restore', 'merge-admission')
+        Sync-StateMirror -HarnessDir $HarnessDir -ExpectTasks $mirrorPre.Tasks -ExpectJournal $mirrorPre.Journal -Evidence:$evidence
+    }
 }
 
 # ---------------------------------------------------------------- single-writer lock
@@ -896,6 +916,9 @@ function Init-Harness {
         # recreates the state (the journal already carries the init event).
         Write-Journal $harnessDir 'init' '' "initialized harness (maxParallel=$MaxParallel)"
         $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
+        # T325/#389: init writes the base snapshot directly; rebase the mirror on
+        # it when one exists (legacy state is authoritative).
+        Sync-StateMirror -HarnessDir $harnessDir -Rebase
     }
 
     # Optional health-aware admission (opt-in; absent = unchanged legacy behavior).
@@ -4124,9 +4147,107 @@ function Update-Report {
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
-# ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
+# ---------------------------------------------------------------- T317/#373 + T325/#389: SQLite state mirror
+# Phase 1 (T317): state-index/migrate build a SQLite projection from the legacy
+# files. Phase 2 (T325/#389): once .harness\state.db exists, EVERY harness
+# mutation dual-writes it through state_index.py under a SHA-256 hash guard.
+# tasks.json + journal.jsonl remain AUTHORITATIVE for every reader: the mirror is
+# synced after each legacy write, re-validated against the legacy files, and any
+# divergence fails the command closed (exit non-zero, no partial mirror write).
 function Get-StateIndexScriptPath {
     return (Join-Path $PSScriptRoot 'state_index.py')
+}
+
+$script:PythonCommand = $null
+$script:PythonCommandResolved = $false
+function Get-PythonCommand {
+    if ($script:PythonCommandResolved) { return $script:PythonCommand }
+    $script:PythonCommandResolved = $true
+    foreach ($cand in @('python', 'python3', 'py')) {
+        if (Get-Command $cand -ErrorAction SilentlyContinue) { $script:PythonCommand = $cand; break }
+    }
+    return $script:PythonCommand
+}
+
+function Get-StateDbPath { param([string]$HarnessDir) return (Join-Path $HarnessDir 'state.db') }
+
+function Test-StateMirrorActive {
+    # Dual-write is opt-in per board: it runs only when .harness\state.db exists.
+    # If it exists but python is gone the mirror cannot be maintained - fail closed
+    # rather than silently let it go stale (the legacy files stay authoritative).
+    param([string]$HarnessDir)
+    if (-not (Test-Path -LiteralPath (Get-StateDbPath $HarnessDir))) { return $false }
+    if (-not (Get-PythonCommand)) {
+        throw "state.db exists but python is unavailable: the SQLite dual-write mirror cannot be maintained. Install Python 3, or archive/remove .harness\state.db (tasks.json + journal.jsonl stay authoritative; rebuild later with: harness.ps1 migrate -Force)."
+    }
+    return $true
+}
+
+function Get-LegacyFileHashes {
+    param([string]$HarnessDir)
+    $t = Join-Path $HarnessDir 'tasks.json'
+    $j = Join-Path $HarnessDir 'journal.jsonl'
+    return [pscustomobject]@{
+        Tasks   = $(if (Test-Path -LiteralPath $t) { (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null })
+        Journal = $(if (Test-Path -LiteralPath $j) { (Get-FileHash -LiteralPath $j -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null })
+    }
+}
+
+function Invoke-StateIndexScript {
+    # Runs state_index.py for this board and returns { Exit; Out; Err }. stderr is
+    # redirected through a file so PS 5.1 native-command error records can never
+    # pollute the success stream (file redirection is byte-transparent).
+    param([string]$HarnessDir, [string[]]$ScriptArgs)
+    $python = Get-PythonCommand
+    if (-not $python) { throw 'python not found on PATH (required for the SQLite state mirror)' }
+    $scriptPath = Get-StateIndexScriptPath
+    if (-not (Test-Path -LiteralPath $scriptPath)) { throw "state_index.py not found: $scriptPath" }
+    $projectPath = Split-Path -Parent (Resolve-Path -LiteralPath $HarnessDir).Path
+    $errFile = Join-Path ([System.IO.Path]::GetTempPath()) ("harness-state-$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.err')
+    try {
+        $allArgs = @($scriptPath, '--project', $projectPath, '--engine-version', $script:EngineVersion) + $ScriptArgs
+        $out = & $python @allArgs 2>$errFile
+        $exit = [int]$LASTEXITCODE
+        $err = if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile -Raw } else { '' }
+        return [pscustomobject]@{ Exit = $exit; Out = ($out | Out-String); Err = $(if ($null -eq $err) { '' } else { $err }) }
+    }
+    finally {
+        Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Assert-StateMirrorGuard {
+    # Pre-command fail-closed guard: the mirror must still match the legacy files
+    # BEFORE any mutation happens, so a refused command writes nothing at all.
+    param([string]$HarnessDir)
+    if (-not (Test-StateMirrorActive -HarnessDir $HarnessDir)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $HarnessDir 'tasks.json'))) { return }
+    $res = Invoke-StateIndexScript -HarnessDir $HarnessDir -ScriptArgs @('--mode', 'guard')
+    if ($res.Exit -eq 0) { return }
+    if ($res.Exit -eq 2) { return }   # unreadable legacy: the engine's own fail-closed/repair path owns it
+    throw "State mirror guard refused (exit $($res.Exit)): $($res.Err.Trim()) Nothing was written. Recover with: harness.ps1 migrate -Force (legacy files are authoritative), or repair .harness\state.db."
+}
+
+function Sync-StateMirror {
+    # Dual-writes the legacy write that just happened into .harness\state.db.
+    # -ExpectTasks/-ExpectJournal are the SHA-256 of the files BEFORE that legacy
+    # write: the mirror refuses (exit 3) when its stored hashes differ, i.e. the
+    # legacy files changed behind the mirror. -Rebase discards mirror content and
+    # reimports the authoritative legacy state (used after a journal rebuild).
+    param([string]$HarnessDir, [string]$ExpectTasks, [string]$ExpectJournal, [switch]$Rebase, [switch]$Evidence)
+    if (-not (Test-StateMirrorActive -HarnessDir $HarnessDir)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $HarnessDir 'tasks.json'))) { return }
+    $a = @('--mode', 'sync')
+    if ($Rebase) { $a += '--rebase' }
+    else {
+        if ($ExpectTasks) { $a += @('--expect-tasks-sha256', $ExpectTasks) }
+        if ($ExpectJournal) { $a += @('--expect-journal-sha256', $ExpectJournal) }
+    }
+    if ($Evidence) { $a += '--evidence' }
+    $res = Invoke-StateIndexScript -HarnessDir $HarnessDir -ScriptArgs $a
+    if ($res.Exit -ne 0) {
+        throw "State mirror sync failed (exit $($res.Exit)): $($res.Err.Trim()) The legacy write is authoritative and stays; .harness\state.db was left unchanged (no partial mirror). Recover with: harness.ps1 migrate -Force."
+    }
 }
 
 function Invoke-StateIndex {
@@ -4135,25 +4256,23 @@ function Invoke-StateIndex {
         [switch]$Check,
         [switch]$Force,
         [switch]$Keep,
-        [switch]$Json
+        [switch]$Json,
+        [switch]$Mirror,
+        [switch]$VerifyMirror
     )
-    $scriptPath = Get-StateIndexScriptPath
-    if (-not (Test-Path -LiteralPath $scriptPath)) {
-        throw "state_index.py not found: $scriptPath"
-    }
-    $python = $null
-    foreach ($cand in @('python', 'python3', 'py')) {
-        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) { $python = $cand; break }
-    }
-    if (-not $python) { throw "python not found on PATH (required for state-index)" }
-    $args = @($scriptPath, '--project', $ProjectPath)
-    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
-    if ($Force) { $args += '--force' }
-    if ($Keep) { $args += '--keep' }
-    if ($Json) { $args += '--json' }
-    & $python @args
-    if ($LASTEXITCODE -ne 0) { throw "state-index failed (exit $LASTEXITCODE)" }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $pyArgs = @()
+    if ($VerifyMirror) { $pyArgs += @('--mode', 'guard') }
+    elseif ($Check) { $pyArgs += @('--mode', 'check') }
+    else { $pyArgs += @('--mode', 'build') }
+    if ($Mirror -and -not $VerifyMirror) { $pyArgs += @('--output', (Join-Path $harnessDir 'state.db')) }
+    if ($Force) { $pyArgs += '--force' }
+    if ($Keep) { $pyArgs += '--keep' }
+    if ($Json) { $pyArgs += '--json' }
+    $res = Invoke-StateIndexScript -HarnessDir $harnessDir -ScriptArgs $pyArgs
+    if ($res.Out) { Write-Output $res.Out.TrimEnd() }
+    if ($res.Err) { [Console]::Error.Write($res.Err) }
+    if ($res.Exit -ne 0) { throw "state-index failed (exit $($res.Exit))" }
 }
 
 # ---------------------------------------------------------------- dispatcher
@@ -4167,6 +4286,13 @@ Enter-HarnessLock -HarnessDir $harnessDirLock
 Remove-OrphanTmpState -HarnessDir $harnessDirLock
 $unknownCommand = $false
 try {
+    # T325/#389: fail closed BEFORE any mutation when the SQLite mirror diverged
+    # from the legacy files (inside try/finally so a refusal still releases the
+    # single-writer lock). migrate/state-index are the recovery path (excluded);
+    # update touches only engine files.
+    if ($Command -notin @('migrate', 'state-index', 'update')) {
+        Assert-StateMirrorGuard -HarnessDir $harnessDirLock
+    }
     switch ($Command) {
         'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
         'add'        { Add-Task -ProjectPath $Project }
@@ -4231,10 +4357,17 @@ try {
         'stats'      { Show-Stats -ProjectPath $Project }
         'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
         'migrate'    {
-            if ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
-            } else {
-                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
+            # T325/#389: migrate now targets the dual-write mirror .harness\state.db
+            # (Phase 1 built the read-only index). -Check = dry run, -VerifyMirror =
+            # verify the existing mirror against the legacy files, no writes.
+            if ($VerifyMirror) {
+                Invoke-StateIndex -ProjectPath $Project -VerifyMirror -Json:$Json
+            }
+            elseif ($Check) {
+                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$Keep -Json:$Json
+            }
+            else {
+                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$Keep -Json:$Json
             }
         }
         'issue-map' { Show-IssueMap -ProjectPath $Project }
@@ -4351,8 +4484,14 @@ harness.ps1 — task board engine for the OpenCode execution harness (engine v$(
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
   state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
-  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
-                                                       T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
+  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json] [-VerifyMirror]
+                                                       T325/#389: build the dual-write mirror .harness/state.db from the
+                                                       legacy files; -Check = dry run (writes only a temp db);
+                                                       -VerifyMirror = verify the existing mirror against the legacy
+                                                       files (hash guard + projection parity), no writes.
+                                                       Once state.db exists every mutation dual-writes it under a
+                                                       SHA-256 hash guard; tasks.json + journal.jsonl stay
+                                                       authoritative for all readers and any divergence fails closed.
   issue-map -Project <path> -Issues <issues.json> [-All]  issue #66 (D-013) + F008 (#90): validate GitHub issue
             title/body task-ID mapping against the board (title prefix token before ':' must exactly match a
             board id; read-only; OPEN issues only unless -All)
