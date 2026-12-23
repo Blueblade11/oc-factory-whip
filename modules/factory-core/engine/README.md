@@ -49,11 +49,34 @@ Mandatory before any engine edit:
   TASKS.md          rendered task board                        (engine `report`)
   PROJECT_STATE.md  rendered state (PROJECT.md + engine data)  (engine `report`)
   DELIVERABLES.md   rendered deliverables                      (engine `report`)
+  state.db          OPTIONAL SQLite dual-write mirror          (engine, T325/#389)
 ```
 
 State lives on disk, so work **survives session restarts and context
 compaction**: after any interruption, run `list` / `next` / `report` and
 continue from persisted status — never from memory.
+
+### Optional SQLite mirror (Phase 2 dual-write, T325 / issue #389)
+
+`tasks.json` + `journal.jsonl` remain the **authoritative** state for every
+reader. A board may additionally carry a SQLite mirror, created explicitly with
+`harness.ps1 migrate -Project <path>` (requires Python 3; `-Check` is a dry run):
+
+- Once `.harness\state.db` exists, **every mutation dual-writes it** in the same
+  command, after the legacy write, while the single-writer lock is still held.
+  The mirror is synced and re-validated against the legacy files (per-task
+  projection parity, journal byte parity, dependency/claim/count checks).
+- **Hash guard**: the mirror stores the SHA-256 of both legacy files at its last
+  sync. A write first proves the files still match those hashes; any divergence
+  (legacy edited behind the mirror, mirror damaged) **fails closed** - the
+  command exits non-zero, nothing is written, and the legacy files stay intact.
+- Recovery is explicit, never automatic: `migrate -VerifyMirror` inspects,
+  `migrate -Force` rebuilds the mirror from the authoritative legacy files.
+  Deleted/killed mid-write? The legacy write is kept (authoritative) and the
+  mirror transaction rolls back; rebuild with `migrate -Force`.
+- The mirror never changes engine reads (no cutover), and `authoritative_store`
+  stays `legacy-json`. On hosts without Python the engine runs the plain JSON
+  backend unchanged (D2); Windows PowerShell 5.1 keeps working without SQLite.
 
 ## Task model
 
@@ -407,6 +430,7 @@ never replaces an issue.
 - **Unavailable GitHub**: if access/permissions are unavailable, report the
   limitation explicitly rather than silently skipping tracking.
 
+### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
 ### Task-scope isolation (T361, issue #442)
 
 The harness board and the `Blueblade11/oc-factory-whip` tracker belong to the
@@ -443,7 +467,6 @@ or clock dependency.
   empty or unreadable fails closed (no canonical id is ever allowed through an
   unusable pointer).
 
-### Task-ID mapping (mandatory — issue #66, 2026-12-15; board-match-driven since F008 / issue #90, 2026-12-16)
 
 Every issue created for a board task carries the task's canonical board ID in
 its title: `<BoardID>: Category — Description`. Auto-generated board IDs take
@@ -807,7 +830,7 @@ conversation history. Classification against the issue #84 taxonomy:
 1. *claimed-but-never-dispatched* — **NO**: all three invocations were real
    (dispatched by the model as parallel tool_calls).
 2. *fabricated/misrepresented result* — **YES (the exhibit)**: the original
-   run's synthesis asserted results never returned ("17×23 equals 391",
+   run's synthesis asserted results never returned ("17├ù23 equals 391",
    "/etc/app.conf was read successfully"); the trace run flagged the gap
    honestly. Both reactions occurred under the SAME corrupt history.
 3. *real error read as success* — NO: no failed tool responses existed.
@@ -1049,11 +1072,7 @@ Rules for a billable session:
 start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
 retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-<<<<<<< HEAD
-on failure; 635 assertions, PS 5.1 + 7). Run after any engine change. The count
-=======
-on failure; 635 assertions, PS 5.1 + 7). Run after any engine change. The count
->>>>>>> origin/main
+on failure; 713 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

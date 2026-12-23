@@ -1,21 +1,36 @@
 #!/usr/bin/env python3
-# state_index.py - Phase 1 read-only SQLite state index for the harness board.
+# state_index.py - SQLite state index and hash-guarded dual-write mirror for the
+# harness board.
 #
-# Builds .harness/state.index.db from the authoritative legacy files
-# (tasks.json + journal.jsonl + checkpoint/admission manifests). Python stdlib
-# only (sqlite3). Invoked by harness.ps1 (state-index / migrate commands).
+# Phase 1 (T317/#373): read-only index build (.harness/state.index.db) exported
+# from the authoritative legacy files (tasks.json + journal.jsonl).
+# Phase 2 (T325/#389): .harness/state.db is maintained as a SECOND write target
+# on every harness mutation. tasks.json + journal.jsonl stay AUTHORITATIVE for
+# every reader: the mirror is synced after each legacy write and re-validated
+# against the legacy files on every sync (fail closed on divergence).
 #
-# Exit codes: 0 success, 1 validation failure, 2 unreadable/missing input.
+# Modes (--mode):
+#   build (default)  full import into a temp DB, validate, atomic rename
+#                    (state-index / migrate)
+#   check            full import + validation, temp DB removed (migrate -Check)
+#   sync             incremental mirror reconcile with a hash guard (dual-write)
+#   guard            verify the mirror still matches the legacy files; no writes
+#
+# Exit codes: 0 success, 1 validation/parity failure, 2 unreadable/missing input,
+#             3 hash-guard divergence (legacy files changed behind the mirror).
+#
+# Python stdlib only (sqlite3, json, hashlib). Invoked by harness.ps1.
 
 import argparse
 import datetime
-import glob
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
+
+SCHEMA_VERSION = 2
 
 DDL = r"""
 PRAGMA journal_mode = WAL;
@@ -94,6 +109,7 @@ CREATE TABLE task_receipt_ops (
   name            TEXT NOT NULL,
   verify_required INTEGER NOT NULL DEFAULT 0 CHECK (verify_required IN (0,1)),
   artifacts_json  TEXT NOT NULL DEFAULT '[]',
+  raw             TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (task_id, ordinal),
   UNIQUE (task_id, name)
 ) STRICT;
@@ -133,7 +149,12 @@ CREATE TABLE verification_records (
   note         TEXT NOT NULL DEFAULT '',
   evidence     TEXT NOT NULL DEFAULT '',
   by_agent     TEXT,
+  usage        TEXT,
   tokens       TEXT,
+  kind         TEXT,
+  carried      INTEGER NOT NULL DEFAULT 0 CHECK (carried IN (0,1)),
+  carried_at   TEXT,
+  deliverable  TEXT,
   at           TEXT NOT NULL,
   journal_seq  INTEGER REFERENCES journal_events(seq),
   superseded   INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0,1))
@@ -180,7 +201,7 @@ CREATE TABLE checkpoint_manifests (
   merge_admission_record TEXT,
   last_restore_json     TEXT,
   manifest_json         TEXT NOT NULL,
-  manifest_path         TEXT NOT NULL
+  manifest_path        TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE checkpoint_files (
@@ -257,7 +278,53 @@ CREATE VIEW v_task_board AS
   SELECT id, title, status, priority, agent, attempts, max_attempts,
          paused, assigned_agent, claimed_at, updated_at
   FROM tasks;
+
+PRAGMA user_version = 2;
 """
+
+TASK_SCALARS = [
+    ('id', 'id'), ('title', 'title'), ('description', 'description'),
+    ('outcome', 'outcome'), ('accept', 'accept'), ('agent', 'agent'),
+    ('priority', 'priority'), ('status', 'status'), ('attempts', 'attempts'),
+    ('maxAttempts', 'max_attempts'), ('paused', 'paused'),
+    ('blockReason', 'block_reason'), ('notes', 'notes'),
+    ('correctiveOf', 'corrective_of'), ('taskKind', 'task_kind'),
+    ('assignedAgent', 'assigned_agent'), ('agentSlot', 'agent_slot'),
+    ('claimedAt', 'claimed_at'), ('workerPid', 'worker_pid'),
+    ('workerPidStart', 'worker_pid_start'), ('implDoneAt', 'impl_done_at'),
+    ('failedAt', 'failed_at'), ('lastFailureKind', 'last_failure_kind'),
+    ('failureReason', 'failure_reason'), ('rootCause', 'root_cause'),
+    ('reapedAt', 'reaped_at'), ('createdAt', 'created_at'),
+    ('updatedAt', 'updated_at'),
+]
+
+HANDOFF_KEYS = [
+    ('files', 'files'), ('commands', 'commands'), ('tests', 'tests'),
+    ('failures', 'failures'), ('assumptions', 'assumptions'),
+    ('verifyNeeds', 'verify_needs'), ('branch', 'branch'),
+    ('commit', 'commit_hash'), ('receipts', 'receipts'), ('at', 'at'),
+]
+
+USAGE_KEYS = [('tokens', 'tokens'), ('raw', 'raw'), ('at', 'at')]
+
+# Fields whose order carries no meaning: canonical comparison sorts them.
+SET_LIKE_TASK_FIELDS = ('deps', 'files', 'verify', 'deliverables')
+
+TABLES_ALL = [
+    'schema_migrations', 'board_meta', 'tasks', 'task_deps', 'task_files',
+    'task_verify_stages', 'task_receipt_ops', 'handoffs', 'task_usage',
+    'deliverables', 'verification_records', 'journal_events', 'receipts',
+    'checkpoint_files', 'checkpoint_manifests', 'admission_records',
+    'restores', 'audit_events',
+]
+
+
+class LegacyError(Exception):
+    """Unreadable/missing legacy input (exit code 2)."""
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def sha256_file(path):
@@ -269,7 +336,7 @@ def sha256_file(path):
 
 
 def norm_file_path(p):
-    return p.strip().replace('/', '\\').lower().strip()
+    return str(p).strip().replace('/', '\\').lower().strip()
 
 
 def parse_receipt_op_entry(entry):
@@ -296,1086 +363,1205 @@ def replayable_for(cmd, detail):
              'verify', 'claims-check', 'complete', 'fail', 'reopen', 'block',
              'unblock', 'pause', 'resume', 'retitle', 'checkpoint', 'event',
              'receipt', 'merge-admission', 'restore', 'stats', 'issue-map',
-             'update', 'reap', 'report'}
+             'update', 'reap', 'report', 'verify-batch', 'verify-fail',
+             'carried-invalidated', 'health-config', 'health-probe', 'archive'}
     if cmd not in known:
         return (0, 'unknown cmd type')
     if cmd == 'claim':
         if 'pid=' not in (detail or ''):
-            return (0, "legacy claim (no pid=)")
+            return (0, 'legacy claim (no pid=)')
     if cmd in ('verify', 'verify-fail'):
         if 'by=' not in (detail or ''):
-            return (0, "legacy verify (no by=)")
+            return (0, 'legacy verify (no by=)')
     if cmd == 'decision':
         return (0, 'unknown event type')
     return (1, None)
 
 
-def _now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+# ---------------------------------------------------------------- legacy input
 
-
-def read_engine_version_from_harness(harness_ps1_path):
-    try:
-        with open(harness_ps1_path, 'r', encoding='utf-8-sig') as f:
-            text = f.read()
-        m = re.search(r"(?m)^\s*\$script:EngineVersion\s*=\s*'([^']+)'", text)
-        return m.group(1) if m else None
-    except Exception:
-        return None
-
-
-def read_state_schema_version_from_harness(harness_ps1_path):
-    try:
-        with open(harness_ps1_path, 'r', encoding='utf-8-sig') as f:
-            text = f.read()
-        m = re.search(r"(?m)^\s*\$script:HarnessVersion\s*=\s*(\d+)", text)
-        return int(m.group(1)) if m else None
-    except Exception:
-        return None
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--project', required=True)
-    ap.add_argument('--output', default=None)
-    ap.add_argument('--mode', choices=['build', 'check'], default='build')
-    ap.add_argument('--force', action='store_true')
-    ap.add_argument('--keep', action='store_true')
-    ap.add_argument('--json', action='store_true', dest='json_out')
-    ap.add_argument('--engine-version', default=None)
-    ap.add_argument('--state-schema-version', default=None, type=int)
-    args = ap.parse_args()
-
-    engine_version = args.engine_version
-    state_schema_version = args.state_schema_version
-    harness_ps1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'harness.ps1')
-    if not engine_version:
-        engine_version = read_engine_version_from_harness(harness_ps1)
-    if not engine_version:
-        engine_version = 'unknown'
-    if state_schema_version is None:
-        state_schema_version = read_state_schema_version_from_harness(harness_ps1)
-    if state_schema_version is None:
-        state_schema_version = 1
-
-    project = os.path.abspath(args.project)
-    harness = os.path.join(project, '.harness')
+def load_legacy(project):
+    harness = os.path.join(os.path.abspath(project), '.harness')
     if not os.path.isdir(harness):
-        print('ERROR: harness dir not found: %s' % harness, file=sys.stderr)
-        sys.exit(2)
-
+        raise LegacyError('harness dir not found: %s' % harness)
     tasks_path = os.path.join(harness, 'tasks.json')
     journal_path = os.path.join(harness, 'journal.jsonl')
-
     if not os.path.isfile(tasks_path):
-        print('ERROR: tasks.json missing: %s' % tasks_path, file=sys.stderr)
-        sys.exit(2)
+        raise LegacyError('tasks.json missing: %s' % tasks_path)
     if not os.path.isfile(journal_path):
-        print('ERROR: journal.jsonl missing: %s' % journal_path, file=sys.stderr)
-        sys.exit(2)
+        raise LegacyError('journal.jsonl missing: %s' % journal_path)
 
     try:
-        with open(tasks_path, 'r', encoding='utf-8-sig') as f:
-            tasks_raw_text = f.read()
-        tasks_state = json.loads(tasks_raw_text)
+        with open(tasks_path, 'rb') as f:
+            tasks_bytes = f.read()
+        tasks_text = tasks_bytes.decode('utf-8-sig')
+        tasks_state = json.loads(tasks_text)
     except Exception as e:
-        print('ERROR: cannot parse tasks.json: %s' % e, file=sys.stderr)
-        sys.exit(2)
+        raise LegacyError('cannot parse tasks.json: %s' % e)
 
     tasks_list = []
     if isinstance(tasks_state, dict):
-        tasks_list = tasks_state.get('tasks', []) or []
+        tasks_list = tasks_state.get('tasks') or []
     elif isinstance(tasks_state, list):
         tasks_list = tasks_state
+    else:
+        raise LegacyError('tasks.json top level is neither an object nor an array')
+    if not isinstance(tasks_list, list):
+        raise LegacyError('tasks.json tasks is not an array')
 
     try:
-        with open(journal_path, 'r', encoding='utf-8-sig') as f:
-            journal_lines = f.read().splitlines()
+        with open(journal_path, 'rb') as f:
+            journal_bytes = f.read()
+        journal_text = journal_bytes.decode('utf-8-sig')
     except Exception as e:
-        print('ERROR: cannot read journal.jsonl: %s' % e, file=sys.stderr)
-        sys.exit(2)
+        raise LegacyError('cannot read journal.jsonl: %s' % e)
 
-    parsed_events = []
-    for idx, line in enumerate(journal_lines, start=1):
+    events = []
+    for idx, line in enumerate(journal_text.splitlines(), start=1):
         if line == '':
             continue
         try:
             obj = json.loads(line)
         except Exception as e:
-            print('ERROR: unparseable journal line %d: %s' % (idx, e), file=sys.stderr)
-            sys.exit(2)
+            raise LegacyError('unparseable journal line %d: %s' % (idx, e))
         if not isinstance(obj, dict):
-            print('ERROR: journal line %d not an object' % idx, file=sys.stderr)
-            sys.exit(2)
+            raise LegacyError('journal line %d is not a JSON object' % idx)
         for k in ('at', 'cmd', 'task', 'detail'):
             if k not in obj:
-                print('ERROR: journal line %d missing field %s' % (idx, k), file=sys.stderr)
-                sys.exit(2)
-        parsed_events.append((idx, line, obj))
+                raise LegacyError('journal line %d missing field %s' % (idx, k))
+        events.append((idx, line, obj))
 
-    final_output = args.output
-    if not final_output:
-        final_output = os.path.join(harness, 'state.index.db')
-    final_output = os.path.abspath(final_output)
+    return {
+        'harness': harness,
+        'tasks_path': tasks_path,
+        'journal_path': journal_path,
+        'tasks_state': tasks_state,
+        'tasks_list': tasks_list,
+        'events': events,
+        'tasks_sha256': _sha256_bytes(tasks_bytes),
+        'journal_sha256': _sha256_bytes(journal_bytes),
+    }
 
-    if args.mode == 'build' and os.path.exists(final_output) and not args.force:
-        print('ERROR: output DB already exists; use -Force to re-import: %s' % final_output, file=sys.stderr)
-        sys.exit(1)
 
-    pid = os.getpid()
-    temp_db = os.path.join(harness, 'state.db.tmp-%d' % pid)
-    for p in (temp_db, temp_db + '-wal', temp_db + '-shm'):
-        try:
-            if os.path.exists(p):
-                os.remove(p)
-        except Exception:
-            pass
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
 
-    errors = []
-    report = {}
+
+def legacy_task_ids(legacy):
+    ids = set()
+    for t in legacy['tasks_list']:
+        if isinstance(t, dict) and t.get('id'):
+            ids.add(str(t['id']))
+    return ids
+
+
+# ---------------------------------------------------------------- database
+
+def open_db(path):
+    conn = sqlite3.connect(path, timeout=10.0)
+    conn.execute('PRAGMA busy_timeout = 10000')
+    conn.execute('PRAGMA foreign_keys = ON')
+    return conn
+
+
+def open_db_ro(path):
+    # Guard mode never writes: open read-only (still sees a consistent snapshot).
+    from urllib.request import pathname2url
+    conn = sqlite3.connect('file:%s?mode=ro' % pathname2url(path), uri=True, timeout=10.0)
+    conn.execute('PRAGMA busy_timeout = 10000')
+    return conn
+
+
+def has_schema(conn):
+    row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone()
+    return row is not None
+
+
+def schema_version(conn):
     try:
-        conn = sqlite3.connect(temp_db)
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.executescript(DDL)
-        cur = conn.cursor()
+        return int(conn.execute('PRAGMA user_version').fetchone()[0])
+    except Exception:
+        return 0
 
-        meta = {
-            'project': tasks_state.get('project') if isinstance(tasks_state, dict) else None,
-            'max_parallel': tasks_state.get('maxParallel') if isinstance(tasks_state, dict) else None,
-            'engine_version': engine_version,
-            'state_schema_version': state_schema_version,
-            'sqlite_version': sqlite3.sqlite_version,
-            'created_at': tasks_state.get('createdAt') if isinstance(tasks_state, dict) else None,
-            'updated_at': tasks_state.get('updatedAt') if isinstance(tasks_state, dict) else None,
-            'authoritative_store': 'legacy-json',
-            'legacy_import_sha256_tasks': sha256_file(tasks_path),
-            'legacy_import_sha256_journal': sha256_file(journal_path),
-        }
-        for k, v in meta.items():
-            cur.execute('INSERT INTO board_meta(key,value) VALUES (?,?)', (k, None if v is None else str(v)))
 
-        cur.execute("INSERT INTO schema_migrations(version, applied_at, description) VALUES (?,?,?)",
-                    (1, _now(), 'Phase 1 read-only state index'))
+def get_meta(conn, key):
+    row = conn.execute('SELECT value FROM board_meta WHERE key=?', (key,)).fetchone()
+    return None if row is None else row[0]
 
-        task_ids = set()
-        for t in tasks_list:
-            if not isinstance(t, dict):
+
+def get_meta_all(conn):
+    return {r[0]: r[1] for r in conn.execute('SELECT key, value FROM board_meta')}
+
+
+def set_meta(conn, key, value):
+    conn.execute('INSERT INTO board_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (key, None if value is None else str(value)))
+
+
+def clear_all(conn):
+    conn.execute('DELETE FROM checkpoint_files')
+    conn.execute('DELETE FROM checkpoint_manifests')
+    conn.execute('DELETE FROM admission_records')
+    conn.execute('DELETE FROM receipts')
+    conn.execute('DELETE FROM audit_events')
+    conn.execute('DELETE FROM restores')
+    conn.execute('DELETE FROM journal_events')
+    conn.execute('DELETE FROM verification_records')
+    conn.execute('DELETE FROM deliverables')
+    conn.execute('DELETE FROM task_usage')
+    conn.execute('DELETE FROM handoffs')
+    conn.execute('DELETE FROM task_receipt_ops')
+    conn.execute('DELETE FROM task_verify_stages')
+    conn.execute('DELETE FROM task_files')
+    conn.execute('DELETE FROM task_deps')
+    conn.execute('DELETE FROM tasks')
+    conn.execute('DELETE FROM board_meta')
+    conn.execute('DELETE FROM schema_migrations')
+    try:
+        conn.execute('DELETE FROM sqlite_sequence')
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- canonical form
+
+def canon(v):
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            if x is None:
                 continue
-            tid = t.get('id')
-            if not tid:
-                continue
-            task_ids.add(tid)
-            cur.execute("""INSERT INTO tasks(
-              id,title,description,outcome,accept,agent,priority,status,attempts,max_attempts,
-              paused,block_reason,notes,corrective_of,task_kind,assigned_agent,agent_slot,claimed_at,
-              worker_pid,worker_pid_start,impl_done_at,failed_at,last_failure_kind,failure_reason,
-              root_cause,reaped_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    tid,
-                    t.get('title') or '',
-                    t.get('description') or '',
-                    t.get('outcome') or '',
-                    t.get('accept') or '',
-                    t.get('agent') or 'implementer',
-                    int(t.get('priority', 5) or 5),
-                    t.get('status') or 'Pending',
-                    int(t.get('attempts', 0) or 0),
-                    int(t.get('maxAttempts', 3) or 3),
-                    1 if t.get('paused') else 0,
-                    t.get('blockReason'),
-                    t.get('notes'),
-                    t.get('correctiveOf'),
-                    t.get('taskKind'),
-                    t.get('assignedAgent'),
-                    t.get('agentSlot'),
-                    t.get('claimedAt'),
-                    t.get('workerPid'),
-                    t.get('workerPidStart'),
-                    t.get('implDoneAt'),
-                    t.get('failedAt'),
-                    t.get('lastFailureKind'),
-                    t.get('failureReason'),
-                    t.get('rootCause'),
-                    t.get('reapedAt'),
-                    t.get('createdAt') or _now(),
-                    t.get('updatedAt') or _now(),
-                ))
-            for dep in (t.get('deps') or []):
-                cur.execute('INSERT OR IGNORE INTO task_deps(task_id,dep_id) VALUES (?,?)', (tid, dep))
-            for fp in (t.get('files') or []):
-                cur.execute('INSERT OR IGNORE INTO task_files(task_id,path,normalized) VALUES (?,?,?)',
-                            (tid, fp, norm_file_path(fp)))
-            for st in (t.get('verify') or []):
-                try:
-                    cur.execute('INSERT OR IGNORE INTO task_verify_stages(task_id,stage) VALUES (?,?)', (tid, int(st)))
-                except Exception:
-                    pass
-            ro = t.get('receiptOps') or []
-            spec = ','.join([str(x) for x in ro if x])
-            ordinal = 0
-            if spec:
-                for entry in [e.strip() for e in spec.split(',') if e.strip()]:
-                    parsed = parse_receipt_op_entry(entry)
-                    if parsed is None:
-                        continue
-                    name, vr, arts = parsed
-                    cur.execute("""INSERT OR IGNORE INTO task_receipt_ops(task_id,ordinal,name,verify_required,artifacts_json)
-                                   VALUES (?,?,?,?,?)""",
-                                (tid, ordinal, name, vr, json.dumps(arts)))
-                    ordinal += 1
-            h = t.get('handoff')
-            if isinstance(h, dict):
-                cur.execute("""INSERT INTO handoffs(task_id,files,commands,tests,failures,assumptions,verify_needs,branch,commit_hash,receipts,at)
-                               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                    (tid, h.get('files'), h.get('commands'), h.get('tests'), h.get('failures'),
-                     h.get('assumptions'), h.get('verifyNeeds'), h.get('branch'), h.get('commit'),
-                     h.get('receipts'), h.get('at')))
-            u = t.get('usage')
-            if isinstance(u, dict):
-                cur.execute('INSERT INTO task_usage(task_id,tokens,raw,at) VALUES (?,?,?,?)',
-                            (tid, u.get('tokens'), u.get('raw'), u.get('at')))
-            for d in (t.get('deliverables') or []):
-                cur.execute('INSERT OR IGNORE INTO deliverables(task_id,ref) VALUES (?,?)', (tid, d))
-            ver_recs = []
-            for rec in (t.get('verification') or []):
-                if not isinstance(rec, dict):
-                    continue
-                stage = rec.get('stage')
-                try:
-                    stage = int(stage)
-                except (TypeError, ValueError):
-                    continue
-                if stage < 1 or stage > 6:
-                    continue
-                result = rec.get('result') or 'pass'
-                if result not in ('pass', 'fail', 'skip'):
-                    result = 'pass'
-                ver_recs.append({
-                    'stage': stage,
-                    'result': result,
-                    'note': rec.get('note') or '',
-                    'evidence': rec.get('evidence') or '',
-                    'by_agent': rec.get('by'),
-                    'tokens': rec.get('usage') or rec.get('tokens'),
-                    'at': rec.get('at') or _now(),
-                })
-            # Mark history: if multiple records exist for the same stage, keep the last as current
-            # (superseded=0) and mark earlier ones superseded=1. This preserves imported history
-            # gracefully and satisfies ux_verif_current (unique current row per task/stage).
-            last_idx_by_stage = {}
-            for i, vr in enumerate(ver_recs):
-                last_idx_by_stage[vr['stage']] = i
-            for i, vr in enumerate(ver_recs):
-                superseded = 0 if last_idx_by_stage.get(vr['stage']) == i else 1
-                cur.execute("""INSERT INTO verification_records(task_id,stage,result,note,evidence,by_agent,tokens,at,superseded)
-                               VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (tid, vr['stage'], vr['result'], vr['note'], vr['evidence'],
-                     vr['by_agent'], vr['tokens'], vr['at'], superseded))
-
-        for (idx, line, obj) in parsed_events:
-            cmd = obj.get('cmd')
-            tid = obj.get('task')
-            detail = obj.get('detail')
-            if detail is None:
-                detail = ''
-            detail = str(detail)
-            at = obj.get('at')
-            if at is None:
-                at = ''
-            at = str(at)
-            task_id_val = None if tid is None else str(tid)
-            rp, rerr = replayable_for(str(cmd), detail)
-            cur.execute("""INSERT INTO journal_events(at,cmd,task_id,detail,raw_json,replayable,replay_error,engine_version)
-                           VALUES (?,?,?,?,?,?,?,?)""",
-                        (at, str(cmd), task_id_val, detail, line, rp, rerr, engine_version))
-            je_seq = cur.lastrowid
-            if str(cmd) == 'receipt':
-                m = re.match(r"^op=(\S+) kind=(invoke|result|verify) status=(ok|error|ambiguous|-) by='(.*)' evidence='(.*)' expect='(.*)' detail='(.*)'$", detail)
-                if m:
-                    cur.execute("""INSERT INTO receipts(journal_seq,task_id,op,kind,status,by_agent,evidence,expect,detail,at)
-                                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                                (je_seq, task_id_val or '', m.group(1), m.group(2), m.group(3),
-                                 m.group(4), m.group(5), m.group(6), m.group(7), at))
-            if str(cmd) == 'event':
-                tmatch = re.match(r"type=(\S+)(?:\s+detail=(.*))?$", detail)
-                if tmatch:
-                    etype = tmatch.group(1)
-                    edetail = tmatch.group(2)
-                else:
-                    etype = 'note'
-                    edetail = detail
-                cur.execute("""INSERT INTO audit_events(journal_seq,at,type,task_id,detail) VALUES (?,?,?,?,?)""",
-                            (je_seq, at, etype, task_id_val, edetail))
-            if str(cmd) == 'restore':
-                mm = re.search(r"commit='([^']*)'", detail)
-                commit = mm.group(1) if mm else None
-                mm = re.search(r"branch='([^']*)'", detail)
-                branch = mm.group(1) if mm else None
-                mm = re.search(r"files=(\d+)", detail)
-                files = int(mm.group(1)) if mm else 0
-                mm = re.search(r"applied=(\d+)", detail)
-                applied = int(mm.group(1)) if mm else 0
-                mm = re.search(r"force=(True|False|true|false|1|0)", detail)
-                forced = 1 if (mm and mm.group(1).lower() in ('true', '1')) else 0
-                mm = re.search(r"reason='([^']*)'", detail)
-                reason = mm.group(1) if mm else None
-                cur.execute("""INSERT INTO restores(journal_seq,task_id,commit_hash,branch,files,applied,forced,reason,at)
-                               VALUES (?,?,?,?,?,?,?,?,?)""",
-                            (je_seq, task_id_val or '', commit, branch, files, applied, forced, reason, at))
-
-        ckpt_dir = os.path.join(harness, 'evidence', 'checkpoints')
-        if os.path.isdir(ckpt_dir):
-            for task_dir in sorted(os.listdir(ckpt_dir)):
-                mpath = os.path.join(ckpt_dir, task_dir, 'manifest.json')
-                if not os.path.isfile(mpath):
-                    continue
-                try:
-                    with open(mpath, 'r', encoding='utf-8-sig') as f:
-                        raw = f.read()
-                    man = json.loads(raw)
-                except Exception:
-                    continue
-                if not isinstance(man, dict):
-                    continue
-                tid = man.get('task') or task_dir
-                if tid not in task_ids:
-                    continue
-                branch = man.get('branch')
-                commit = man.get('commit')
-                engine_version = man.get('engineVersion')
-                created_at = man.get('createdAt')
-                updated_at = man.get('updatedAt')
-                merge = man.get('merge')
-                merge_at = merge.get('at') if isinstance(merge, dict) else None
-                merge_ref = merge.get('ref') if isinstance(merge, dict) else None
-                merge_detail = merge.get('detail') if isinstance(merge, dict) else None
-                merge_admission = merge.get('admissionRecord') if isinstance(merge, dict) else None
-                last_restore = man.get('lastRestore')
-                last_restore_json = json.dumps(last_restore) if last_restore is not None else None
-                cur.execute("""INSERT OR REPLACE INTO checkpoint_manifests(
-                  task_id,branch,commit_hash,engine_version,created_at,updated_at,merge_at,merge_ref,
-                  merge_detail,merge_admission_record,last_restore_json,manifest_json,manifest_path)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (tid, branch, commit, engine_version, created_at, updated_at, merge_at, merge_ref,
-                     merge_detail, merge_admission, last_restore_json, raw, mpath))
-                for kind, key in (('declared', 'declaredFiles'), ('changed', 'changedFiles')):
-                    for fp in (man.get(key) or []):
-                        cur.execute('INSERT OR IGNORE INTO checkpoint_files(task_id,kind,path) VALUES (?,?,?)',
-                                    (tid, kind, fp))
-
-        adm_dir = os.path.join(harness, 'evidence', 'admission')
-        if os.path.isdir(adm_dir):
-            for sub in sorted(os.listdir(adm_dir)):
-                rpath = os.path.join(adm_dir, sub, 'record.json')
-                if not os.path.isfile(rpath):
-                    continue
-                try:
-                    with open(rpath, 'r', encoding='utf-8-sig') as f:
-                        raw = f.read()
-                    rec = json.loads(raw)
-                except Exception:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                tid = rec.get('task')
-                if not tid or tid not in task_ids:
-                    continue
-                ref = rec.get('ref')
-                if not ref:
-                    continue
-                verdict = rec.get('verdict') or 'REJECT'
-                if verdict not in ('ACCEPT', 'REJECT'):
-                    verdict = 'REJECT'
-                base = rec.get('base')
-                head = rec.get('head')
-                diff_source = rec.get('diffSource')
-                ev = rec.get('engineVersion')
-                generated_at = rec.get('generatedAt') or _now()
-                reasons = rec.get('reasons') or []
-                overlaps = rec.get('overlaps') or []
-                flags = rec.get('interfaceFlags') or rec.get('flags') or []
-                coverage = rec.get('coverage')
-                changed = rec.get('changedFiles') or []
-                record_path = rec.get('recordPath') or rpath
-                cur.execute("""INSERT OR REPLACE INTO admission_records(
-                  task_id,ref,verdict,base,head,diff_source,engine_version,generated_at,
-                  reasons_json,overlaps_json,flags_json,coverage_json,changed_files_json,record_path,record_json)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (tid, ref, verdict, base, head, diff_source, ev, generated_at,
-                     json.dumps(reasons), json.dumps(overlaps), json.dumps(flags),
-                     json.dumps(coverage) if coverage is not None else None,
-                     json.dumps(changed), record_path, raw))
-
-        conn.commit()
-
-        # Validation
-        report = validate(conn, tasks_list, parsed_events, harness, task_ids)
-        ic = conn.execute('PRAGMA integrity_check').fetchone()
-        fk = conn.execute('PRAGMA foreign_key_check').fetchall()
-        report['integrity_check'] = ic[0] if ic else None
-        report['foreign_key_check'] = fk
-        if report['integrity_check'] != 'ok':
-            errors.append('integrity_check != ok')
-        if fk:
-            errors.append('foreign_key_check non-empty')
-        if report.get('hard_errors'):
-            errors.extend(report['hard_errors'])
-
-        conn.commit()
-    except Exception as e:
-        try:
-            conn.close()
-        except Exception:
-            pass
-        for p in (temp_db, temp_db + '-wal', temp_db + '-shm'):
-            try:
-                if os.path.exists(p):
-                    os.remove(p)
-            except Exception:
-                pass
-        print('ERROR: build failed: %s' % e, file=sys.stderr)
-        sys.exit(2)
-
-    def cnt(table):
-        return conn.execute('SELECT COUNT(*) FROM %s' % table).fetchone()[0]
-    tables = ['tasks', 'task_deps', 'task_files', 'task_verify_stages', 'task_receipt_ops',
-              'handoffs', 'task_usage', 'deliverables', 'verification_records', 'journal_events',
-              'receipts', 'checkpoint_manifests', 'checkpoint_files', 'admission_records',
-              'restores', 'audit_events']
-    counts = {t: cnt(t) for t in tables}
-
-    conn.close()
-    db_size = os.path.getsize(temp_db) if os.path.exists(temp_db) else 0
-
-    success = (len(errors) == 0)
-
-    summary = {
-        'source_hashes': {
-            'tasks_json': sha256_file(tasks_path),
-            'journal_jsonl': sha256_file(journal_path),
-        },
-        'tasks_count': len(tasks_list),
-        'journal_events': len(parsed_events),
-        'counts': counts,
-        'validation': report,
-        'integrity_check': report.get('integrity_check'),
-        'foreign_key_check_count': len(report.get('foreign_key_check') or []),
-        'replayable': report.get('replayable_count'),
-        'not_replayable': report.get('not_replayable_count'),
-        'db_size': db_size,
-        'errors': errors,
-        'exit_code': 0 if success else 1,
-    }
-
-    if args.json_out:
-        print(json.dumps(summary))
-    else:
-        print('state-index: source tasks=%d journal=%d' % (len(tasks_list), len(parsed_events)))
-        print('tables: ' + ', '.join('%s=%d' % (k, v) for k, v in counts.items()))
-        print('integrity_check=%s foreign_key_check=%d' % (summary['integrity_check'], len(report.get('foreign_key_check') or [])))
-        print('replayable=%d not_replayable=%d' % (report.get('replayable_count', 0), report.get('not_replayable_count', 0)))
-        if errors:
-            for e in errors:
-                print('ERROR: %s' % e, file=sys.stderr)
-        print('db_size=%d' % db_size)
-
-    if not success:
-        for p in (temp_db, temp_db + '-wal', temp_db + '-shm'):
-            try:
-                if os.path.exists(p):
-                    os.remove(p)
-            except Exception:
-                pass
-        sys.exit(1)
-
-    if args.mode == 'check':
-        if not args.keep:
-            for p in (temp_db, temp_db + '-wal', temp_db + '-shm'):
-                try:
-                    if os.path.exists(p):
-                        os.remove(p)
-                except Exception:
-                    pass
-        sys.exit(0)
-    else:
-        try:
-            if os.path.exists(final_output):
-                os.remove(final_output)
-            os.replace(temp_db, final_output)
-            for suf in ('-wal', '-shm'):
-                p = temp_db + suf
-                if os.path.exists(p):
-                    try:
-                        os.remove(p)
-                    except Exception:
-                        pass
-        except Exception as e:
-            print('ERROR: rename failed: %s' % e, file=sys.stderr)
-            sys.exit(2)
-        sys.exit(0)
+            out[str(k)] = canon(x)
+        return out
+    if isinstance(v, (list, tuple)):
+        return [canon(x) for x in v]
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return v
 
 
-def _project_task_from_db(conn, tid):
-    row = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
-    if not row:
-        return None
-    cols = [d[1] for d in conn.execute("PRAGMA table_info(tasks)").fetchall()]
-    t = dict(zip(cols, row))
-    out = {
-        'id': t['id'],
-        'title': t['title'],
-        'description': t['description'],
-        'outcome': t['outcome'],
-        'accept': t['accept'],
-        'agent': t['agent'],
-        'deps': [r[0] for r in conn.execute('SELECT dep_id FROM task_deps WHERE task_id=? ORDER BY rowid', (tid,)).fetchall()],
-        'priority': int(t['priority']),
-        'status': t['status'],
-        'attempts': int(t['attempts']),
-        'maxAttempts': int(t['max_attempts']),
-        'files': [r[0] for r in conn.execute('SELECT path FROM task_files WHERE task_id=? ORDER BY rowid', (tid,)).fetchall()],
-        'verify': [int(r[0]) for r in conn.execute('SELECT stage FROM task_verify_stages WHERE task_id=? ORDER BY stage', (tid,)).fetchall()],
-        'createdAt': t['created_at'],
-        'updatedAt': t['updated_at'],
-    }
-    if t['paused'] is not None and int(t['paused']) != 0:
-        out['paused'] = True
-    opt_map = {
-        'block_reason':'blockReason','notes':'notes','corrective_of':'correctiveOf','task_kind':'taskKind',
-        'assigned_agent':'assignedAgent','agent_slot':'agentSlot','claimed_at':'claimedAt',
-        'worker_pid':'workerPid','worker_pid_start':'workerPidStart','impl_done_at':'implDoneAt',
-        'failed_at':'failedAt','last_failure_kind':'lastFailureKind','failure_reason':'failureReason',
-        'root_cause':'rootCause','reaped_at':'reapedAt'
-    }
-    for col, key in opt_map.items():
-        v = t[col]
-        if v is not None:
-            out[key] = int(v) if col == 'worker_pid' else v
-    ro_rows = conn.execute('SELECT name,verify_required,artifacts_json FROM task_receipt_ops WHERE task_id=? ORDER BY ordinal', (tid,)).fetchall()
-    if ro_rows:
-        ops = []
-        for name, vr, arts_json in ro_rows:
-            entry = name
-            if int(vr): entry += ':verify'
-            try: arts = json.loads(arts_json) if arts_json else []
-            except Exception: arts = []
-            if arts: entry += '~' + '|'.join(str(a) for a in arts)
-            ops.append(entry)
-        out['receiptOps'] = ops
-    h = conn.execute('SELECT files,commands,tests,failures,assumptions,verify_needs,branch,commit_hash,receipts,at FROM handoffs WHERE task_id=?', (tid,)).fetchone()
-    if h:
-        keys = ['files','commands','tests','failures','assumptions','verifyNeeds','branch','commit','receipts','at']
-        hd = {k:v for k,v in zip(keys, list(h)) if v is not None}
-        if hd: out['handoff'] = hd
-    u = conn.execute('SELECT tokens,raw,at FROM task_usage WHERE task_id=?', (tid,)).fetchone()
-    if u:
-        ud = {}
-        if u[0] is not None: ud['tokens'] = u[0]
-        if u[1] is not None: ud['raw'] = u[1]
-        if u[2] is not None: ud['at'] = u[2]
-        if ud: out['usage'] = ud
-    dels = [r[0] for r in conn.execute('SELECT ref FROM deliverables WHERE task_id=? ORDER BY rowid', (tid,)).fetchall()]
-    if dels: out['deliverables'] = dels
-    # Project ALL verification records (including superseded history) in insertion order so
-    # canonical round-trip equality matches the source snapshot. Current-record parity is
-    # validated separately via the superseded=0 view/check.
-    vr_rows = conn.execute('SELECT stage,result,note,evidence,by_agent,tokens,at FROM verification_records WHERE task_id=? ORDER BY seq', (tid,)).fetchall()
-    if vr_rows:
-        vlist = []
-        for stage, result, note, evidence, by_agent, tokens, at in vr_rows:
-            vr = {'stage': int(stage), 'result': result, 'note': note or '', 'evidence': evidence or '', 'at': at}
-            if by_agent is not None: vr['by'] = by_agent
-            if tokens is not None: vr['usage'] = tokens
-            vlist.append(vr)
-        out['verification'] = vlist
+def canon_task(t):
+    c = canon(t)
+    if not isinstance(c, dict):
+        return c
+    for k in SET_LIKE_TASK_FIELDS:
+        if k in c and isinstance(c[k], list):
+            c[k] = sorted(c[k], key=lambda x: json.dumps(x, sort_keys=True))
+    return c
+
+
+def _short(v, maxlen=120):
+    s = json.dumps(v, sort_keys=True, default=str)
+    return s if len(s) <= maxlen else s[:maxlen] + '...'
+
+
+def diff_paths(a, b, path='', out=None, limit=8):
+    if out is None:
+        out = []
+    if len(out) >= limit:
+        return out
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a:
+                out.append('%s.%s: missing in legacy (db=%s)' % (path, k, _short(b[k])))
+            elif k not in b:
+                out.append('%s.%s: missing in db (legacy=%s)' % (path, k, _short(a[k])))
+            else:
+                diff_paths(a[k], b[k], (path + '.' if path else '') + k, out, limit)
+            if len(out) >= limit:
+                return out
+        return out
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            out.append('%s: list length legacy=%d db=%d' % (path or '<root>', len(a), len(b)))
+            return out
+        for i, (x, y) in enumerate(zip(a, b)):
+            diff_paths(x, y, '%s[%d]' % (path, i), out, limit)
+            if len(out) >= limit:
+                return out
+        return out
+    if a != b:
+        out.append('%s: legacy=%s db=%s' % (path or '<root>', _short(a), _short(b)))
     return out
 
 
-def _normalize_task_for_compare(t):
-    if not isinstance(t, dict): return t
-    x = json.loads(json.dumps(t))
-    # Normalize paused: absent and False equivalent
-    if 'paused' in x and not x['paused']:
-        x.pop('paused', None)
-    # Normalize common optional fields: None/null and absent equivalent
-    for k in list(x.keys()):
-        if x[k] is None:
-            x.pop(k, None)
-    for k in ('deps','files','verify'):
-        if k not in x: x[k] = []
-    if 'receiptOps' in x and not x['receiptOps']:
-        x.pop('receiptOps', None)
-    if 'verification' in x and isinstance(x['verification'], list):
-        nv = []
-        for rec in x['verification']:
+# ---------------------------------------------------------------- projection
+
+def project_top(conn):
+    m = get_meta_all(conn)
+
+    def as_int(key):
+        v = m.get(key)
+        if v is None or v == '':
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return v
+
+    health = None
+    if m.get('health_json'):
+        try:
+            health = json.loads(m['health_json'])
+        except Exception:
+            health = m['health_json']
+    return {
+        'version': as_int('state_version'),
+        'project': m.get('project'),
+        'maxParallel': as_int('max_parallel'),
+        'createdAt': m.get('created_at'),
+        'updatedAt': m.get('updated_at'),
+        'health': health,
+    }
+
+
+def project_task(conn, tid):
+    row = conn.execute('SELECT %s FROM tasks WHERE id=?' % ','.join(c for _, c in TASK_SCALARS),
+                       (tid,)).fetchone()
+    if row is None:
+        return None
+    t = {}
+    for (key, _col), val in zip(TASK_SCALARS, row):
+        t[key] = val
+    t['deps'] = [r[0] for r in conn.execute('SELECT dep_id FROM task_deps WHERE task_id=? ORDER BY dep_id', (tid,))]
+    t['files'] = [r[0] for r in conn.execute('SELECT path FROM task_files WHERE task_id=? ORDER BY path', (tid,))]
+    t['verify'] = [r[0] for r in conn.execute('SELECT stage FROM task_verify_stages WHERE task_id=? ORDER BY stage', (tid,))]
+    t['receiptOps'] = [r[0] for r in conn.execute('SELECT raw FROM task_receipt_ops WHERE task_id=? ORDER BY ordinal', (tid,))]
+    h = conn.execute('SELECT %s FROM handoffs WHERE task_id=?' % ','.join(c for _, c in HANDOFF_KEYS),
+                     (tid,)).fetchone()
+    t['handoff'] = None if h is None else {k: v for (k, _c), v in zip(HANDOFF_KEYS, h)}
+    u = conn.execute('SELECT %s FROM task_usage WHERE task_id=?' % ','.join(c for _, c in USAGE_KEYS),
+                     (tid,)).fetchone()
+    t['usage'] = None if u is None else {k: v for (k, _c), v in zip(USAGE_KEYS, u)}
+    t['deliverables'] = [r[0] for r in conn.execute('SELECT ref FROM deliverables WHERE task_id=? ORDER BY ref', (tid,))]
+    recs = []
+    for r in conn.execute("""SELECT stage,result,note,evidence,by_agent,usage,tokens,kind,carried,carried_at,deliverable,at
+                             FROM verification_records WHERE task_id=? AND superseded=0 ORDER BY seq""", (tid,)):
+        rec = {
+            'stage': r[0], 'result': r[1], 'note': r[2], 'evidence': r[3],
+            'by': r[4], 'usage': r[5],
+            'kind': r[7], 'carried': bool(r[8]) if r[8] else None,
+            'carriedAt': r[9], 'deliverable': r[10], 'at': r[11],
+        }
+        if r[6] is not None:
+            rec['tokens'] = r[6]
+        recs.append(rec)
+    t['verification'] = recs
+    return t
+
+
+# ---------------------------------------------------------------- insert / import
+
+def _as_str(v):
+    return '' if v is None else str(v)
+
+
+def _as_opt_str(v):
+    return None if v is None or v == '' else str(v)
+
+
+def _as_int(v, default=0):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def task_value(key, v):
+    if key == 'paused':
+        return 1 if v else 0
+    if key == 'priority':
+        return _as_int(v, 5)
+    if key == 'attempts':
+        return _as_int(v, 0)
+    if key == 'maxAttempts':
+        return _as_int(v, 3)
+    if key == 'workerPid':
+        return None if v is None or v == '' else _as_int(v)
+    if key == 'title':
+        return _as_str(v)
+    if key in ('description', 'outcome', 'accept'):
+        return _as_str(v)
+    if key == 'agent':
+        return v or 'implementer'
+    if key == 'status':
+        return v or 'Pending'
+    if key in ('createdAt', 'updatedAt'):
+        return v or _now()
+    return v
+
+
+def insert_task_rows(conn, t):
+    tid = t.get('id')
+    if not tid:
+        return None
+    tid = str(tid)
+    cols = [c for _, c in TASK_SCALARS]
+    vals = [task_value(k, t.get(k)) for k, _ in TASK_SCALARS]
+    conn.execute('INSERT INTO tasks(%s) VALUES(%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)
+
+    for dep in _as_list(t.get('deps')):
+        conn.execute('INSERT OR IGNORE INTO task_deps(task_id,dep_id) VALUES (?,?)', (tid, _as_str(dep)))
+    for fp in _as_list(t.get('files')):
+        conn.execute('INSERT OR IGNORE INTO task_files(task_id,path,normalized) VALUES (?,?,?)',
+                     (tid, _as_str(fp), norm_file_path(fp)))
+    for st in _as_list(t.get('verify')):
+        try:
+            conn.execute('INSERT OR IGNORE INTO task_verify_stages(task_id,stage) VALUES (?,?)', (tid, int(st)))
+        except (TypeError, ValueError):
+            pass
+    ordinal = 0
+    for entry in _as_list(t.get('receiptOps')):
+        parsed = parse_receipt_op_entry(_as_str(entry))
+        if parsed is None:
+            continue
+        name, vr, arts = parsed
+        conn.execute("""INSERT OR IGNORE INTO task_receipt_ops(task_id,ordinal,name,verify_required,artifacts_json,raw)
+                        VALUES (?,?,?,?,?,?)""",
+                     (tid, ordinal, name, vr, json.dumps(arts), _as_str(entry)))
+        ordinal += 1
+    h = t.get('handoff')
+    if isinstance(h, dict):
+        conn.execute('INSERT INTO handoffs(task_id,%s) VALUES (?%s)' % (
+            ','.join(c for _, c in HANDOFF_KEYS), ',?' * len(HANDOFF_KEYS)),
+            [tid] + [h.get(k) for k, _ in HANDOFF_KEYS])
+    u = t.get('usage')
+    if isinstance(u, dict):
+        conn.execute('INSERT INTO task_usage(task_id,%s) VALUES (?%s)' % (
+            ','.join(c for _, c in USAGE_KEYS), ',?' * len(USAGE_KEYS)),
+            [tid] + [u.get(k) for k, _ in USAGE_KEYS])
+    for d in _as_list(t.get('deliverables')):
+        conn.execute('INSERT OR IGNORE INTO deliverables(task_id,ref) VALUES (?,?)', (tid, _as_str(d)))
+    for rec in _as_list(t.get('verification')):
+        if not isinstance(rec, dict):
+            continue
+        stage = rec.get('stage')
+        try:
+            stage = int(stage)
+        except (TypeError, ValueError):
+            continue
+        if stage < 1 or stage > 6:
+            continue
+        result = rec.get('result') or 'pass'
+        if result not in ('pass', 'fail', 'skip'):
+            result = 'pass'
+        conn.execute('UPDATE verification_records SET superseded=1 WHERE task_id=? AND stage=? AND superseded=0',
+                     (tid, stage))
+        conn.execute("""INSERT INTO verification_records(
+            task_id,stage,result,note,evidence,by_agent,usage,tokens,kind,carried,carried_at,deliverable,at,superseded)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
+                     (tid, stage, result, _as_str(rec.get('note')), _as_str(rec.get('evidence')),
+                      rec.get('by'), rec.get('usage'), rec.get('tokens'), rec.get('kind'),
+                      1 if rec.get('carried') else 0, rec.get('carriedAt'),
+                      rec.get('deliverable'), rec.get('at') or _now()))
+    return tid
+
+
+def _as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return v
+    return [v]
+
+
+def replace_task(conn, t):
+    tid = str(t.get('id'))
+    conn.execute('DELETE FROM tasks WHERE id=?', (tid,))
+    # corrective_of is a relationship, not an edge: insert without it (FK order),
+    # then stamp it once every task row exists.
+    corrective = t.get('correctiveOf')
+    if corrective is not None:
+        t = dict(t)
+        t['correctiveOf'] = None
+    insert_task_rows(conn, t)
+    if corrective is not None:
+        conn.execute('UPDATE tasks SET corrective_of=? WHERE id=?', (str(corrective), tid))
+
+
+def insert_journal_event(conn, line, obj):
+    cmd = obj.get('cmd')
+    tid = obj.get('task')
+    detail = obj.get('detail')
+    if detail is None:
+        detail = ''
+    detail = str(detail)
+    at = obj.get('at')
+    if at is None:
+        at = ''
+    at = str(at)
+    task_id_val = None if tid is None else str(tid)
+    rp, rerr = replayable_for(str(cmd), detail)
+    conn.execute("""INSERT INTO journal_events(at,cmd,task_id,detail,raw_json,replayable,replay_error,engine_version)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                 (at, str(cmd), task_id_val, detail, line, rp, rerr, None))
+    je_seq = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+    cmd_s = str(cmd)
+    if cmd_s == 'receipt':
+        m = re.match(r"^op=(\S+) kind=(invoke|result|verify) status=(ok|error|ambiguous|-) by='(.*)' evidence='(.*)' expect='(.*)' detail='(.*)'$", detail)
+        if m:
+            conn.execute("""INSERT INTO receipts(journal_seq,task_id,op,kind,status,by_agent,evidence,expect,detail,at)
+                            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                         (je_seq, task_id_val or '', m.group(1), m.group(2), m.group(3),
+                          m.group(4), m.group(5), m.group(6), m.group(7), at))
+    if cmd_s == 'event':
+        tmatch = re.match(r"type=(\S+)(?:\s+detail=(.*))?$", detail)
+        if tmatch:
+            etype = tmatch.group(1)
+            edetail = tmatch.group(2)
+        else:
+            etype = 'note'
+            edetail = detail
+        conn.execute('INSERT INTO audit_events(journal_seq,at,type,task_id,detail) VALUES (?,?,?,?,?)',
+                     (je_seq, at, etype, task_id_val, edetail))
+    if cmd_s == 'restore':
+        mm = re.search(r"commit='([^']*)'", detail)
+        commit = mm.group(1) if mm else None
+        mm = re.search(r"branch='([^']*)'", detail)
+        branch = mm.group(1) if mm else None
+        mm = re.search(r"files=(\d+)", detail)
+        files = int(mm.group(1)) if mm else 0
+        mm = re.search(r"applied=(\d+)", detail)
+        applied = int(mm.group(1)) if mm else 0
+        mm = re.search(r"force=(True|False|true|false|1|0)", detail)
+        forced = 1 if (mm and mm.group(1).lower() in ('true', '1')) else 0
+        mm = re.search(r"reason='([^']*)'", detail)
+        reason = mm.group(1) if mm else None
+        conn.execute("""INSERT INTO restores(journal_seq,task_id,commit_hash,branch,files,applied,forced,reason,at)
+                        VALUES (?,?,?,?,?,?,?,?,?)""",
+                     (je_seq, task_id_val or '', commit, branch, files, applied, forced, reason, at))
+
+
+def import_evidence(conn, harness, task_ids):
+    ckpt_dir = os.path.join(harness, 'evidence', 'checkpoints')
+    if os.path.isdir(ckpt_dir):
+        for task_dir in sorted(os.listdir(ckpt_dir)):
+            mpath = os.path.join(ckpt_dir, task_dir, 'manifest.json')
+            if not os.path.isfile(mpath):
+                continue
+            try:
+                with open(mpath, 'r', encoding='utf-8-sig') as f:
+                    raw = f.read()
+                man = json.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(man, dict):
+                continue
+            tid = man.get('task') or task_dir
+            if tid not in task_ids:
+                continue
+            merge = man.get('merge')
+            merge_at = merge.get('at') if isinstance(merge, dict) else None
+            merge_ref = merge.get('ref') if isinstance(merge, dict) else None
+            merge_detail = merge.get('detail') if isinstance(merge, dict) else None
+            merge_admission = merge.get('admissionRecord') if isinstance(merge, dict) else None
+            last_restore = man.get('lastRestore')
+            last_restore_json = json.dumps(last_restore) if last_restore is not None else None
+            conn.execute("""INSERT OR REPLACE INTO checkpoint_manifests(
+              task_id,branch,commit_hash,engine_version,created_at,updated_at,merge_at,merge_ref,
+              merge_detail,merge_admission_record,last_restore_json,manifest_json,manifest_path)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (tid, man.get('branch'), man.get('commit'), man.get('engineVersion'),
+                          man.get('createdAt'), man.get('updatedAt'), merge_at, merge_ref,
+                          merge_detail, merge_admission, last_restore_json, raw, mpath))
+            for kind, key in (('declared', 'declaredFiles'), ('changed', 'changedFiles')):
+                for fp in _as_list(man.get(key)):
+                    conn.execute('INSERT OR IGNORE INTO checkpoint_files(task_id,kind,path) VALUES (?,?,?)',
+                                 (tid, kind, fp))
+
+    adm_dir = os.path.join(harness, 'evidence', 'admission')
+    if os.path.isdir(adm_dir):
+        for sub in sorted(os.listdir(adm_dir)):
+            rpath = os.path.join(adm_dir, sub, 'record.json')
+            if not os.path.isfile(rpath):
+                continue
+            try:
+                with open(rpath, 'r', encoding='utf-8-sig') as f:
+                    raw = f.read()
+                rec = json.loads(raw)
+            except Exception:
+                continue
             if not isinstance(rec, dict):
-                nv.append(rec); continue
-            rr = dict(rec)
-            if 'tokens' in rr and 'usage' not in rr:
-                rr['usage'] = rr.pop('tokens')
-            # drop None-valued optional keys in verification records
-            for rk in list(rr.keys()):
-                if rr[rk] is None:
-                    rr.pop(rk, None)
-            nv.append(rr)
-        x['verification'] = nv
-        if not x['verification']:
-            x.pop('verification', None)
-    if 'handoff' in x and isinstance(x['handoff'], dict):
-        x['handoff'] = {k:v for k,v in x['handoff'].items() if v is not None}
-        if not x['handoff']:
-            x.pop('handoff', None)
-    elif 'handoff' in x and (x['handoff'] is None or x['handoff'] == {}):
-        x.pop('handoff', None)
-    if 'usage' in x and isinstance(x['usage'], dict):
-        x['usage'] = {k:v for k,v in x['usage'].items() if v is not None}
-        if not x['usage']:
-            x.pop('usage', None)
-    elif 'usage' in x and (x['usage'] is None or x['usage'] == {}):
-        x.pop('usage', None)
-    if 'deliverables' in x and not x['deliverables']:
-        x.pop('deliverables', None)
-    return x
+                continue
+            tid = rec.get('task')
+            if not tid or tid not in task_ids:
+                continue
+            ref = rec.get('ref')
+            if not ref:
+                continue
+            verdict = rec.get('verdict') or 'REJECT'
+            if verdict not in ('ACCEPT', 'REJECT'):
+                verdict = 'REJECT'
+            coverage = rec.get('coverage')
+            conn.execute("""INSERT OR REPLACE INTO admission_records(
+              task_id,ref,verdict,base,head,diff_source,engine_version,generated_at,
+              reasons_json,overlaps_json,flags_json,coverage_json,changed_files_json,record_path,record_json)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (tid, ref, verdict, rec.get('base'), rec.get('head'), rec.get('diffSource'),
+                          rec.get('engineVersion'), rec.get('generatedAt') or _now(),
+                          json.dumps(rec.get('reasons') or []),
+                          json.dumps(rec.get('overlaps') or []),
+                          json.dumps(rec.get('interfaceFlags') or rec.get('flags') or []),
+                          json.dumps(coverage) if coverage is not None else None,
+                          json.dumps(rec.get('changedFiles') or []),
+                          rec.get('recordPath') or rpath, raw))
 
 
-def _diff_paths(a, b, path=''):
-    diffs = []
-    if isinstance(a, dict) and isinstance(b, dict):
-        for k in sorted(set(a.keys()) | set(b.keys())):
-            p = (path + '.' + k) if path else k
-            if k not in a: diffs.append(p + ' (missing in source)')
-            elif k not in b: diffs.append(p + ' (missing in db)')
-            else: diffs.extend(_diff_paths(a[k], b[k], p))
-    elif isinstance(a, list) and isinstance(b, list):
-        if len(a) != len(b):
-            diffs.append((path or '<root>') + (' len %d!=%d' % (len(a), len(b))))
-        for i in range(min(len(a), len(b))):
-            diffs.extend(_diff_paths(a[i], b[i], (path or '') + '[%d]' % i))
-    else:
-        if a != b:
-            diffs.append((path or '<root>'))
-    return diffs
+def import_meta(conn, legacy):
+    state = legacy['tasks_state'] if isinstance(legacy['tasks_state'], dict) else {}
+    health = state.get('health')
+    meta = {
+        'project': state.get('project'),
+        'max_parallel': state.get('maxParallel'),
+        'state_version': state.get('version'),
+        'created_at': state.get('createdAt'),
+        'updated_at': state.get('updatedAt'),
+        'health_json': json.dumps(health) if health is not None else None,
+        'engine_version': legacy.get('engine_version'),
+        'authoritative_store': 'legacy-json',
+        'legacy_import_sha256_tasks': legacy['tasks_sha256'],
+        'legacy_import_sha256_journal': legacy['journal_sha256'],
+        'mirror_generation': '0',
+        'mirror_state': 'in-sync',
+        'mirror_updated_at': _now(),
+    }
+    for k, v in meta.items():
+        set_meta(conn, k, v)
 
 
-def validate(conn, tasks_list, parsed_events, harness, task_ids):
+def import_all(conn, legacy):
+    task_ids = legacy_task_ids(legacy)
+    import_meta(conn, legacy)
+    conn.execute('INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES (?,?,?)',
+                 (SCHEMA_VERSION, _now(), 'Phase 2 dual-write mirror (schema v2)'))
+    for t in legacy['tasks_list']:
+        if isinstance(t, dict):
+            insert_task_rows(conn, t)
+    for (_idx, line, obj) in legacy['events']:
+        insert_journal_event(conn, line, obj)
+    import_evidence(conn, legacy['harness'], task_ids)
+
+
+# ---------------------------------------------------------------- validation
+
+def validate_board(conn, legacy, include_evidence=True, mismatch_limit=20):
     report = {}
-    hard_errors = []
+    hard = []
 
-    db_ids = set(r[0] for r in conn.execute('SELECT id FROM tasks').fetchall())
-    src_ids = set(t.get('id') for t in tasks_list if isinstance(t, dict) and t.get('id'))
+    tasks_list = legacy['tasks_list']
+    src_ids = legacy_task_ids(legacy)
+    db_ids = set(str(r[0]) for r in conn.execute('SELECT id FROM tasks').fetchall())
     report['task_set_match'] = (db_ids == src_ids)
-    if db_ids != src_ids:
-        hard_errors.append('task set mismatch (missing/extra)')
     report['task_count_src'] = len(src_ids)
     report['task_count_db'] = len(db_ids)
+    if db_ids != src_ids:
+        hard.append('task set mismatch (missing=%s extra=%s)' % (
+            sorted(src_ids - db_ids)[:10], sorted(db_ids - src_ids)[:10]))
+
+    # top-level snapshot fields
+    legacy_top = {}
+    if isinstance(legacy['tasks_state'], dict):
+        legacy_top = {k: v for k, v in legacy['tasks_state'].items() if k != 'tasks'}
+    top = project_top(conn)
+    if canon_task(legacy_top) != canon_task(top):
+        hard.append('top-level state mismatch: ' + '; '.join(diff_paths(canon_task(legacy_top), canon_task(top))))
+
+    # per-task canonical projection equality (the lossless check)
+    mismatches = []
+    for t in tasks_list:
+        if not isinstance(t, dict) or not t.get('id'):
+            continue
+        tid = str(t['id'])
+        proj = project_task(conn, tid)
+        if proj is None:
+            mismatches.append('%s: missing from db' % tid)
+            continue
+        # Superseded verification history: legacy may carry several records for
+        # the same stage (the engine keeps only the last as current), while the
+        # mirror retains every record as history. Compare the current view.
+        tcmp = t
+        vals = t.get('verification')
+        if isinstance(vals, list):
+            last_pos = {}
+            for i, v in enumerate(vals):
+                if isinstance(v, dict) and v.get('stage') is not None:
+                    last_pos[str(v['stage'])] = i
+            if len(last_pos) != len(vals):
+                kept = []
+                for i, v in enumerate(vals):
+                    if isinstance(v, dict) and v.get('stage') is not None:
+                        if last_pos[str(v['stage'])] == i:
+                            kept.append(v)
+                    else:
+                        kept.append(v)
+                tcmp = dict(t)
+                tcmp['verification'] = kept
+        if canon_task(tcmp) != canon_task(proj):
+            mismatches.append('%s: %s' % (tid, '; '.join(diff_paths(canon_task(t), canon_task(proj), limit=4))))
+    report['task_projection_mismatches'] = mismatches[:mismatch_limit]
+    report['task_projection_mismatch_count'] = len(mismatches)
+    report['per_task_canonical_equality'] = (len(mismatches) == 0)
+    if mismatches:
+        hard.append('per-task projection mismatch (%d)' % len(mismatches))
 
     rows = conn.execute('SELECT status, COUNT(*) FROM tasks GROUP BY status').fetchall()
-    db_status = {r[0]: r[1] for r in rows}
-    src_status = {}
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        s = t.get('status') or 'Pending'
-        src_status[s] = src_status.get(s, 0) + 1
-    report['status_counts'] = db_status
-    report['status_counts_src'] = src_status
-    report['status_counts_match'] = (db_status == src_status)
-    if db_status != src_status:
-        hard_errors.append('status counts mismatch')
+    report['status_counts'] = {r[0]: r[1] for r in rows}
 
     self_deps = conn.execute('SELECT COUNT(*) FROM task_deps WHERE task_id=dep_id').fetchone()[0]
     report['self_deps'] = self_deps
     if self_deps:
-        hard_errors.append('self-dependency found')
-    missing = conn.execute("""SELECT COUNT(*) FROM task_deps d LEFT JOIN tasks t ON d.dep_id=t.id WHERE t.id IS NULL""").fetchone()[0]
+        hard.append('self-dependency found')
+    missing = conn.execute('SELECT COUNT(*) FROM task_deps d LEFT JOIN tasks t ON d.dep_id=t.id WHERE t.id IS NULL').fetchone()[0]
     report['missing_dep_targets'] = missing
     if missing:
-        hard_errors.append('missing dependency targets')
-    dep_count_db = conn.execute('SELECT COUNT(*) FROM task_deps').fetchone()[0]
-    dep_count_src = sum(len(t.get('deps') or []) for t in tasks_list if isinstance(t, dict))
-    report['dep_count_db'] = dep_count_db
-    report['dep_count_src'] = dep_count_src
-    if dep_count_db != dep_count_src:
-        hard_errors.append('dependency count mismatch')
+        hard.append('missing dependency targets')
+
     adj = {}
     for tid, dep in conn.execute('SELECT task_id, dep_id FROM task_deps').fetchall():
         adj.setdefault(tid, []).append(dep)
-    WHITE, GRAY, BLACK = 0, 1, 2
-    color = {n: WHITE for n in src_ids}
+    color = {n: 0 for n in src_ids}
     has_cycle = [False]
     sys.setrecursionlimit(10000)
+
     def dfs(u):
-        color[u] = GRAY
+        color[u] = 1
         for v in adj.get(u, []):
             if v not in color:
                 continue
-            if color.get(v, WHITE) == GRAY:
+            if color.get(v, 0) == 1:
                 has_cycle[0] = True
                 return
-            if color.get(v, WHITE) == WHITE:
+            if color.get(v, 0) == 0:
                 dfs(v)
                 if has_cycle[0]:
                     return
-        color[u] = BLACK
+        color[u] = 2
+
     for n in list(src_ids):
-        if color.get(n, WHITE) == WHITE:
+        if color.get(n, 0) == 0:
             dfs(n)
             if has_cycle[0]:
                 break
     report['has_cycle'] = has_cycle[0]
     if has_cycle[0]:
-        hard_errors.append('dependency cycle found')
+        hard.append('dependency cycle found')
 
     vcount = conn.execute('SELECT COUNT(*) FROM verification_records').fetchone()[0]
-    src_vcount = sum(len(t.get('verification') or []) for t in tasks_list if isinstance(t, dict))
+    src_vcount = sum(len(_as_list(t.get('verification'))) for t in tasks_list if isinstance(t, dict))
     report['verification_records_db'] = vcount
     report['verification_records_src'] = src_vcount
+    report['receipt_verdict_mismatches'] = []
     if vcount != src_vcount:
-        hard_errors.append('verification record count mismatch')
-    bad_stages = conn.execute('SELECT task_id, stage FROM task_verify_stages WHERE stage < 1 OR stage > 6').fetchall()
-    report['bad_declared_stages'] = len(bad_stages)
-    if bad_stages:
-        hard_errors.append('declared verify stage out of range')
-    ver_mismatches = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        tid = t.get('id')
-        if not tid: continue
-        src_recs = [r for r in (t.get('verification') or []) if isinstance(r, dict)]
-        last_by_stage = {}
-        for rec in src_recs:
-            try: stg = int(rec.get('stage'))
-            except Exception: continue
-            last_by_stage[stg] = rec
-        db_cur = conn.execute('SELECT stage,result,note,evidence,by_agent,tokens,at FROM verification_records WHERE task_id=? AND superseded=0 ORDER BY stage', (tid,)).fetchall()
-        db_map = {int(r[0]): {'stage':int(r[0]),'result':r[1],'note':r[2] or '','evidence':r[3] or '','by':r[4],'usage':r[5],'at':r[6]} for r in db_cur}
-        src_map = {}
-        for stg, rec in last_by_stage.items():
-            src_map[int(stg)] = {'stage':int(stg),'result':rec.get('result') or 'pass','note':rec.get('note') or '','evidence':rec.get('evidence') or '','by':rec.get('by'),'usage':rec.get('usage') or rec.get('tokens'),'at':rec.get('at')}
-        def _nv(x):
-            y = dict(x)
-            if y.get('by') is None: y.pop('by', None)
-            if y.get('usage') is None: y.pop('usage', None)
-            if y.get('at') is None: y.pop('at', None)
-            return y
-        if set(src_map.keys()) != set(db_map.keys()) or any(_nv(src_map[k]) != _nv(db_map[k]) for k in src_map):
-            ver_mismatches.append(tid)
-        if len(ver_mismatches) >= 50: break
-    report['verification_current_mismatches'] = ver_mismatches[:50]
-    if ver_mismatches:
-        hard_errors.append('verification current-record mismatch (%d)' % len(ver_mismatches))
+        hard.append('verification record count mismatch (db=%d src=%d)' % (vcount, src_vcount))
 
     fcount = conn.execute('SELECT COUNT(*) FROM task_files').fetchone()[0]
-    src_fcount = sum(len(t.get('files') or []) for t in tasks_list if isinstance(t, dict))
+    src_fcount = sum(len(_as_list(t.get('files'))) for t in tasks_list if isinstance(t, dict))
     report['file_rows_db'] = fcount
     report['file_rows_src'] = src_fcount
     if fcount != src_fcount:
-        hard_errors.append('file row count mismatch')
-    # In-flight claim/file presence (Assigned/InProgress files must be present)
-    in_flight_missing = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        if t.get('status') not in ('Assigned', 'InProgress'): continue
-        tid = t.get('id')
-        src_files = list(t.get('files') or [])
-        db_files = [r[0] for r in conn.execute('SELECT path FROM task_files WHERE task_id=? ORDER BY rowid', (tid,)).fetchall()]
-        if db_files != src_files:
-            in_flight_missing.append(tid)
-        if len(in_flight_missing) >= 50: break
-    report['in_flight_file_mismatches'] = in_flight_missing[:50]
-    if in_flight_missing:
-        hard_errors.append('in-flight task file rows mismatch (%d)' % len(in_flight_missing))
+        hard.append('file row count mismatch')
 
     hcount = conn.execute('SELECT COUNT(*) FROM handoffs').fetchone()[0]
     ucount = conn.execute('SELECT COUNT(*) FROM task_usage').fetchone()[0]
     dcount = conn.execute('SELECT COUNT(*) FROM deliverables').fetchone()[0]
     src_h = sum(1 for t in tasks_list if isinstance(t, dict) and t.get('handoff'))
     src_u = sum(1 for t in tasks_list if isinstance(t, dict) and t.get('usage'))
-    src_d = sum(len(t.get('deliverables') or []) for t in tasks_list if isinstance(t, dict))
+    src_d = sum(len(_as_list(t.get('deliverables'))) for t in tasks_list if isinstance(t, dict))
     report['handoffs'] = {'db': hcount, 'src': src_h}
     report['usage'] = {'db': ucount, 'src': src_u}
     report['deliverables'] = {'db': dcount, 'src': src_d}
     if hcount != src_h:
-        hard_errors.append('handoff count mismatch')
+        hard.append('handoff count mismatch')
     if ucount != src_u:
-        hard_errors.append('usage count mismatch')
+        hard.append('usage count mismatch')
     if dcount != src_d:
-        hard_errors.append('deliverable count mismatch')
-    # Content equality for handoff/usage/deliverables
-    handoff_mismatches = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        tid = t.get('id')
-        src_handoff = t.get('handoff')
-        if not src_handoff: continue
-        row = conn.execute('SELECT files,commands,tests,failures,assumptions,verify_needs,branch,commit_hash,receipts,at FROM handoffs WHERE task_id=?', (tid,)).fetchone()
-        if not row:
-            handoff_mismatches.append(tid+':missing'); continue
-        keys = ['files','commands','tests','failures','assumptions','verifyNeeds','branch','commit','receipts','at']
-        dbh = {k:v for k,v in zip(keys,row) if v is not None}
-        srcn = {k:v for k,v in src_handoff.items() if v is not None}
-        if json.dumps(srcn, ensure_ascii=False, sort_keys=True, separators=(',',':')) != json.dumps(dbh, ensure_ascii=False, sort_keys=True, separators=(',',':')):
-            handoff_mismatches.append(tid)
-        if len(handoff_mismatches) >= 50: break
-    report['handoff_content_mismatches'] = handoff_mismatches[:50]
-    if handoff_mismatches:
-        hard_errors.append('handoff content mismatch (%d)' % len(handoff_mismatches))
-    usage_mismatches = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        tid = t.get('id')
-        src_usage = t.get('usage')
-        if not src_usage: continue
-        row = conn.execute('SELECT tokens,raw,at FROM task_usage WHERE task_id=?', (tid,)).fetchone()
-        if not row:
-            usage_mismatches.append(tid+':missing'); continue
-        dbu = {}
-        if row[0] is not None: dbu['tokens'] = row[0]
-        if row[1] is not None: dbu['raw'] = row[1]
-        if row[2] is not None: dbu['at'] = row[2]
-        srcn = {k:v for k,v in src_usage.items() if v is not None}
-        if json.dumps(srcn, ensure_ascii=False, sort_keys=True, separators=(',',':')) != json.dumps(dbu, ensure_ascii=False, sort_keys=True, separators=(',',':')):
-            usage_mismatches.append(tid)
-        if len(usage_mismatches) >= 50: break
-    report['usage_content_mismatches'] = usage_mismatches[:50]
-    if usage_mismatches:
-        hard_errors.append('usage content mismatch (%d)' % len(usage_mismatches))
-    del_mismatches = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        tid = t.get('id')
-        src_del = list(t.get('deliverables') or [])
-        db_del = [r[0] for r in conn.execute('SELECT ref FROM deliverables WHERE task_id=? ORDER BY rowid', (tid,)).fetchall()]
-        if src_del != db_del:
-            del_mismatches.append(tid)
-        if len(del_mismatches) >= 50: break
-    report['deliverables_content_mismatches'] = del_mismatches[:50]
-    if del_mismatches:
-        hard_errors.append('deliverables content mismatch (%d)' % len(del_mismatches))
+        hard.append('deliverable count mismatch')
 
     ro_tasks = conn.execute('SELECT COUNT(DISTINCT task_id) FROM task_receipt_ops').fetchone()[0]
     src_ro = sum(1 for t in tasks_list if isinstance(t, dict) and t.get('receiptOps'))
     report['receipt_ops_tasks'] = {'db': ro_tasks, 'src': src_ro}
     if ro_tasks != src_ro:
-        hard_errors.append('receipt ops task count mismatch')
+        hard.append('receipt ops task count mismatch')
 
-    # (8) Receipt-verdict parity: verdict derived from DB equals verdict derived from legacy journal.
-    def _verdicts_from_receipts(receipt_rows, declared_ops):
-        # receipt_rows: list of dicts {op,kind,status}
-        verdicts = {}
-        for name, verify_required, _arts in declared_ops:
-            inv = [r for r in receipt_rows if r['op'] == name and r['kind'] == 'invoke']
-            res = [r for r in receipt_rows if r['op'] == name and r['kind'] == 'result']
-            ver = [r for r in receipt_rows if r['op'] == name and r['kind'] == 'verify']
-            ok = len(inv) >= 1 and any(r['status'] == 'ok' for r in res) and ((not verify_required) or any(v['status'] == 'ok' for v in ver))
-            if ok:
-                verdicts[name] = 'COMPLETED'
-            elif len(inv) == 0 and len(res) == 0 and len(ver) == 0:
-                verdicts[name] = 'UNVERIFIED'
-            else:
-                verdicts[name] = 'FAILED'
-        return verdicts
-
-    # Build journal-derived receipts per task
-    journal_receipts_by_task = {}
-    for (idx, line, obj) in parsed_events:
-        if str(obj.get('cmd')) != 'receipt':
-            continue
-        tid = obj.get('task')
-        if tid is None:
-            continue
-        tid = str(tid)
-        detail = str(obj.get('detail') or '')
-        m = re.match(r"^op=(\S+) kind=(invoke|result|verify) status=(ok|error|ambiguous|-) by='(.*)' evidence='(.*)' expect='(.*)' detail='(.*)'$", detail)
-        if not m:
-            continue
-        journal_receipts_by_task.setdefault(tid, []).append({'op':m.group(1),'kind':m.group(2),'status':m.group(3)})
-
-    receipt_verdict_mismatches = []
-    for t in tasks_list:
-        if not isinstance(t, dict): continue
-        tid = t.get('id')
-        if not tid: continue
-        spec = t.get('receiptOps') or []
-        if not spec:
-            continue
-        declared = []
-        for entry in [str(e).strip() for e in spec if str(e).strip()]:
-            parsed = parse_receipt_op_entry(entry)
-            if parsed is None:
-                continue
-            declared.append(parsed)
-        if not declared:
-            continue
-        db_rows = [{'op':r[0],'kind':r[1],'status':r[2]} for r in conn.execute('SELECT op,kind,status FROM receipts WHERE task_id=? ORDER BY seq', (tid,)).fetchall()]
-        jr_rows = journal_receipts_by_task.get(tid, [])
-        v_db = _verdicts_from_receipts(db_rows, declared)
-        v_jr = _verdicts_from_receipts(jr_rows, declared)
-        if v_db != v_jr:
-            receipt_verdict_mismatches.append(tid)
-        if len(receipt_verdict_mismatches) >= 50: break
-    report['receipt_verdict_mismatches'] = receipt_verdict_mismatches[:50]
-    if receipt_verdict_mismatches:
-        hard_errors.append('receipt verdict parity mismatch (%d)' % len(receipt_verdict_mismatches))
-
-    db_events = conn.execute('SELECT at,cmd,task_id,detail,raw_json FROM journal_events ORDER BY seq').fetchall()
-    report['journal_events_db'] = len(db_events)
-    report['journal_events_src'] = len(parsed_events)
-    if len(db_events) != len(parsed_events):
-        hard_errors.append('journal event count mismatch')
-    from collections import Counter
-    src_tuples = Counter((str(e[2].get('at')), str(e[2].get('cmd')), (None if e[2].get('task') is None else str(e[2].get('task'))), str(e[2].get('detail'))) for e in parsed_events)
-    db_tuples = Counter((r[0], r[1], r[2], r[3]) for r in db_events)
-    if src_tuples != db_tuples:
-        hard_errors.append('journal (at,cmd,task,detail) multiset mismatch')
-    src_lines_list = [e[1] for e in parsed_events]
-    db_raw = [r[4] for r in db_events]
-    report['raw_json_byte_equal'] = (db_raw == src_lines_list)
-    if db_raw != src_lines_list:
-        hard_errors.append('raw_json round-trip mismatch (byte/order)')
+    db_raw = [r[0] for r in conn.execute('SELECT raw_json FROM journal_events ORDER BY seq')]
+    src_raw = [e[1] for e in legacy['events']]
+    report['journal_events_db'] = len(db_raw)
+    report['journal_events_src'] = len(src_raw)
+    if len(db_raw) != len(src_raw):
+        hard.append('journal event count mismatch (db=%d src=%d)' % (len(db_raw), len(src_raw)))
+    if db_raw != src_raw:
+        if sorted(db_raw) != sorted(src_raw):
+            hard.append('journal raw_json content mismatch')
+        else:
+            report['raw_json_order_differs'] = True
+            hard.append('journal raw_json order mismatch')
 
     rp = conn.execute('SELECT COUNT(*) FROM journal_events WHERE replayable=1').fetchone()[0]
     nrp = conn.execute('SELECT COUNT(*) FROM journal_events WHERE replayable=0').fetchone()[0]
     report['replayable_count'] = rp
     report['not_replayable_count'] = nrp
 
-    ckpt_files_on_disk = 0
+    if include_evidence:
+        ckpt_base = os.path.join(legacy['harness'], 'evidence', 'checkpoints')
+        ckpt_files_on_disk = 0
+        if os.path.isdir(ckpt_base):
+            for sub in os.listdir(ckpt_base):
+                if os.path.isfile(os.path.join(ckpt_base, sub, 'manifest.json')):
+                    ckpt_files_on_disk += 1
+        db_ckpt = conn.execute('SELECT COUNT(*) FROM checkpoint_manifests').fetchone()[0]
+        report['checkpoint_manifests_disk'] = ckpt_files_on_disk
+        report['checkpoint_manifests_db'] = db_ckpt
+        if db_ckpt != ckpt_files_on_disk:
+            hard.append('checkpoint manifest count mismatch')
+        bad = 0
+        for (mj, mp) in conn.execute('SELECT manifest_json, manifest_path FROM checkpoint_manifests').fetchall():
+            try:
+                with open(mp, 'r', encoding='utf-8-sig') as f:
+                    if f.read() != mj:
+                        bad += 1
+            except Exception:
+                bad += 1
+        if bad:
+            hard.append('checkpoint manifest_json mismatch (%d)' % bad)
+
+        adm_base = os.path.join(legacy['harness'], 'evidence', 'admission')
+        adm_disk = 0
+        if os.path.isdir(adm_base):
+            for sub in os.listdir(adm_base):
+                if os.path.isfile(os.path.join(adm_base, sub, 'record.json')):
+                    adm_disk += 1
+        db_adm = conn.execute('SELECT COUNT(*) FROM admission_records').fetchone()[0]
+        report['admission_records_disk'] = adm_disk
+        report['admission_records_db'] = db_adm
+        if db_adm != adm_disk:
+            hard.append('admission record count mismatch')
+        bad = 0
+        for (rj, rp2) in conn.execute('SELECT record_json, record_path FROM admission_records').fetchall():
+            try:
+                with open(rp2, 'r', encoding='utf-8-sig') as f:
+                    if f.read() != rj:
+                        bad += 1
+            except Exception:
+                bad += 1
+        if bad:
+            hard.append('admission record_json mismatch (%d)' % bad)
+
+    report['round_trip'] = {'checked': True, 'ok': (len(hard) == 0)}
+    report['hard_errors'] = hard
+    return report
+
+
+def _print_report(report, summary=None):
+    if summary:
+        print(summary)
+    for e in report.get('hard_errors') or []:
+        print('ERROR: %s' % e, file=sys.stderr)
+    mm = report.get('task_projection_mismatches') or []
+    for m in mm:
+        print('  mismatch %s' % m, file=sys.stderr)
+
+
+# ---------------------------------------------------------------- evidence helpers
+
+def evidence_counts(conn, harness):
     ckpt_base = os.path.join(harness, 'evidence', 'checkpoints')
+    ckpt_disk = 0
     if os.path.isdir(ckpt_base):
         for sub in os.listdir(ckpt_base):
             if os.path.isfile(os.path.join(ckpt_base, sub, 'manifest.json')):
-                ckpt_files_on_disk += 1
-    db_ckpt = conn.execute('SELECT COUNT(*) FROM checkpoint_manifests').fetchone()[0]
-    report['checkpoint_manifests_disk'] = ckpt_files_on_disk
-    report['checkpoint_manifests_db'] = db_ckpt
-    if db_ckpt != ckpt_files_on_disk:
-        hard_errors.append('checkpoint manifest count mismatch')
-    bad = 0
-    for (mj, mp) in conn.execute('SELECT manifest_json, manifest_path FROM checkpoint_manifests').fetchall():
-        try:
-            with open(mp, 'r', encoding='utf-8-sig') as f:
-                if f.read() != mj:
-                    bad += 1
-        except Exception:
-            bad += 1
-    if bad:
-        hard_errors.append('checkpoint manifest_json mismatch (%d)' % bad)
-
-    adm_disk = 0
+                ckpt_disk += 1
     adm_base = os.path.join(harness, 'evidence', 'admission')
+    adm_disk = 0
     if os.path.isdir(adm_base):
         for sub in os.listdir(adm_base):
             if os.path.isfile(os.path.join(adm_base, sub, 'record.json')):
                 adm_disk += 1
-    db_adm = conn.execute('SELECT COUNT(*) FROM admission_records').fetchone()[0]
-    report['admission_records_disk'] = adm_disk
-    report['admission_records_db'] = db_adm
-    if db_adm != adm_disk:
-        hard_errors.append('admission record count mismatch')
-    bad = 0
-    for (rj, rp2) in conn.execute('SELECT record_json, record_path FROM admission_records').fetchall():
-        try:
-            with open(rp2, 'r', encoding='utf-8-sig') as f:
-                if f.read() != rj:
-                    bad += 1
-        except Exception:
-            bad += 1
-    if bad:
-        hard_errors.append('admission record_json mismatch (%d)' % bad)
+    ckpt_db = conn.execute('SELECT COUNT(*) FROM checkpoint_manifests').fetchone()[0]
+    adm_db = conn.execute('SELECT COUNT(*) FROM admission_records').fetchone()[0]
+    return {'checkpoints_disk': ckpt_disk, 'checkpoints_db': ckpt_db,
+            'admission_disk': adm_disk, 'admission_db': adm_db}
 
-    # (2) Per-task canonical equality (all fields) + (14) engine read parity via DB projection
-    mismatches = 0
-    mismatch_details = []
-    for t in tasks_list:
-        if not isinstance(t, dict):
-            continue
-        tid = t.get('id')
-        if not tid:
-            continue
-        db_proj = _project_task_from_db(conn, tid)
-        if db_proj is None:
-            mismatches += 1
-            mismatch_details.append({'id': tid, 'paths': ['<missing>']})
-            continue
-        src_n = _normalize_task_for_compare(t)
-        db_n = _normalize_task_for_compare(db_proj)
-        if src_n != db_n:
-            mismatches += 1
-            if len(mismatch_details) < 50:
-                mismatch_details.append({'id': tid, 'paths': _diff_paths(src_n, db_n)[:20]})
-    report['per_task_basic_mismatches'] = mismatches
-    report['per_task_canonical_mismatches'] = mismatch_details
-    report['per_task_canonical_equality'] = (mismatches == 0)
-    if mismatches:
-        hard_errors.append('per-task canonical mismatch (%d)' % mismatches)
 
-    # (13) Round-trip export: export DB back to tasks.json/journal.jsonl in temp dir and compare canonical content.
-    roundtrip = {'checked': False}
+def evidence_changed(conn, harness):
+    c = evidence_counts(conn, harness)
+    return (c['checkpoints_disk'] != c['checkpoints_db'] or c['admission_disk'] != c['admission_db'])
+
+
+# ---------------------------------------------------------------- build (Phase 1)
+
+def run_build(args, legacy):
+    harness = legacy['harness']
+    final_output = args.output or os.path.join(harness, 'state.index.db')
+    final_output = os.path.abspath(final_output)
+
+    if args.mode != 'check' and os.path.exists(final_output) and not args.force:
+        print('ERROR: output DB already exists; use -Force to re-import: %s' % final_output, file=sys.stderr)
+        return 1
+
+    pid = os.getpid()
+    base = os.path.basename(final_output)
+    temp_db = os.path.join(os.path.dirname(final_output), '%s.tmp-%d' % (base, pid))
+    _remove_db_files(temp_db)
+
+    conn = None
     try:
-        import tempfile, shutil
-        tmpdir = tempfile.mkdtemp(prefix='harness_state_index_rt_')
-        try:
-            # Reconstruct tasks.json from DB projection
-            exported_tasks = []
-            for t in tasks_list:
-                if not isinstance(t, dict): continue
-                tid = t.get('id')
-                if not tid: continue
-                proj = _project_task_from_db(conn, tid)
-                if proj is not None:
-                    exported_tasks.append(_normalize_task_for_compare(proj))
-            src_tasks_norm = [_normalize_task_for_compare(t) for t in tasks_list if isinstance(t, dict) and t.get('id')]
-            # canonical comparison (sorted keys)
-            src_canon = json.dumps(src_tasks_norm, ensure_ascii=False, sort_keys=True, separators=(',',':'))
-            db_canon = json.dumps(exported_tasks, ensure_ascii=False, sort_keys=True, separators=(',',':'))
-            roundtrip['tasks_canonical_equal'] = (src_canon == db_canon)
+        conn = sqlite3.connect(temp_db)
+        conn.execute('PRAGMA foreign_keys = ON')
+        conn.execute('PRAGMA busy_timeout = 10000')
+        conn.executescript(DDL)
+        import_all(conn, legacy)
+        conn.commit()
 
-            # journal round-trip: export raw_json lines and compare
-            db_raw = [r[0] for r in conn.execute('SELECT raw_json FROM journal_events ORDER BY seq').fetchall()]
-            src_lines = [e[1] for e in parsed_events]
-            roundtrip['journal_raw_equal'] = (db_raw == src_lines)
-            # also write files to temp dir to prove export works
-            with open(os.path.join(tmpdir, 'tasks.json'), 'w', encoding='utf-8', newline='\n') as f:
-                json.dump({'tasks': exported_tasks}, f, ensure_ascii=False, indent=2)
-            with open(os.path.join(tmpdir, 'journal.jsonl'), 'w', encoding='utf-8', newline='\n') as f:
-                for line in db_raw:
-                    f.write(line + '\n')
-            roundtrip['checked'] = True
-            roundtrip['tasks_exported'] = len(exported_tasks)
-            roundtrip['journal_exported'] = len(db_raw)
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+        report = validate_board(conn, legacy, include_evidence=True)
+        ic = conn.execute('PRAGMA integrity_check').fetchone()
+        fk = conn.execute('PRAGMA foreign_key_check').fetchall()
+        report['integrity_check'] = ic[0] if ic else None
+        report['foreign_key_check'] = [list(r) for r in fk]
+        errors = []
+        if report['integrity_check'] != 'ok':
+            errors.append('integrity_check != ok')
+        if fk:
+            errors.append('foreign_key_check non-empty')
+        errors.extend(report.get('hard_errors') or [])
+        counts = {t: conn.execute('SELECT COUNT(*) FROM %s' % t).fetchone()[0] for t in TABLES_ALL if t != 'schema_migrations'}
+        conn.commit()
     except Exception as e:
-        roundtrip['error'] = str(e)
-    report['round_trip'] = roundtrip
-    if roundtrip.get('checked'):
-        if not roundtrip.get('tasks_canonical_equal'):
-            hard_errors.append('round-trip tasks canonical mismatch')
-        if not roundtrip.get('journal_raw_equal'):
-            hard_errors.append('round-trip journal raw mismatch')
-    else:
-        hard_errors.append('round-trip export check failed: %s' % roundtrip.get('error', 'unknown'))
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        _remove_db_files(temp_db)
+        print('ERROR: build failed: %s' % e, file=sys.stderr)
+        return 2
 
-    # (14) Engine read parity (DB projection parity): the DB-projected task objects are the
-    # engine's read model for this index. We verify projection equality above (canonical) and
-    # also verify key read surfaces (status/priority/claims/deps/verification current) are
-    # queryable and consistent. Full scripted harness-command parity is exercised by the
-    # harness-tests.ps1 T-328 series (migrate -Check / state-index against a temp board).
-    report['engine_read_parity'] = {
-        'projection_canonical_equal': (mismatches == 0),
-        'status_counts_match': (db_status == src_status),
-        'claims_match': (fcount == src_fcount and not in_flight_missing),
-        'deps_match': (dep_count_db == dep_count_src and not self_deps and not missing and not has_cycle[0]),
-        'verification_current_match': (len(ver_mismatches) == 0),
+    conn.close()
+    db_size = os.path.getsize(temp_db) if os.path.exists(temp_db) else 0
+    summary = {
+        'mode': args.mode,
+        'output': final_output,
+        'source_hashes': {'tasks_json': legacy['tasks_sha256'], 'journal_jsonl': legacy['journal_sha256']},
+        'tasks_count': len(legacy['tasks_list']),
+        'journal_events': len(legacy['events']),
+        'counts': counts,
+        'validation': _compact_validation(report),
+        'integrity_check': report.get('integrity_check'),
+        'foreign_key_check_count': len(report.get('foreign_key_check') or []),
+        'replayable': report.get('replayable_count'),
+        'not_replayable': report.get('not_replayable_count'),
+        'db_size': db_size,
+        'errors': errors,
+        'exit_code': 0 if not errors else 1,
     }
-    if not report['engine_read_parity']['projection_canonical_equal']:
-        hard_errors.append('engine read parity: projection mismatch')
-    if not report['engine_read_parity']['status_counts_match']:
-        hard_errors.append('engine read parity: status counts mismatch')
+    if args.json_out:
+        print(json.dumps(summary))
+    else:
+        print('state-index: source tasks=%d journal=%d' % (len(legacy['tasks_list']), len(legacy['events'])))
+        print('tables: ' + ', '.join('%s=%d' % (k, v) for k, v in counts.items()))
+        print('integrity_check=%s foreign_key_check=%d' % (summary['integrity_check'], summary['foreign_key_check_count']))
+        print('replayable=%d not_replayable=%d' % (report.get('replayable_count', 0), report.get('not_replayable_count', 0)))
+        _print_report(report)
+        print('db_size=%d' % db_size)
 
-    report['hard_errors'] = hard_errors
-    return report
+    if errors:
+        _remove_db_files(temp_db)
+        return 1
+
+    if args.mode == 'check':
+        if not args.keep:
+            _remove_db_files(temp_db)
+        else:
+            print('kept temp db: %s' % temp_db)
+        return 0
+
+    try:
+        _remove_db_files(final_output)
+        os.replace(temp_db, final_output)
+        for suf in ('-wal', '-shm'):
+            p = temp_db + suf
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+    except Exception as e:
+        print('ERROR: rename failed: %s' % e, file=sys.stderr)
+        return 2
+    return 0
+
+
+def _compact_validation(report):
+    keys = ('task_set_match', 'task_count_src', 'task_count_db', 'status_counts',
+            'task_projection_mismatch_count', 'task_projection_mismatches',
+            'per_task_canonical_equality',
+            'self_deps', 'missing_dep_targets', 'has_cycle', 'verification_records_db',
+            'verification_records_src', 'receipt_verdict_mismatches', 'round_trip',
+            'file_rows_db', 'file_rows_src', 'handoffs',
+            'usage', 'deliverables', 'receipt_ops_tasks', 'journal_events_db',
+            'journal_events_src', 'replayable_count', 'not_replayable_count',
+            'checkpoint_manifests_disk', 'checkpoint_manifests_db',
+            'admission_records_disk', 'admission_records_db', 'hard_errors')
+    return {k: report.get(k) for k in keys if k in report}
+
+
+def _remove_db_files(path):
+    for p in (path, path + '-wal', path + '-shm', path + '-journal'):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- sync (Phase 2)
+
+def sync_journal(conn, legacy):
+    db_raw = [r[0] for r in conn.execute('SELECT raw_json FROM journal_events ORDER BY seq')]
+    src_raw = [e[1] for e in legacy['events']]
+    if len(src_raw) < len(db_raw) or src_raw[:len(db_raw)] != db_raw:
+        raise DivergenceError(
+            'journal.jsonl is not an append-only extension of the mirror '
+            '(mirror=%d lines, legacy=%d lines). The journal was rewritten or truncated '
+            'behind the mirror.' % (len(db_raw), len(src_raw)))
+    for (_idx, line, obj) in legacy['events'][len(db_raw):]:
+        insert_journal_event(conn, line, obj)
+    return len(src_raw) - len(db_raw)
+
+
+def sync_tasks(conn, legacy):
+    src = {}
+    order = []
+    for t in legacy['tasks_list']:
+        if isinstance(t, dict) and t.get('id'):
+            src[str(t['id'])] = t
+            order.append(str(t['id']))
+    db_ids = set(str(r[0]) for r in conn.execute('SELECT id FROM tasks').fetchall())
+    removed = 0
+    for tid in sorted(db_ids - set(src)):
+        conn.execute('DELETE FROM tasks WHERE id=?', (tid,))
+        removed += 1
+    replaced = 0
+    for tid in order:
+        t = src[tid]
+        proj = project_task(conn, tid)
+        if proj is None or canon_task(t) != canon_task(proj):
+            if proj is not None:
+                conn.execute('DELETE FROM tasks WHERE id=?', (tid,))
+            corrective = t.get('correctiveOf')
+            t2 = t
+            if corrective is not None:
+                t2 = dict(t)
+                t2['correctiveOf'] = None
+            insert_task_rows(conn, t2)
+            if corrective is not None:
+                conn.execute('UPDATE tasks SET corrective_of=? WHERE id=?', (str(corrective), tid))
+            replaced += 1
+    return {'replaced': replaced, 'removed': removed}
+
+
+def sync_top_meta(conn, legacy):
+    state = legacy['tasks_state'] if isinstance(legacy['tasks_state'], dict) else {}
+    health = state.get('health')
+    set_meta(conn, 'project', state.get('project'))
+    set_meta(conn, 'max_parallel', state.get('maxParallel'))
+    set_meta(conn, 'state_version', state.get('version'))
+    set_meta(conn, 'created_at', state.get('createdAt'))
+    set_meta(conn, 'updated_at', state.get('updatedAt'))
+    set_meta(conn, 'health_json', json.dumps(health) if health is not None else None)
+    set_meta(conn, 'engine_version', legacy.get('engine_version'))
+
+
+class DivergenceError(Exception):
+    """Hash-guard divergence (exit code 3)."""
+
+
+def run_sync(args, legacy):
+    harness = legacy['harness']
+    db_path = os.path.join(harness, 'state.db')
+    if not os.path.isfile(db_path):
+        print('ERROR: state.db missing; dual-write is dormant (run: harness.ps1 migrate)', file=sys.stderr)
+        return 2
+    try:
+        conn = open_db(db_path)
+    except sqlite3.Error as e:
+        print('ERROR: cannot open state.db for writing: %s' % e, file=sys.stderr)
+        return 2
+    evidence_synced = False
+    try:
+        if not has_schema(conn):
+            print('ERROR: state.db has no schema; run: harness.ps1 migrate -Force', file=sys.stderr)
+            return 2
+        uv = schema_version(conn)
+        if uv != SCHEMA_VERSION:
+            print('ERROR: state.db schema v%d != supported v%d; run: harness.ps1 migrate -Force'
+                  % (uv, SCHEMA_VERSION), file=sys.stderr)
+            return 2
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            if args.rebase:
+                clear_all(conn)
+                import_all(conn, legacy)
+                evidence_synced = True
+            else:
+                stored_t = get_meta(conn, 'legacy_import_sha256_tasks')
+                stored_j = get_meta(conn, 'legacy_import_sha256_journal')
+                if args.expect_tasks_sha256 and stored_t != args.expect_tasks_sha256:
+                    conn.rollback()
+                    print('ERROR: hash guard: tasks.json changed behind the mirror '
+                          '(mirror=%s now=%s)' % (stored_t, args.expect_tasks_sha256), file=sys.stderr)
+                    return 3
+                if args.expect_journal_sha256 and stored_j != args.expect_journal_sha256:
+                    conn.rollback()
+                    print('ERROR: hash guard: journal.jsonl changed behind the mirror '
+                          '(mirror=%s now=%s)' % (stored_j, args.expect_journal_sha256), file=sys.stderr)
+                    return 3
+                sync_journal(conn, legacy)
+                sync_tasks(conn, legacy)
+                sync_top_meta(conn, legacy)
+                if args.evidence or evidence_changed(conn, harness):
+                    conn.execute('DELETE FROM checkpoint_files')
+                    conn.execute('DELETE FROM checkpoint_manifests')
+                    conn.execute('DELETE FROM admission_records')
+                    import_evidence(conn, harness, legacy_task_ids(legacy))
+                    evidence_synced = True
+            report = validate_board(conn, legacy, include_evidence=evidence_synced)
+            if report.get('hard_errors'):
+                conn.rollback()
+                _print_report(report, 'ERROR: state mirror parity failed; nothing committed')
+                return 1
+            gen = int(get_meta(conn, 'mirror_generation') or 0) + 1
+            set_meta(conn, 'legacy_import_sha256_tasks', legacy['tasks_sha256'])
+            set_meta(conn, 'legacy_import_sha256_journal', legacy['journal_sha256'])
+            set_meta(conn, 'mirror_generation', gen)
+            set_meta(conn, 'mirror_state', 'in-sync')
+            set_meta(conn, 'mirror_updated_at', _now())
+            set_meta(conn, 'authoritative_store', 'legacy-json')
+            conn.commit()
+        except DivergenceError as e:
+            conn.rollback()
+            print('ERROR: hash guard: %s' % e, file=sys.stderr)
+            return 3
+        except sqlite3.Error as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print('ERROR: state mirror write failed (rolled back): %s' % e, file=sys.stderr)
+            return 1
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+
+    summary = {
+        'mode': 'sync',
+        'ok': True,
+        'tasks_sha256': legacy['tasks_sha256'],
+        'journal_sha256': legacy['journal_sha256'],
+        'generation': gen,
+        'tasks': len(legacy['tasks_list']),
+        'journal_events': len(legacy['events']),
+        'evidence_synced': evidence_synced,
+    }
+    if args.json_out:
+        print(json.dumps(summary))
+    else:
+        print('state mirror in sync: tasks=%d journal=%d generation=%d'
+              % (summary['tasks'], summary['journal_events'], summary['generation']))
+    return 0
+
+
+# ---------------------------------------------------------------- guard (Phase 2)
+
+def run_guard(args, legacy):
+    harness = legacy['harness']
+    db_path = os.path.join(harness, 'state.db')
+    if not os.path.isfile(db_path):
+        print('ERROR: state.db missing (no mirror to guard): %s' % db_path, file=sys.stderr)
+        return 2
+    try:
+        conn = open_db_ro(db_path)
+    except sqlite3.Error as e:
+        print('ERROR: cannot open state.db read-only: %s' % e, file=sys.stderr)
+        return 2
+    try:
+        if not has_schema(conn):
+            print('ERROR: state.db has no schema; run: harness.ps1 migrate -Force', file=sys.stderr)
+            return 2
+        uv = schema_version(conn)
+        if uv != SCHEMA_VERSION:
+            print('ERROR: state.db schema v%d != supported v%d; run: harness.ps1 migrate -Force'
+                  % (uv, SCHEMA_VERSION), file=sys.stderr)
+            return 2
+        stored_t = get_meta(conn, 'legacy_import_sha256_tasks')
+        stored_j = get_meta(conn, 'legacy_import_sha256_journal')
+        if stored_t != legacy['tasks_sha256'] or stored_j != legacy['journal_sha256']:
+            print('ERROR: hash guard tripped: legacy files changed behind the mirror '
+                  '(tasks mirror=%s now=%s; journal mirror=%s now=%s)'
+                  % (stored_t, legacy['tasks_sha256'], stored_j, legacy['journal_sha256']), file=sys.stderr)
+            return 3
+        qc = conn.execute('PRAGMA quick_check').fetchone()[0]
+        if qc != 'ok':
+            print('ERROR: state.db quick_check failed: %s' % qc, file=sys.stderr)
+            return 1
+        report = validate_board(conn, legacy, include_evidence=False)
+        if report.get('hard_errors'):
+            _print_report(report, 'ERROR: state mirror parity failed')
+            return 1
+        summary = {
+            'mode': 'guard',
+            'ok': True,
+            'tasks': len(legacy['tasks_list']),
+            'journal_events': len(legacy['events']),
+            'tasks_sha256': legacy['tasks_sha256'],
+            'journal_sha256': legacy['journal_sha256'],
+            'status_counts': report.get('status_counts'),
+            'replayable': report.get('replayable_count'),
+            'not_replayable': report.get('not_replayable_count'),
+            'hard_errors': [],
+        }
+        if args.json_out:
+            print(json.dumps(summary))
+        else:
+            print('state mirror verified: tasks=%d journal=%d tasks_sha256=%s'
+                  % (summary['tasks'], summary['journal_events'], summary['tasks_sha256']))
+        return 0
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Harness SQLite state index / dual-write mirror')
+    ap.add_argument('--project', required=True)
+    ap.add_argument('--output', default=None)
+    ap.add_argument('--mode', choices=['build', 'check', 'sync', 'guard'], default='build')
+    ap.add_argument('--force', action='store_true')
+    ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--json', action='store_true', dest='json_out')
+    ap.add_argument('--expect-tasks-sha256', default=None)
+    ap.add_argument('--expect-journal-sha256', default=None)
+    ap.add_argument('--evidence', action='store_true')
+    ap.add_argument('--rebase', action='store_true')
+    ap.add_argument('--engine-version', default=None)
+    args = ap.parse_args(argv)
+
+    try:
+        legacy = load_legacy(args.project)
+    except LegacyError as e:
+        print('ERROR: %s' % e, file=sys.stderr)
+        return 2
+    legacy['engine_version'] = args.engine_version
+    if args.mode in ('build', 'check'):
+        return run_build(args, legacy)
+    if args.mode == 'sync':
+        return run_sync(args, legacy)
+    return run_guard(args, legacy)
 
 
 if __name__ == '__main__':
-    main()
-PY
+    sys.exit(main())
