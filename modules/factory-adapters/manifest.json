@@ -94,7 +94,7 @@
     {
       "src": "adapters/llama-swap/local-README.md",
       "dest": "factory/adapters/llama-swap/local-README.md",
-      "sha256": "F7FE0B0D42E037A4014E973D4B7B00ACC26DED8358F6F1ABAC135D288F73DA36"
+      "sha256": "9715414104951ACC94E41CD50BEAEDF13E740286B849AA160D8C1BD443AA1BE5"
     },
     {
       "src": "adapters/llama-swap/README.md",
