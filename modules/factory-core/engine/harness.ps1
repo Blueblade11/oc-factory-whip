@@ -2867,6 +2867,111 @@ function Start-Task {
     Write-Output "$Id -> InProgress"
 }
 
+function Get-PsParseErrors {
+    # T370 (#457): self-contained PowerShell AST parse for the impl-done syntax
+    # gate. Deliberately reimplemented INSIDE the engine (same
+    # [System.Management.Automation.Language.Parser]::ParseFile contract as
+    # tools/syntax-guard.ps1) so the engine never depends on a tools/ shim path:
+    # engine files install standalone into an orchestration/harness tree.
+    # ParseFile only reads the file - the target script is NEVER executed.
+    # Returns @() of @{ File; Line; Column; Message } for every parse error.
+    param([string]$FilePath)
+    $errs = @()
+    if ([string]::IsNullOrWhiteSpace($FilePath)) { return $errs }
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $errs }
+    $resolved = (Resolve-Path -LiteralPath $FilePath).Path
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($resolved, [ref]$tokens, [ref]$parseErrors)
+    foreach ($e in @($parseErrors)) {
+        if ($null -eq $e) { continue }
+        $line = 0
+        $col = 0
+        if ($null -ne $e.Extent) { $line = [int]$e.Extent.StartLineNumber; $col = [int]$e.Extent.StartColumnNumber }
+        $errs += [PSCustomObject]@{ File = $resolved; Line = $line; Column = $col; Message = [string]$e.Message }
+    }
+    return $errs
+}
+
+function Test-ImplDoneSyntaxFullTree {
+    # T370 (#457): full-tree parse trigger - any changed path is an engine or
+    # tool path (source or installed layout: engine, harness install dir,
+    # tools/, factory-tools module).
+    param([string[]]$ChangedFiles)
+    foreach ($f in @($ChangedFiles)) {
+        $norm = ([string]$f).Replace('\', '/').ToLowerInvariant()
+        while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+        if ($norm.StartsWith('modules/factory-core/engine/') -or
+            $norm.StartsWith('orchestration/harness/') -or
+            $norm.StartsWith('tools/') -or
+            $norm.StartsWith('modules/factory-tools/')) { return $true }
+    }
+    return $false
+}
+
+function Get-ImplDoneSyntaxTargets {
+    # T370 (#457): which .ps1 files impl-done must parse.
+    #   changed-file mode: every changed .ps1 that still exists on disk (a
+    #                      deleted file has nothing to parse);
+    #   FULL-TREE mode   : when any changed path is an engine/tool path, the
+    #                      whole project tree is parsed - a syntax error
+    #                      anywhere would ship with the change.
+    # Deterministic: Get-ChildItem order, no duplicates.
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = [System.Collections.Generic.List[string]]::new()
+    $fullTree = Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles
+    if ($fullTree) {
+        $rootResolved = (Resolve-Path -LiteralPath $ProjectRoot).Path
+        # Same skip set as tools/syntax-guard.ps1 defaults (no generated/VCS trees).
+        $skipDirs = @('.git', '.harness', 'node_modules', 'worktrees')
+        $items = @(Get-ChildItem -LiteralPath $rootResolved -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { [System.IO.Path]::GetExtension($_.Name) -ieq '.ps1' })
+        foreach ($item in $items) {
+            $full = [string]$item.FullName
+            $rel = $full
+            if ($full.StartsWith($rootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $rel = $full.Substring($rootResolved.Length).TrimStart('\', '/')
+            }
+            $skip = $false
+            foreach ($seg in @($rel -split '[\\/]')) {
+                if ($skipDirs -contains $seg) { $skip = $true; break }
+            }
+            if ($skip) { continue }
+            if (-not $targets.Contains($full)) { $targets.Add($full) }
+        }
+    }
+    else {
+        foreach ($f in @($ChangedFiles)) {
+            $rel = ([string]$f).Replace('\', '/')
+            if ([System.IO.Path]::GetExtension($rel) -ine '.ps1') { continue }
+            $full = Join-Path $ProjectRoot ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                if (-not $targets.Contains($full)) { $targets.Add($full) }
+            }
+        }
+    }
+    return @($targets.ToArray())
+}
+
+function Assert-ImplDoneSyntax {
+    # T370 (#457): refuse impl-done when a .ps1 in scope does not parse.
+    # Runs BEFORE any state/journal/checkpoint mutation: a refusal leaves the
+    # board, the journal and the checkpoint manifest untouched (fail closed).
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = @(Get-ImplDoneSyntaxTargets -ProjectRoot $ProjectRoot -ChangedFiles $ChangedFiles)
+    $lines = @()
+    foreach ($path in $targets) {
+        foreach ($e in @(Get-PsParseErrors -FilePath $path)) {
+            $lines += ('{0}:{1}:{2}: {3}' -f $e.File, $e.Line, $e.Column, $e.Message)
+        }
+    }
+    if ($lines.Count -gt 0) {
+        $mode = 'changed .ps1'
+        if (Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles) { $mode = 'full tree (engine/tool change)' }
+        throw ("impl-done refused: syntax error ({0} parse error(s) in {1} file(s) checked, {2} mode):`n{3}" -f $lines.Count, $targets.Count, $mode, ($lines -join [Environment]::NewLine))
+    }
+}
+
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -2882,6 +2987,11 @@ function Complete-Impl {
     if (-not $FilesList.Count) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     $Files = ($FilesList -join ',')
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
+    # T370 (#457): SYNTAX GATE - every changed .ps1 (full tree when an engine/tool
+    # path changed) must parse before the handoff is accepted. Runs before the
+    # receipt gate and before any journal/state/checkpoint write: a refusal
+    # leaves the board, the journal and the manifest untouched.
+    Assert-ImplDoneSyntax -ProjectRoot $projectRoot -ChangedFiles $FilesList
     # T032 (issue #84): the RECEIPT GATE - when the task declares expected tool
     # operations, a success handoff requires authoritative execution receipts
     # (invoke + result [+ outcome-verification for :verify ops]) for EVERY
