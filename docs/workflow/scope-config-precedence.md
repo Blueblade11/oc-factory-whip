@@ -61,7 +61,7 @@ pwsh -NoProfile -File tools/scope-config-audit.ps1 -Json -OutputPath .harness/ev
 Hermetic (fixture) run:
 
 ```
-pwsh -NoProfile -File tests/scope/scope-config-audit-tests.ps1
+pwsh -NoProfile -File modules/factory-tools/tools/scope-config-audit-tests.ps1
 ```
 
 The tool never modifies any input. Input SHA-256s are recorded and (in tests) verified unchanged. Exit codes: 0 no finding at/above -FailOn; 1 findings; 2 usage/IO error.
