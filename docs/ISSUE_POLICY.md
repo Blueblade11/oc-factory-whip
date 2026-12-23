@@ -5,6 +5,23 @@ harness development. This policy tells Oscar (the orchestrator) how to classify,
 create, update and close issues — and why GitHub is never a hard dependency for
 running the harness locally.
 
+## Harness/factory task scope (canonical source only)
+
+Harness and factory tasks (`Tnnn` on the harness board) and the
+`Blueblade11/oc-factory-whip` tracker belong to the canonical harness source
+repository. A session whose active project is **not** that repository - in
+particular a project carrying a project-local `.factory/` layer or a copied
+`.harness/` engine - must **never** create, claim, start, verify, complete or
+comment on harness/factory tasks, and must never file or comment on
+`Blueblade11/oc-factory-whip` issues or PRs. A project-local board holds only
+that project's own tasks, scoped to that project's own issue tracker.
+
+The engine enforces this deterministically (T361, issue #442): mutation verbs
+refuse canonical `Tnnn` ids and canonical-repo issue targets when the project is
+a project-local harness copy. The canonical source is detected by marker (git
+remote slug, `.harness/canonical-source`, or explicit `-CanonicalSource`), never
+by a hardcoded machine path.
+
 ## Classification
 
 Classify every incoming request automatically (do not ask the human to classify):
