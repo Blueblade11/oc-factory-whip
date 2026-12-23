@@ -46,3 +46,4 @@ desktop.ini
 # === Machine-local dispatch-gate state (D-232 / #386) ===
 tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
+tools/dispatch-queue.json
