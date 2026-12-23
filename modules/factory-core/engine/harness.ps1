@@ -1028,9 +1028,38 @@ function Init-Harness {
     Write-Output "Harness initialized: $harnessDir"
 }
 
+function Assert-NotOneOffProject {
+    # T430 (#530): shift-left one-off project guard. A project marked oneOff=true
+    # in the central projects registry must NEVER create board tasks or issues
+    # through the factory engine. Deterministic (canonical registry by default,
+    # env override for tests) and fail-closed on a corrupt registry.
+    param([string]$ProjectPath)
+    $regPath = $env:OPENCODE_FACTORY_PROJECT_REGISTRY
+    if (-not $regPath) {
+        $default = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json'
+        if (-not (Test-Path -LiteralPath $default)) { return }
+        $regPath = $default
+    }
+    if (-not (Test-Path -LiteralPath $regPath)) { return }
+    try { $reg = Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json }
+    catch {
+        throw "ONE-OFF PROJECT GUARD: central registry is corrupt or unreadable ($regPath): $($_.Exception.Message). Restore or fix the registry; board operations are blocked fail-closed."
+    }
+    if ($null -eq $reg -or $null -eq $reg.projects) {
+        throw "ONE-OFF PROJECT GUARD: central registry invalid (missing projects): $regPath"
+    }
+    $n = ([System.IO.Path]::GetFullPath($ProjectPath)).TrimEnd('\','/')
+    foreach ($p in @($reg.projects | Where-Object { $_ })) {
+        $pp = ([System.IO.Path]::GetFullPath([string]$p.path)).TrimEnd('\','/')
+        if ($pp -ieq $n -and $null -ne $p.PSObject.Properties['oneOff'] -and [bool]$p.oneOff -eq $true) {
+            throw "ONE-OFF PROJECT REFUSAL: '$n' is marked oneOff=true in the project registry ($regPath). Refusing to add/claim/start board tasks through the factory engine. Use the project's own local .harness/ board with a project-local harness copy (T361 task-scope isolation)."
+        }
+    }
+}
 function Add-Task {
     param([string]$ProjectPath)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     $State = Read-State $harnessDir
 
@@ -2838,6 +2867,7 @@ function Assert-D224NoDuplicateSession {
 }
 function Claim-Task {
     param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
@@ -2894,6 +2924,7 @@ function Claim-Task {
 
 function Start-Task {
     param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
@@ -3986,6 +4017,7 @@ function Retitle-Task {
     # No-op (identical values) writes nothing - neither journal nor state.
     param([string]$ProjectPath, [bool]$HasDesc)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
     if (-not $Title.Trim()) { throw 'Title must not be empty' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T361 (issue #442): task-scope isolation guard.
