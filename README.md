@@ -70,15 +70,16 @@ fallback `basalt/qwen4-local` (manual one-line revert until automatic fallback
 lands). Custom agents also pin `basalt/qwen4-local` explicitly. No other standard
 agent resolves to a different model.
 
-Exception (owner-approved, D-018): the read-only `plan` (Perry) agent may pin the
-external managed model `opencode-go/kimi-k3.1-pro` (Perry is rarely called).
-OpenCode v2 has no per-agent fallback field, so `tools/perry-fallback.ps1`
-probes OpenCode Go reachability (free models-listing GET, no inference) and
-automatically rewrites only `agents.plan.model`: unavailable →
-`basalt/qwen4-local`; reachable again → `opencode-go/kimi-k3.1-pro`
-(T058, issue #115, design D-019). No other agent and the top-level default are
-affected, and Basalt single-residency is untouched (the fallback points Perry at
-the existing global default).
+Exception (owner-approved, D-018): the read-only `plan` (Perry) agent may pin an
+external managed model (Perry is rarely called). OpenCode v2 has no per-agent
+fallback field, so `tools/perry-fallback.ps1` reads the host adapter
+(`~/.config/opencode/adapters/plan-fallback.json`), probes the
+configured models endpoint (free GET, no inference) and automatically rewrites
+only `agents.plan.model` between the adapter's primary and fallback models
+(T058, issue #115, design D-019; adapter contract in
+`docs/workflow/model-fallback-adapter.md`). The shipped tool names no provider,
+model, endpoint or key path. No other agent and the top-level default are
+affected.
 
 Optional worker profiles are
 separately registered capabilities for bounded delegation through llama-swap;
