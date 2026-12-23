@@ -595,30 +595,43 @@ function Convert-TemplateToConfig {
     if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "template not found: $TemplatePath" }
     $cfg = (Get-Content -LiteralPath $TemplatePath -Raw) | ConvertFrom-Json
 
-    $cfg.providers.basalt.settings.baseURL = $InferenceBaseUrl
+    $basalt = $null
+    $providers = Get-ObjectMember $cfg 'providers'
+    if ($providers) { $basalt = Get-ObjectMember $providers 'basalt' }
+    $basaltSettings = $null
+    if ($basalt) { $basaltSettings = Get-ObjectMember $basalt 'settings' }
 
-    if ($ApiKeyFile) {
-        $cfg.providers.basalt.settings.apiKey = '{file:' + $ApiKeyFile + '}'
-    }
-    else {
-        # No API key file: omit the setting entirely rather than ship a broken placeholder.
-        $null = $cfg.providers.basalt.settings.PSObject.Properties.Remove('apiKey')
-        & $warnFn 'no API key file (-ApiKeyFile / $env:OPENCODE_API_KEY_FILE): omitted providers.basalt.settings.apiKey - set it manually before first use.'
-    }
+    if ($basaltSettings) {
+        $cfg.providers.basalt.settings.baseURL = $InferenceBaseUrl
 
-    if ($PythonwPath -and $UvxPath) {
-        $srv = $cfg.mcp.servers.'godot-ai'
-        $srv.command = @($srv.command | ForEach-Object {
-            if ($_ -eq '{{PYTHONW_PATH}}') { $PythonwPath }
-            elseif ($_ -eq '{{UVX_PATH}}') { $UvxPath }
-            else { $_ }
-        })
-    }
-    else {
-        if ($PythonwPath -or $UvxPath) {
-            & $warnFn 'godot-ai MCP needs BOTH -PythonwPath and -UvxPath; got only one - omitting the mcp section.'
+        if ($ApiKeyFile) {
+            $cfg.providers.basalt.settings.apiKey = '{file:' + $ApiKeyFile + '}'
         }
-        $null = $cfg.PSObject.Properties.Remove('mcp')
+        else {
+            # No API key file: omit the setting entirely rather than ship a broken placeholder.
+            $null = $cfg.providers.basalt.settings.PSObject.Properties.Remove('apiKey')
+            & $warnFn 'no API key file (-ApiKeyFile / $env:OPENCODE_API_KEY_FILE): omitted providers.basalt.settings.apiKey - set it manually before first use.'
+        }
+    }
+
+    $mcp = Get-ObjectMember $cfg 'mcp'
+    $godot = $null
+    if ($mcp) { $servers = Get-ObjectMember $mcp 'servers'; if ($servers) { $godot = Get-ObjectMember $servers 'godot-ai' } }
+    if ($godot -and (Test-ObjectMember $godot 'command')) {
+        if ($PythonwPath -and $UvxPath) {
+            $srv = $cfg.mcp.servers.'godot-ai'
+            $srv.command = @($srv.command | ForEach-Object {
+                if ($_ -eq '{{PYTHONW_PATH}}') { $PythonwPath }
+                elseif ($_ -eq '{{UVX_PATH}}') { $UvxPath }
+                else { $_ }
+            })
+        }
+        else {
+            if ($PythonwPath -or $UvxPath) {
+                & $warnFn 'godot-ai MCP needs BOTH -PythonwPath and -UvxPath; got only one - omitting the mcp section.'
+            }
+            $null = $cfg.PSObject.Properties.Remove('mcp')
+        }
     }
     return $cfg
 }
