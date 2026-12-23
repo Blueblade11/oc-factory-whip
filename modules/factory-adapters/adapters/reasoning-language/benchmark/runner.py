@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -88,6 +89,72 @@ def fetch_resident_models(api_key: str) -> list[str]:
     return [m.get("id", "") for m in (data.get("data") or [])]
 
 
+def load_schema_file(schema_file: str) -> tuple[dict, str]:
+    """Load a JSON schema file and return (schema_object, sha256_hex)."""
+    path = pathlib.Path(schema_file)
+    raw = path.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    try:
+        schema = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"--schema-file is not valid JSON: {path}: {exc}") from exc
+    if not isinstance(schema, dict):
+        raise ValueError(f"--schema-file must contain a JSON object: {path}")
+    return schema, sha256
+
+
+def build_response_format(
+    fmt: str, schema_file: str | None
+) -> tuple[str, dict | None, str | None]:
+    """Return (format_type, payload_value_or_None, schema_sha256_or_None).
+
+    fmt=none -> (\"none\", None, None) so the request payload is unchanged.
+    fmt=json_object -> OpenAI-style json_object response_format.
+    fmt=json_schema -> json_schema response_format; requires schema_file.
+    """
+    if fmt == "none":
+        if schema_file:
+            raise ValueError("--schema-file is only valid with --response-format json_schema")
+        return "none", None, None
+    if fmt == "json_object":
+        if schema_file:
+            raise ValueError("--schema-file is only valid with --response-format json_schema")
+        return "json_object", {"type": "json_object"}, None
+    if fmt == "json_schema":
+        if not schema_file:
+            raise ValueError("--response-format json_schema requires --schema-file")
+        schema, sha256 = load_schema_file(schema_file)
+        name = pathlib.Path(schema_file).stem or "response"
+        # Sanitize name to a conservative identifier (OpenAI-compatible).
+        name = re.sub(r"[^a-zA-Z0-9_-]+", "_", name).strip("_") or "response"
+        payload = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": name,
+                "schema": schema,
+                "strict": True,
+            },
+        }
+        return "json_schema", payload, sha256
+    raise ValueError(f"unknown response format: {fmt!r}")
+
+
+def response_format_for_task(
+    fmt_type: str, fmt_payload: dict | None, task: dict
+) -> tuple[str, dict | None]:
+    """Apply structured format only to JSON-targeted tasks; rubric/free-text stay free text.
+
+    This keeps rubric tasks free text (README/acceptance) while allowing
+    json_schema/json_object runs to constrain tool-selection / exact-json tasks.
+    """
+    if fmt_type == "none" or fmt_payload is None:
+        return "none", None
+    check = task.get("check") or {}
+    if check.get("type") == "exact" and check.get("mode") == "json":
+        return fmt_type, fmt_payload
+    return "none", None
+
+
 def require_resident_model(api_key: str, model: str) -> list[str]:
     """Pause/fail if the requested model is not resident. Never swaps models."""
     resident = fetch_resident_models(api_key)
@@ -100,7 +167,13 @@ def require_resident_model(api_key: str, model: str) -> list[str]:
     return resident
 
 
-def chat_call(messages: list[dict], api_key: str, max_tokens: int, model: str) -> dict:
+def chat_call(
+    messages: list[dict],
+    api_key: str,
+    max_tokens: int,
+    model: str,
+    response_format: dict | None = None,
+) -> dict:
     """One streaming chat call. Returns parsed record (raises on transport error)."""
     payload = {
         "model": model,
@@ -109,6 +182,9 @@ def chat_call(messages: list[dict], api_key: str, max_tokens: int, model: str) -
         "stream_options": {"include_usage": True},
         "max_tokens": max_tokens,
     }
+    # Only include response_format when explicitly requested; default path is unchanged.
+    if response_format is not None:
+        payload["response_format"] = response_format
     req = urllib.request.Request(
         API_URL,
         data=json.dumps(payload).encode("utf-8"),
@@ -167,7 +243,13 @@ def chat_call(messages: list[dict], api_key: str, max_tokens: int, model: str) -
     }
 
 
-def call_with_retry(messages: list[dict], api_key: str, max_tokens: int, model: str) -> tuple[dict, int]:
+def call_with_retry(
+    messages: list[dict],
+    api_key: str,
+    max_tokens: int,
+    model: str,
+    response_format: dict | None = None,
+) -> tuple[dict, int]:
     """chat_call with up to MAX_RETRIES retries on connection errors.
 
     On final failure raises an exception with a `.retries` attribute.
@@ -175,10 +257,21 @@ def call_with_retry(messages: list[dict], api_key: str, max_tokens: int, model: 
     retries = 0
     while True:
         try:
-            return chat_call(messages, api_key, max_tokens, model), retries
+            return chat_call(messages, api_key, max_tokens, model, response_format=response_format), retries
         except urllib.error.HTTPError as exc:
             if exc.code < 500:
-                raise
+                # Non-retriable (e.g. 400 bad schema). Include body for diagnostics.
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", "replace")[:500]
+                except Exception:
+                    pass
+                detail = f"{exc}"
+                if body:
+                    detail = f"{detail} | body={body}"
+                err = RuntimeError(detail)
+                err.retries = retries  # type: ignore[attr-defined]
+                raise err from exc
             last = exc
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
             last = exc
@@ -322,6 +415,11 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"model id to call (default: {DEFAULT_MODEL}; D-211 retarget)")
     parser.add_argument("--tasks-file", default=None,
                         help="task JSON file (default: tasks.json next to runner)")
+    parser.add_argument("--response-format", choices=["none", "json_object", "json_schema"],
+                        default="none",
+                        help="structured output format (default: none; payload unchanged)")
+    parser.add_argument("--schema-file", default=None,
+                        help="JSON schema file (required for --response-format json_schema)")
     args = parser.parse_args(argv)
 
     tasks_path = pathlib.Path(args.tasks_file) if args.tasks_file else (HERE / "tasks.json")
@@ -344,6 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         render(m)  # validate mode names early
     trials = 1 if args.smoke else args.trials
     tasks = all_tasks[:1] if args.smoke else all_tasks
+
+    fmt_type, fmt_payload, schema_sha256 = build_response_format(
+        args.response_format, args.schema_file)
 
     run_dir = HERE / "results" / args.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -383,6 +484,9 @@ def main(argv: list[str] | None = None) -> int:
             "task_ids": [t["id"] for t in tasks],
             "tasks_file": str(tasks_path),
             "smoke": bool(args.smoke),
+            "response_format": fmt_type,
+            "schema_file": str(pathlib.Path(args.schema_file).resolve()) if args.schema_file else None,
+            "schema_sha256": schema_sha256,
             "d211_subject_change": "retargeted from legacy swift-qwen4 to qwen4-local (D-211)",
         }, indent=2), encoding="utf-8")
 
@@ -417,14 +521,18 @@ def main(argv: list[str] | None = None) -> int:
                         {"role": "user", "content": task["prompt"]},
                     ]
                     max_tokens = int(task.get("max_tokens", DEFAULT_MAX_TOKENS))
+                    applied_fmt, applied_payload = response_format_for_task(
+                        fmt_type, fmt_payload, task)
                     record = {
                         "mode": mode, "task_id": task["id"],
                         "category": task["category"], "trial": trial,
                         "check_type": task["check"]["type"],
+                        "response_format": applied_fmt,
                     }
                     try:
                         call, retries = call_with_retry(
-                            messages, api_key, max_tokens, args.model)
+                            messages, api_key, max_tokens, args.model,
+                            response_format=applied_payload)
                         usage = call["usage"] or {}
                         success, detail = run_check(task["check"], call["content"])
                         record.update({
