@@ -111,6 +111,35 @@ When a factory change alters a **per-project contract** (templates, policies,
 agent defs), repeat steps 4–5 for every registered project — the registry is
 the discovery list.
 
+## One-off projects: deterministic issue/board preflight (#530 / T430)
+
+Projects registered in the central registry
+(`%USERPROFILE%\.config\opencode\orchestration\state\projects.json`) may carry
+`"oneOff": true` (plus optional `"issueTarget"`; `null` for one-off projects,
+`Blueblade11/oc-factory-whip` only for the factory). **Work started in a
+one-off project must never create issues or board tasks in
+`Blueblade11/oc-factory-whip`.** Enforcement is deterministic, not advisory:
+
+1. **Mark:** `tools/project-scope-policy.ps1 -Action mark -Project <path> -OneOff`
+   (explicit `-RegistryPath`; backup + canonical LF JSON; never implicit).
+2. **Engine guard:** `harness.ps1` `add`/`claim`/`start`/`retitle` refuse with
+   `ONE-OFF PROJECT REFUSAL` when `-Project` resolves to a `oneOff=true` entry.
+   The canonical registry is consulted by default (env
+   `OPENCODE_FACTORY_PROJECT_REGISTRY` overrides for tests); a corrupt registry
+   fails closed for every mutation. One-off projects track work on their own
+   project-local `.harness/` board via a project-local harness copy (T361
+   task-scope isolation), never through the factory engine.
+3. **Issue creation:** wrap `gh issue create` with
+   `tools/issue-target-guard.ps1 -Title <t> -BodyFile <f>` (defaults the active
+   project to the current directory; `-DryRun` decides without executing).
+   Denies unless the active project is factory-scoped (registered `oneOff=false`
+   or a path under the factory root / `*.worktrees`); a missing or corrupt
+   registry denies fail-closed.
+4. **Decide/audit:** `-Action decide -Project <path> -Intent
+   create-issue|add-board-task|factory-edit` returns ALLOW/DENY (exit 0/2);
+   `-Action audit` is a read-only flag report. Unregistered non-factory projects
+   fail closed in `decide`/issue-target-guard.
+
 ## Cross-links
 
 - INSTALLATION.md §3 (safe update of an existing install); BACKUP_AND_RECOVERY.md.
