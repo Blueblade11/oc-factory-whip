@@ -41,17 +41,17 @@
     {
       "src": "skills/local-remote-toggle/SKILL.md",
       "dest": "skills/local-remote-toggle/SKILL.md",
-      "sha256": "EAFC91C3339CAA5E08EE318DB9E81C3243AD08C4AE9038B9E628B075440F72E3"
+      "sha256": "903F4287357C2D08DDD5CF2366717B79CBBC72F2F7ACCE80D485B2A0ED5F6F8B"
     },
     {
       "src": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
-      "sha256": "7DADFF8DAB62EDB1F956643F63B218C4B3D721F642825D371C6D59D42855B824"
+      "sha256": "77F600708C5997783048B2DB600374BAA64D807AE933122ABB5CF1B7694896FB"
     },
     {
       "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
-      "sha256": "4E5624B767395CA8C802E0A9BE0DCBC44C3D4C24BBF0C8E8E30BDEE959D6A499"
+      "sha256": "0D95828D5B2F6825F9005EEF3AB66F7D20FEA9E906CE074FDF70D526CB070E79"
     },
     {
       "src": "skills/project-intake-triage/SKILL.md",

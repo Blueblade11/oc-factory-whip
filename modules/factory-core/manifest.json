@@ -16,7 +16,7 @@
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "1EA0A1514488FB32AA091F38B2536D3335F39B69F8E12350A178BA18CF0869DD"
+      "sha256": "C6F6E4A5EB6150EF01612BDEA20B9C55BC5A520A44936F424D039912A3A07BA0"
     },
     {
       "src": "engine/README.md",
@@ -71,7 +71,7 @@
     {
       "src": "engine/state_index.py",
       "dest": "orchestration/harness/state_index.py",
-      "sha256": "52DD09BF2D3A59A23A48080E78BDC63379F2242C4F151804BA8B34EEB3394EF6"
+      "sha256": "D49FAE25045EB7CF7BC4FE6DF6AAC56F3F0ED8267E14F765F951F1EB0F84F279"
     }
   ]
 }
