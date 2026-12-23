@@ -15,14 +15,52 @@ and sessions waiting on user input (inbox/form/permission) are never touched.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 
-DEFAULT_OPENCODE = r"C:\Users\Blu\.opencode\bin\opencode.exe"
 PAGE_LIMIT = 200
 CLI_TIMEOUT = 120
+
+
+def resolve_opencode_executable(path=None):
+    """Resolve the opencode executable in a host-portable way.
+
+    Resolution order:
+      1. an explicit path passed by the caller (``--opencode``);
+      2. the OPENCODE_BIN environment variable;
+      3. ``opencode`` (and its common Windows variants) discovered on PATH;
+      4. the conventional per-user install location
+         ``~/.opencode/bin/opencode[.exe|.cmd]`` when it exists.
+
+    Returns the resolved path string. Raises RuntimeError when nothing is found
+    so callers fail closed instead of silently using a host-specific path.
+    """
+    if path is not None and str(path).strip() != "":
+        return str(path).strip()
+
+    env_bin = os.environ.get("OPENCODE_BIN")
+    if env_bin and str(env_bin).strip():
+        return str(env_bin).strip()
+
+    for name in ("opencode", "opencode.exe", "opencode.cmd", "opencode.bat",
+                 "opencode.py"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    bin_dir = os.path.join(os.path.expanduser("~"), ".opencode", "bin")
+    for name in ("opencode.exe", "opencode.cmd", "opencode.bat", "opencode",
+                 "opencode.py"):
+        candidate = os.path.join(bin_dir, name)
+        if os.path.isfile(candidate):
+            return candidate
+
+    raise RuntimeError(
+        "opencode executable not found: pass --opencode, set OPENCODE_BIN, "
+        "or install opencode on PATH")
 
 
 def norm_path(p):
@@ -162,8 +200,9 @@ def main():
     ap = argparse.ArgumentParser(
         description="Two-tier agent session retention (delete idle children, "
                     "archive idle roots, optional archived purge).")
-    ap.add_argument("--opencode", default=DEFAULT_OPENCODE,
-                    help="path to the opencode executable (default %s)" % DEFAULT_OPENCODE)
+    ap.add_argument("--opencode", default=None, metavar="PATH",
+                    help="path to the opencode executable (default: resolved from "
+                         "OPENCODE_BIN, PATH, or ~/.opencode/bin)")
     ap.add_argument("--apply", action="store_true",
                     help="perform mutations (default: dry-run plan only)")
     ap.add_argument("--now", default=None, help="ISO8601 UTC or epoch ms (default now)")
@@ -200,21 +239,26 @@ def main():
         return fail_summary("invalid --now: %s" % e, **base)
     base["now_ms"] = now_ms
 
+    try:
+        opencode_path = resolve_opencode_executable(a.opencode)
+    except Exception as e:
+        return fail_summary("failed to resolve opencode executable: %s" % e, **base)
+
     project_ids = None
     if a.project:
         try:
-            project_ids = resolve_projects(a.opencode, a.project)
+            project_ids = resolve_projects(opencode_path, a.project)
         except Exception as e:
             return fail_summary("failed to resolve --project: %s" % e, **base)
         if not project_ids:
             return fail_summary("no project matches --project %r" % a.project, **base)
 
     try:
-        sessions = list_sessions(a.opencode)
+        sessions = list_sessions(opencode_path)
     except Exception as e:
         return fail_summary("failed to list sessions: %s" % e, **base)
     try:
-        running = active_ids(a.opencode)
+        running = active_ids(opencode_path)
     except Exception as e:
         return fail_summary("failed to read active sessions: %s" % e, **base)
 
@@ -245,7 +289,7 @@ def main():
 
     def pending_or_error(sid):
         try:
-            return pending_input(a.opencode, sid)
+            return pending_input(opencode_path, sid)
         except Exception as e:
             errors.append("%s: pending check failed: %s" % (sid, e))
             return None
@@ -324,7 +368,7 @@ def main():
         # Refresh the active set once right before mutating; skip anything
         # that became active in the meantime.
         try:
-            running_now = active_ids(a.opencode)
+            running_now = active_ids(opencode_path)
         except Exception as e:
             return fail_summary("failed to refresh active sessions: %s" % e, **base)
 
@@ -340,19 +384,19 @@ def main():
 
         for sid in eligible_children:
             try:
-                api_mutate(a.opencode, "delete", "/api/session/%s" % sid)
+                api_mutate(opencode_path, "delete", "/api/session/%s" % sid)
                 deleted += 1
             except Exception as e:
                 errors.append("%s: delete failed: %s" % (sid, e))
         for sid in eligible_purge:
             try:
-                api_mutate(a.opencode, "delete", "/api/session/%s" % sid)
+                api_mutate(opencode_path, "delete", "/api/session/%s" % sid)
                 purged += 1
             except Exception as e:
                 errors.append("%s: purge delete failed: %s" % (sid, e))
         for sid in eligible_roots:
             try:
-                api_mutate(a.opencode, "patch", "/api/session/%s" % sid,
+                api_mutate(opencode_path, "patch", "/api/session/%s" % sid,
                            body={"archived": True})
                 archived += 1
             except Exception as e:
