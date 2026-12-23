@@ -4804,6 +4804,47 @@ $st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-
 $t448k = $st448.tasks | Where-Object { $_.id -eq 'T009' }
 Assert-True 'T-448k -Deps string still accepted' ((($t448k.deps | ForEach-Object { "$_" }) -join ',') -eq 'T006')
 
+# ---------------------------------------------------------------- T-SG impl-done syntax gate (T370 / #457)
+# The engine parses every changed .ps1 (full tree when an engine/tool path
+# changed) via the AST parser before accepting a handoff, and a refusal must
+# leave the board, the journal and the checkpoint manifest untouched.
+$pSG = New-TestProject 'proj-syntax-gate'
+Run-H $pSG @('init')
+Run-H $pSG @('add', '-Title', 'syntax target')                      # T001
+Run-H $pSG @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pSG @('start', '-Id', 'T001')
+New-Item -ItemType Directory -Force -Path (Join-Path $pSG 'src') | Out-Null
+$sgState = Join-Path $pSG '.harness\tasks.json'
+$sgJrn = Join-Path $pSG '.harness\journal.jsonl'
+$sgMf = Join-Path $pSG '.harness\evidence\checkpoints\T001\manifest.json'
+# The exact [switch], parameter-block defect: a parse error, never executed.
+Set-Content -LiteralPath (Join-Path $pSG 'src\bad.ps1') -Value "function f {`n  param(`n    [switch],`n    `$Name`n  )`n  `$Name`n}"
+$hSG1 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/bad.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG1 impl-done refuses a .ps1 with the [switch], syntax defect (file:line:col)' (
+    $hSG1.Threw -and $hSG1.Err.Contains('impl-done refused: syntax error') -and $hSG1.Err -match 'bad\.ps1:\d+:\d+:')
+Assert-RefusedSideEffectFree 'T-SG1b syntax refusal mutates NOTHING (state/journal/manifest untouched)' @($sgState, $sgJrn, $sgMf) -Throws {
+    Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/bad.ps1', '-Tests', 'suite green')
+}
+Assert-Status 'T-SG1c syntax refusal leaves the task InProgress' $pSG 'T001' 'InProgress'
+# A syntactically valid .ps1 is accepted.
+Set-Content -LiteralPath (Join-Path $pSG 'src\good.ps1') -Value "param([string]`$Name)`nWrite-Output `$Name"
+$hSG2 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/good.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG2 impl-done accepts a syntactically valid .ps1' ((-not $hSG2.Threw) -and ($hSG2.Out -like '*T001 -> AwaitingVerification*'))
+# An engine/tool path change switches to FULL-TREE parse: a broken .ps1 that is
+# NOT in -Files is still caught.
+Run-H $pSG @('add', '-Title', 'full tree target')                   # T002
+Run-H $pSG @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $pSG @('start', '-Id', 'T002')
+Set-Content -LiteralPath (Join-Path $pSG 'src\hidden-bad.ps1') -Value "function g {`n  param(`n    [switch],`n    `$x`n  )`n}"
+$hSG3 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T002', '-Files', 'tools/any.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG3 engine/tool change triggers full-tree parse (unlisted broken .ps1 refused)' (
+    $hSG3.Threw -and $hSG3.Err.Contains('impl-done refused: syntax error') -and $hSG3.Err.Contains('hidden-bad.ps1:') -and $hSG3.Err -match 'full tree')
+Assert-Status 'T-SG3b full-tree refusal leaves T002 InProgress' $pSG 'T002' 'InProgress'
+Remove-Item -LiteralPath (Join-Path $pSG 'src\hidden-bad.ps1') -Force
+Remove-Item -LiteralPath (Join-Path $pSG 'src\bad.ps1') -Force
+$hSG4 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T002', '-Files', 'tools/any.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG4 full-tree parse accepts the handoff when the tree is clean' ((-not $hSG4.Threw) -and ($hSG4.Out -like '*T002 -> AwaitingVerification*'))
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
