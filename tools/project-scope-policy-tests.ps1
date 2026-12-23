@@ -17,6 +17,9 @@
            gh is never invoked by these tests).
     P15-P16 mark requires explicit -RegistryPath (zero mutation, verifier T430
            blocker regression); decide/audit fall back to the canonical registry.
+    P17-P20 T448 (#553) caller-context board isolation: cross-board add refusal
+           with zero mutation, caller-override allow, engine self-root refusal
+           (registry-independent), audit factory-remote push-leak flag.
 
     Every fixture lives under a fresh TEMP directory and is removed afterwards.
     Run with either edition:
@@ -182,6 +185,71 @@ try {
     Assert 'P16 decide/audit default to canonical registry (USERPROFILE redirect)' (
         $null -ne $j16 -and $j16.total -eq 1 -and $j16.oneOffCount -eq 1 -and $d16 -match '\[DENY\]'
     ) "$a16 | $d16"
+
+    # --- P17-P20: T448 (#553) caller-context board isolation + push-leak audit ---
+    $env:OPENCODE_FACTORY_PROJECT_REGISTRY = $reg
+    try {
+        $regTarget = Join-Path $work 'registered-target'
+        New-Item -ItemType Directory -Path $regTarget -Force | Out-Null
+        $regObj = Get-Content $reg -Raw | ConvertFrom-Json
+        $regObj.projects += [pscustomobject]@{ path = $regTarget; registeredAt = '2026-12-23T00:00:00Z'; oneOff = $false }
+        [System.IO.File]::WriteAllText($reg, ($regObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        & $exe -NoProfile -ExecutionPolicy Bypass -File $harness init -Project $regTarget | Out-Null
+        $beforeTasks17 = [System.IO.File]::ReadAllText((Join-Path $regTarget '.harness\tasks.json'))
+        $o17 = ''
+        try { $o17 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $regTarget -Title 'cross-board leak' 2>&1 | Out-String }
+        catch { $o17 = $_.Exception.Message }
+        Assert 'P17 engine refuses cross-board add (caller != registered target)' (
+            ($o17 -match 'BOARD ISOLATION REFUSAL') -and
+            ([System.IO.File]::ReadAllText((Join-Path $regTarget '.harness\tasks.json')) -eq $beforeTasks17)) $o17
+
+        # P18: explicit caller override (hermetic dispatch/tests only) allows same-project add
+        $env:OPENCODE_FACTORY_CALLER = $regTarget
+        try {
+            $o18 = ''
+            try { $o18 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $regTarget -Title 'local task' 2>&1 | Out-String }
+            catch { $o18 = $_.Exception.Message }
+        } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue }
+        Assert 'P18 caller override allows same-project add (hermetic)' (
+            (-not $o18.Contains('REFUSAL')) -and ($o18 -match 'T001')) $o18
+
+        # P19: engine self-root - the engine repo board refuses a non-factory caller
+        # registry-independently (caller override points at a TEMP dir). .harness/ is
+        # gitignored local state, so init the worktree board first if absent.
+        $toolRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
+        if (-not (Test-Path -LiteralPath (Join-Path $toolRoot '.harness\tasks.json'))) {
+            & $exe -NoProfile -ExecutionPolicy Bypass -File $harness init -Project $toolRoot | Out-Null
+        }
+        $beforeTasks19 = [System.IO.File]::ReadAllText((Join-Path $toolRoot '.harness\tasks.json'))
+        $env:OPENCODE_FACTORY_CALLER = $unreg
+        try {
+            $o19 = ''
+            try { $o19 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $toolRoot -Title 'self-root probe' 2>&1 | Out-String }
+            catch { $o19 = $_.Exception.Message }
+        } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue }
+        Assert 'P19 engine self-root refuses non-factory caller (registry-independent)' (
+            ($o19 -match 'BOARD ISOLATION REFUSAL') -and ($o19 -match 'engine repo board') -and
+            ([System.IO.File]::ReadAllText((Join-Path $toolRoot '.harness\tasks.json')) -eq $beforeTasks19)) $o19
+
+        # P20: audit flags a registered non-factory workspace whose git origin points
+        # at the factory repo (push-leak); the factory itself is never flagged
+        $leaky = Join-Path $work 'leaky-workspace'
+        New-Item -ItemType Directory -Path $leaky -Force | Out-Null
+        & git -C $leaky init 2>&1 | Out-Null
+        & git -C $leaky remote add origin 'https://github.com/Blueblade11/oc-factory-whip.git' 2>&1 | Out-Null
+        $regObj2 = Get-Content $reg -Raw | ConvertFrom-Json
+        $regObj2.projects += [pscustomobject]@{ path = $leaky; registeredAt = '2026-12-23T00:00:00Z'; oneOff = $false }
+        [System.IO.File]::WriteAllText($reg, ($regObj2 | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $a20 = Invoke-Policy @{ Action = 'audit'; Json = $true }
+        $j20 = $a20 | ConvertFrom-Json
+        $leakRow = @($j20.projects | Where-Object { $_.path -eq $leaky })[0]
+        $factoryRow = @($j20.projects | Where-Object { $_.path -eq $factory })[0]
+        Assert 'P20 audit flags factory-remote leak on non-factory workspace; factory not flagged' (
+            ($null -ne $leakRow -and $leakRow.factoryRemoteLeak -eq $true) -and
+            ($null -ne $factoryRow -and $factoryRow.factoryRemoteLeak -eq $false) -and
+            ($j20.factoryRemoteLeakCount -eq 1)) $a20
+    }
+    finally { Remove-Item Env:\OPENCODE_FACTORY_PROJECT_REGISTRY -ErrorAction SilentlyContinue }
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output ''

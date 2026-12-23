@@ -140,6 +140,39 @@ one-off project must never create issues or board tasks in
    `-Action audit` is a read-only flag report. Unregistered non-factory projects
    fail closed in `decide`/issue-target-guard.
 
+## New workspaces stay local: caller-context board isolation (#553 / T448)
+
+Owner directive (2026-12-23): **new projects and one-offs must NEVER add tasks to
+the factory board**; a new workspace stays in its own directory, is **never pushed
+up** to the factory remote, and new projects are **private by default**.
+Enforcement is deterministic and default-deny:
+
+1. **Engine board isolation (`Assert-BoardIsolation`):** `harness.ps1`
+   `add`/`claim`/`start`/`retitle` refuse with `BOARD ISOLATION REFUSAL` when the
+   caller's base project differs from the target board's base project. The caller
+   base is the working directory (or `OPENCODE_FACTORY_CALLER` — hermetic tests /
+   explicit dispatch only); worktree paths (`<base>.worktrees\<name>`) map to their
+   base project. Each project's board is mutated only from within that project.
+2. **Engine self-root (registry-independent):** the engine's own repo board — the
+   factory board — may only be mutated by a caller inside the engine repo root or
+   its `.worktrees`, **even when the central registry is missing**. A brand-new
+   unregistered workspace can only touch its own local board.
+3. **Decide semantics:** `project-scope-policy.ps1 -Action decide` with
+   `create-issue|add-board-task|factory-edit` intents ALLOWs **only factory-scoped
+   callers** (factory root or `<factory>.worktrees\*`); one-off-marked, registered
+   non-factory and unregistered callers all DENY (exit 2).
+4. **Push-leak audit:** `-Action audit` sets `factoryRemoteLeak=true` for any
+   registered project whose git `origin` remote points at
+   `Blueblade11/oc-factory-whip` while the project is not factory-scoped — such a
+   workspace must not be pushed to the factory remote.
+5. **Private by default:** a new project's GitHub repository is created with
+   `visibility=private` (`gh repo create --private`). Making it public — or adding
+   the project to shared factory surfaces (factory board, factory issues) —
+   requires explicit owner approval.
+6. Registering a new project (`harness init -Register`, hard rule 8) grants it a
+   registry entry and its own local board; it does **not** grant factory-board
+   access. Factory-board tasks are factory work only.
+
 ## Cross-links
 
 - INSTALLATION.md §3 (safe update of an existing install); BACKUP_AND_RECOVERY.md.
