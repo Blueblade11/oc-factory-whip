@@ -85,7 +85,11 @@ criteria are never downgraded to manufacture success.
 6. Independent review (separate agent inspects diff + evidence)
 
 Each task declares applicable stages at `add` time (`-Verify 1,2,3,4,5,6`
-default; e.g. docs-only tasks: `-Verify 1,6`). The verifier records each with
+default; e.g. docs-only tasks: `-Verify 1,6`). Both quoted (`-Verify '1,2,3,6'`)
+and unquoted (`-Verify 1,2,3,6` / `-Verify @(1,2,3,6)`) forms are accepted; values
+are normalized to sorted unique stages 1..6 and invalid stages are rejected with a
+clear error. The same list-form tolerance applies to `-Deps` and `-Files`. The
+verifier records each stage with
 `harness.ps1 verify -Id .. -Stage N -Result pass|fail|skip [-Note ..] [-Evidence ..]`.
 
 ### Lightweight doc-fix path (`doc-fix`, T242 / issue #334)
