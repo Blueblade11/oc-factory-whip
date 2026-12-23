@@ -26,7 +26,7 @@
     {
       "src": "template/opencode.json.template",
       "dest": "orchestration/factory/template/opencode.json.template",
-      "sha256": "8168A096782578C2A7661840A75B21472710515CFB5883E1632EC200B4590433"
+      "sha256": "7F07F558AB3C3F52F130464A83028FBCCC9A811515A4657B77650AC64F9E017B"
     }
   ]
 }
