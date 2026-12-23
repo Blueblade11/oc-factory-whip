@@ -79,7 +79,7 @@ resource verdict without mutating the board.
 
 Invocation:
 ```
-pwsh tools/idle-work-scheduler.ps1 -Project <path> [-MaxParallel N] [-BasaltStatusUrl <url>] [-HealthUrl <url>] [-ResourceOverride ok|constrained|unprobeable|'{json}'] [-Json]
+pwsh tools/idle-work-scheduler.ps1 -Project <path> [-MaxParallel N] [-StatusUrl <url>] [-HealthUrl <url>] [-ResourceOverride ok|constrained|unprobeable|'{json}'] [-Json]
 ```
 - `-Project`: project root or path to tasks.json.
 - Exit codes: 0 = candidates found; 1 = no eligible candidates; 2 = usage/error.

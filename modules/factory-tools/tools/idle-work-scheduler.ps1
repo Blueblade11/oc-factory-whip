@@ -7,8 +7,8 @@
   Project root containing .harness/tasks.json (or path to tasks.json).
 .PARAMETER MaxParallel
   Max concurrent tasks (default: board's maxParallel or 3).
-.PARAMETER BasaltStatusUrl
-  Basalt-Ada status/models URL to probe (optional).
+.PARAMETER StatusUrl
+  Optional status/models URL to probe (generic; any OpenAI-compatible endpoint).
 .PARAMETER HealthUrl
   Optional health URL probe.
 .PARAMETER ResourceOverride
@@ -21,7 +21,7 @@ param(
     [int]$MaxParallel = 0,
     [double]$PrimaryWaitSec = 0,
     [double]$MinIdleWaitSec = 2,
-    [string]$BasaltStatusUrl = '',
+    [string]$StatusUrl = '',
     [string]$HealthUrl = '',
     [string]$ResourceOverride = '',
     [switch]$Json
@@ -128,9 +128,9 @@ if ($ResourceOverride) {
         }
     }
 } else {
-    # probe Basalt/health
+    # probe status/health URLs
     $probed = $false
-    foreach ($url in @($BasaltStatusUrl, $HealthUrl)) {
+    foreach ($url in @($StatusUrl, $HealthUrl)) {
         if (-not $url) { continue }
         try {
             $resp = Invoke-RestMethod -Uri $url -Method Get -TimeoutSec 5
@@ -153,7 +153,7 @@ if ($ResourceOverride) {
             $resourceState = 'unprobeable'
         }
     }
-    if (-not $probed -and -not $BasaltStatusUrl -and -not $HealthUrl) {
+    if (-not $probed -and -not $StatusUrl -and -not $HealthUrl) {
         $resourceState = 'unprobeable'
         $probeDetail = 'no probe url provided'
     }
