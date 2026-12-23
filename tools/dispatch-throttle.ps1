@@ -422,7 +422,8 @@ function Invoke-DispatchThrottleDecision {
         [int]$RampThreadsDelta = 20,
         [string]$StatePath,
         $Now,
-        [switch]$NoRecord
+        [switch]$NoRecord,
+        [switch]$Lightweight
     )
     if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
     $nowT = ConvertTo-DispatchTime $Now
@@ -497,6 +498,14 @@ function Invoke-DispatchThrottleDecision {
         $reason = "cooldown ${cooldownRemaining}s from a recent dispatch; $reason"
     }
 
+    # Lightweight read-only verifier exemption (D-234): when -Lightweight is set and
+    # the only blockers are wave-proc count or cooldown (NOT CPU saturation or ramp-up),
+    # allow GO with minimal delay and record NO heavy-child lease.
+    if ($Lightweight -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp) {
+        $verdict = 'GO'
+        $delay = 1
+        $reason = "lightweight verifier exemption: $reason (no heavy child lease recorded)"
+    }
     # Record the sample (always) and a lease (GO only); prune expired entries.
     $stateWriteError = $null
     if (-not $NoRecord -and $StatePath) {
