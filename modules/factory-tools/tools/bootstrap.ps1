@@ -19,8 +19,9 @@
 #          providers, MCP servers, user additions) are preserved. See tools/profile-render.ps1.
 #          {{VAR}} tokens resolve from the profile's vars, then -ProfileVar values, then the
 #          legacy parameter aliases below; an unresolved token FAILS CLOSED (a profile with
-#          machine placeholders, e.g. -DryRun -Profile config/profiles/legacy-basalt.json,
-#          needs those machine vars supplied).
+#          machine placeholders, e.g. -DryRun -Profile config/profiles/<host-profile>.json,
+#          needs those machine vars supplied). Host profiles are opt-in (not shipped as
+#          factory-config defaults); see docs/host-profiles/README.md.
 #      Legacy placeholders:
 #        {{INFERENCE_BASE_URL}}  <- -InferenceBaseUrl (default http://127.0.0.1:8080/v1)
 #        {{API_KEY_FILE}}        <- -ApiKeyFile / $env:OPENCODE_API_KEY_FILE (omitted if absent)

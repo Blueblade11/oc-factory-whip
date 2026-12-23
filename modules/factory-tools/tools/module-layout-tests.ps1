@@ -245,7 +245,6 @@ try {
         @{ Old = 'config\AGENTS.md'; New = 'modules\factory-config\config\AGENTS.md' },
         @{ Old = 'config\opencode.json.template'; New = 'modules\factory-config\template\opencode.json.template' },
         @{ Old = 'config\profile.schema.json'; New = 'modules\factory-config\schema\profile.schema.json' },
-        @{ Old = 'config\profiles\legacy-basalt.json'; New = 'modules\factory-config\profiles\legacy-basalt.json' },
         @{ Old = 'config\local\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\local-README.md' },
         @{ Old = 'config\local\llama-swap\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\README.md' },
         @{ Old = 'config\local\llama-swap\swap.yaml'; New = 'modules\factory-adapters\adapters\llama-swap\swap.yaml' },
@@ -271,6 +270,18 @@ try {
         }
         Assert "N: $($c.Old) matches the module source" $same
     }
+
+    # T340/#426 FU-04: the shipped factory-config default must NOT install a
+    # host-specific profile. The Basalt-Ada host profile remains as an explicit
+    # opt-in host config (config/profiles/legacy-basalt.json) but is no longer a
+    # module-shipped default.
+    $hostProfile = Join-Path $repoRoot 'config\profiles\legacy-basalt.json'
+    Assert 'N2 host opt-in profile exists (config/profiles/legacy-basalt.json)' (Test-Path -LiteralPath $hostProfile)
+    $shippedProfile = Join-Path $repoRoot 'modules\factory-config\profiles\legacy-basalt.json'
+    Assert 'N3 shipped module does NOT contain legacy-basalt profile' (-not (Test-Path -LiteralPath $shippedProfile))
+    $cfgManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'modules\factory-config\manifest.json') -Raw -Encoding UTF8
+    Assert 'N4 factory-config manifest has no legacy-basalt reference' ($cfgManifest -notmatch 'legacy-basalt')
+    Assert 'N5 factory-config manifest has no host identifiers' ($cfgManifest -notmatch '(?i)\bbasalt\b|qwen4|127\.0\.0\.1|:8080|api-key\.txt|C:\\Users')
 
     # ========================================================================
     Write-Host 'O. boundary-check default root resolves from the script location'

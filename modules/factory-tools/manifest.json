@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
+      "sha256": "CB9A94011E53C31B522112901DA81B540C5C21AE05184C51B106ADA9D3CCD992"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -189,7 +189,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "B32AE95904AE9859E52B516901B52E4CBB9FCAF5AD8B4D1EA52163951527294D"
+      "sha256": "E164E392F205FA6B105F924FB308DE89ED7B7FA6F2E6DF8AE9DB29DFDC86A9D2"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
