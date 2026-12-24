@@ -100,7 +100,15 @@ if ($Enable) {
     # Validate target exists in provider catalog (provider/model syntax).
     if ($Model -notmatch '^([^/]+)/(.+)$') { throw "Model must be 'provider/model', got '$Model'" }
     $prov = $Matches[1]; $modelId = $Matches[2]
-    if (-not ($cfg.provider -and $cfg.provider.$prov -and $cfg.provider.$prov.models -and $cfg.provider.$prov.models.$modelId)) {
+    $providersRoot = if ($cfg.providers) { $cfg.providers } elseif ($cfg.provider) { $cfg.provider } else { $null }
+    $providerBlock = if ($providersRoot) { $providersRoot.$prov } else { $null }
+    $modelsBlock = if ($providerBlock -and $providerBlock.models) { $providerBlock.models } else { $null }
+    $declared = $false
+    if ($modelsBlock) {
+        $prop = $modelsBlock.PSObject.Properties[$modelId]
+        $declared = ($null -ne $prop)
+    }
+    if (-not $declared) {
         throw "target model '$Model' is not declared in opencode.json provider catalog; refusing switch"
     }
     # Backup-first before any mutation.

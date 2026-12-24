@@ -73,7 +73,7 @@ try {
     $fixture = [ordered]@{
         model = 'opencode-go/hy4-flash'
         agents = [ordered]@{ orchestrator = [ordered]@{ model = 'opencode-go/hy4-flash' } }
-        provider = [ordered]@{ 'llama-local' = [ordered]@{ models = [ordered]@{ 'qwen3.5-9b' = [ordered]@{ name = 'Qwen3.5 9B' } } } }
+        providers = [ordered]@{ 'llama-local' = [ordered]@{ models = [ordered]@{ 'qwen3.5-9b' = [ordered]@{ name = 'Qwen3.5 9B' } } } }
     }
     [System.IO.File]::WriteAllText($cfgPath, ($fixture | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
     $overnight = Join-Path $root 'overnight-oscar.ps1'
