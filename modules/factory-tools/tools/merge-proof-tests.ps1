@@ -122,6 +122,19 @@ function With-GhStub {
     finally { $env:PATH = $oldPath }
 }
 
+function Write-TestJournalEvent {
+    <# Faithful fixture for Write-Journal (harness.ps1): {at, cmd, task, detail}. #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$At,
+        [Parameter(Mandatory)][string]$Cmd,
+        [Parameter(Mandatory)][string]$Task,
+        [AllowEmptyString()][string]$Detail = ''
+    )
+    $entry = [ordered]@{ at = $At; cmd = $Cmd; task = $Task; detail = $Detail }
+    Add-Content -LiteralPath $Path -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding UTF8
+}
+
 Write-Host "merge-proof-tests.ps1 (T494 / issue #625)"
 
 # --- Case 1: happy path (merged=true + sha + PR view confirms + SHA on base) ---
@@ -318,34 +331,38 @@ $r14 = Test-AdmissionProof -Project $proj14 -Id 'T456' -Ref 'worktree-impl-a'
 $r14Obj = @($r14 | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
 Assert 'ACCEPT record ok=true' ($null -ne $r14Obj -and $r14Obj.ok -eq $true) ("r=$r14Obj")
 
-# --- Case 15: timestamp-order check - merge event before ACCEPT flagged ---
-Write-Host "[case] merge event before ACCEPT flagged"
+# --- Case 15: REAL journal schema - merge event before ACCEPT flagged (T494/#625) ---
+Write-Host "[case] real-schema merge event before ACCEPT flagged"
 $proj15 = Join-Path $work 'proj15'
 $admDir15 = Join-Path $proj15 '.harness\evidence\admission\T456-ref1'
 New-Item -ItemType Directory -Force -Path $admDir15 | Out-Null
 (@{ verdict='ACCEPT'; task='T456'; ref='ref1'; reasons=@(); generatedAt='2026-12-24T02:00:00Z' } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $admDir15 'record.json') -Encoding UTF8
-# journal has a merge event at 01:00Z (before ACCEPT at 02:00Z)
 $journal15 = Join-Path $proj15 '.harness\journal.jsonl'
-$mergeEvt = @{ ts='2026-12-24T01:00:00Z'; type='event'; task='T456'; message='type=merge pr=610' } | ConvertTo-Json -Compress
-Set-Content -LiteralPath $journal15 -Value $mergeEvt -Encoding UTF8
+$sha15 = '218de04e6193e1730c4eacb25a2cf2a29520e87d'
+# Exact Write-Journal shape; merge stamp at 01:00Z precedes ACCEPT at 02:00Z
+Write-TestJournalEvent -Path $journal15 -At '2026-12-24T01:00:00.0000000Z' -Cmd 'event' -Task 'T456' -Detail "type=merge detail=PR #610 squash-merged at $sha15 (2026-12-24). CI all SUCCESS."
+$r15 = @(Test-AdmissionProof -Project $proj15 -Id 'T456' -Ref 'ref1' -NoThrow | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
+Assert 'real-schema timestamp-order violation fails' ($null -ne $r15 -and $r15.ok -eq $false) ("r=$r15")
+Assert 'real-schema timestamp-order reason' (($r15.reasons -join ';') -match 'merge-event-precedes-accept') ($r15.reasons -join ';')
+Assert 'real-schema merge SHA extracted from detail' (($r15.evidence -join ';') -match [regex]::Escape($sha15)) ($r15.evidence -join ';')
 $threw15 = $false
 $msg15 = ''
 try { Test-AdmissionProof -Project $proj15 -Id 'T456' -Ref 'ref1' | Out-Null } catch { $threw15 = $true; $msg15 = $_.Exception.Message }
-Assert 'timestamp-order violation throws' $threw15 $msg15
-Assert 'timestamp-order reason' ($msg15 -match 'precedes-accept|FAIL') $msg15
+Assert 'real-schema timestamp-order violation throws' $threw15 $msg15
 
-# --- Case 16: timestamp-order ok when merge event after ACCEPT ---
-Write-Host "[case] merge event after ACCEPT ok"
+# --- Case 16: REAL journal schema - merge/admission after ACCEPT ok, merge-admission not misread ---
+Write-Host "[case] real-schema merge after ACCEPT ok"
 $proj16 = Join-Path $work 'proj16'
 $admDir16 = Join-Path $proj16 '.harness\evidence\admission\T456-ref2'
 New-Item -ItemType Directory -Force -Path $admDir16 | Out-Null
 (@{ verdict='ACCEPT'; task='T456'; ref='ref2'; reasons=@(); generatedAt='2026-12-24T01:00:00Z' } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $admDir16 'record.json') -Encoding UTF8
 $journal16 = Join-Path $proj16 '.harness\journal.jsonl'
-$mergeEvt16 = @{ ts='2026-12-24T02:00:00Z'; type='event'; task='T456'; message='type=merge pr=610' } | ConvertTo-Json -Compress
-Set-Content -LiteralPath $journal16 -Value $mergeEvt16 -Encoding UTF8
+# merge-admission verdict=ACCEPT event before the ACCEPT record is NOT a merge stamp
+Write-TestJournalEvent -Path $journal16 -At '2026-12-24T00:55:00.0000000Z' -Cmd 'event' -Task 'T456' -Detail 'type=merge-admission verdict=ACCEPT ref=ref2 record=.harness\evidence\admission\T456-ref2\record.json overlaps=0 flags=0'
+Write-TestJournalEvent -Path $journal16 -At '2026-12-24T02:00:00.0000000Z' -Cmd 'event' -Task 'T456' -Detail "type=merge detail=PR #610 merged 218de04e6193e1730c4eacb25a2cf2a29520e87d; CI all SUCCESS."
 $r16 = Test-AdmissionProof -Project $proj16 -Id 'T456' -Ref 'ref2'
 $r16Obj = @($r16 | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
-Assert 'merge after ACCEPT ok' ($null -ne $r16Obj -and $r16Obj.ok -eq $true) ("r=$r16Obj")
+Assert 'real-schema merge after ACCEPT ok' ($null -ne $r16Obj -and $r16Obj.ok -eq $true) ("r=$r16Obj")
 
 # --- Case 17: 405-but-merged incident shape (HTTP 405 body, exit 1) - no false stamp ---
 Write-Host "[case] 405 incident shape (T456/#610)"
@@ -362,6 +379,66 @@ try {
 Assert '405 incident shape throws' $threw17 $msg17
 $calls17 = @(Get-Content -LiteralPath (Join-Path $stub17 'calls.log'))
 Assert '405 incident shape no follow-up calls' ($calls17.Count -eq 1) ("calls=$($calls17.Count)")
+
+# --- Case 18: real journal complete/merge cmd stamps and fail-closed missing at ---
+Write-Host "[case] real-schema complete/merge cmd stamps before ACCEPT"
+$sha18 = '95219558e10c1b054a925c849b0b93a9738b9c4b'
+foreach ($cmd18 in @('complete', 'merge')) {
+    $proj18 = Join-Path $work ("proj18-$cmd18")
+    $admDir18 = Join-Path $proj18 '.harness\evidence\admission\T457-ref1'
+    New-Item -ItemType Directory -Force -Path $admDir18 | Out-Null
+    (@{ verdict='ACCEPT'; task='T457'; ref='ref1'; reasons=@(); generatedAt='2026-12-24T02:00:00Z' } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $admDir18 'record.json') -Encoding UTF8
+    $journal18 = Join-Path $proj18 '.harness\journal.jsonl'
+    Write-TestJournalEvent -Path $journal18 -At '2026-12-24T01:00:00.0000000Z' -Cmd $cmd18 -Task 'T457' -Detail "deliverables=[] sha=$sha18"
+    $r18 = @(Test-AdmissionProof -Project $proj18 -Id 'T457' -Ref 'ref1' -NoThrow | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
+    Assert "real-schema cmd=$cmd18 before ACCEPT fails" ($null -ne $r18 -and $r18.ok -eq $false -and (($r18.reasons -join ';') -match 'merge-event-precedes-accept')) ("r=$r18")
+    Assert "real-schema cmd=$cmd18 SHA extracted" (($r18.evidence -join ';') -match [regex]::Escape($sha18)) ($r18.evidence -join ';')
+}
+$proj18c = Join-Path $work 'proj18-missing-at'
+$admDir18c = Join-Path $proj18c '.harness\evidence\admission\T458-ref1'
+New-Item -ItemType Directory -Force -Path $admDir18c | Out-Null
+(@{ verdict='ACCEPT'; task='T458'; ref='ref1'; reasons=@(); generatedAt='2026-12-24T02:00:00Z' } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $admDir18c 'record.json') -Encoding UTF8
+$journal18c = Join-Path $proj18c '.harness\journal.jsonl'
+$missAt = [ordered]@{ cmd = 'event'; task = 'T458'; detail = "type=merge detail='pr=652'" } | ConvertTo-Json -Compress
+Set-Content -LiteralPath $journal18c -Value $missAt -Encoding UTF8
+$r18c = @(Test-AdmissionProof -Project $proj18c -Id 'T458' -Ref 'ref1' -NoThrow | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
+Assert 'real-schema merge event missing at fails closed' ($null -ne $r18c -and $r18c.ok -eq $false -and (($r18c.reasons -join ';') -match 'merge-event-missing-timestamp')) ("r=$r18c")
+
+# --- Case 19: strict merged-flag parsing (string "false" / numeric must fail closed) ---
+Write-Host "[case] strict merged-flag parsing"
+$repo19 = New-TestRepo 'strictflag'
+$sha19 = Add-MergedCommit $repo19
+$prView19 = (@{ state = 'MERGED'; mergedAt = '2026-12-24T00:00:00Z'; mergeCommit = @{ oid = $sha19 } } | ConvertTo-Json -Compress)
+$stub19 = New-GhStub -Name 'stub_strictflag' -Responses @($prView19, $prView19, $prView19) -ExitCodes @(0, 0, 0)
+$flagCases = @(
+    @{ Name = 'string false'; Json = "{`"merged`":`"false`",`"sha`":`"$sha19`"}"; ExpectOk = $false }
+    @{ Name = 'boolean false'; Json = "{`"merged`":false,`"sha`":`"$sha19`"}"; ExpectOk = $false }
+    @{ Name = 'numeric 1'; Json = "{`"merged`":1,`"sha`":`"$sha19`"}"; ExpectOk = $false }
+    @{ Name = 'boolean true'; Json = "{`"merged`":true,`"sha`":`"$sha19`"}"; ExpectOk = $true }
+    @{ Name = 'string true'; Json = "{`"merged`":`"true`",`"sha`":`"$sha19`"}"; ExpectOk = $true }
+)
+foreach ($fc in $flagCases) {
+    $res19 = With-GhStub -StubDir $stub19 -Block {
+        Assert-MergeProof -Repo 'Blueblade11/oc-factory-whip' -Pr 652 -Sha $sha19 -BaseRef 'origin/main' -MergeResponse $fc.Json -RepoPath $repo19 -NoThrow
+    }
+    $obj19 = @($res19 | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['ok'] }) | Select-Object -Last 1
+    Assert ("merged flag strict: " + $fc.Name) ($null -ne $obj19 -and $obj19.ok -eq $fc.ExpectOk) ("r=$obj19")
+    if (-not $fc.ExpectOk) {
+        Assert ("merged flag fail-closed reason: " + $fc.Name) (($obj19.reason -eq 'merge-response-not-merged')) ("reason=$($obj19.reason)")
+    }
+}
+$stub19b = New-GhStub -Name 'stub_strictflag_invoke' -Responses @("{`"merged`":`"false`",`"sha`":`"$sha19`"}") -ExitCodes @(0)
+$threw19b = $false
+$msg19b = ''
+try {
+    With-GhStub -StubDir $stub19b -Block {
+        Invoke-VerifiedMerge -Repo 'Blueblade11/oc-factory-whip' -Pr 652 -RepoPath $repo19 | Out-Null
+    }
+} catch { $threw19b = $true; $msg19b = $_.Exception.Message }
+Assert 'Invoke-VerifiedMerge string false throws' $threw19b $msg19b
+Assert 'Invoke-VerifiedMerge string false reason' ($msg19b -match 'merge-response-not-merged|merged!=true') $msg19b
+$calls19b = @(Get-Content -LiteralPath (Join-Path $stub19b 'calls.log'))
+Assert 'Invoke-VerifiedMerge string false made only 1 gh call' ($calls19b.Count -eq 1) ("calls=$($calls19b.Count)")
 
 # Summary
 Write-Host ""

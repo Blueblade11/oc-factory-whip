@@ -106,6 +106,46 @@ function Get-MergeProofProperty {
     return $null
 }
 
+function Test-MergeProofMergedFlag {
+    <#
+    .SYNOPSIS
+        Strictly interpret a merge API `merged` flag. Only JSON boolean true or
+        the literal string "true" (case-insensitive) pass; every other value
+        (including "false", 0, 1, arrays, null) fails closed. PowerShell's
+        [bool] coercion treats the string "false" as true, so it is never used.
+    #>
+    [CmdletBinding()]
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) { return ([string]$Value).Trim().ToLowerInvariant() -eq 'true' }
+    return $false
+}
+
+function Get-MergeProofDetailSha {
+    <#
+    .SYNOPSIS
+        Extract a merge commit SHA from a real harness journal `detail` string
+        (e.g. "type=merge detail=PR #610 squash-merged at <40-hex> ...").
+        Returns '' when the detail carries no SHA (e.g. "type=merge detail='pr=652'").
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Detail)
+    $d = [string]$Detail
+    if (-not $d) { return '' }
+    $patterns = @(
+        '(?i)\b(?:merge[-_]?sha|merge[-_]?commit|sha|commit)\s*[:=]\s*["'']?([0-9a-f]{7,40})\b',
+        '(?i)\b(?:squash-)?merged\s+at\s+([0-9a-f]{7,40})\b',
+        '(?i)\bmerged\s+([0-9a-f]{7,40})\b',
+        '(?i)\b([0-9a-f]{40})\b'
+    )
+    foreach ($pattern in $patterns) {
+        $m = [regex]::Match($d, $pattern)
+        if ($m.Success) { return $m.Groups[1].Value }
+    }
+    return ''
+}
+
 function New-MergeProofResult {
     [CmdletBinding()]
     param(
@@ -214,10 +254,7 @@ function Assert-MergeProof {
         $mergedFlag = Get-MergeProofProperty -Object $mergeObj -Name 'merged'
         $respSha = [string](Get-MergeProofProperty -Object $mergeObj -Name 'sha')
         $respSha = $respSha.Trim()
-        $mergedBool = $false
-        if ($null -ne $mergedFlag) {
-            try { $mergedBool = [bool]$mergedFlag } catch { $mergedBool = $false }
-        }
+        $mergedBool = Test-MergeProofMergedFlag -Value $mergedFlag
         $evidence += "merge_response.merged=$mergedBool"
         $evidence += "merge_response.sha=$respSha"
         if (-not $mergedBool) {
@@ -399,10 +436,7 @@ function Invoke-VerifiedMerge {
     $mergedFlag = Get-MergeProofProperty -Object $mergeObj -Name 'merged'
     $sha = [string](Get-MergeProofProperty -Object $mergeObj -Name 'sha')
     $sha = $sha.Trim()
-    $mergedBool = $false
-    if ($null -ne $mergedFlag) {
-        try { $mergedBool = [bool]$mergedFlag } catch { $mergedBool = $false }
-    }
+    $mergedBool = Test-MergeProofMergedFlag -Value $mergedFlag
 
     if ($ExpectedMerged -and -not $mergedBool) {
         $r = New-MergeProofResult -Ok $false -Reason 'merge-response-not-merged' -Repo $Repo -Pr $Pr -Sha $sha -Base $Base -BaseRef $effectiveBaseRef -MergeResponse $mergeObj -Evidence @('gh_api.exit_code=0', "merge_response.merged=$mergedBool")
@@ -436,8 +470,9 @@ function Test-AdmissionProof {
         Record mode (-Project -Id [-Ref]):
           Reads .harness/evidence/admission/<id>-<ref>/record.json and asserts
           verdict=ACCEPT. Missing/unreadable/non-ACCEPT = FAIL. Also flags merge
-          events in journal whose timestamp precedes the first ACCEPT admission
-          record for the task (timestamp-ordering guard).
+          or complete events in the real harness journal ({at, cmd, task, detail})
+          whose timestamp precedes the ACCEPT admission record for the task
+          (timestamp-ordering guard; merge SHA extracted from detail as evidence).
 
         Output mode (-AdmissionOutput / -AdmissionOutputPath):
           Parses merge-admission output WITHOUT truncation misreads. Captures the
@@ -567,7 +602,9 @@ function Test-AdmissionProof {
             }
         }
 
-        # Timestamp ordering check: flag merge events before first ACCEPT admission record.
+        # Timestamp ordering check against the REAL harness journal schema emitted by
+        # Write-Journal (modules/factory-core/engine/harness.ps1): {at, cmd, task, detail}.
+        # Merge/complete stamps preceding the admission ACCEPT record are premature.
         if ($recordVerdict -eq 'ACCEPT' -and $recordObj) {
             $genAtRaw = [string](Get-MergeProofProperty -Object $recordObj -Name 'generatedAt')
             $genAt = $null
@@ -583,22 +620,42 @@ function Test-AdmissionProof {
                         $t = ([string]$jl).Trim()
                         if (-not $t) { continue }
                         try { $je = $t | ConvertFrom-Json } catch { continue }
-                        $jType = [string](Get-MergeProofProperty -Object $je -Name 'type')
+                        if ($null -eq $je) { continue }
+                        $jCmd = [string](Get-MergeProofProperty -Object $je -Name 'cmd')
                         $jTask = [string](Get-MergeProofProperty -Object $je -Name 'task')
-                        $jMsg = [string](Get-MergeProofProperty -Object $je -Name 'message')
+                        $jDetail = [string](Get-MergeProofProperty -Object $je -Name 'detail')
                         if ($jTask -ne $Id) { continue }
-                        $isMergeEvent = ($jType -eq 'event' -and $jMsg -match '(?i)\btype=merge\b')
+
+                        # cmd='merge'/'complete' (Set-TaskStatus) or cmd='event' with a
+                        # standalone type=merge detail (NOT type=merge-admission).
+                        $isMergeEvent = $false
+                        if ($jCmd -in @('merge', 'merged', 'pr-merge', 'complete')) {
+                            $isMergeEvent = $true
+                        } elseif ($jCmd -eq 'event' -and $jDetail -match '(?i)\btype=merge(?![\w-])') {
+                            $isMergeEvent = $true
+                        }
                         if (-not $isMergeEvent) { continue }
-                        $jTsRaw = [string](Get-MergeProofProperty -Object $je -Name 'ts')
-                        if (-not $jTsRaw) { $jTsRaw = [string](Get-MergeProofProperty -Object $je -Name 'timestamp') }
-                        if (-not $jTsRaw) { continue }
-                        try {
-                            $jTs = [DateTime]::Parse($jTsRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal)
-                        } catch { continue }
-                        if ($jTs -lt $genAt) {
+
+                        $jAtRaw = [string](Get-MergeProofProperty -Object $je -Name 'at')
+                        $jAt = $null
+                        if ($jAtRaw) {
+                            try { $jAt = [DateTime]::Parse($jAtRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) } catch { $jAt = $null }
+                        }
+                        $jSha = Get-MergeProofDetailSha -Detail $jDetail
+                        if ($null -eq $jAt) {
+                            # Fail closed: a merge/complete stamp without a valid
+                            # timestamp cannot be proven to follow the ACCEPT record.
                             $ok = $false
-                            $reasons += "merge-event-precedes-accept:$jTsRaw"
-                            $evidence += "premature_merge_event=$jTsRaw"
+                            $reasons += "merge-event-missing-timestamp:$jCmd"
+                            $evidence += "premature_merge_event=unparseable-at|$jCmd|sha=$jSha"
+                            continue
+                        }
+                        if ($jAt -lt $genAt) {
+                            $ok = $false
+                            $reasons += "merge-event-precedes-accept:$jAtRaw"
+                            $evidence += "premature_merge_event=$jAtRaw|cmd=$jCmd|sha=$jSha"
+                        } else {
+                            $evidence += "merge_event_after_accept=$jAtRaw|cmd=$jCmd|sha=$jSha"
                         }
                     }
                 } else {

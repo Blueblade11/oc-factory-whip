@@ -174,12 +174,12 @@
     {
       "src": "tools/merge-proof-tests.ps1",
       "dest": "tools/merge-proof-tests.ps1",
-      "sha256": "E709697E95E2631A5F8DE7C4997F51E6C18CD98BD052551061BE2638DB3E2C3E"
+      "sha256": "6CFC5361F5C0FD8ACF2F5EDF2F9B96F045A94643369DAB0A38F05271FC606FCB"
     },
     {
       "src": "tools/merge-proof.ps1",
       "dest": "tools/merge-proof.ps1",
-      "sha256": "C68368C39B76290DD33A4E1D3499482B0BA9B6B36260A3D2B999EE0567E182D4"
+      "sha256": "F7A832C98716C625D4459001741C55BFDE7154A710EC0029423F0F8C281BC779"
     },
     {
       "src": "tools/merge-readiness.ps1",
