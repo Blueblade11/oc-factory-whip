@@ -149,7 +149,7 @@ One engine instance serves every registered project (design:
   boards are refused (never rebuilt).
 - **Demonstration** — `tools/demo-central-engine.ps1` (mission test 7): two
   independent projects on one engine, update applied once, both inherit;
-  state + journals hash-verified; 9/9 on PS 5.1 + 7.
+  state + journals hash-verified; 9/9 on PowerShell 7.
 
 ## Relation to the retired stack
 

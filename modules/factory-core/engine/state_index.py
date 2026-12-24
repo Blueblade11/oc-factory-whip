@@ -361,7 +361,7 @@ def parse_receipt_op_entry(entry):
 def replayable_for(cmd, detail):
     known = {'init', 'add', 'sync', 'list', 'next', 'claim', 'start', 'impl-done',
              'verify', 'claims-check', 'complete', 'fail', 'reopen', 'block',
-             'unblock', 'pause', 'resume', 'retitle', 'checkpoint', 'event',
+             'unblock', 'pause', 'resume', 'retitle', 'reassign', 'checkpoint', 'event',
              'receipt', 'merge-admission', 'restore', 'stats', 'issue-map',
              'update', 'reap', 'report', 'verify-batch', 'verify-fail',
              'carried-invalidated', 'health-config', 'health-probe', 'archive'}
