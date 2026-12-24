@@ -78,10 +78,29 @@ chain entry for the orchestrator's resume.
 
 ## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
-Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs `tools/worker-rate-limit-check.ps1` every 10 minutes,
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-rate-limit-check` (`*/10 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name:
+**`OpenCode Worker Rate-Limit Check`**.
+
+`tools/worker-rate-limit-check.ps1` runs every 10 minutes,
 inspecting recent subagent sessions (`parentID`, active/updated in lookback) via `/api/session/active`,
 `/api/session`, `/api/session/{id}/message` for HTTP 429 / `provider.rate-limit` / "rate limit" and cooling off
 affected models.
+
+**Windowless scheduled-task launch (T107, issue #221).** The task runs as the interactive user (InteractiveToken).
+`-WindowStyle Hidden` on `powershell.exe` alone still flashes a console window because Windows creates the console
+before PowerShell hides it. Launch through the windowless VBScript launcher (`tools/task-hidden-launcher.vbs`,
+window style 0, synchronous wait, child exit code propagated via `WScript.Quit` so `LastTaskResult` reflects the
+real result):
+
+- **Program/script:** `wscript.exe`
+- **Arguments (exact, re-register as-is):** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+- **Trigger:** every 10 minutes (unchanged).
+
+`//B //NoLogo` suppress script-engine UI and the banner. Do not revert to a direct
+`powershell.exe ... -WindowStyle Hidden` action.
 
 - **Cooldown:** `orchestration/state/worker-model-cooldown.json` (gitignored): `rate_limited_at`,
   `cool_off_until`, `source`, `retry_after_ms`. Duration `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default

@@ -171,9 +171,76 @@ param(
     [int]$Priority = 0,
     [int]$MaxQueue = 100,
     [string]$QueuePath = '',
-    [string]$BriefHash = ''
+    [string]$BriefHash = '',
+    [string]$TurboPolicyPath = '',
+    # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
+    [string]$SessionID = '',
+    [string]$OwnerStatePath = '',
+    [int]$OwnerTtlMinutes = 15
 )
 $ErrorActionPreference = 'Stop'
+# T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
+# circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
+# Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
+$ownerConflict = $null
+$ownerStateResolved = $OwnerStatePath
+if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
+    $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
+}
+if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
+    $ownerObj = $null
+    $ownerReadErr = $null
+    try { $ownerObj = Get-Content -LiteralPath $ownerStateResolved -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $ownerReadErr = $_.Exception.Message }
+    if ($null -ne $ownerReadErr) {
+        $ownerConflict = "owner lease unreadable/corrupt: $ownerReadErr (fail closed)"
+    } elseif ($null -ne $ownerObj) {
+        $ownerPid = 0
+        try { $ownerPid = [int]$ownerObj.pid } catch { $ownerPid = 0 }
+        $ownerSid = [string]$ownerObj.sessionID
+        $ownerHost = [string]$ownerObj.host
+        $hbRaw = $ownerObj.heartbeatAt
+        $hbAt = ''
+        if ($hbRaw -is [DateTimeOffset]) { $hbAt = $hbRaw.ToUniversalTime().ToString('o') }
+        elseif ($hbRaw -is [DateTime]) { $hbAt = ([DateTimeOffset]$hbRaw).ToUniversalTime().ToString('o') }
+        else { $hbAt = [string]$hbRaw }
+        $hbAgeMin = $null
+        if (-not [string]::IsNullOrWhiteSpace($hbAt)) {
+            try { $hbAgeMin = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($hbAt)).TotalMinutes } catch { $hbAgeMin = $null }
+        }
+        $pidAlive = $true
+        if ($ownerPid -gt 0) { $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) }
+        # pid<=0 => not tracked (CLI default); heartbeat TTL is the liveness signal.
+        $ownerLive = $pidAlive -and ($null -ne $hbAgeMin) -and ($hbAgeMin -le [double]$OwnerTtlMinutes)
+        $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
+        if ($ownerLive) {
+            if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
+                $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
+            }
+        }
+    }
+}
+if ($null -ne $ownerConflict) {
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'OWNER-CONFLICT'
+            recommendedDelaySec = 0
+            reason              = $ownerReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            ownerStatePath      = $ownerStateResolved
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[OWNER-CONFLICT] $ownerReason"
+    }
+    exit 2
+}
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
 # Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
 # or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
@@ -206,6 +273,47 @@ if ($DispatchExempt -or $exemptPolicyOn) {
         } | ConvertTo-Json -Depth 5
     } else {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+    }
+    exit 0
+}
+
+# T499 / #642: owner-controlled turbo mode. When enabled, all host-load HOLDs
+# (CPU, wave trees/threads, memory pressure, sustained load, cooldown) are
+# bypassed with a visible banner. Fails closed on malformed policy file.
+# Does NOT bypass agent-budget cap, G7 owner review, or hard invariants.
+if (-not $TurboPolicyPath) { $TurboPolicyPath = Join-Path $PSScriptRoot 'dispatch-turbo.json' }
+$turboPolicyPath = $TurboPolicyPath
+$turboPolicyOn = $false
+if (Test-Path -LiteralPath $turboPolicyPath) {
+    $turboPolicyJson = Get-Content -LiteralPath $turboPolicyPath -Raw | ConvertFrom-Json
+    if ($null -eq $turboPolicyJson -or -not ($turboPolicyJson.PSObject.Properties.Name -contains 'turbo_enabled')) {
+        throw "dispatch-turbo policy is malformed ($turboPolicyPath); refusing to guess state"
+    }
+    if ($turboPolicyJson.turbo_enabled -isnot [bool]) {
+        throw "dispatch-turbo turbo_enabled must be boolean ($turboPolicyPath)"
+    }
+    $turboPolicyOn = $turboPolicyJson.turbo_enabled
+}
+if ($turboPolicyOn) {
+    $turboReason = "TURBO ENABLED: dispatch gate HOLDs bypassed (host load ignored; agent-budget still applies; reason='$($turboPolicyJson.reason)')"
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $turboReason
+            turbo               = $true
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+        } | ConvertTo-Json -Depth 5
+    } else {
+        Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
+        "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
     }
     exit 0
 }
@@ -657,3 +765,5 @@ if ($Wait -and $decision.Verdict -eq 'GO' -and $decision.RecommendedDelaySec -gt
     Start-Sleep -Seconds ([Math]::Min($decision.RecommendedDelaySec, $StaggerSec * 2))
 }
 exit $exitCode
+
+
