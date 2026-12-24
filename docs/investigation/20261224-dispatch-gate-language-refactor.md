@@ -146,6 +146,10 @@ Issue impact: **#540** (chokepoint) requires exit 0/2/3 and advisory-only semant
 
 **Verified facts:** timings, component decomposition, toolchain availability, file inventories, `origin/main` contracts, deployed `AGENTS.md` references. **Hypotheses (not measured):** Go/Rust binary startup 2–20 ms and build sizes; exact `origin/main` assertion totals (83/38 call sites counted, not executed); real-cadence gain from 5 s TTL cache; whether #615–#624 target a machine whose `origin/main` differs from `b56570d`.
 
+## Addendum — final checked-out state (2026-12-24 10:42Z)
+
+After T001 verification, a concurrent merge brought `origin/main` into this checkout's `main` branch (`2dc8a83`, then `be214b2` for this report). Current `tools/` now contains the full gate family (`dispatch-gate.ps1` 633 total lines including #541, `dispatch-throttle.ps1`, `dispatch-queue.ps1`, `dispatch-gate-exempt.ps1`, `dispatch-gate-fast.ps1`, `auto-dispatch.ps1`, `dispatch-exempt.json`, and gate/queue/exempt/auto-dispatch tests). Therefore the **repo-side** drift described in §1.5 is resolved; the **deployed live-side** drift remains: `C:\Users\BLULAP23\.config\opencode\tools\` still has none of the gate scripts while deployed `AGENTS.md:12` calls `dispatch-gate.ps1` and `dispatch-gate-exempt.ps1`. T004/#633 now scopes the remaining deploy/drift-detection work; T005/#634 should land against the full 633-line gate on `main`.
+
 ## Related
 
 #581 (parent CPU/runtime investigation), #615/#616/#623/#624 (PowerShell gate optimisations), #582 (dynamic adaptation/fingerprint), #540/#573/#486/#393 (chokepoint/queue/exemption), #628 (unrelated one-shot dashboard generator rewrite), #632/T002 (concurrent README refresh, not part of T001).
