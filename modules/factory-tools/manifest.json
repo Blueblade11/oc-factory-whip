@@ -172,6 +172,16 @@
       "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
     },
     {
+      "src": "tools/image-attachment-guard-tests.ps1",
+      "dest": "tools/image-attachment-guard-tests.ps1",
+      "sha256": "B4A995DA7F93EEA2F4622CA535184D75A3B2B62C259D4312232E9C18DE1C7AD6"
+    },
+    {
+      "src": "tools/image-attachment-guard.ps1",
+      "dest": "tools/image-attachment-guard.ps1",
+      "sha256": "EEB2F8EEF291E0184B39C3566DAD9A06BDCB84D40224257DFF9EDFCCC87E1698"
+    },
+    {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
       "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
@@ -338,3 +348,6 @@
     }
   ]
 }
+
+
+
