@@ -25,6 +25,27 @@ $infReg = '{ "schema_version":"1.0","generated_at":"' + $now + '","retrieved_at"
 [System.IO.File]::WriteAllText((Join-Path $regDir 'infinite-quota-registry.json'), $infReg)
 [System.IO.File]::WriteAllText((Join-Path $regDir 'cheaper-models-audit.json'), '{ "schema_version":"1.0","audit_at":"' + $now + '","max_age_days":7,"top_three":[] }')
 
+# --- host profile fixture (the selector ships with no host identity) ---
+$hostProfile = Join-Path $work 'host-profile.json'
+[System.IO.File]::WriteAllText($hostProfile, @'
+{
+  "schema_version": "1.0",
+  "name": "test-host",
+  "free_rotation": { "providers": ["opencode-go"] },
+  "chains": {
+    "depth1": ["basalt/qwen4-local", "opencode-go/hy4-flash"],
+    "depth2": ["basalt/qwen4-local", "opencode-go/hy4-flash"],
+    "escalation": ["opencode-go/deepseek-v4.1-flash", "opencode-go/hy4-flash", "basalt/qwen4-local"]
+  },
+  "tiers": {
+    "basalt/qwen4-local": "qwen4-local",
+    "opencode-go/hy4-flash": "hy4-flash",
+    "opencode-go/deepseek-v4.1-flash": "deepseek-escalation"
+  },
+  "local": { "providers": ["basalt", "llama-local"] }
+}
+'@)
+
 # --- session / message fixtures ---
 $sessionsFixture = Join-Path $work 'sessions.json'
 $activeFixture = Join-Path $work 'active.json'
@@ -81,7 +102,7 @@ Assert 'next_selection preview did not advance rotation' (-not (Test-Path -Liter
 
 # --- T02: selector honors the checker-written cooldown state ---
 [System.IO.File]::WriteAllText((Join-Path $work 'unreach.txt'), 'UNREACHABLE')
-$selOut = & $selectScript -RegistryDir $regDir -Now $now -WorkerHealthFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now -LocalModelsFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'selector skips cooled free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
 Assert 'selector chain excludes cooled free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
@@ -138,7 +159,7 @@ Assert 'new entry kept' ($st7.models.'opencode-go/free-a' -ne $null)
 
 # --- T07: next_selection for depth 1 skips cooling hy4 when free models also cooling ---
 $cd8 = Join-Path $stateDir 'cooldown8.json'
-$out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') 2>&1
+$out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') -HostProfilePath $hostProfile 2>&1
 $r8 = $out | ConvertFrom-Json
 Assert 'next priority after cooling free+hy4 is basalt/qwen4-local' ($r8.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8.next_selection.tier -eq 'qwen4-local')
 
@@ -171,7 +192,7 @@ Assert 'timeout mark preserves existing later expiry (13:30Z)' ((IsoStr $st11.mo
 
 # maintenance preview: -ExcludeLocalModels propagates to next_selection
 $cd12 = Join-Path $stateDir 'cooldown12.json'
-$out = & $checkScript -Now $now -CooldownStatePath $cd12 -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot12.json') -ExcludeLocalModels 2>&1
+$out = & $checkScript -Now $now -CooldownStatePath $cd12 -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot12.json') -ExcludeLocalModels -HostProfilePath $hostProfile 2>&1
 $r12 = $out | ConvertFrom-Json
 Assert 'next_selection local-excluded chain has no local model' ($null -ne $r12.next_selection -and (@($r12.next_selection.fallback_chain | Where-Object { $_ -like 'basalt/*' -or $_ -like 'llama-local/*' }).Count -eq 0))
 Assert 'next_selection local-excluded still has hy4-flash' (@($r12.next_selection.fallback_chain) -contains 'opencode-go/hy4-flash')

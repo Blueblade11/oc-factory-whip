@@ -179,7 +179,7 @@
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
+      "sha256": "45B47833190BD48683FFDC6D3A46FC69C8BB9113734BEFC34F3F352AEB085332"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate.ps1",
@@ -199,7 +199,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "8522094B2850255C43F0C9BC1FBA81BA9243404F5B8B772F6CA7C0F7BAE4AB3E"
+      "sha256": "F6C33957F6D2DA490C80DEC4896E68BFFE0769FFE4D4C439D07B52DAAF9D3C76"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -304,27 +304,27 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "5FAA48E54475BD4C764063D2A32BF5EEC8B79E62348AF6204B22776EB65C381F"
+      "sha256": "06A20FD64BCAE86537AD180B03577E2E807AE84D33A828464AF71E541E0A87B9"
     },
     {
       "src": "tools/worker-model-audit.ps1",
       "dest": "tools/worker-model-audit.ps1",
-      "sha256": "6C7AFC86DFFABCFC89FDC42913EB8D5B0FE1BD2A7AFC6A05D73AD724E704D86E"
+      "sha256": "D84CFD464D857AD27C4A1A44BD331D9154A1048B16FC623F977133E5CCD19DBF"
     },
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "8B3964F7B8075D129D5BE019B8AF8DBDC7A1084EBD07BE2B8E19A90E2C8B102F"
+      "sha256": "C39399D065C8905DE58BD4B93C4250CAC13B976CA2059D0CEB89CA79744120BC"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "DC6DCA2D0AA038864634BBADFD95A827FFE249A0533B2FC0D5A38853E572BE36"
+      "sha256": "872357C537240ABB4BA5FBE3D467A94525C13460D51186B8EA96CFCFFDA6C45F"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
       "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "489941F3E5442745505741435DEB2CF9859EE2A2D15039D484773505438AAEA0"
+      "sha256": "56B4BF2294DA350BCCF80F56FA1DA190B982135E8F53F5B381092289AA1123B0"
     },
     {
       "src": "tools/z-delegation-gate-tests.ps1",
