@@ -79,6 +79,37 @@ copy.
 Exit codes: `0` = success (status, applied, or already in the requested mode);
 `1` = error (nothing written, or the write was rolled back from the backup).
 
+## Canonical default and drift recovery (T501 / #646)
+
+On this factory host the canonical default mode is **Remote**; Local is only for
+owner-directed maintenance. The two managed model IDs and the full recovery
+runbook are recorded in `docs/workflow/model-drift-guard.md`.
+
+To recover from a consistent Local state back to the canonical default:
+
+```powershell
+pwsh modules\factory-skills\skills\local-remote-toggle\toggle-local-remote.ps1 -Mode Remote
+```
+
+`toggle-local-remote.ps1` fails closed (no write) if either managed field holds
+an unmanaged pin. If a third-party model was written into either field, restore
+both fields to the adapter's managed models (or restore the latest timestamped
+backup under `<config dir>\backups\local-remote-toggle\`) and then run
+`-Mode Remote`.
+
+## Read-only drift guard
+
+`tools/model-drift-guard.ps1` is a deterministic READ-ONLY guard over the same
+two fields: it PASSes only when both equal the same managed model, and FAILs on
+disagreement, an unmanaged pin, a missing key, duplicate/ambiguous keys or
+malformed JSON. Optional `-Mode Remote|Local` additionally FAILs on drift from
+the owner's selected mode. Exit codes: `0` PASS, `1` FAIL, `2` usage/parse
+error; emits a human summary plus `GUARD_JSON` (or pure JSON with `-Json`).
+
+`tools/dispatch-gate.ps1` invokes the guard read-only as a non-blocking WARN
+(`[WARN] MODEL-DRIFT-WARN: ...`) and fails open on any guard error, so dispatch
+is never blocked by this check. On that warning, follow the recovery steps above.
+
 ## Safety
 
 - CONFIG-ONLY: never start, stop, restart, load or unload a server process. In

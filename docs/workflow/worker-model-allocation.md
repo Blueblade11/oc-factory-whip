@@ -34,6 +34,9 @@ per-agent pin:
   (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and
   `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent),
   never starting/stopping servers; worker dispatch chains are unaffected.
+  The read-only default-model drift guard (`tools/model-drift-guard.ps1`), its
+  pre-dispatch WARN wiring and the canonical Remote default are documented in
+  `docs/workflow/model-drift-guard.md` (#646).
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
 
