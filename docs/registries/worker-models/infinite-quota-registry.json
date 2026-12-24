@@ -3,6 +3,15 @@
     "generated_at":  "2026-12-18T00:02:10Z",
     "retrieved_at":  "2026-12-18T00:02:10Z",
     "max_age_days":  7,
+    "superseded_snapshots":  [
+                                {
+                                    "file":  "docs/registries/worker-models/snapshots/20261218T000210Z-infinite-quota.json",
+                                    "status":  "superseded",
+                                    "reason":  "Snapshot's subq-savant-1.4-free entry was classified as infinite-quota based on a docs corroboration note that contradicts the current opencode-go docs (2026-12-24): live models endpoint no longer lists subq-savant-1.4-free; models.dev PR #17679 deprecates SubQ Savant 1.4 Free and replaces it with paid subq-savant-1.4/1.5. Historical snapshot retained unmodified.",
+                                    "superseded_by":  "T463 (#588)",
+                                    "annotated_at":  "2026-12-24T00:00:00Z"
+                                }
+                            ],
     "source_urls":  [
                         "https://opencode.ai/inference/go/v1/models",
                         "https://opencode.ai/docs/go/"
@@ -548,9 +557,9 @@
                         "cost_input_per_1m":  1,
                         "cost_output_per_1m":  2.7,
                         "monthly_usage":  {
-                                              "go":  60,
-                                              "go-plus":  180,
-                                              "go-teams":  65
+                                              "go":  15,
+                                              "go-plus":  60,
+                                              "go-teams":  20
                                           },
                         "source_urls":  [
                                             "https://opencode.ai/inference/go/v1/models",
@@ -558,7 +567,7 @@
                                         ],
                         "evidence":  "non-zero cost (input=1 output=2.7 per 1M) - limited/paid",
                         "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
+                        "last_verified_at":  "2026-12-24T00:00:00Z",
                         "caveats":  [
                                         "non-zero cost (input=1 output=2.7 per 1M) - limited/paid"
                                     ],
@@ -809,28 +818,6 @@
                                         "non-zero cost (input=0.8 output=3.1 per 1M) - limited/paid"
                                     ],
                         "docs_corroboration":  "docs mention MiniMax M4"
-                    },
-                    {
-                        "model_id":  "subq-savant-1.4-free",
-                        "provider":  "opencode-go",
-                        "type":  "chat",
-                        "eligibility_status":  "eligible",
-                        "cost_input_per_1m":  0,
-                        "cost_output_per_1m":  0,
-                        "monthly_usage":  null,
-                        "source_urls":  [
-                                            "https://opencode.ai/inference/go/v1/models",
-                                            "https://opencode.ai/docs/go/"
-                                        ],
-                        "evidence":  "cost.text.input.price=0, cost.text.output.price=0, go.monthly_usage=null (unlimited/free tier)",
-                        "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
-                        "caveats":  [
-                                        "not zero-data-retention",
-                                        "limited_regions: True",
-                                        "status: beta"
-                                    ],
-                        "docs_corroboration":  "docs mention SubQ Savant 1.4 Free"
                     },
                     {
                         "model_id":  "muse-ember-1.1",
