@@ -172,6 +172,16 @@
       "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
     },
     {
+      "src": "tools/merge-proof-tests.ps1",
+      "dest": "tools/merge-proof-tests.ps1",
+      "sha256": "E709697E95E2631A5F8DE7C4997F51E6C18CD98BD052551061BE2638DB3E2C3E"
+    },
+    {
+      "src": "tools/merge-proof.ps1",
+      "dest": "tools/merge-proof.ps1",
+      "sha256": "C68368C39B76290DD33A4E1D3499482B0BA9B6B36260A3D2B999EE0567E182D4"
+    },
+    {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
       "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
@@ -338,3 +348,4 @@
     }
   ]
 }
+
