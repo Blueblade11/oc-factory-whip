@@ -94,6 +94,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# T464 (#589): pre-dispatch pin validation helper (dot-sourced, read-only).
+$pinValidateScript = Join-Path $PSScriptRoot 'pin-validate.ps1'
+if (Test-Path -LiteralPath $pinValidateScript) { . $pinValidateScript }
+
 function Get-UtcNow {
     if ($Now) { return [DateTime]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) }
     return [DateTime]::UtcNow
@@ -592,6 +596,14 @@ function Add-ChainCandidate {
             $hReason = if ($h -and $h.reason) { [string]$h.reason } else { 'no probe result' }
             $hStatus = if ($h -and $null -ne $h.http_status) { [string]$h.http_status } else { 'none' }
             $reasons.Add("$ModelId excluded: local llama health probe unhealthy (reason=$hReason; http_status=$hStatus); http://127.0.0.1:8090/health is not 2xx")
+            return
+        }
+    }
+    # T464 (#589): pre-dispatch pin validation for remote opencode-go pins.
+    if ($ModelId -like 'opencode-go/*' -and (Get-Command Test-ModelPin -ErrorAction SilentlyContinue)) {
+        $pinVerdict = Test-ModelPin -Pin $ModelId -RegistryDir $RegistryDir -CooldownStatePath $CooldownStatePath -NowUtc $utc -SkipCooldown
+        if (-not $pinVerdict.valid) {
+            $reasons.Add("$ModelId excluded: pin validation failed ($($pinVerdict.reason))")
             return
         }
     }
