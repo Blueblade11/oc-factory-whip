@@ -78,10 +78,29 @@ chain entry for the orchestrator's resume.
 
 ## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
-Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs `tools/worker-rate-limit-check.ps1` every 10 minutes,
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-rate-limit-check` (`*/10 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name:
+**`OpenCode Worker Rate-Limit Check`**.
+
+`tools/worker-rate-limit-check.ps1` runs every 10 minutes,
 inspecting recent subagent sessions (`parentID`, active/updated in lookback) via `/api/session/active`,
 `/api/session`, `/api/session/{id}/message` for HTTP 429 / `provider.rate-limit` / "rate limit" and cooling off
 affected models.
+
+**Windowless scheduled-task launch (T107, issue #221).** The task runs as the interactive user (InteractiveToken).
+`-WindowStyle Hidden` on `powershell.exe` alone still flashes a console window because Windows creates the console
+before PowerShell hides it. Launch through the windowless VBScript launcher (`tools/task-hidden-launcher.vbs`,
+window style 0, synchronous wait, child exit code propagated via `WScript.Quit` so `LastTaskResult` reflects the
+real result):
+
+- **Program/script:** `wscript.exe`
+- **Arguments (exact, re-register as-is):** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+- **Trigger:** every 10 minutes (unchanged).
+
+`//B //NoLogo` suppress script-engine UI and the banner. Do not revert to a direct
+`powershell.exe ... -WindowStyle Hidden` action.
 
 - **Cooldown:** `orchestration/state/worker-model-cooldown.json` (gitignored): `rate_limited_at`,
   `cool_off_until`, `source`, `retry_after_ms`. Duration `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
@@ -102,8 +121,7 @@ affected models.
   local-maintenance preview); corrupt ledger is ignored. Checker does no inference, no session edits, no server
   starts/stops; only atomic temp+rename cooldown writes.
 - **Commands:** `pwsh tools/worker-rate-limit-check.ps1`; `-MarkRateLimited <model> -SkipDetection`;
-  `-MarkTimeout <model> -SkipDetection`; tests `pwsh tools/worker-rate-limit-check-tests.ps1` (74 assertions, PS
-  7 + PS 5.1).
+  `-MarkTimeout <model> -SkipDetection`; tests `pwsh tools/worker-rate-limit-check-tests.ps1` (74 assertions, PowerShell 7).
 
 ## Pre-dispatch provider health probe + circuit breaker (T331/#399, PR #404)
 
@@ -137,7 +155,7 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
 - **Output/tests:** `provider_health` (`healthy`, `http_status`, `reason`, `cache`, `checked_at`, `expires_at`,
   `circuit`, `consecutive_transport_failures`; `basalt.probed=false`) and `healthy_candidates` (=
   `fallback_chain`). Tests: `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions; 31 added by T331;
-  fixture-based, PS 7 + PS 5.1).
+  fixture-based, PowerShell 7).
 
 ## Transport-failure retry / re-queue (T332/#400, PR #405; Q2)
 
@@ -180,8 +198,7 @@ dispatch loop and/or the 10-minute check (`-ScanSessions` or fixtures); never re
    with zero writes; `-ScanJournal` classifies journal transport lines (**unparseable timestamps fall back to
    check time**); `-ScanSessions` enables live `/api/session` scan (fixtures always scan). Never kill/restart
    sessions or inference processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
-   `-MarkRateLimited` for 429. Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PS 7 + PS
-   5.1). See `.harness/WORKFLOW.md` for the dispatch-loop checklist.
+   `-MarkRateLimited` for 429. Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PowerShell 7). See `.harness/WORKFLOW.md` for the dispatch-loop checklist.
 
 ## Proactive worker-outage alarm and wake-up (T333/#402, PR #407)
 
@@ -194,7 +211,7 @@ orchestrator turn.
   checks — **trigger #2 defaults `-HealthStatePath` to `orchestration/state/worker-model-health.json`** in both
   checker shim and alert stage when present (read-only, no script dependency); (3) empty chain (`tier=none`).
   HTTP 429 / `provider.rate-limit` is **never** an outage trigger.
-- **PS 5.1:** explicit 9-key counter backfill — no `PSObject.Properties` enumeration on `[ordered]` hashtables.
+- **Counter backfill:** explicit 9-key backfill — no `PSObject.Properties` enumeration on `[ordered]` hashtables.
 - **State/dedupe/clear:** `orchestration/state/worker-outage-alert.json` (gitignored) and
   `.harness/evidence/worker-outage/<UTC>-<trigger|update|clear>.json` only on trigger, signature change or clear
   (no per-check spam). One open issue in `Blueblade11/oc-factory-whip` labelled `worker-outage` (UTC times,
@@ -207,7 +224,7 @@ orchestrator turn.
 - **Dry-run/tests/safety:** `-OutageAlertDryRun` (or `-DryRun` on the alert script) rehearses
   trigger/dedupe/clear with **zero live GitHub writes** and **refuses default state/evidence paths** — writes
   only to explicit `-AlertStatePath` / `-AlertEvidenceDir`; `-NoOutageAlert` restores pure checker output.
-  Tests: `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1, fake `gh` guard). Never kills
+  Tests: `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PowerShell 7, fake `gh` guard). Never kills
   processes, changes model residency or logs credentials; no circular dependency on health probe / retry /
   llama-swap watchdog scripts (read-only state inputs only).
 
@@ -221,7 +238,7 @@ unchanged and fails); corrupt registry fails closed (exit 2). No credential hand
 start/stop/unload, no local-provider probing; results append to
 `orchestration/state/worker-model-availability-audit.jsonl`. Scheduled-task registration is deployment-only;
 `-Transport scan` mode and deployment command in `docs/workflow/free-model-availability-probe.md`. Tests: `pwsh
-tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
+tools/worker-model-availability-probe-tests.ps1` (PowerShell 7).
 
 ## Components, selector and cadence
 
@@ -265,6 +282,6 @@ pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering chain
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels
 pwsh tools/provider-health-probe.ps1             # cached parallel liveness probe
-pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PS 7 + PS 5.1
+pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PowerShell 7
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1
 ```

@@ -30,7 +30,7 @@ import re
 import sqlite3
 import sys
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DDL = r"""
 PRAGMA journal_mode = WAL;
@@ -72,6 +72,8 @@ CREATE TABLE tasks (
   assigned_agent    TEXT,
   agent_slot        TEXT,
   claimed_at        TEXT,
+  session_id        TEXT,
+  host              TEXT,
   worker_pid        INTEGER,
   worker_pid_start  TEXT,
   impl_done_at      TEXT,
@@ -279,7 +281,7 @@ CREATE VIEW v_task_board AS
          paused, assigned_agent, claimed_at, updated_at
   FROM tasks;
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 """
 
 TASK_SCALARS = [
@@ -290,7 +292,8 @@ TASK_SCALARS = [
     ('blockReason', 'block_reason'), ('notes', 'notes'),
     ('correctiveOf', 'corrective_of'), ('taskKind', 'task_kind'),
     ('assignedAgent', 'assigned_agent'), ('agentSlot', 'agent_slot'),
-    ('claimedAt', 'claimed_at'), ('workerPid', 'worker_pid'),
+    ('claimedAt', 'claimed_at'), ('sessionID', 'session_id'), ('host', 'host'),
+    ('workerPid', 'worker_pid'),
     ('workerPidStart', 'worker_pid_start'), ('implDoneAt', 'impl_done_at'),
     ('failedAt', 'failed_at'), ('lastFailureKind', 'last_failure_kind'),
     ('failureReason', 'failure_reason'), ('rootCause', 'root_cause'),
@@ -361,7 +364,7 @@ def parse_receipt_op_entry(entry):
 def replayable_for(cmd, detail):
     known = {'init', 'add', 'sync', 'list', 'next', 'claim', 'start', 'impl-done',
              'verify', 'claims-check', 'complete', 'fail', 'reopen', 'block',
-             'unblock', 'pause', 'resume', 'retitle', 'checkpoint', 'event',
+             'unblock', 'pause', 'resume', 'retitle', 'reassign', 'checkpoint', 'event',
              'receipt', 'merge-admission', 'restore', 'stats', 'issue-map',
              'update', 'reap', 'report', 'verify-batch', 'verify-fail',
              'carried-invalidated', 'health-config', 'health-probe', 'archive'}
@@ -935,7 +938,7 @@ def import_all(conn, legacy):
     task_ids = legacy_task_ids(legacy)
     import_meta(conn, legacy)
     conn.execute('INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES (?,?,?)',
-                 (SCHEMA_VERSION, _now(), 'Phase 2 dual-write mirror (schema v2)'))
+                 (SCHEMA_VERSION, _now(), 'Phase 2 dual-write mirror (schema v3: owner lease session/host)'))
     for t in legacy['tasks_list']:
         if isinstance(t, dict):
             insert_task_rows(conn, t)

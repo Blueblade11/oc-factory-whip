@@ -99,7 +99,7 @@
     {
       "src": "adapters/llama-swap/README.md",
       "dest": "factory/adapters/llama-swap/README.md",
-      "sha256": "09D11F81BF6278CFB8836634CBEF7B43F76E0B04C471682B2F8989E7E4264010"
+      "sha256": "E39D6D75CFDBBF5518EFBD53EB9EAE540FACB08FE61FE21648FD34CD456F5987"
     },
     {
       "src": "adapters/llama-swap/sampler.ps1",
@@ -119,7 +119,7 @@
     {
       "src": "adapters/llama-swap/swap.yaml",
       "dest": "factory/adapters/llama-swap/swap.yaml",
-      "sha256": "BF7A317D297927AB9CEB77CE516B3E4FCCE4496EDB6DA23D0912CF9F49B1F988"
+      "sha256": "3B1E5D6D03DCB5E14E1DB03F96A82942B2908C9370832A89B6A4323A3EBE3E47"
     },
     {
       "src": "adapters/reasoning-language/benchmark/README.md",

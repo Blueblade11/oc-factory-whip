@@ -81,22 +81,6 @@ $files | ForEach-Object -Parallel {
 } -ThrottleLimit $throttle
 ```
 
-Windows PowerShell 5.1 (runspace pool):
-
-```powershell
-$throttle = Get-ParallelThrottle -Path 'E:\media' -Workload Io
-$pool = [runspacefactory]::CreateRunspacePool(1, $throttle)
-$pool.Open()
-$jobs = foreach ($f in $files) {
-    $ps = [powershell]::Create()
-    $ps.RunspacePool = $pool
-    [void]$ps.AddScript({ param($p) (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }).AddArgument($f)
-    [pscustomobject]@{ Pipe = $ps; Handle = $ps.BeginInvoke() }
-}
-$hashes = foreach ($j in $jobs) { $j.Pipe.EndInvoke($j.Handle); $j.Pipe.Dispose() }
-$pool.Close(); $pool.Dispose()
-```
-
 ## Log the throttle (required)
 
 Every task that uses parallelism records the chosen throttle **and** the
@@ -130,8 +114,7 @@ independent-per-item:
 >   (`Get-ParallelThrottle`): about **half the logical cores** when the
 >   workload contends on a shared disk, **full logical cores** when CPU-bound
 >   in memory, and throttle further for an HDD or a network target;
-> - run with `ForEach-Object -Parallel -ThrottleLimit <n>` (PowerShell 7) or a
->   runspace pool (PowerShell 5.1);
+> - run with `ForEach-Object -Parallel -ThrottleLimit <n>` (PowerShell 7);
 > - record the chosen throttle AND the hardware basis (cores, memory, media
 >   type) in the task deliverables. Never hard-code a core count.
 >
@@ -148,11 +131,10 @@ implementer, not an engine rule. Do not overload `maxParallel` with it -
 ## Tests
 
 `parallel-throttle-tests.ps1` is hermetic (all hardware facts injected) and
-runs on both editions:
+runs on PowerShell 7:
 
 ```powershell
 pwsh -NoProfile -File modules/factory-tools/tools/parallel-throttle-tests.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File modules/factory-tools/tools/parallel-throttle-tests.ps1
 ```
 
 It covers CPU scaling, HDD vs SSD throttling, Min/Max clamps, the memory cap,

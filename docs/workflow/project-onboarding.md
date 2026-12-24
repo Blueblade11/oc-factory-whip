@@ -90,6 +90,32 @@ task ID get their title/body edited (`gh issue edit`) to the prefixed format;
 record/confirm the board ID first; never renumber existing tasks, never
 duplicate issues, preserve history.
 
+#### Known gap: issue-first is documented but not enforced at intake (#558 / T449)
+
+**Root cause to fix:** the issue-intake layer (#4) and hard rule 7 rely
+entirely on orchestrator discipline at task-creation time. `harness.ps1 init`
+scaffolds a board without recording or creating the project's issue tracker,
+and `harness.ps1 add` accepts tasks with no issue link and no warning;
+`issue-map` validation exists but is only ever run manually during onboarding
+(step 4 above). Policy without a gate drifts — untracked work is silently
+possible.
+
+**Evidence (2026-12-23, D:\agentic-job-search):** 17 board tasks (T001–T017)
+were created across two sessions with zero GitHub issues until the owner
+noticed and directed a manual backfill; separately, 11 issues were mis-filed
+into this repo's tracker because nothing steered task intake to the correct
+repo. The same class of gap was independently confirmed for dependency
+enforcement (`Get-NextTasks` selects on status alone; `deps` are not checked
+at dispatch).
+
+**Fix (tracked in #558 / board T449):** `init` records the tracker in
+`PROJECT.md`; `add` files/links a `Tnnn:`-prefixed issue (or refuses loudly
+when no tracker is configured); a `sync --issues` verb reconciles board ↔
+tracker and detects this gap; docs updated accordingly. Until that lands,
+every `add` must be followed immediately by a manual `gh issue create` and
+cross-link in the task description — the backfill above is what non-automation
+looks like in practice.
+
 ### 5. Lifecycle proof
 - Exercise the full loop on a **bookkeeping** task (not product work):
   create → issue → claim/start → issue comment → (labelled workflow-test

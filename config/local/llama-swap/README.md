@@ -61,9 +61,9 @@ Runtime layout (produced by `start-llama-swap.ps1`, never by bootstrap):
 | Entry | Model | Source / quant | Size | Licence | Worker-exclusive VRAM (32k ctx) |
 |---|---|---|---|---|---|
 | `qwen3.5-4b` | Qwen3.5-4B | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) | 3,032,091,584 B | — | ~5,274 MiB (P1–P7 run 7) |
-| `qwen3.5-9b` | Qwen3.5-9B | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) | 5,966,095,584 B | Apache 2.0 (base model) | 7,623 MiB measured (PH4, issue #55) |
+| `qwen3.5-9b` | Qwen3.5-9B | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) | 5,966,095,584 B | Apache 2.0 (base model) | 9,310 MiB measured at 128k ctx / q8_0 KV / `-np 1` (2026-12-24, #642) |
 
-Both fit the 12 GiB worker-exclusive budget with Qwen4 fully unloaded during
+9B context raised 32k -> 128k (`--ctx-size 131072 -np 1 -ctk q8_0 -ctv q8_0`) on 2026-12-24 per owner request (#642); measured 9,310 / 12,282 MiB VRAM on RTX 4070 SUPER. Both fit the 12 GiB worker-exclusive budget with Qwen4 fully unloaded during
 worker windows (exclusive-residency invariant, PH4 sampler: zero co-residency
 rows). 9B quality verified post-install in both thinking modes (coherent output;
 `enable_thinking:false` honoured by llama-server) — llama.cpp#23758 garbled-

@@ -9,6 +9,8 @@
     ticket, brief, priority, agent role, child kind, cost class, or file claims.
     Records no lease/state, kills no processes; cap 20 enforced by agent-budget.ps1.
     Forwards all arguments to tools/dispatch-gate.ps1 -DispatchExempt.
+    T500 (#645): OWNER-CONFLICT is NEVER bypassed by exempt mode - dispatch-gate.ps1
+    evaluates the owner lease before the exempt short-circuit (fail closed).
 #>
 [CmdletBinding()]
 param(
@@ -17,7 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
-$exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
+$exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $argsAll = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-DispatchExempt') + @($ForwardArgs | ForEach-Object { [string]$_ })
 & $exe @argsAll
 exit $LASTEXITCODE
