@@ -102,6 +102,14 @@ function Format-DispatchTimestamp {
     return $t.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function ConvertFrom-DispatchJsonFast {
+    # PS7 fast path (-AsHashtable: measured 0.7 ms vs 18.9 ms for a 299-PID
+    # baseline on PS7). PS5.1 keeps the PSCustomObject default (#623).
+    param([string]$Raw)
+    if ($PSEdition -eq 'Core') { return ($Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop) }
+    return ($Raw | ConvertFrom-Json -ErrorAction Stop)
+}
+
 function Get-DispatchSortedPids {
     # Canonical PID set: numeric ascending, unique, ints only.
     param($Pids)
@@ -203,7 +211,7 @@ function Read-DispatchSnapshot {
     param([string]$Path)
     if (-not $Path) { throw 'snapshot path is required' }
     $raw = Get-Content -LiteralPath $Path -Raw
-    $j = $raw | ConvertFrom-Json
+    $j = ConvertFrom-DispatchJsonFast -Raw $raw
     $wave = @()
     $rawWave = @()
     if ($null -ne $j.waveProcesses) { $rawWave = @($j.waveProcesses) }
@@ -314,7 +322,7 @@ function Read-DispatchThrottleState {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw
             if ($raw -and $raw.Trim()) {
-                $j = $raw | ConvertFrom-Json
+                $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 $state.LastDispatchAt = $j.lastDispatchAt
                 $state.Leases = @($j.leases | Where-Object { $_ })
                 $state.Samples = @($j.samples | Where-Object { $_ })
@@ -383,7 +391,7 @@ function Read-DispatchBaseline {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw
             if ($raw -and $raw.Trim()) {
-                $j = $raw | ConvertFrom-Json
+                $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 $b.CapturedAt = ConvertTo-DispatchTime $j.capturedAt
                 $b.Pids = @(Get-DispatchSortedPids $j.baselinePids)
             }

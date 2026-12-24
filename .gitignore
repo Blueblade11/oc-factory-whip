@@ -39,11 +39,19 @@ models/
 *.gguf
 *.safetensors
 
+# === Local-only skills (never publish/upload) ===
+# livestream-setup is a machine-specific stream-start routine kept only in the
+# live user config (C:\Users\Blu\.config\opencode\skills). Ignore any copy that
+# lands in this repo so it can never be committed by accident.
+skills/livestream-setup/
+
 # === OS noise ===
 Thumbs.db
 desktop.ini
 
-# === Machine-local dispatch-gate state (D-232 / #386) ===
+# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634) ===
 tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
 tools/dispatch-queue.json
+tools/dispatch-telemetry-cache.json
+modules/factory-adapters/adapters/deepseek-gate/logs/proxy.pid

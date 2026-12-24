@@ -158,6 +158,9 @@ param(
     [double]$MaxThreadsPerCpu = 3.5,
     [int]$SustainedHoldDelaySec = 20,
     [int]$RatioHoldDelaySec = 20,
+    # ---- fast telemetry / cache (T005 / #634, T006) ----
+    [int]$TelemetryCacheTtlSec = 15,
+    [string]$TelemetryCachePath = '',
     # ---- dispatch queue (T366 / #453) ----
     [switch]$Enqueue,
     [switch]$Dequeue,
@@ -168,7 +171,8 @@ param(
     [int]$Priority = 0,
     [int]$MaxQueue = 100,
     [string]$QueuePath = '',
-    [string]$BriefHash = ''
+    [string]$BriefHash = '',
+    [string]$TurboPolicyPath = ''
 )
 $ErrorActionPreference = 'Stop'
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
@@ -207,6 +211,47 @@ if ($DispatchExempt -or $exemptPolicyOn) {
     exit 0
 }
 
+# T499 / #642: owner-controlled turbo mode. When enabled, all host-load HOLDs
+# (CPU, wave trees/threads, memory pressure, sustained load, cooldown) are
+# bypassed with a visible banner. Fails closed on malformed policy file.
+# Does NOT bypass agent-budget cap, G7 owner review, or hard invariants.
+if (-not $TurboPolicyPath) { $TurboPolicyPath = Join-Path $PSScriptRoot 'dispatch-turbo.json' }
+$turboPolicyPath = $TurboPolicyPath
+$turboPolicyOn = $false
+if (Test-Path -LiteralPath $turboPolicyPath) {
+    $turboPolicyJson = Get-Content -LiteralPath $turboPolicyPath -Raw | ConvertFrom-Json
+    if ($null -eq $turboPolicyJson -or -not ($turboPolicyJson.PSObject.Properties.Name -contains 'turbo_enabled')) {
+        throw "dispatch-turbo policy is malformed ($turboPolicyPath); refusing to guess state"
+    }
+    if ($turboPolicyJson.turbo_enabled -isnot [bool]) {
+        throw "dispatch-turbo turbo_enabled must be boolean ($turboPolicyPath)"
+    }
+    $turboPolicyOn = $turboPolicyJson.turbo_enabled
+}
+if ($turboPolicyOn) {
+    $turboReason = "TURBO ENABLED: dispatch gate HOLDs bypassed (host load ignored; agent-budget still applies; reason='$($turboPolicyJson.reason)')"
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $turboReason
+            turbo               = $true
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+        } | ConvertTo-Json -Depth 5
+    } else {
+        Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
+        "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
+    }
+    exit 0
+}
+
 $throttlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
 if (-not (Test-Path -LiteralPath $throttlePath)) {
     Write-Error "dispatch throttle helper not found: $throttlePath"
@@ -220,6 +265,13 @@ if (-not (Test-Path -LiteralPath $queueHelperPath)) {
     exit 2
 }
 . $queueHelperPath
+
+$telemetryHelperPath = Join-Path $PSScriptRoot 'dispatch-telemetry.ps1'
+if (-not (Test-Path -LiteralPath $telemetryHelperPath)) {
+    Write-Error "dispatch telemetry helper not found: $telemetryHelperPath"
+    exit 2
+}
+. $telemetryHelperPath
 
 if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
 if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
@@ -240,76 +292,23 @@ if ($SnapshotPath) {
 }
 
 function Get-DispatchLivePids {
-    # Sorted numeric PID list from CIM (live only). Used for capture/refresh.
-    return @(Get-DispatchSortedPids @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId }))
+    # Sorted numeric PID list (live only). Used for capture/refresh.
+    # Get-Process first with CIM fallback (T001/T005: ~10-85 ms vs ~200-450 ms).
+    return @(Get-DispatchSortedPids @(Get-DispatchTelemetryLivePids))
 }
 
 function Get-DispatchLiveHeavyProcesses {
     # Live heavy process list (unsorted; caller sorts canonically).
-    return @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match '^(godot|godot\.engine|pwsh|powershell|opencode|python|node|ffmpeg|sox|whisper)' -and
-        ($_.ThreadCount -ge 12 -or $_.WorkingSetSize -gt 300MB)
-    } | ForEach-Object {
-        [ordered]@{
-            ProcessId   = [int]$_.ProcessId
-            Name        = [string]$_.Name
-            ThreadCount = [int]$_.ThreadCount
-            MB          = [int][Math]::Round($_.WorkingSetSize/1MB)
-        }
-    })
+    # Get-Process first with CIM fallback; field parity verified in T001.
+    return @(Get-DispatchTelemetryHeavyProcesses)
 }
 
 function Get-DispatchMemoryLive {
     # Live memory-pressure probes (T447 / #541), best-effort and compatible
     # with Windows PowerShell 5.1 and PowerShell 7. Any value that cannot be
     # measured stays -1 ("not measured") and the memory term ignores it.
-    #   * available/total physical memory  - Win32_OperatingSystem (KB -> MB)
-    #   * page-ins/sec                     - Win32_PerfFormattedData_PerfOS_Memory,
-    #                                        Get-Counter fallback (PS 5.1 source)
-    #   * Memory Compression working set   - Get-Process, CIM fallback
-    $pagesIn = -1
-    $availMB = -1
-    $totalMB = -1
-    $compMB = -1
-    try {
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
-        if ($os) {
-            if ($null -ne $os.FreePhysicalMemory) { $availMB = [int]([int64]$os.FreePhysicalMemory / 1024) }
-            if ($null -ne $os.TotalVisibleMemorySize) { $totalMB = [int]([int64]$os.TotalVisibleMemorySize / 1024) }
-        }
-    } catch { }
-    try {
-        $perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
-        if ($perf -and $null -ne $perf.PagesInputPersec) { $pagesIn = [int]$perf.PagesInputPersec }
-    } catch { }
-    if ($pagesIn -lt 0 -and (Get-Command Get-Counter -ErrorAction SilentlyContinue)) {
-        try {
-            $cs = @((Get-Counter '\Memory\Pages Input/sec' -ErrorAction Stop).CounterSamples)
-            if ($cs.Count -gt 0) { $pagesIn = [int][Math]::Round($cs[0].CookedValue) }
-        } catch { }
-    }
-    try {
-        $mc = @(Get-Process -Name 'Memory Compression' -ErrorAction SilentlyContinue)
-        if ($mc.Count -gt 0) {
-            $sum = ($mc | Measure-Object -Property WorkingSet64 -Sum).Sum
-            if ($null -ne $sum) { $compMB = [int][Math]::Round($sum / 1MB) }
-        }
-    } catch { }
-    if ($compMB -lt 0) {
-        try {
-            $mcp = @(Get-CimInstance Win32_Process -Filter "Name='Memory Compression'" -ErrorAction Stop)
-            if ($mcp.Count -gt 0) {
-                $sum = ($mcp | Measure-Object -Property WorkingSetSize -Sum).Sum
-                if ($null -ne $sum) { $compMB = [int][Math]::Round($sum / 1MB) }
-            }
-        } catch { }
-    }
-    return [pscustomobject]@{
-        PagesInputPerSec    = $pagesIn
-        AvailableMB         = $availMB
-        TotalMB             = $totalMB
-        MemoryCompressionMB = $compMB
-    }
+    # Delegates to the shared fast telemetry helper (T005/T006).
+    return Get-DispatchTelemetryMemoryLive
 }
 
 if ($CaptureBaseline) {
@@ -403,20 +402,38 @@ if ($snapshot) {
 }
 
 $liveNeeded = ($cpu -lt 0 -or $cores -lt 0 -or $waveCount -lt 0 -or $waveThreads -lt 0)
+$liveSnapshot = $null
+if ($liveNeeded -and -not $snapshot) {
+    # One coherent host sample via fast .NET telemetry + short-TTL cache
+    # (T001/T005/#634). Never runs for injected snapshots/overrides.
+    $needLiveMemory = (-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)
+    $liveSnapshot = Get-DispatchHostSnapshot -TtlSec $TelemetryCacheTtlSec -CachePath $TelemetryCachePath `
+        -IncludeMemory:$needLiveMemory -NoCacheWrite:$NoRecord
+}
 if ($liveNeeded) {
-    if ($cpu -lt 0) {
-        $cpu = [int][Math]::Round(((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average))
+    if ($cpu -lt 0) { $cpu = [int]$liveSnapshot.CpuPercent }
+    if ($cores -lt 0) { $cores = [int]$liveSnapshot.LogicalCpus }
+    if ($null -ne $liveSnapshot) {
+        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
+        # Wave = heavy processes NOT present in the idle baseline PID snapshot
+        $wave = @(Get-DispatchSortedWave @($liveSnapshot.AllHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
+        if ($waveThreads -lt 0) {
+            $sum = 0
+            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
+            $waveThreads = [int]$sum
+        }
     }
-    if ($cores -lt 0) { $cores = [int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors }
-    $basePids = @(Get-DispatchSortedPids $baseline.Pids)
-    $allHeavy = @(Get-DispatchLiveHeavyProcesses)
-    # Wave = heavy processes NOT present in the idle baseline PID snapshot
-    $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
-    if ($waveCount -lt 0) { $waveCount = @($wave).Count }
-    if ($waveThreads -lt 0) {
-        $sum = 0
-        foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
-        $waveThreads = [int]$sum
+    else {
+        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
+        $allHeavy = @(Get-DispatchLiveHeavyProcesses)
+        $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
+        if ($waveThreads -lt 0) {
+            $sum = 0
+            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
+            $waveThreads = [int]$sum
+        }
     }
 }
 if ($cpu -lt 0) { $cpu = 0 }
@@ -440,7 +457,7 @@ if ($snapshot) {
     if ($compMB -lt 0) { $compMB = [int]$snapshot.MemoryCompressionMB }
 }
 if ((-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)) {
-    $memLive = Get-DispatchMemoryLive
+    $memLive = if ($null -ne $liveSnapshot) { $liveSnapshot } else { Get-DispatchMemoryLive }
     if ($pagesIn -lt 0) { $pagesIn = [int]$memLive.PagesInputPerSec }
     if ($availMB -lt 0) { $availMB = [int]$memLive.AvailableMB }
     if ($totalMB -lt 0) { $totalMB = [int]$memLive.TotalMB }

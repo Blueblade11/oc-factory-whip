@@ -57,6 +57,71 @@ exemption overrides the peak windows (State Council notices, coverage
 calendar is updated; that is the safe direction. Details:
 [`docs/deepseek-price-gate.md`](deepseek-price-gate.md) § Holiday coverage.
 
+## Scheduled evaluation: 4 boundary triggers (TR005, issue #192, decision D-035)
+
+The switcher (`tools/model-schedule/set-time-routed-model.ps1`) is driven by
+**4 boundary triggers per weekday** (UTC, Mon–Fri), **replacing the earlier
+every-5-minute polling proposal** — that repetition is removed; evaluation
+happens only at these four instants per weekday:
+
+| Trigger (UTC) | Relative to the schedule | Fires |
+|---|---|---|
+| 00:59 | 1 min before the 01:00 peak start | Mon–Fri |
+| 04:01 | 1 min after the 04:00 peak end | Mon–Fri |
+| 05:59 | 1 min before the 06:00 peak start | Mon–Fri |
+| 10:01 | 1 min after the 10:00 peak end | Mon–Fri |
+
+Each trigger runs the switcher with `-AtBoundary`: the script finds the
+nearest configured peak-window boundary (start or end instant) within a
+60-second tolerance of the real UTC clock and evaluates the schedule **at
+that boundary instant** (gate config remains the single source of truth;
+`gate.py` and `gate-config.json` are unchanged):
+
+- **Pre-peak triggers (00:59, 05:59)** match a window START boundary; start
+  is inclusive, so the decision is PEAK → `opencode-go/hy4-flash`.
+- **Post-peak triggers (04:01, 10:01)** match a window END boundary; end is
+  exclusive, so the decision is OFF-PEAK → `opencode-go/deepseek-v4.1-flash`.
+- **Covered CN holidays still override:** at a holiday pre-peak instant the
+  boundary is found but evaluation yields `holiday_exempt` → off-peak
+  (deepseek), per the holiday-exemption rule above.
+- **Fail closed:** if no boundary is within tolerance (wrong firing time,
+  clock skew, unexpected day), the run exits 1 without writing.
+  `-AsOfUtc` is rejected together with `-AtBoundary` (ambiguous evaluation
+  time); `-Status -AtBoundary` stays read-only (prints real now, chosen
+  boundary, decision, target model and current value, exit 0).
+
+### Local-time conversion caveat (machine currently UTC-7)
+
+Windows scheduled tasks are registered in **local** time, while the triggers
+above are UTC instants. This machine is currently **UTC-7**, so the three
+early-UTC triggers roll back into the previous local day, and their weekday
+sets are offset by one day (the UTC day boundary 00:00 falls inside the
+local day at UTC-7):
+
+| Trigger (UTC, Mon–Fri) | Local time (UTC-7) | Local weekdays to register |
+|---|---|---|
+| Mon–Fri 00:59 | previous day **17:59** | Sun, Mon, Tue, Wed, Thu |
+| Mon–Fri 04:01 | previous day **21:01** | Sun, Mon, Tue, Wed, Thu |
+| Mon–Fri 05:59 | previous day **22:59** | Sun, Mon, Tue, Wed, Thu |
+| Mon–Fri 10:01 | same day **03:01** | Mon, Tue, Wed, Thu, Fri |
+
+Registering 17:59/21:01/22:59 on Mon–Fri local would target the WRONG UTC
+days (it would cover UTC Tue–Sat, miss Monday's peak start, and the Saturday
+run would fail closed with no boundary within tolerance). If the machine's
+time zone ever changes — including DST
+transitions in a DST-observing zone — re-derive this table before touching
+the scheduled tasks. The scheduled-task registration itself is a separate
+orchestrator deployment step (post-verification), not part of this change.
+
+### Missed-run risk (owner-accepted)
+
+With only 4 triggers per weekday and **no polling recovery net**, a missed or
+failed run leaves `agents.time-routed.model` stale until the next trigger
+(machine off/asleep, task latency beyond the 60 s tolerance, etc.). The owner
+accepted this risk in D-035 / issue #192. Fail-closed semantics keep the
+failure safe: a late or misaligned run never writes a stale decision, and the
+next trigger self-corrects.
+
 ## DeepSeek price-gate scope — what this does NOT change
 
 The local price gate (`tools/deepseek-gate/`, runbook in
@@ -78,6 +143,32 @@ into the live config — do not silently re-model a running session; reselect
 the model if a session should follow a new pin. This matches the existing
 profile/stickiness rule documented for the Basalt/Perry setup in
 `config/AGENTS.md`.
+
+## Scheduled task (windowless launch, T107 / issue #221)
+
+The **`OpenCode Time-Routed Model`** Windows Scheduled Task runs the switcher at
+4 weekday boundary triggers (unchanged) as the interactive user
+(InteractiveToken). `-WindowStyle Hidden` on `powershell.exe` alone still
+flashes a console window under InteractiveToken because Windows creates the
+console before PowerShell hides it, so the task launches through the windowless
+VBScript launcher (`tools/task-hidden-launcher.vbs`, window style 0, synchronous
+wait, child exit code propagated via `WScript.Quit` so `LastTaskResult` reflects
+the real result). `//B //NoLogo` suppress script-engine UI and the banner.
+
+Exact action to register (re-register as-is; 4 weekday boundary triggers
+unchanged):
+
+- **Program/script:** `wscript.exe`
+- **Arguments:** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\model-schedule\set-time-routed-model.ps1" -AtBoundary -Quiet`
+
+The companion **`OpenCode Worker Rate-Limit Check`** task (every 10 minutes) uses
+the same launcher:
+
+- **Program/script:** `wscript.exe`
+- **Arguments:** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+
+Do not revert either task to a direct `powershell.exe ... -WindowStyle Hidden`
+action.
 
 ## Review path
 
