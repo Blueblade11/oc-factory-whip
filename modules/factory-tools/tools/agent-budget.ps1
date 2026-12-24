@@ -44,19 +44,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Resolve install/repo root (same dual-layout heuristic as sibling tools):
+#   live install  : <root>\tools                        -> <root>
+#   module source : <repo>\modules\factory-tools\tools  -> <repo>
+# The orchestration/ marker decides which parent is the root.
+# IMPORTANT: compute unconditionally (engine passes -StatePath; gate default
+# path also depends on repoRoot) — see T446/#540 corrective fix.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+}
+if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
+
 if (-not $StatePath) {
-    # Default relative to the install root (same dual-layout heuristic as the
-    # sibling tools, e.g. global-pause.ps1 / worker-model-select.ps1):
-    #   live install  : <root>\tools                        -> <root>
-    #   module source : <repo>\modules\factory-tools\tools  -> <repo>
-    # The orchestration/ marker decides which parent is the root, so the
-    # default is always <root>\orchestration\state\agent-budget.json - the
-    # documented location (docs/workflow/agent-orchestration-policy.md).
-    $repoRoot = Split-Path -Parent $PSScriptRoot
-    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
-        $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
-    }
-    if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
     $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
 }
 

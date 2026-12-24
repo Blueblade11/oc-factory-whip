@@ -262,6 +262,53 @@ $joinedM = ($r.Out -join "`n")
 Assert-True 'T446 missing gate fails closed exit 2' ($r.Code -eq 2)
 Assert-True 'T446 missing gate reason surfaced' ($joinedM -match 'gate script not found')
 
+# T446-7 (corrective): engine invocation pattern — -StatePath passed, NO -GateScriptPath.
+# Root cause: repoRoot was computed only when -StatePath was absent, so default gate
+# path resolved to Join-Path $null -> ParameterBindingException. Hermetic via temp repo layout.
+$root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-engine-$([guid]::NewGuid())"
+$rootTools = Join-Path $root 'tools'
+New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'orchestration') -Force | Out-Null
+Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
+# mock GO gate at the default-resolved location (<root>\tools\dispatch-gate.ps1)
+$goGate = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'ok-mock' } | ConvertTo-Json -Compress } else { '[GO] ok-mock' }
+exit 0
+'@
+Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $goGate -Encoding UTF8
+$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+$spEngine = Join-Path $root 'state.json'
+$o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
+$proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$outE = (Get-Content $o -Raw) -split "`r?`n"
+$errE = Get-Content $e -Raw
+Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
+$slotE = ($outE | Where-Object { $_ -match '^slot-' } | Select-Object -First 1)
+Assert-True 'T446-7 engine-pattern acquire (StatePath set, no GateScriptPath) exits 0' ($proc.ExitCode -eq 0)
+Assert-True 'T446-7 engine-pattern acquire grants slot' ($null -ne $slotE -and $slotE.ToString().Trim() -match '^slot-')
+Assert-True 'T446-7 no ParameterBindingException' (-not ($errE -match "Cannot bind argument to parameter 'Path'"))
+
+# T446-8: same engine pattern but HOLD gate -> fail-closed exit 2, no slot created
+$holdGate = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'HOLD'; reason = 'saturated-mock' } | ConvertTo-Json -Compress } else { '[HOLD] saturated-mock' }
+exit 2
+'@
+Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $holdGate -Encoding UTF8
+$spEngine2 = Join-Path $root 'state2.json'
+$o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
+$proc2 = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine2','-TaskId','T-ENG2','-StatePath',$spEngine2) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$outH = ((Get-Content $o -Raw) + "`n" + (Get-Content $e -Raw))
+Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
+$stateAfter = $null
+if (Test-Path $spEngine2) { try { $stateAfter = Get-Content $spEngine2 -Raw | ConvertFrom-Json } catch {} }
+$slotsAfter = if ($stateAfter -and $stateAfter.slots) { @($stateAfter.slots).Count } else { 0 }
+Assert-True 'T446-8 engine-pattern HOLD fail-closed exit 2' ($proc2.ExitCode -eq 2)
+Assert-True 'T446-8 engine-pattern HOLD reason surfaced' ($outH -match 'saturated-mock')
+Assert-True 'T446-8 engine-pattern HOLD no slot created' ($slotsAfter -eq 0)
+Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 
