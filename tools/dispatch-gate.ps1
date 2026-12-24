@@ -72,7 +72,9 @@
 .PARAMETER SnapshotPath
     Injectable load snapshot JSON for deterministic replay (no CIM reads).
     Schema: cpuPercent,waveThreads,waveProcs,logicalCpus,baselinePids,
-    waveProcesses[{ProcessId,Name,ThreadCount,MB}].
+    waveProcesses[{ProcessId,Name,ThreadCount,MB}] and the additive memory
+    fields pagesInputPerSec,availableMB,totalMB,memoryCompressionMB (old
+    snapshots without them behave exactly as before: memory not measured).
 
 .PARAMETER IdleOnly
     For -CaptureBaseline/-RefreshBaseline: require no active wave (waveProcs==0).
@@ -90,6 +92,25 @@
 .PARAMETER CpuPercent / WaveThreads / WaveProcs / LogicalCpus
     Diagnostic sample overrides: when supplied, the corresponding live probe is
     skipped (used by tools/dispatch-gate-tests.ps1 for hermetic CLI tests).
+
+.PARAMETER PagesInputPerSec / AvailableMB / TotalMB / MemoryCompressionMB
+    Memory-pressure sample overrides (T447 / #541): -1 (default) = probe live.
+    Live memory probing happens only for a fully live sample (no snapshot and
+    none of the CPU/wave/cores overrides), or when a memory value is supplied
+    explicitly - an injected sample is treated as complete so replays stay
+    deterministic. Thrash signature: low free memory AND (high page-ins OR a
+    large Memory Compression working set) -> HOLD regardless of CPU verdict.
+
+.PARAMETER ThrashPageInPerSec / ThrashFreePercent / ThrashFreeMB / ThrashCompressionMB
+    Thrash thresholds (defaults 500 page-ins/s, 20% free of total, 4096MB when
+    total is unknown, 1024MB compression) - tuned from the 2026-12-23 evidence;
+    see the tools/dispatch-throttle.ps1 comment block for the rationale.
+
+.PARAMETER SustainedSamples / SustainedCpuPercent / SustainedWindowSec / MaxThreadsPerCpu
+    Sustained-load term (T447 / #541): N consecutive in-window samples at/above
+    the sustained CPU threshold (default 3 samples, threshold MaxLoadPercent-10)
+    or waveThreads/logicalCpus >= MaxThreadsPerCpu (default 3.5) -> HOLD instead
+    of GO at the 75% edge. 0 disables either term.
 #>
 [CmdletBinding()]
 param(
@@ -120,6 +141,23 @@ param(
     [int]$WaveThreads = -1,
     [int]$WaveProcs = -1,
     [int]$LogicalCpus = -1,
+    # ---- memory pressure (T447 / #541): -1 = probe live ----
+    [int]$PagesInputPerSec = -1,
+    [int]$AvailableMB = -1,
+    [int]$TotalMB = -1,
+    [int]$MemoryCompressionMB = -1,
+    [int]$ThrashPageInPerSec = 500,
+    [int]$ThrashFreePercent = 20,
+    [int]$ThrashFreeMB = 4096,
+    [int]$ThrashCompressionMB = 1024,
+    [int]$ThrashHoldDelaySec = 30,
+    # ---- sustained load (T447 / #541) ----
+    [int]$SustainedSamples = 3,
+    [int]$SustainedCpuPercent = -1,
+    [int]$SustainedWindowSec = 120,
+    [double]$MaxThreadsPerCpu = 3.5,
+    [int]$SustainedHoldDelaySec = 20,
+    [int]$RatioHoldDelaySec = 20,
     # ---- dispatch queue (T366 / #453) ----
     [switch]$Enqueue,
     [switch]$Dequeue,
@@ -221,6 +259,59 @@ function Get-DispatchLiveHeavyProcesses {
     })
 }
 
+function Get-DispatchMemoryLive {
+    # Live memory-pressure probes (T447 / #541), best-effort and compatible
+    # with Windows PowerShell 5.1 and PowerShell 7. Any value that cannot be
+    # measured stays -1 ("not measured") and the memory term ignores it.
+    #   * available/total physical memory  - Win32_OperatingSystem (KB -> MB)
+    #   * page-ins/sec                     - Win32_PerfFormattedData_PerfOS_Memory,
+    #                                        Get-Counter fallback (PS 5.1 source)
+    #   * Memory Compression working set   - Get-Process, CIM fallback
+    $pagesIn = -1
+    $availMB = -1
+    $totalMB = -1
+    $compMB = -1
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        if ($os) {
+            if ($null -ne $os.FreePhysicalMemory) { $availMB = [int]([int64]$os.FreePhysicalMemory / 1024) }
+            if ($null -ne $os.TotalVisibleMemorySize) { $totalMB = [int]([int64]$os.TotalVisibleMemorySize / 1024) }
+        }
+    } catch { }
+    try {
+        $perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
+        if ($perf -and $null -ne $perf.PagesInputPersec) { $pagesIn = [int]$perf.PagesInputPersec }
+    } catch { }
+    if ($pagesIn -lt 0 -and (Get-Command Get-Counter -ErrorAction SilentlyContinue)) {
+        try {
+            $cs = @((Get-Counter '\Memory\Pages Input/sec' -ErrorAction Stop).CounterSamples)
+            if ($cs.Count -gt 0) { $pagesIn = [int][Math]::Round($cs[0].CookedValue) }
+        } catch { }
+    }
+    try {
+        $mc = @(Get-Process -Name 'Memory Compression' -ErrorAction SilentlyContinue)
+        if ($mc.Count -gt 0) {
+            $sum = ($mc | Measure-Object -Property WorkingSet64 -Sum).Sum
+            if ($null -ne $sum) { $compMB = [int][Math]::Round($sum / 1MB) }
+        }
+    } catch { }
+    if ($compMB -lt 0) {
+        try {
+            $mcp = @(Get-CimInstance Win32_Process -Filter "Name='Memory Compression'" -ErrorAction Stop)
+            if ($mcp.Count -gt 0) {
+                $sum = ($mcp | Measure-Object -Property WorkingSetSize -Sum).Sum
+                if ($null -ne $sum) { $compMB = [int][Math]::Round($sum / 1MB) }
+            }
+        } catch { }
+    }
+    return [pscustomobject]@{
+        PagesInputPerSec    = $pagesIn
+        AvailableMB         = $availMB
+        TotalMB             = $totalMB
+        MemoryCompressionMB = $compMB
+    }
+}
+
 if ($CaptureBaseline) {
     $capPids = $null
     $capWaveProcs = 0
@@ -289,6 +380,10 @@ if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('st
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
 # Live probes are skipped only for the samples supplied as overrides / snapshot.
+# Captured BEFORE probing: $waveThreads later aliases the case-insensitive
+# $WaveThreads parameter, so the original override flags must be read first.
+$sampleInjected = ($SnapshotPath -ne '') -or ($CpuPercent -ge 0) -or ($WaveThreads -ge 0) -or ($WaveProcs -ge 0) -or ($LogicalCpus -ge 0) -or
+    ($PagesInputPerSec -ge 0) -or ($AvailableMB -ge 0) -or ($TotalMB -ge 0) -or ($MemoryCompressionMB -ge 0)
 $cpu = $CpuPercent
 $cores = $LogicalCpus
 $wave = @()
@@ -329,6 +424,29 @@ if ($cores -lt 1) { $cores = 1 }
 if ($waveCount -lt 0) { $waveCount = 0 }
 if ($waveThreads -lt 0) { $waveThreads = 0 }
 
+# Memory-pressure sample (T447 / #541): explicit overrides win, then snapshot
+# fields (old snapshots: absent -> -1), then live probing. Live memory probing
+# runs only for a fully live sample (no snapshot, no sample overrides): once the
+# caller injects any part of the sample, the sample is treated as complete so
+# replays and tests stay deterministic.
+$pagesIn = $PagesInputPerSec
+$availMB = $AvailableMB
+$totalMB = $TotalMB
+$compMB = $MemoryCompressionMB
+if ($snapshot) {
+    if ($pagesIn -lt 0) { $pagesIn = [int]$snapshot.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$snapshot.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$snapshot.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$snapshot.MemoryCompressionMB }
+}
+if ((-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)) {
+    $memLive = Get-DispatchMemoryLive
+    if ($pagesIn -lt 0) { $pagesIn = [int]$memLive.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$memLive.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$memLive.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$memLive.MemoryCompressionMB }
+}
+
 # If overrides/snapshot gave counts but no wave list, keep wave as empty list (deterministic).
 $wave = @(Get-DispatchSortedWave $wave)
 
@@ -357,7 +475,12 @@ if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { th
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
     -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
     -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
-    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
+    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
+    -PagesInputPerSec $pagesIn -AvailableMB $availMB -TotalMB $totalMB -MemoryCompressionMB $compMB `
+    -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
+    -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
+    -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
+    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
 
 $topWave = @($wave | Select-Object -First 5 | ForEach-Object {
     [ordered]@{
@@ -387,6 +510,16 @@ $result = [ordered]@{
     rampUp                = [bool]$decision.RampUp
     rampDeltaThreads      = $decision.RampDeltaThreads
     rampDeltaCpu          = $decision.RampDeltaCpu
+    pagesInputPerSec      = $decision.PagesInputPerSec
+    availableMB           = $decision.AvailableMB
+    totalMB               = $decision.TotalMB
+    freeMemoryPercent     = $decision.FreeMemoryPercent
+    memoryCompressionMB   = $decision.MemoryCompressionMB
+    memoryThrash          = [bool]$decision.MemoryThrash
+    threadsPerCpu         = $decision.ThreadsPerCpu
+    consecutiveHighSamples = $decision.ConsecutiveHighSamples
+    sustainedHold         = [bool]$decision.SustainedHold
+    ratioHold             = [bool]$decision.RatioHold
     statePath             = $StatePath
     stateCorrupt          = [bool]$decision.StateCorrupt
     stateWriteError       = $decision.StateWriteError
