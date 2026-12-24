@@ -54,8 +54,7 @@ The probe authenticates **without ever handling a secret**:
   `reason`/`status`/`retryAfterMs`, `ModelNotFoundError`, `UnauthorizedError`,
   `ServiceUnavailableError`), which the probe classifies.
 
-Windows PowerShell 5.1 needs embedded JSON quotes escaped (`\"`) when passing
-the body to a native command; the probe does this automatically.
+The probe escapes embedded JSON quotes (`\"`) for the native command automatically.
 
 ### Downgrade: `-Transport scan`
 
@@ -125,14 +124,19 @@ pwsh tools/worker-model-availability-probe.ps1                  # daily run (api
 pwsh tools/worker-model-availability-probe.ps1 -Transport scan   # downgrade: presence check
 pwsh tools/worker-model-availability-probe.ps1 -DryRun           # probe, write nothing
 pwsh tools/worker-model-availability-probe.ps1 -IgnoreCooldown   # re-probe cooling models
-pwsh tools/worker-model-availability-probe-tests.ps1             # offline tests, PS 7 + PS 5.1
+pwsh tools/worker-model-availability-probe-tests.ps1             # offline tests, PowerShell 7
 ```
 
 ## Daily scheduled task (deployment step - NOT registered by this change)
 
-The task is documented only; nothing is registered live. To deploy on the
-machine that runs the harness (one run per day, after the weekly registry
-refresh window):
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-model-availability-probe` (`10 5 * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md).
+
+The Windows Scheduled Task example below is a legacy/manual fallback; nothing
+is registered live by this doc. To deploy on a machine without the OpenCode
+cron (one run per day, after the weekly registry refresh window):
 
 ```powershell
 $action  = New-ScheduledTaskAction -Execute 'pwsh.exe' `
@@ -161,7 +165,6 @@ patterns.
 
 ```powershell
 pwsh tools/worker-model-availability-probe-tests.ps1                              # 78 assertions
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/worker-model-availability-probe-tests.ps1
 ```
 
 ## Limitations

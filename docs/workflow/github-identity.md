@@ -65,7 +65,7 @@ GitHub has **no native mechanism** that auto-grants a collaborator on a user's
 newly created repos (orgs + teams are the native path, but these are user-owned
 repos and transfers are prohibited). The gap is closed by a polling routine:
 
-- **Script:** `tools/grant-new-repo-access.ps1` (Windows PowerShell 5.1 + 7;
+- **Script:** `tools/grant-new-repo-access.ps1` (PowerShell 7;
   sits beside `doctor.ps1`/`bootstrap.ps1` — the repo's operational tools dir;
   not part of the deployed engine scope).
 - **Baseline:** `tools/repo-access-baseline.json` — repos already granted; only
@@ -80,7 +80,10 @@ repos and transfers are prohibited). The gap is closed by a polling routine:
   always restored (finally block).
 - **Usage:** `pwsh tools/grant-new-repo-access.ps1` (default run), `-DryRun`,
   `-SeedBaseline` (initialisation), `-All` (explicitly touch existing repos).
-- **Scheduling (optional):** Windows Task Scheduler, e.g.
+- **Scheduling (optional):** **Canonical registration (this machine):** OpenCode shell cron
+  `grant-new-repo-access` (`0 9 * * *`, UTC) — see
+  [`config/cron-registry.json`](../../config/cron-registry.json) and
+  [`cron-registry.md`](cron-registry.md). Legacy/manual fallback (Windows Task Scheduler):
   `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File <repo-root>\tools\grant-new-repo-access.ps1"`.
   The script is safe to run repeatedly (no-op when nothing is new).
 
@@ -116,6 +119,6 @@ full automatic flow.
 - `grant-new-repo-access.ps1 -DryRun` → lists 9 repos, no writes, no account
   switch. `-SeedBaseline` → 9 repos baselined, nothing granted, active account
   restored. Default re-run → "nothing new (9 repo(s) all baselined)", account
-  restored. AST parse 0 errors on PS 5.1 + 7; BOM intact.
+  restored. AST parse 0 errors on PowerShell 7; BOM intact.
 - End-to-end new-repo test: pending a user-created scratch repo (create under
   `Blueblade11` → run script → confirm auto-invite/accept/verify → delete).

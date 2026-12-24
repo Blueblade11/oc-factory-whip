@@ -132,9 +132,8 @@ builds throwaway git repos in TEMP (no network, no remote, no real PR) and
 covers clean pre-merges, deterministic reports, conflict pairs (both orders),
 eject-and-continue, already-merged entries, check pass/fail/skip and output
 capture, usage errors, `-ReportPath`, `-KeepShadow`, and that the source repo's
-refs, worktrees and status are untouched. Run it with either edition:
+refs, worktrees and status are untouched. Run it with PowerShell 7:
 
 ```powershell
 pwsh -NoProfile -File modules/factory-tools/tools/shadow-merge-queue-tests.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File modules/factory-tools/tools/shadow-merge-queue-tests.ps1
 ```

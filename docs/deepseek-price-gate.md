@@ -3,8 +3,8 @@
 Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests**
 through a UTC price gate, so no request is ever sent to `api.deepseek.com`
 during DeepSeek's official peak hours. Python standard library only
-(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on both
-Windows PowerShell 5.1 and pwsh 7.
+(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on
+PowerShell 7 (`pwsh`).
 
 Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
 and in the runbook below.
@@ -130,8 +130,8 @@ A corrupt or missing calendar file makes the proxy refuse to start.
 
 ## Runbook
 
-All commands from `tools/deepseek-gate/` (use `pwsh` or `powershell`, both
-work; scripts are UTF-8 BOM for 5.1 safety).
+All commands from `tools/deepseek-gate/` (use `pwsh`; scripts are UTF-8
+with BOM).
 
 **Enable the gate:**
 
@@ -213,7 +213,7 @@ config/calendar validation, weekday/weekend boundary sweeps, holiday exemption
 and coverage-gap treatment, next-peak math, proxy integration with injected
 clock (402 block, forwarding, 5xx→502, SSE streaming, health/status,
 `enabled:false`, 413 cap, log-failure fallback), canary key hygiene,
-fail-closed subprocesses, and `set-gate.ps1` on both pwsh 7 and PS 5.1 temp
+fail-closed subprocesses, and `set-gate.ps1` on pwsh 7 temp
 copies. Full case list: `tools/deepseek-gate/test_gate.py`.
 
 ### DST independence
@@ -226,35 +226,39 @@ AST tripwires proving `gate.py` never calls local-time APIs. The production
 path uses injected/UTC datetimes with `timezone.utc` arithmetic; host clock and
 DST cannot affect decisions.
 
-## Watchdog / auto-start (scheduled task)
+## Watchdog / auto-start
 
 The proxy has no built-in daemon manager. To make it self-healing after
-reboot/logon or a crash, register a Windows Scheduled Task for the interactive
-user that runs a watchdog at logon and every 5 minutes. The watchdog checks
-`/_gate/health` and calls `start-proxy.ps1` only when the proxy is down;
-`start-proxy.ps1` already refuses double-starts and verifies PID identity, so
-repeated watchdog runs are safe no-ops when the proxy is healthy.
+reboot/logon or a crash, the watchdog checks `/_gate/health` and calls
+`start-proxy.ps1` only when the proxy is down; `start-proxy.ps1` already
+refuses double-starts and verifies PID identity, so repeated watchdog runs are
+safe no-ops when the proxy is healthy.
 
 - Watchdog script: `tools/deepseek-gate/watchdog.ps1` (module source:
   `modules/factory-adapters/adapters/deepseek-gate/watchdog.ps1`; the tools
   path is a shim).
-- No console window: the task action uses the T107 windowless launcher pattern
-  (`wscript.exe //B //NoLogo tools/task-hidden-launcher.vbs ...`).
+- No console window: the T107 windowless launcher pattern is available
+  (`wscript.exe //B //NoLogo tools/task-hidden-launcher.vbs ...`) for
+  manual/legacy Windows Scheduled Task use.
 - The watchdog never stops/kills processes; it only starts the proxy when
   health fails. It never touches Basalt-Ada or any unrelated process.
 
-**Registration is an orchestrator deployment step post-verification** (per
-`docs/model-time-routing.md` precedent). Do not register live system scheduled
-tasks as part of code changes; run the commands below after verification.
+**Canonical registration (this machine):** OpenCode shell cron
+`deepseek-pricegate-watchdog` (`*/5 * * * *`, UTC) — see
+[`config/cron-registry.json`](../config/cron-registry.json) and
+[`docs/workflow/cron-registry.md`](workflow/cron-registry.md). Cron runs only
+while the OpenCode service is up; AtLogOn recovery requires service autostart.
 
-Register (run as the interactive user; adjust `<REPO>` to the install root,
-e.g. `D:\oc-factory-whip`). **Preferred** (single task, both triggers: at logon
-+ every 5 minutes, windowless):
+**Legacy fallback (Windows Scheduled Task, manual only):** Registration is an
+orchestrator deployment step post-verification (per `docs/model-time-routing.md`
+precedent). Do not register live system scheduled tasks as part of code
+changes. If a Windows Scheduled Task is needed on a machine without the
+OpenCode cron, use `pwsh` (PowerShell 7, per T397/#489):
 
 ```powershell
 $repo = '<REPO>'  # e.g. 'D:\oc-factory-whip'
 $taskName = 'DeepSeek-PriceGate-Watchdog'
-$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ("//B //NoLogo `"$repo\tools\task-hidden-launcher.vbs`" powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$repo\tools\deepseek-gate\watchdog.ps1`"")
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ("//B //NoLogo `"$repo\tools\task-hidden-launcher.vbs`" pwsh -NoProfile -ExecutionPolicy Bypass -File `"$repo\tools\deepseek-gate\watchdog.ps1`"")
 $triggers = @(
   New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME,
   New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5)
@@ -269,7 +273,7 @@ history; never reuse one task name for two triggers):
 ```powershell
 schtasks /Query /TN "DeepSeek-PriceGate-Watchdog" /V /FO LIST
 Invoke-RestMethod http://127.0.0.1:8791/_gate/health
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\deepseek-gate\watchdog.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\deepseek-gate\watchdog.ps1
 Unregister-ScheduledTask -TaskName 'DeepSeek-PriceGate-Watchdog' -Confirm:$false
 ```
 
@@ -279,9 +283,11 @@ Unregister-ScheduledTask -TaskName 'DeepSeek-PriceGate-Watchdog' -Confirm:$false
   not expose it) and performs no TLS termination - upstream TLS verification
   is done by `http.client`.
 - **Single process.** One proxy instance per port; `start-proxy.ps1`
-  refuses to double-start. With the watchdog scheduled task registered
-  (post-verification, see above), restart after crash/logon is automatic;
-  without the task, recovery is manual (`start-proxy.ps1`).
+  refuses to double-start. With the watchdog cron registered
+  (`deepseek-pricegate-watchdog`, see [cron registry](workflow/cron-registry.md)),
+  restart is automatic while the OpenCode service is running; on a machine using
+  the legacy Windows Scheduled Task fallback, AtLogOn + interval recovery applies
+  as described above. Without either, recovery is manual (`start-proxy.ps1`).
 - **Only OpenCode's `deepseek` provider is routed.** `set-gate.ps1` repoints
   that one provider; direct `api.deepseek.com` calls by any other tool are
   NOT gated by this proxy. (The dispatch-layer gate above governs the
@@ -291,7 +297,8 @@ Unregister-ScheduledTask -TaskName 'DeepSeek-PriceGate-Watchdog' -Confirm:$false
   holiday exemption silently stops working after 2027-12-31.
 - **Proxy down = DeepSeek requests fail closed.** If the proxy is not
   running, OpenCode's DeepSeek requests get connection errors (they do NOT
-  bypass the gate). Recovery: `start-proxy.ps1` or the watchdog scheduled task.
+  bypass the gate). Recovery: `start-proxy.ps1` or the watchdog cron/legacy
+  scheduled task.
 - Request bodies are buffered up to `maxBodyBytes` (default 64 MiB);
   chunked upload bodies are rejected (400). Response streaming (SSE) is
   supported.

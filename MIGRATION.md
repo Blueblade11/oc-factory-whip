@@ -89,8 +89,12 @@ configuration; the category A–C steps are unchanged.
 
 ### 4.2 On the NEW machine (build)
 
-1. **Prerequisites**: OpenCode 2.5.1 (standalone), git 2.56.x, PowerShell 5.1
-   (PowerShell 7 optional). See `DEPENDENCIES.md`.
+1. **Prerequisites**: OpenCode 2.5.1 (standalone), git 2.56.x, PowerShell 7
+   (`pwsh`; Windows PowerShell 5.1 is no longer supported). See `DEPENDENCIES.md`.
+
+   > **PowerShell 7 required (#489):** Windows PowerShell 5.1 is no longer
+   > supported or tested. Install PowerShell 7 (`pwsh`) before running
+   > `bootstrap.ps1` or the harness on the new machine.
 2. **Restore the runtime out-of-band** — follow §3 first.
 3. **Clone the repo** (category A):
 

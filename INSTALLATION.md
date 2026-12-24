@@ -33,8 +33,7 @@ for high-churn build paths).
 |---|---|---|---|
 | OpenCode | 2.5.1, standalone binary | **Required** | Single inference provider configured below; service listens on `127.0.0.1:28894` by default |
 | git | 2.56.x | **Required** | Clone the repo; the worktree-isolation plugin shells out to git |
-| PowerShell | 5.1 (Windows default) | **Required** | Runs the harness scripts |
-| PowerShell 7 (`pwsh`) | any recent | Optional | `modules/factory-core/engine/README.md` documents engine self-tests via `pwsh harness-tests.ps1` |
+| PowerShell 7 (`pwsh`) | 7.0+ (any recent) | **Required** | Runs the harness scripts and the engine self-tests (`pwsh harness-tests.ps1`); Windows PowerShell 5.1 is no longer supported or tested |
 | gh CLI | 2.106.x | Optional | Issues backlog only (D-001); needs `repo` scope, plus `read:project` for Projects v2 |
 | Python 3.12 + uvx + godot-ai 4.5.3 | — | Optional | Only for the godot-ai MCP server (Godot editor bridge) |
 
