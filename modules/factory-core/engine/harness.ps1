@@ -661,6 +661,14 @@ function Repair-StateFromJournal {
             'unblock' { $t['blockReason'] = $null; $t['status'] = 'Ready'; $t['updatedAt'] = $at }
             'pause' { $t['paused'] = $true; $t['updatedAt'] = $at }
             'resume' { $t['paused'] = $false; $t['updatedAt'] = $at }
+            'reassign' {
+                # T456 (issue #574): wrong-identity recovery. Only assignedAgent
+                # changes; status, verification records and attempts are preserved.
+                $m = [regex]::Match($detail, "^old='((?:[^']|'')*)' new='((?:[^']|'')*)'(?: note='([\s\S]*)')?$")
+                if (-not $m.Success -or -not $m.Groups[2].Value) { throw "Recovery refused: unparseable 'reassign' journal event for '$id': $detail" }
+                $t['assignedAgent'] = $m.Groups[2].Value -replace "''", "'"
+                $t['updatedAt'] = $at
+            }
             'retitle' {
                 # T308 (issue #341): title/description update. Fixed detail order
                 # (engine-written): oldTitle='..' newTitle='..' [ oldDesc='..' newDesc='..' ].
@@ -1848,6 +1856,7 @@ $script:OperationRiskTable = [ordered]@{
     'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
     'reopen'        = 'ordinary write'
+    'reassign'      = 'ordinary write'   # T456/#574: wrong-identity recovery, journal-first
     'unblock'       = 'ordinary write'
     'pause'         = 'ordinary write'
     'resume'        = 'ordinary write'
@@ -4009,6 +4018,43 @@ function Reopen-Task {
     }
 }
 
+function Reassign-Task {
+    # T456 (issue #574): deterministic recovery when a task was claimed under the
+    # wrong -Agent identity. Without this verb the task deadlocks between two
+    # fail-closed guards: claim requires Ready (no re-claim), verify refuses the
+    # current assignedAgent (T074 same-agent), and reopen requires Failed.
+    # Allowed only on InProgress/AwaitingVerification. Updates assignedAgent
+    # ONLY: status, verification records and attempts are never touched.
+    # Journal-first like every other state mutation, so a journal-derived
+    # rebuild reconstructs the reassigned identity.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'Missing -Id' }
+    if ([string]::IsNullOrWhiteSpace($Agent)) { throw 'Missing -Agent' }
+    $newAgent = $Agent.Trim()
+    if ($newAgent -match "['`r`n]") { throw "reassign refused for '$Id': -Agent contains unsupported quote/control characters." }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -notin @('InProgress', 'AwaitingVerification')) {
+        throw "Cannot reassign task '$Id' in status $($t.status); must be InProgress or AwaitingVerification."
+    }
+    $oldAgent = ''
+    if ($null -ne $t.assignedAgent) { $oldAgent = [string]$t.assignedAgent }
+    $t.assignedAgent = $newAgent
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $oldEsc = $oldAgent -replace "'", "''"
+    $newEsc = $newAgent -replace "'", "''"
+    $detail = "old='$oldEsc' new='$newEsc'"
+    if ($Note) { $detail += " note='$Note'" }
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
+    Write-Journal $harnessDir 'reassign' $Id $detail
+    Write-State $State $harnessDir
+    $notePart = if ($Note) { " (note: $Note)" } else { '' }
+    Write-Output "$Id reassigned: '$oldAgent' -> '$newAgent' (status $($t.status); verification records and attempts preserved)$notePart"
+}
+
 function Block-Task {
     param([string]$ProjectPath)
     if (-not $Reason) { throw 'Missing -Reason' }
@@ -5575,6 +5621,7 @@ try {
         'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
         'reopen'     { Reopen-Task -ProjectPath $Project }
+        'reassign'   { Reassign-Task -ProjectPath $Project }
         'block'      { Block-Task -ProjectPath $Project }
         'unblock'    { Unblock-Task -ProjectPath $Project }
         'pause'      { Pause-Task -ProjectPath $Project }
@@ -5724,6 +5771,11 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                        -KeepStages carries forward pass/skip verdicts for
                                                        unaffected stages (a changed deliverable invalidates
                                                        them at the next impl-done; failed stages always reset)
+  reassign  -Project <path> -Id .. -Agent <identity> [-Note ..]
+                                                       T456/#574: wrong-identity recovery for an
+                                                       InProgress/AwaitingVerification task - updates
+                                                       assignedAgent ONLY (journal-first; verification
+                                                       records and attempts are never cleared/incremented)
   block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive - I85B)
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
@@ -5803,7 +5855,7 @@ Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 
 Task-scope isolation (T361/#442): a project-local harness copy (a project with a
 .factory layer or a .harness/canonical-source pointer) must never work on harness/
 factory tasks. Every state/journal mutation verb (add, claim, start, impl-done,
-doc-fix, verify, verify-batch, complete, fail, reopen, block, unblock, pause,
+doc-fix, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause,
 resume, retitle, link-issue, receipt, merge-admission, restore, claims-check) and
 the board-wide sync/reap refuse Tnnn ids that exist on the canonical harness board
 and Blueblade11/oc-factory-whip issue targets. -CanonicalSource <path|owner/repo>
