@@ -9,6 +9,11 @@
   "requires": [],
   "files": [
     {
+      "src": "skills/comparison-dashboard-offer/SKILL.md",
+      "dest": "skills/comparison-dashboard-offer/SKILL.md",
+      "sha256": "E804AD9C8137E20E5292F4A6CD431FE6DB6C61D9CAD4F0B0F4F6069FF92C5ED3"
+    },
+    {
       "src": "skills/human-auth/human-auth-tests.ps1",
       "dest": "skills/human-auth/human-auth-tests.ps1",
       "sha256": "508F4CC7F2580A712DA609B6D5A832AC7D1144C521CC7B0CC066871E91AF342A"
