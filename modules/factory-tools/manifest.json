@@ -77,6 +77,16 @@
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
     },
     {
+      "src": "tools/deployed-tools-drift-check-tests.ps1",
+      "dest": "tools/deployed-tools-drift-check-tests.ps1",
+      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check.ps1",
+      "dest": "tools/deployed-tools-drift-check.ps1",
+      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
+    },
+    {
       "src": "tools/docs-linter-tests.ps1",
       "dest": "tools/docs-linter-tests.ps1",
       "sha256": "FE7D94078BE346AE9F4AE0E3BC68F3FF7A67AB14854A48878B95C7254BADCC39"
