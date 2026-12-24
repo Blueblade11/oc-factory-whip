@@ -29,7 +29,7 @@
 2. **Quality not verified live:** compaction is lossy and summary quality matters. No live compaction run was executed against a free model in this task (research/decision only), so quality is not proven equivalent.
 3. **Scope of effect:** `agents.compaction.model` applies to compaction summaries globally. That changes compaction behavior for every session/model (including local Basalt sessions) — beneficial for paid-cost avoidance but a cross-session behavior change that needs deliberate validation.
 
-**Candidate (for a future proven-safe trial):** `opencode-go/subq-savant-1.4-free` (declared 524288 context in live config; free; already used in the worker pool). Any trial must: back up config; change only `agents.compaction.model`; validate JSON; read back; confirm a one-key nested diff; verify a real compaction completes on the free model; keep rollback ready.
+**Candidate (for a future proven-safe trial):** none currently qualified. `opencode-go/subq-savant-1.4-free` was previously listed here as free, but is deprecated and no longer served by opencode-go as of 2026-12-24 (models.dev PR #17679; live models endpoint omits it); do not use it. The remaining free models (`opencode-go/beam-contributor`, `opencode-go/iceman-contributor-free`) are unverified for compaction safety. Any trial must: back up config; change only `agents.compaction.model`; validate JSON; read back; confirm a one-key nested diff; verify a real compaction completes on the chosen free model; keep rollback ready.
 
 **Net:** mechanism exists; safe-to-apply is **not proven** by this static audit. No config change made.
 

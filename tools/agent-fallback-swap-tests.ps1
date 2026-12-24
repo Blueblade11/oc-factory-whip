@@ -29,7 +29,7 @@ try {
     [System.IO.File]::WriteAllText($budget,'{"slots":[{"task_id":"T001","owner":"implementer"}]}',(New-Object System.Text.UTF8Encoding($false)))
 
     # S1: record creates canonical entry
-    $o1 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_orig'; Model='opencode-go/subq-savant-1.4-free'; FallbackChain=@('opencode-go/subq-savant-1.4-free','opencode-go/iceman-contributor-free','opencode-go/hy4-flash'); Now='2026-12-23T00:00:00Z' }
+    $o1 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_orig'; Model='opencode-go/beam-contributor'; FallbackChain=@('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4-flash'); Now='2026-12-23T00:00:00Z' }
     $j1 = Get-Content $ledger -Raw | ConvertFrom-Json
     Assert 'S1 record canonical entry' ($o1 -match 'recorded T001 -> ses_orig' -and $j1.entries.T001.sessionId -eq 'ses_orig' -and $j1.entries.T001.status -eq 'active') $o1
     $raw = [System.IO.File]::ReadAllText($ledger)
