@@ -5100,6 +5100,87 @@ Remove-Item -LiteralPath (Join-Path $pSG 'src\bad.ps1') -Force
 $hSG4 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T002', '-Files', 'tools/any.ps1', '-Tests', 'suite green')
 Assert-True 'T-SG4 full-tree parse accepts the handoff when the tree is clean' ((-not $hSG4.Threw) -and ($hSG4.Out -like '*T002 -> AwaitingVerification*'))
 
+# ---------------------------------------------------------------- T456 / #574: reassign wrong -Agent identity (T074 deadlock recovery)
+# A task claimed under the wrong identity deadlocked between fail-closed guards:
+# claim requires Ready, verify refuses -By == assignedAgent (T074), reopen requires
+# Failed. `reassign` deterministically updates assignedAgent ONLY, journal-first.
+function Get-T456Task {
+    param([string]$Proj, [string]$TaskId)
+    $state = Get-Content (Join-Path $Proj '.harness\tasks.json') -Raw | ConvertFrom-Json
+    return ($state.tasks | Where-Object { $_.id -eq $TaskId })
+}
+
+$pT456 = New-TestProject 'proj-t456'
+Run-H $pT456 @('init')
+Run-H $pT456 @('add', '-Id', 'T001', '-Title', 'mis-claimed task', '-Files', 'src/a.ps1', '-Verify', '1,2')
+# Reproduce the wedge: wrong identity claims + starts.
+Run-H $pT456 @('claim', '-Id', 'T001', '-Agent', 'verifier')
+Run-H $pT456 @('start', '-Id', 'T001')
+Assert-Status 'T456a mis-claim reached InProgress' $pT456 'T001' 'InProgress'
+$t456Before = Get-T456Task $pT456 'T001'
+
+# T074 fail-closed posture preserved: the (wrong) assignedAgent cannot verify.
+Assert-Throws 'T456b same-agent verify refused before reassign (T074)' $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'verifier')
+# Deadlock evidence: no re-claim, no reopen on InProgress.
+Assert-Throws 'T456b2 claim refused while InProgress (no re-claim)' $pT456 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Assert-Throws 'T456b3 reopen refused while InProgress' $pT456 @('reopen', '-Id', 'T001')
+
+# Refusals are side-effect free.
+$watchT456 = @((Join-Path $pT456 '.harness\tasks.json'), (Join-Path $pT456 '.harness\journal.jsonl'))
+Assert-RefusedSideEffectFree 'T456c reassign missing -Agent refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', '') }
+Assert-RefusedSideEffectFree 'T456c2 reassign unknown id refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T999', '-Agent', 'implementer') }
+Assert-RefusedSideEffectFree 'T456c3 reassign quote-bearing -Agent refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', "bad'name") }
+
+# Reassign: updates assignedAgent only (status, attempts, verification, claim fields preserved).
+Assert-Ok 'T456d reassign InProgress task to implementer' $pT456 @('reassign', '-Id', 'T001', '-Agent', 'implementer', '-Note', 'claimed with wrong identity') 'T001 reassigned:'
+$t456After = Get-T456Task $pT456 'T001'
+Assert-True 'T456d2 assignedAgent updated' ($t456After.assignedAgent -eq 'implementer')
+Assert-True 'T456d3 status unchanged (InProgress)' ($t456After.status -eq 'InProgress')
+Assert-True 'T456d4 attempts unchanged (0)' ([int]$t456After.attempts -eq [int]$t456Before.attempts -and [int]$t456After.attempts -eq 0)
+Assert-True 'T456d5 verification records unchanged (empty)' (@($t456After.verification).Count -eq 0)
+Assert-True 'T456d6 claim fields preserved' ($t456After.claimedAt -eq $t456Before.claimedAt -and $t456After.workerPid -eq $t456Before.workerPid -and $t456After.agentSlot -eq $t456Before.agentSlot)
+$j456 = @(Get-Content (Join-Path $pT456 '.harness\journal.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'reassign' }) | Select-Object -Last 1
+Assert-True 'T456d7 journal records reassign old/new + note' ($j456.task -eq 'T001' -and $j456.detail -like "*old='verifier' new='implementer'*" -and $j456.detail -like "*note='claimed with wrong identity'*")
+
+# Independent verification + completion after reassign.
+Run-H $pT456 @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+Assert-Status 'T456e impl-done reaches AwaitingVerification' $pT456 'T001' 'AwaitingVerification'
+Assert-Throws 'T456e2 same-agent verify still refused after reassign (T074)' $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'implementer')
+Run-H $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+Run-H $pT456 @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
+Assert-Status 'T456f independent verify resolves all stages -> Verified' $pT456 'T001' 'Verified'
+Assert-Ok 'T456f2 complete succeeds after reassign + independent verification' $pT456 @('complete', '-Id', 'T001') 'T001 -> Completed'
+Assert-Status 'T456f3 task Completed' $pT456 'T001' 'Completed'
+
+# Reassign from AwaitingVerification never clears verification records, and journal
+# rebuild reconstructs the new identity without losing the verification record.
+Run-H $pT456 @('add', '-Id', 'T002', '-Title', 'awaiting reassign', '-Files', 'src/b.ps1', '-Verify', '1,2')
+Run-H $pT456 @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $pT456 @('start', '-Id', 'T002')
+Run-H $pT456 @('impl-done', '-Id', 'T002', '-Files', 'src/b.ps1', '-Tests', 'suite green')
+Run-H $pT456 @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+Assert-Status 'T456g awaiting verification with one stage recorded' $pT456 'T002' 'AwaitingVerification'
+Assert-Ok 'T456g2 reassign AwaitingVerification task' $pT456 @('reassign', '-Id', 'T002', '-Agent', 'implementer-2') 'T002 reassigned:'
+$t456g = Get-T456Task $pT456 'T002'
+Assert-True 'T456g3 verification record preserved (1 record, by external-verifier)' (@($t456g.verification).Count -eq 1 -and $t456g.verification[0].by -eq 'external-verifier' -and [int]$t456g.verification[0].stage -eq 1)
+Assert-True 'T456g4 attempts still 0 and status still AwaitingVerification' ([int]$t456g.attempts -eq 0 -and $t456g.status -eq 'AwaitingVerification')
+Set-Content (Join-Path $pT456 '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT456 @('list')
+$t456r = Get-T456Task $pT456 'T002'
+Assert-True 'T456h journal rebuild reconstructs reassigned identity' ($t456r.assignedAgent -eq 'implementer-2')
+Assert-True 'T456h2 journal rebuild preserves verification record and status' ($t456r.status -eq 'AwaitingVerification' -and @($t456r.verification).Count -eq 1 -and [int]$t456r.attempts -eq 0)
+Assert-Throws 'T456h3 same-agent verify refused for new identity after rebuild' $pT456 @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass', '-By', 'implementer-2')
+Run-H $pT456 @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
+Run-H $pT456 @('complete', '-Id', 'T002')
+Assert-Status 'T456h4 reassigned task completes after independent verification' $pT456 'T002' 'Completed'
+
+# Reassign is refused outside InProgress/AwaitingVerification (no state/journal change).
+Assert-RefusedSideEffectFree 'T456i reassign refused on Completed task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', 'implementer-3') }
+Run-H $pT456 @('add', '-Id', 'T003', '-Title', 'ready task', '-Files', 'src/c.ps1', '-Verify', '1')
+Assert-RefusedSideEffectFree 'T456j reassign refused on Ready task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
+Run-H $pT456 @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Assert-RefusedSideEffectFree 'T456k reassign refused on Assigned task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
