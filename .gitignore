@@ -48,3 +48,4 @@ tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
 tools/dispatch-queue.json
 tools/dispatch-telemetry-cache.json
+modules/factory-adapters/adapters/deepseek-gate/logs/proxy.pid
