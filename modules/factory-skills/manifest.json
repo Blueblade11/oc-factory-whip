@@ -9,6 +9,11 @@
   "requires": [],
   "files": [
     {
+      "src": "skills/gate-turbo-mode/SKILL.md",
+      "dest": "skills/gate-turbo-mode/SKILL.md",
+      "sha256": "A462DA46E4E95716F058991488985DD4FF2CC9D45B7439A1F533B05466BD694A"
+    },
+    {
       "src": "skills/human-auth/human-auth-tests.ps1",
       "dest": "skills/human-auth/human-auth-tests.ps1",
       "sha256": "508F4CC7F2580A712DA609B6D5A832AC7D1144C521CC7B0CC066871E91AF342A"
