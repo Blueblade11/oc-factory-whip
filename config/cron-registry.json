@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "machine": "Basalt-Ada",
+  "owner": "Blueblade11",
+  "createdAt": "2026-12-24T11:30:00Z",
+  "policy": "Harness periodic work runs as OpenCode shell crons (0 model tokens). Windows Scheduled Tasks are legacy; see tools/migrate-scheduled-tasks-to-crons.ps1 for the other machine.",
+  "timezone": "UTC",
+  "crons": [
+    {
+      "name": "daily-readme-drift-check",
+      "id": "aut_2a7b1c359001QRoHKNPt2NxM5k",
+      "cron": "0 8 * * *",
+      "shell": "tools/docs-auto-refresh.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/docs-drift-check.md"
+    },
+    {
+      "name": "deepseek-pricegate-watchdog",
+      "id": "aut_2a7cf600d001MBtF0AZgcsFgRi",
+      "cron": "*/5 * * * *",
+      "shell": "tools/deepseek-gate/watchdog.ps1 -PythonExe \"C:\\Users\\BLULAP23\\AppData\\Local\\Programs\\Python\\Python312\\pythonw.exe\"",
+      "legacyTaskName": "DeepSeek-PriceGate-Watchdog",
+      "doc": "docs/deepseek-price-gate.md:229-273",
+      "note": "Cron runs only while opencode service is up; AtLogOn recovery requires service autostart. -PythonExe required on this machine because python.exe on PATH is the WindowsApps stub with no sibling pythonw.exe."
+    },
+    {
+      "name": "orchestrator-model-fallback",
+      "id": "aut_2a7cf6017001b1aGAH2jNg22Xq",
+      "cron": "*/5 * * * *",
+      "shell": "tools/orchestrator-fallback.ps1 -Quiet",
+      "legacyTaskName": "Orchestrator Model Fallback",
+      "doc": "docs/workflow/orchestrator-fallback.md:73-92"
+    },
+    {
+      "name": "worker-rate-limit-check",
+      "id": "aut_2a7cf601e001V28GQwCjYszSTZ",
+      "cron": "*/10 * * * *",
+      "shell": "tools/worker-rate-limit-check.ps1",
+      "legacyTaskName": "OpenCode Worker Rate-Limit Check",
+      "doc": "docs/workflow/worker-model-allocation.md:81"
+    },
+    {
+      "name": "worker-model-availability-probe",
+      "id": "aut_2a7cf6025001sEgsk4e6ShWsNd",
+      "cron": "10 5 * * *",
+      "shell": "tools/worker-model-availability-probe.ps1",
+      "legacyTaskName": "OpenCode Worker Model Availability Probe",
+      "doc": "docs/workflow/free-model-availability-probe.md:130-143"
+    },
+    {
+      "name": "grant-new-repo-access",
+      "id": "aut_2a7cf602b001PIJBkMWywCBCcS",
+      "cron": "0 9 * * *",
+      "shell": "tools/grant-new-repo-access.ps1",
+      "legacyTaskName": "grant-new-repo-access",
+      "doc": "docs/workflow/github-identity.md:84"
+    },
+    {
+      "name": "time-routed-model-boundary",
+      "id": "aut_2a7cf60310014cXQ7NcsJmVusj",
+      "cron": "1 1,4,6,10 * * 1-5",
+      "shell": "tools/model-schedule/set-time-routed-model.ps1 -AtBoundary",
+      "legacyTaskName": "Time-Routed Model Boundary",
+      "doc": "docs/model-time-routing.md:91-120",
+      "note": "boundary+60s UTC for Mon-Fri 01:00/04:00/06:00/10:00 windows; -AtBoundary tolerance default 120s."
+    },
+    {
+      "name": "adapter-model-fallback",
+      "id": "aut_2a7cf6035001Qd3BH3z7DbB7s8",
+      "cron": "*/5 * * * *",
+      "shell": "tools/perry-fallback.ps1 -Quiet",
+      "legacyTaskName": "Adapter Model Fallback",
+      "doc": "docs/workflow/model-fallback-adapter.md:55",
+      "note": "Cadence undocumented on source machine; conservative 5 min. No-op without installed adapter."
+    }
+  ]
+}
