@@ -17,7 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
-$exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
+$exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $argsAll = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-DispatchExempt') + @($ForwardArgs | ForEach-Object { [string]$_ })
 & $exe @argsAll
 exit $LASTEXITCODE
