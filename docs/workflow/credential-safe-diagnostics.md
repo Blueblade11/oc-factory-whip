@@ -36,4 +36,4 @@ If a secret is exposed: stop propagation, report without repeating the value, id
 
 - Helper: `tools/secret-redaction.ps1` (functions + script entry).
 - Tests: `tools/secret-redaction-tests.ps1` (synthetic values only).
-- Run on both Windows PowerShell 5.1 and PowerShell 7.
+- Run on PowerShell 7 (`pwsh`); Windows PowerShell 5.1 is no longer supported.

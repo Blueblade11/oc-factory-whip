@@ -16,7 +16,7 @@ the fallback is opt-in. The adapter contract is documented in
 - `tools/orchestrator-fallback.ps1` (generic model-fallback watchdog; the
   `plan`-agent variant is `tools/perry-fallback.ps1`).
 - Offline tests: `tools/orchestrator-fallback-tests.ps1` (55 assertions; pass on
-  PowerShell 7 and 5.1).
+  PowerShell 7).
 
 ## Behaviour
 

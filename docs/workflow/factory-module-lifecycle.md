@@ -6,7 +6,7 @@ canonical implementation shared by `factory.ps1` and the harness `update` alias.
 ## Commands
 
 All commands are run from the repo checkout (or a live install) with PowerShell
-7+ or Windows PowerShell 5.1.
+7+ (`pwsh`). Windows PowerShell 5.1 is no longer supported.
 
 ```powershell
 # Update one module (global scope, default)

@@ -30,7 +30,7 @@ Mandatory before any engine edit:
 1. Take a backup copy outside the write pipeline (separate command, verified non-zero).
 2. Apply the change with an exact-string edit / validated transform.
 3. Read back and validate before moving on: file length > 0, expected content present, and a parse/`-?` check succeeds where applicable.
-4. Run `harness-tests.ps1` (PS7 + PS5.1) before commit.
+4. Run `harness-tests.ps1` (PowerShell 7) before commit.
 
 ## Per-project state
 
@@ -76,7 +76,7 @@ reader. A board may additionally carry a SQLite mirror, created explicitly with
   mirror transaction rolls back; rebuild with `migrate -Force`.
 - The mirror never changes engine reads (no cutover), and `authoritative_store`
   stays `legacy-json`. On hosts without Python the engine runs the plain JSON
-  backend unchanged (D2); Windows PowerShell 5.1 keeps working without SQLite.
+  backend unchanged (D2) - no SQLite is required.
 
 ## Task model
 
@@ -92,7 +92,17 @@ Pending ──deps satisfied──▶ Ready ──claim (conflict-checked)──
    ──all declared stages resolved──▶ Verified ──complete──▶ Completed
 side states: Blocked (block/unblock), Failed (fail / verify-fail)
 Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
+InProgress / AwaitingVerification ──reassign -Agent <identity>──▶ same status
+   (assignedAgent updated only; verification records and attempts preserved)
 ```
+
+`reassign` (T456 / issue #574) is the deterministic recovery when a task was
+claimed under the wrong `-Agent` identity: `claim` requires Ready (no re-claim),
+`verify` refuses `-By` equal to `assignedAgent` (T074 same-agent refusal) and
+`reopen` requires Failed, so the task would otherwise deadlock. `reassign`
+updates `assignedAgent` ONLY, journal-first, and never clears verification
+records or increments attempts; no out-of-band `tasks.json` edit is required.
+Same-agent verification remains refused after reassignment.
 
 `complete` is **refused unless the task is Verified** — no completion without
 evidence. `skip` verdicts require a written justification; acceptance
@@ -443,9 +453,9 @@ project's tasks, scoped to that project's own issue tracker.
 
 The engine decides this deterministically and fail-closed: every state/journal
 mutation verb (`add`, `claim`, `start`, `impl-done`, `doc-fix`, `verify`,
-`verify-batch`, `complete`, `fail`, `reopen`, `block`, `unblock`, `pause`,
-`resume`, `retitle`, `link-issue`, `receipt`, `merge-admission`, `restore`,
-`claims-check`) and the board-wide `sync`/`reap` refuse a `Tnnn` id that exists
+`verify-batch`, `complete`, `fail`, `reopen`, `reassign`, `block`, `unblock`,
+`pause`, `resume`, `retitle`, `link-issue`, `receipt`, `merge-admission`,
+`restore`, `claims-check`) and the board-wide `sync`/`reap` refuse a `Tnnn` id that exists
 on the canonical board and refuse canonical-repo issue targets when the project
 is a project-local harness copy. The inputs are injectable and hermetic (project
 path, git remote, `.harness/engine-pin`, `.factory/factory.json`,
@@ -573,9 +583,8 @@ in the issue body. `Category — Description` is the canonical recommended style
   writes (I85D journal-first); the probe cache itself (`lastProbe`/`lastOk`)
   is deliberately NOT replayed — a rebuild leaves it empty so the next dispatch
   re-probes (only the write ORDER changed; T-85o4/o5).
-- **PowerShell 5.1 + 7 compatibility** — the engine and self-tests run on both
-  Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
-  sorting, UTF-8 BOM for 5.1 parsing).
+- **PowerShell 7+ requirement** — the engine and self-tests require PowerShell 7+
+  (`pwsh`); Windows PowerShell 5.1 is no longer supported or tested.
 
 ### Hardening (2026-12-14, audit issue #20)
 
@@ -607,7 +616,7 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) — unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
-| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `reassign`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
 
 - **Worker-death gate** — `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
@@ -907,7 +916,7 @@ represented as completed):**
    (verifier/orchestrator), exactly like the existing stage-1..6 evidence
    convention.
 
-**Regression coverage (suite T-84 — 40 new regression checks, both editions):** claimed-
+**Regression coverage (suite T-84 — 40 new regression checks, PowerShell 7):** claimed-
 without-dispatch; fabricated/mismatched result (+ evidence/`-Expect` refusal at
 the receipt layer); error-claimed-success; success-without-state-change;
 ambiguous-stays-unverified; genuine-execution-verified-outcome accepted end to
@@ -1069,10 +1078,10 @@ Rules for a billable session:
 ## Engine reference
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
-start, impl-done, verify, verify-batch, complete, fail, reopen, block, unblock, pause, resume,
+start, impl-done, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause, resume,
 retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 713 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 754 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -1167,4 +1176,4 @@ suite-reported count (I85F).
   `update` verb applied once; asserts both projects' `tasks.json` byte-identical,
   one `engine-update` journal event each (prior lines intact), updated engine
   serves both projects (`stats` reports the source version), source engine
-  unchanged. 9/9 on PS 5.1 + 7; hermetic (temp dirs only).
+  unchanged. 9/9 on PowerShell 7; hermetic (temp dirs only).
