@@ -11,7 +11,7 @@
     ~10-85 ms, [Environment]::ProcessorCount ~0 ms), with CIM fallback for
     parity on PS 5.1 / PS 7 and non-Windows or restricted environments.
 
-    A short-TTL (default 5 s) machine-local cache file lets separate pwsh
+    A short-TTL (default 15 s, configurable) machine-local cache file lets separate pwsh
     dispatch processes reuse one host sample instead of each paying cold WMI /
     PerformanceCounter type initialisation. Cache reads/writes are tolerant:
     corrupt, stale, or unwritable cache never changes a gate verdict.
@@ -171,7 +171,7 @@ function Get-DispatchTelemetryCachePath {
 
 function Read-DispatchTelemetryCache {
     # Returns $null on miss / stale / corrupt; never throws.
-    param([string]$Path, [int]$TtlSec = $script:DispatchTelemetryDefaultTtlSec, $Now)
+    param([string]$Path, [int]$TtlSec = $script:DispatchTelemetryDefaultTtlSec)
     $p = Get-DispatchTelemetryCachePath -Path $Path
     if (-not $p -or -not (Test-Path -LiteralPath $p)) { return $null }
     try {
@@ -187,42 +187,59 @@ function Read-DispatchTelemetryCache {
 }
 
 function Write-DispatchTelemetryCache {
-    # Best-effort atomic-ish write; unwritable cache never changes a verdict.
+    # Best-effort atomic write via same-directory temp file + rename; unwritable
+    # cache never changes a verdict and readers tolerate corrupt/stale content.
     param([string]$Path, $Snapshot)
     $p = Get-DispatchTelemetryCachePath -Path $Path
     if (-not $p) { return }
+    $tmp = "$p.$PID.tmp"
     try {
         $json = $Snapshot | ConvertTo-Json -Depth 6 -Compress
         $enc = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllText($p, $json, $enc)
+        [System.IO.File]::WriteAllText($tmp, $json, $enc)
+        if (Test-Path -LiteralPath $p) {
+            [System.IO.File]::Copy($tmp, $p, $true)
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+        else {
+            [System.IO.File]::Move($tmp, $p)
+        }
     }
-    catch { }
+    catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-DispatchHostSnapshot {
     # Single entry point for a complete host sample.
     # -TtlSec 0 disables cache read (still writes a fresh snapshot for the next
     #   caller). -IncludeMemory $false skips memory probes when the caller injects
-    #   or snapshots memory values.
+    #   or snapshots memory values; a cache lacking measured memory (>= 0) is
+    #   rejected on an -IncludeMemory hit so -1 never poisons memory probing.
     param(
         [int]$TtlSec = $script:DispatchTelemetryDefaultTtlSec,
         [string]$CachePath,
         [switch]$IncludeMemory,
-        [switch]$NoCacheWrite,
-        $Now
+        [switch]$NoCacheWrite
     )
     if ($TtlSec -gt 0) {
-        $cached = Read-DispatchTelemetryCache -Path $CachePath -TtlSec $TtlSec -Now $Now
-        if ($null -ne $cached -and (-not $IncludeMemory -or $null -ne $cached.availableMB)) {
-            return [pscustomobject]@{
-                CpuPercent          = [int]$cached.cpuPercent
-                LogicalCpus         = [int]$cached.logicalCpus
-                AllHeavy            = @($cached.allHeavy)
-                PagesInputPerSec    = $(if ($null -ne $cached.pagesInputPerSec) { [int]$cached.pagesInputPerSec } else { -1 })
-                AvailableMB         = $(if ($null -ne $cached.availableMB) { [int]$cached.availableMB } else { -1 })
-                TotalMB             = $(if ($null -ne $cached.totalMB) { [int]$cached.totalMB } else { -1 })
-                MemoryCompressionMB = $(if ($null -ne $cached.memoryCompressionMB) { [int]$cached.memoryCompressionMB } else { -1 })
-                FromCache           = $true
+        $cached = Read-DispatchTelemetryCache -Path $CachePath -TtlSec $TtlSec
+        if ($null -ne $cached) {
+            # A cache written without memory probes has availableMB/totalMB = -1.
+            # Never reuse it as a measured-memory hit.
+            $memoryUsable = (-not $IncludeMemory) -or
+                ([int]$cached.availableMB -ge 0 -and [int]$cached.totalMB -ge 0)
+            if ($memoryUsable) {
+                return [pscustomobject]@{
+                    CpuPercent          = [int]$cached.cpuPercent
+                    LogicalCpus         = [int]$cached.logicalCpus
+                    AllHeavy            = @($cached.allHeavy)
+                    PagesInputPerSec    = $(if ($null -ne $cached.pagesInputPerSec) { [int]$cached.pagesInputPerSec } else { -1 })
+                    AvailableMB         = $(if ($null -ne $cached.availableMB) { [int]$cached.availableMB } else { -1 })
+                    TotalMB             = $(if ($null -ne $cached.totalMB) { [int]$cached.totalMB } else { -1 })
+                    MemoryCompressionMB = $(if ($null -ne $cached.memoryCompressionMB) { [int]$cached.memoryCompressionMB } else { -1 })
+                    FromCache           = $true
+                }
             }
         }
     }

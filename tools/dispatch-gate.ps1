@@ -366,7 +366,7 @@ if ($liveNeeded -and -not $snapshot) {
     # (T001/T005/#634). Never runs for injected snapshots/overrides.
     $needLiveMemory = (-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)
     $liveSnapshot = Get-DispatchHostSnapshot -TtlSec $TelemetryCacheTtlSec -CachePath $TelemetryCachePath `
-        -IncludeMemory:$needLiveMemory -NoCacheWrite:$NoRecord -Now $nowT
+        -IncludeMemory:$needLiveMemory -NoCacheWrite:$NoRecord
 }
 if ($liveNeeded) {
     if ($cpu -lt 0) { $cpu = [int]$liveSnapshot.CpuPercent }
