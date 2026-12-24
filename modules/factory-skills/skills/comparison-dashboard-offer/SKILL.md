@@ -54,6 +54,13 @@ No filesystem or network side effects occur merely from asking.
 
 - **Yes:** build the HTML dashboard with a Python/JS backend for the comparison
   (issue-first + board task if new factory work; follow normal harness gates).
+  Mandatory presentation defaults for every dashboard produced under this skill
+  (owner decision, 2026-12-24):
+  - **Light mode** — light background, dark text; no dark theme by default.
+  - **Aggressive zoom** — allow zooming in significantly further than a typical
+    fit-to-screen view (e.g. up to 400–800% or higher on assets/images, with
+    pan and a zoom control / wheel / pinch plus a "fit" reset). Never cap zoom
+    at 100% or fit-only; large or detailed assets must be inspectable up close.
 - **No / declined / no answer yet:** perform the comparison directly in chat.
 - Never assume "yes" without an explicit answer, and never ask twice in one
   comparison.

@@ -11,7 +11,7 @@
     {
       "src": "skills/comparison-dashboard-offer/SKILL.md",
       "dest": "skills/comparison-dashboard-offer/SKILL.md",
-      "sha256": "E804AD9C8137E20E5292F4A6CD431FE6DB6C61D9CAD4F0B0F4F6069FF92C5ED3"
+      "sha256": "E1E6158515AE25F30E556DF14C13DDD65BAE3D37B3C5D3FFE6DA3DE17620F4A2"
     },
     {
       "src": "skills/human-auth/human-auth-tests.ps1",
