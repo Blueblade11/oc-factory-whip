@@ -1,5 +1,11 @@
 # Z-workstream delegation (Vice + Qwen3.5 worker)
 
+> **RETIRED (D-012; final by owner decision 2026-12-23).** `agents/vice.md` and
+> `agents/qwen35-worker.md` have been removed from `modules/factory-agents/agents/`
+> and the module manifest. This document is retained as historical reference only;
+> do not enable the bounded-delegation stack without a fresh owner decision.
+
+
 Tracking: GitHub issue #142 (task Z004), umbrella #9. Decision: D-020 (2026-12-17).
 
 ## Roles
