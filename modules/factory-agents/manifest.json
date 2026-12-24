@@ -1,0 +1,34 @@
+{
+  "name": "factory-agents",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "agents",
+  "install": {
+    "target": "either"
+  },
+  "requires": [
+    "factory-core@>=2.2"
+  ],
+  "files": [
+    {
+      "src": "agents/documenter.md",
+      "dest": "agents/documenter.md",
+      "sha256": "55B5FEFBF4D8E2E9BAE0A23912C85F41B1E8685FA5D9FA6DE6311584D6F6DEB9"
+    },
+    {
+      "src": "agents/implementer.md",
+      "dest": "agents/implementer.md",
+      "sha256": "F5099D305677CEB0C07D4B8007B2AA16C0FF6FC5B34F04F3E7E2A6043184A3AC"
+    },
+    {
+      "src": "agents/orchestrator.md",
+      "dest": "agents/orchestrator.md",
+      "sha256": "270BECF81C076E0CE8BCD4BADF1EA192CDC7409FBC53B689B3EB69084E7804CC"
+    },
+    {
+      "src": "agents/verifier.md",
+      "dest": "agents/verifier.md",
+      "sha256": "E93730E298FDF287D7ECD2D17A3BF3B45170F809CDEF28D778005E6BD09F50BA"
+    }
+  ]
+}

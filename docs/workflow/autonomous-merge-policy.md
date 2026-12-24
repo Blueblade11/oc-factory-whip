@@ -9,6 +9,50 @@ Oscar merges **autonomously, only when every gate passes**, and only via the PR
 merge API — never by direct push. Any gate that cannot be verified **fails
 closed**: no merge, escalate to the human with the evidence gap.
 
+**Amended 2026-12-21 by explicit `Blueblade11` operator directive** (recorded as
+D-220 in `.harness/DECISIONS.md`, issue #343): the per-merge `human-auth`
+authorization ledger is waived for merges into repositories owned by
+`Blueblade11` — see the section below. All other rules in this policy are
+unchanged.
+
+## Human-auth waiver for merges into Blueblade11-owned repos (2026-12-21)
+
+Per the operator directive above, the per-merge `human-auth` ledger and its
+native `question` approval prompt are **not required** for a PR merge into a
+repository whose owner is `Blueblade11`. When the mechanical gates pass, Oscar
+auto-approves and merges via the PR merge API only — no ledger, no owner prompt.
+
+- **Unchanged and still mandatory:** G1 board, G2 tests (PowerShell 7), G3 diff
+  scope, G4 independent verifier report, G5 dependency/base currency, **G6
+  branch-protection verification exactly as specified below, plus the
+  merge-via-API-only route** (never direct push, never `--admin`/bypass flags),
+  G8 audit, and the persisted `merge-admission` record (`ACCEPT`, flags
+  triaged). This waiver removes ONLY the per-merge human-auth ledger; it does
+  not retire, relax, or reinterpret G6. If `main` protection cannot be verified,
+  G6 fails closed: no merge until the owner restores protection or grants a
+  fresh, explicitly recorded one-off G6 exception for a specific PR.
+- **Policy-change PRs:** a PR that modifies this policy or the CI workflow stays
+  subject to hard rule 6 — explicit human review/merge is required, and this
+  waiver must NEVER be used to merge its own enabling PR.
+- **G7 exception retained:** PRs whose diff touches any human-approval-required
+  path (`.github/**`, `tools/bootstrap.ps1`, `tools/backup.ps1`,
+  `tools/restore.ps1`, `tools/doctor.ps1`, `config/opencode.json.template`,
+  `agents/**`) still require explicit human review/merge. This waiver does not
+  apply to them.
+- **Scope:** only repos owned by `Blueblade11` (in practice
+  `Blueblade11/oc-factory-whip`). Third-party/upstream repos remain under the
+  existing identity and human-approval rules; never file or merge under
+  `OscarOcHarness` there.
+- **Rationale/context:** `main` protection was previously unverifiable (404),
+  so G6 was satisfied only by explicit, owner-approved one-off exceptions. This
+  standing directive removes the per-merge human-auth ledger requirement for
+  non-G7 merges; it does NOT supersede G6 protection verification. Until
+  protection is restored and read back, G6 remains unsatisfied and merges fail
+  closed unless the owner grants a fresh one-off G6 exception for a specific
+  PR. The waiver removes the approval-latency failure mode (expired ledgers,
+  stale bases) observed on wave-1; it relaxes no test, verifier, admission,
+  protection, or API-only requirement.
+
 ## Absolute hard rules (never, under any circumstance)
 
 1. Never `git push origin main` (or force-push any branch); Oscar merges only
@@ -40,11 +84,12 @@ closed**: no merge, escalate to the human with the evidence gap.
   AUTHORIZATION REQUIRED** (the directive itself is the authorization; cite
   the directive + activity-log entry). G1 must **never** be marked PASS
   merely because no board task existed; the exception is recorded, not scored.
-- **G2 Tests:** full harness suite freshly run, **both** editions (PS 5.1 +
-  pwsh 7), 0 failures, exit 0; log archived (`.harness/evidence/` or CI
-  artifact). The `harness-ci` workflow's `selftest` check (the required
-  status check — a single-job workflow names its check run after the job)
-  covers this on GitHub.
+- **G2 Tests:** full harness suite freshly run on **PowerShell 7** (`pwsh`),
+  0 failures, exit 0; log archived (`.harness/evidence/` or CI artifact).
+  Windows PowerShell 5.1 is no longer supported or tested. The `harness-ci`
+  workflow's `selftest` check (the required status check — a single-job
+  workflow names its check run after the job) covers this on GitHub until
+  the CI workflow is PS7-only.
 - **G3 Diff scope:** PR changed files ⊆ the task's declared files-in-scope
   (board `files` + task brief); zero out-of-scope files. Verify with
   `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.

@@ -26,7 +26,10 @@ authored by `Blu` and are **not** retroactively reassigned.
 
 1. **Repository creation** — all new GitHub repositories are created under
    `Blueblade11`. Never under `OscarOcHarness`. Ownership and admin control stay
-   with `Blueblade11`; no ownership transfers.
+   with `Blueblade11`; no ownership transfers. **New project repos are PRIVATE by
+   default** (`gh repo create --private` / `visibility=private`; owner directive
+   #553, 2026-12-23) — making a new project public, or adding it to shared factory
+   surfaces (factory board, factory issues), requires explicit owner approval.
 2. **Access** — when a new repo appears under `Blueblade11`, `OscarOcHarness` is
    invited as a collaborator with **Write (push)** access, the invitation is
    accepted, and access is **verified** before any assumption of activity
@@ -46,6 +49,15 @@ authored by `Blu` and are **not** retroactively reassigned.
    earlier direct-to-main practice and the interim human-only-merge rule.
 5. **Human authority** — `Blueblade11` retains repository settings/permissions,
    product direction, and final approval unconditionally.
+6. **Task/issue scope follows the project (T361, issue #442)** — a session whose
+   active project is not the canonical harness source repository
+   (`Blueblade11/oc-factory-whip`, identified by its git remote,
+   `.harness/canonical-source` or `-CanonicalSource`) must never create, claim,
+   start, verify or complete harness/factory tasks (`Tnnn` from the harness
+   board) and must never file or comment on `Blueblade11/oc-factory-whip` issues
+   or PRs. Project-local boards hold only that project's tasks, scoped to its
+   own issue tracker; the harness engine refuses such mutations
+   deterministically.
 
 ## Access automation routine
 
@@ -53,7 +65,7 @@ GitHub has **no native mechanism** that auto-grants a collaborator on a user's
 newly created repos (orgs + teams are the native path, but these are user-owned
 repos and transfers are prohibited). The gap is closed by a polling routine:
 
-- **Script:** `tools/grant-new-repo-access.ps1` (Windows PowerShell 5.1 + 7;
+- **Script:** `tools/grant-new-repo-access.ps1` (PowerShell 7;
   sits beside `doctor.ps1`/`bootstrap.ps1` — the repo's operational tools dir;
   not part of the deployed engine scope).
 - **Baseline:** `tools/repo-access-baseline.json` — repos already granted; only
@@ -69,7 +81,7 @@ repos and transfers are prohibited). The gap is closed by a polling routine:
 - **Usage:** `pwsh tools/grant-new-repo-access.ps1` (default run), `-DryRun`,
   `-SeedBaseline` (initialisation), `-All` (explicitly touch existing repos).
 - **Scheduling (optional):** Windows Task Scheduler, e.g.
-  `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File D:\oc-factory-whip\tools\grant-new-repo-access.ps1"`.
+  `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File <repo-root>\tools\grant-new-repo-access.ps1"`.
   The script is safe to run repeatedly (no-op when nothing is new).
 
 ### Known limitation (fine-grained PATs)
@@ -104,6 +116,6 @@ full automatic flow.
 - `grant-new-repo-access.ps1 -DryRun` → lists 9 repos, no writes, no account
   switch. `-SeedBaseline` → 9 repos baselined, nothing granted, active account
   restored. Default re-run → "nothing new (9 repo(s) all baselined)", account
-  restored. AST parse 0 errors on PS 5.1 + 7; BOM intact.
+  restored. AST parse 0 errors on PowerShell 7; BOM intact.
 - End-to-end new-repo test: pending a user-created scratch repo (create under
   `Blueblade11` → run script → confirm auto-invite/accept/verify → delete).

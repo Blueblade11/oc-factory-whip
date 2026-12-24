@@ -65,20 +65,20 @@ non-empty `data` array means the session is waiting on the user → skipped.
 Dry-run (default; computes and reports the plan, performs no mutations):
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py
+python tools/agent-session-gc.py
 ```
 
 Apply (the production automation command):
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --apply
+python tools/agent-session-gc.py --apply
 ```
 
 Options:
 
 | Flag | Default | Meaning |
 | ---- | ------- | ------- |
-| `--opencode PATH` | `C:\Users\Blu\.opencode\bin\opencode.exe` | opencode executable; `.py` runs via `sys.executable`, `.bat`/`.cmd` via `cmd /c` |
+| `--opencode PATH` | resolved from PATH / `OPENCODE_BIN` / `~/.opencode/bin` | opencode executable; `.py` runs via `sys.executable`, `.bat`/`.cmd` via `cmd /c` |
 | `--apply` | off | perform mutations (PATCH archive / DELETE) |
 | `--now ISO-OR-EPOCH_MS` | now | evaluate ages at a fixed time |
 | `--max-age-hours FLOAT` | `24.0` | tier 1 child delete threshold |
@@ -90,9 +90,9 @@ Options:
 Examples:
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --project D:/oc-factory-whip
-python D:\oc-factory-whip\tools\agent-session-gc.py --purge-archived-days 90 --apply
-python D:\oc-factory-whip\tools\agent-session-gc.py --now 2026-12-18T00:00:00Z --max-age-hours 48
+python tools/agent-session-gc.py --project .
+python tools/agent-session-gc.py --purge-archived-days 90 --apply
+python tools/agent-session-gc.py --now 2026-12-18T00:00:00Z --max-age-hours 48
 ```
 
 ## Output
@@ -118,12 +118,12 @@ or mutation failures are recorded in `errors` and produce exit 1.
 
 ## Scheduling (deployment)
 
-The 6-hourly OpenCode automation invokes the wrapper
-`C:\Users\Blu\AppData\Local\oc-factory-whip\agent-session-gc\run-gc.ps1`,
-which runs:
+The 6-hourly OpenCode automation invokes a deployment-local wrapper script
+(`<deployment dir>/agent-session-gc/run-gc.ps1`; the exact location is defined
+by the host deployment, not by this tool), which runs:
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc.py --apply
+python tools/agent-session-gc.py --apply
 ```
 
 The wrapper command is unchanged: with the new defaults it deletes idle
@@ -135,10 +135,13 @@ archived sessions.
 `tools/agent-session-gc-tests.py` is hermetic (stdlib only): it drives the tool
 with a fake `opencode` shim over a JSON fixture (paginated sessions, active set,
 pending input, projects) and asserts selection, skips, mutation calls, exit
-codes and failure handling. No real service or database is touched.
+codes and failure handling. It also covers the portable executable resolution
+order (explicit `--opencode` > `OPENCODE_BIN` > PATH > `~/.opencode/bin`, fail
+closed when nothing resolves) and checks that the tool carries no hardcoded
+host path. No real service or database is touched.
 
 ```
-python D:\oc-factory-whip\tools\agent-session-gc-tests.py
+python tools/agent-session-gc-tests.py
 ```
 
 ## Limitations

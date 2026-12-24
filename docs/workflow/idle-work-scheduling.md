@@ -10,7 +10,7 @@ infrastructure only: `next`, `claim`, `start`, `impl-done`, `pause`, `resume`,
    attempt concurrent inference.
 2. Idle work is a dispatch decision, not a new system.
 3. Never duplicate assigned/completed work; never overwrite primary changes.
-4. Bounded: respect `maxParallel` (default 3) and file-claim conflicts.
+4. Bounded: respect `maxParallel` (default 5) and file-claim conflicts.
 5. Independently verifiable: every background task still passes stages 1-6.
 
 ## 2. Idle detection

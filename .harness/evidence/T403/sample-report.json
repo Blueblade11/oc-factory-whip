@@ -1,0 +1,312 @@
+{
+  "schema": 1,
+  "tool": "hung-worker-scanner",
+  "mode": "report-only",
+  "as_of": "2026-01-01T12:00:00.0000000Z",
+  "settings": {
+    "assigned_stale_minutes": 60,
+    "in_progress_stale_minutes": 180,
+    "journal_stale_minutes": 120,
+    "process_snapshot": false
+  },
+  "inputs": {
+    "tasks": {
+      "path": "C:\\Users\\Blu\\AppData\\Local\\Temp\\hws-demo-c580b3\\.harness\\tasks.json",
+      "present": true,
+      "readable": true,
+      "error": null,
+      "records": 4
+    },
+    "budget": {
+      "path": "C:\\Users\\Blu\\AppData\\Local\\Temp\\hws-demo-c580b3\\agent-budget.json",
+      "present": true,
+      "readable": true,
+      "error": null,
+      "records": 5
+    },
+    "journal": {
+      "path": "C:\\Users\\Blu\\AppData\\Local\\Temp\\hws-demo-c580b3\\.harness\\journal.jsonl",
+      "present": true,
+      "readable": true,
+      "error": null,
+      "events": 5,
+      "bad_lines": 0,
+      "last_event_at": "2026-01-01T11:30:00.0000000Z",
+      "last_event_cmd": "claim",
+      "last_event_task": "T100"
+    }
+  },
+  "summary": {
+    "verdict": "suspected-hung",
+    "active_tasks": 4,
+    "paused_active_tasks": 1,
+    "budget_slots": 5,
+    "expired_budget_slots": 1,
+    "orphan_budget_slots": 1,
+    "findings": 8,
+    "by_severity": {
+      "info": 1,
+      "warning": 6,
+      "critical": 1
+    },
+    "by_confidence": {
+      "deterministic": 8,
+      "heuristic": 0
+    },
+    "suspects": [
+      "T200",
+      "T400"
+    ],
+    "input_errors": []
+  },
+  "suspects": [
+    {
+      "task": "T200",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "reasons": [
+        "budget-slot-lease-expired",
+        "task-journal-stale",
+        "task-stale-claim"
+      ]
+    },
+    {
+      "task": "T400",
+      "severity": "critical",
+      "confidence": "deterministic",
+      "reasons": [
+        "task-journal-stale",
+        "task-no-worker-pid",
+        "task-stale-claim"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "code": "task-stale-claim",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "task:T200",
+      "task": "T200",
+      "slot": "",
+      "message": "InProgress for 4.0h (threshold 180m)",
+      "evidence": {
+        "status": "InProgress",
+        "age_minutes": 240.0,
+        "threshold_minutes": 180
+      }
+    },
+    {
+      "code": "task-journal-stale",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "task:T200",
+      "task": "T200",
+      "slot": "",
+      "message": "last journal event for the task was 3.9h ago (threshold 120m)",
+      "evidence": {}
+    },
+    {
+      "code": "task-paused",
+      "severity": "info",
+      "confidence": "deterministic",
+      "subject": "task:T300",
+      "task": "T300",
+      "slot": "",
+      "message": "task is Assigned with a paused marker; excluded from hung age checks (deliberate hold)",
+      "evidence": {}
+    },
+    {
+      "code": "task-stale-claim",
+      "severity": "critical",
+      "confidence": "deterministic",
+      "subject": "task:T400",
+      "task": "T400",
+      "slot": "",
+      "message": "Assigned for 3.0h (threshold 60m)",
+      "evidence": {
+        "status": "Assigned",
+        "age_minutes": 180.0,
+        "threshold_minutes": 60
+      }
+    },
+    {
+      "code": "task-no-worker-pid",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "task:T400",
+      "task": "T400",
+      "slot": "",
+      "message": "Assigned for 3.0h with no workerPid recorded",
+      "evidence": {}
+    },
+    {
+      "code": "task-journal-stale",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "task:T400",
+      "task": "T400",
+      "slot": "",
+      "message": "last journal event for the task was 2.9h ago (threshold 120m)",
+      "evidence": {}
+    },
+    {
+      "code": "budget-slot-lease-expired",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "slot:slot-200",
+      "task": "T200",
+      "slot": "slot-200",
+      "message": "lease expired 60m ago (held by owner 'implementer')",
+      "evidence": {
+        "task_id": "T200",
+        "lease_expires_at": "2026-01-01T11:00:00.0000000Z"
+      }
+    },
+    {
+      "code": "budget-slot-orphan-task",
+      "severity": "warning",
+      "confidence": "deterministic",
+      "subject": "slot:slot-orphan",
+      "task": "",
+      "slot": "slot-orphan",
+      "message": "budget slot references task 'T999' which is not on the board",
+      "evidence": {
+        "task_id": "T999"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T100",
+      "status": "Assigned",
+      "paused": false,
+      "agent": "implementer",
+      "slot": "slot-100",
+      "worker_pid": 4242,
+      "claimed_at": "2026-01-01T11:30:00.0000000Z",
+      "age_reference": "claimedAt",
+      "age_minutes": 30.0,
+      "journal_last_at": "2026-01-01T11:30:00.0000000Z",
+      "journal_age_minutes": 30.0,
+      "suspect": false
+    },
+    {
+      "id": "T200",
+      "status": "InProgress",
+      "paused": false,
+      "agent": "implementer",
+      "slot": "slot-200",
+      "worker_pid": 5252,
+      "claimed_at": "2026-01-01T08:00:00.0000000Z",
+      "age_reference": "claimedAt",
+      "age_minutes": 240.0,
+      "journal_last_at": "2026-01-01T08:05:00.0000000Z",
+      "journal_age_minutes": 235.0,
+      "suspect": true
+    },
+    {
+      "id": "T300",
+      "status": "Assigned",
+      "paused": true,
+      "agent": "implementer",
+      "slot": "slot-300",
+      "worker_pid": 6262,
+      "claimed_at": "2026-01-01T06:00:00.0000000Z",
+      "age_reference": "claimedAt",
+      "age_minutes": 360.0,
+      "journal_last_at": "2026-01-01T06:05:00.0000000Z",
+      "journal_age_minutes": 355.0,
+      "suspect": false
+    },
+    {
+      "id": "T400",
+      "status": "Assigned",
+      "paused": false,
+      "agent": "implementer",
+      "slot": "slot-400",
+      "worker_pid": null,
+      "claimed_at": "2026-01-01T09:00:00.0000000Z",
+      "age_reference": "claimedAt",
+      "age_minutes": 180.0,
+      "journal_last_at": "2026-01-01T09:05:00.0000000Z",
+      "journal_age_minutes": 175.0,
+      "suspect": true
+    }
+  ],
+  "budget_slots": [
+    {
+      "slot_id": "slot-100",
+      "kind": "top-level",
+      "task": "T100",
+      "owner": "implementer",
+      "parent_slot": null,
+      "acquired_at": "2026-01-01T11:30:00.0000000Z",
+      "lease_expires_at": "2026-01-01T13:00:00.0000000Z",
+      "lease_remaining_minutes": 60.0,
+      "lease_expired": false,
+      "task_on_board": true,
+      "task_status": "Assigned"
+    },
+    {
+      "slot_id": "slot-200",
+      "kind": "top-level",
+      "task": "T200",
+      "owner": "implementer",
+      "parent_slot": null,
+      "acquired_at": "2026-01-01T08:00:00.0000000Z",
+      "lease_expires_at": "2026-01-01T11:00:00.0000000Z",
+      "lease_remaining_minutes": -60.0,
+      "lease_expired": true,
+      "task_on_board": true,
+      "task_status": "InProgress"
+    },
+    {
+      "slot_id": "slot-300",
+      "kind": "top-level",
+      "task": "T300",
+      "owner": "implementer",
+      "parent_slot": null,
+      "acquired_at": "2026-01-01T06:00:00.0000000Z",
+      "lease_expires_at": "2026-01-01T13:00:00.0000000Z",
+      "lease_remaining_minutes": 60.0,
+      "lease_expired": false,
+      "task_on_board": true,
+      "task_status": "Assigned"
+    },
+    {
+      "slot_id": "slot-400",
+      "kind": "top-level",
+      "task": "T400",
+      "owner": "implementer",
+      "parent_slot": null,
+      "acquired_at": "2026-01-01T09:00:00.0000000Z",
+      "lease_expires_at": "2026-01-01T13:00:00.0000000Z",
+      "lease_remaining_minutes": 60.0,
+      "lease_expired": false,
+      "task_on_board": true,
+      "task_status": "Assigned"
+    },
+    {
+      "slot_id": "slot-orphan",
+      "kind": "top-level",
+      "task": "T999",
+      "owner": "implementer",
+      "parent_slot": null,
+      "acquired_at": "2026-01-01T10:00:00.0000000Z",
+      "lease_expires_at": "2026-01-01T13:00:00.0000000Z",
+      "lease_remaining_minutes": 60.0,
+      "lease_expired": false,
+      "task_on_board": false,
+      "task_status": null
+    }
+  ],
+  "boundary": {
+    "report_only": true,
+    "board_mutation": false,
+    "budget_mutation": false,
+    "journal_mutation": false,
+    "session_interrupt": false,
+    "process_termination": false
+  }
+}

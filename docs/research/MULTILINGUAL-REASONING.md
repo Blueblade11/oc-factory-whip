@@ -144,4 +144,10 @@ own `usage` stats, never character counts.
 - [x] Architecture inspection — X002 (seams confirmed; EXP-001 design §1)
 - [x] Strategy module + config — X003 (verifier PASS 7/7; merged `1a2cea5`)
 - [x] Benchmark implementation + runs — X004 (run `full1`, 144 calls; data `b36217d`)
-- [x] Results analysis — `docs/experiments/EXP-001-results.md` (X005); decision: chinese strategy rejected for production, adaptive retained opt-in, english default unchanged
+- [x] Results analysis - `docs/experiments/EXP-001-results.md` (X005); decision: chinese strategy rejected for production, adaptive retained opt-in, english default unchanged
+
+## Canonical records
+- [`../experiments/EXP-001-results.md`](../experiments/EXP-001-results.md),
+  [`RESEARCH_JOURNAL.md`](RESEARCH_JOURNAL.md)
+- Decisions: `.harness/DECISIONS.md`, [`../DECISIONS.md`](../DECISIONS.md)
+- Issues/PRs: https://github.com/Blueblade11/oc-factory-whip/issues

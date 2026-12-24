@@ -1,0 +1,28 @@
+# llama-swap v282 - Phase 1 proof config (issue #53, board PH1)
+# Launch: llama-swap.exe -config swap.yaml -listen 127.0.0.1:8090
+#   (default listen 0.0.0.0:8080 collides with Basalt-Ada; -listen overrides)
+# Default group behaviour (no groups section) = single exclusive instance-wide group:
+#   one resident model at a time; swaps serialize with stop-siblings-first; requests queue FIFO.
+healthCheckTimeout: 120   # upper bound for loads AND sibling stops (doSwap reuses it); Qwen4 cold load 21 s, hold-exit sentinel makes stops ~2 s
+sendLoadingState: true    # clients see queue-position/loading frames during swaps
+unloadTimeout: 30         # wait for cmdStop (Basalt /v1/unload) before force tree-kill
+models:
+  swift-qwen4:
+    # Explicit proxy straight to Basalt-Ada (no ${PORT}): requests forward as-is.
+    # Readiness is gated by the hold script (blocking /v1/load + status verify) and by
+    # Basalt's own await_model on request; /health 200 only confirms the server is up.
+    proxy: http://127.0.0.1:8080
+    cmd: 'cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\llama-swap\basalt-hold.ps1 -Verb serve -Model swift-qwen4 -ApiKeyFile %USERPROFILE%\AppData\Local\Basalt-Ada\api-key.txt"'
+    cmdStop: 'cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\llama-swap\basalt-hold.ps1 -Verb sleep -Model swift-qwen4 -ApiKeyFile %USERPROFILE%\AppData\Local\Basalt-Ada\api-key.txt"'
+    checkEndpoint: /health
+  qwen3.5-4b:
+    cmd: 'cmd /c "%USERPROFILE%\llama.cpp\bin\llama-server.exe --model %USERPROFILE%\llama.cpp\huggingface\hub\models--ggml-org--Qwen3.5-4B-GGUF\blobs\217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14 --ctx-size 32768 --n-gpu-layers 99 --host 127.0.0.1 --port ${PORT} --jinja --log-file %USERPROFILE%\llama-swap\llama-server.log"'
+    cmdStop: taskkill /f /t /pid ${PID}
+    checkEndpoint: /health
+  qwen3.5-9b:
+    # Issue #55 (board PH4): unsloth/Qwen3.5-9B-GGUF UD-Q4_K_XL (imatrix, Apache 2.0).
+    # Model path = canonical HF blob location (hardlink to the xet content store; plain
+    # file, 5,966,095,584 bytes, GGUF magic + tail verified 2026-12-14/15).
+    cmd: 'cmd /c "%USERPROFILE%\llama.cpp\bin\llama-server.exe --model %USERPROFILE%\llama.cpp\huggingface\hub\models--unsloth--Qwen3.5-9B-GGUF\blobs\6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293 --ctx-size 32768 --n-gpu-layers 99 --host 127.0.0.1 --port ${PORT} --jinja --log-file %USERPROFILE%\llama-swap\llama-server-9b.log"'
+    cmdStop: taskkill /f /t /pid ${PID}
+    checkEndpoint: /health

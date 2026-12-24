@@ -293,27 +293,58 @@ Assert 'E8 merge is idempotent' ((ConvertTo-CanonicalJson $mergedTwice) -eq (Con
 # ===========================================================================
 Write-Host '=== F. legacy template path ==='
 # ===========================================================================
+# The shipped template is provider-neutral (T340/#423): no basalt/mcp/host
+# placeholders. Convert-TemplateToConfig must still render it cleanly and must
+# remain backward-compatible for legacy-shaped templates that carry those
+# sections.
 $legacyCfg = Convert-TemplateToConfig -TemplatePath $templatePath -InferenceBaseUrl 'http://127.0.0.1:9999/v1' -ApiKeyFile 'C:/keys/api-key.txt' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) }
 $legacyText = ConvertTo-CanonicalJson $legacyCfg
-Assert 'F1 template baseURL replaced' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyCfg 'providers') 'basalt') 'settings') -ne $null)
-Assert 'F1 basalt baseURL from parameter' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyCfg 'providers') 'basalt') 'settings') 'baseURL') -eq 'http://127.0.0.1:9999/v1')
-Assert 'F1 basalt apiKey wrapped as {file:...}' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyCfg 'providers') 'basalt') 'settings') 'apiKey') -eq '{file:C:/keys/api-key.txt}')
-$godotCmd = Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyCfg 'mcp') 'servers') 'godot-ai') 'command'
-Assert 'F1 pythonw/uvx paths substituted' (($godotCmd[0] -eq 'C:/py/pythonw.exe') -and ($godotCmd[3] -eq 'C:/py/uvx.exe'))
+Assert 'F1 portable template renders (no crash) with legacy params' ($null -ne $legacyCfg)
 Assert 'F1 no legacy placeholder remains' (-not ($legacyText -match '\{\{(INFERENCE_BASE_URL|API_KEY_FILE|PYTHONW_PATH|UVX_PATH)\}\}'))
+Assert 'F1 portable template has no providers block' (-not (Test-ObjectMember $legacyCfg 'providers'))
+Assert 'F1 portable template has no mcp block' (-not (Test-ObjectMember $legacyCfg 'mcp'))
+Assert 'F1 portable template has no top-level model' (-not (Test-ObjectMember $legacyCfg 'model'))
+
+# Backward-compat: a legacy-shaped template (synthetic) still gets substitutions.
+$legacyShape = ConvertFrom-JsonText @'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "orchestrator",
+  "providers": {
+    "basalt": {
+      "settings": {
+        "baseURL": "{{INFERENCE_BASE_URL}}",
+        "apiKey": "{file:{{API_KEY_FILE}}}"
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "godot-ai": {
+        "command": ["{{PYTHONW_PATH}}", "-c", "x", "{{UVX_PATH}}"]
+      }
+    }
+  }
+}
+'@
+$legacyShapePath = Write-TestJson 'legacy-shape.template.json' $legacyShape
+$legacyShapeCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -InferenceBaseUrl 'http://127.0.0.1:9999/v1' -ApiKeyFile 'C:/keys/api-key.txt' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) }
+Assert 'F2 legacy-shaped baseURL replaced' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') 'basalt') 'settings') 'baseURL') -eq 'http://127.0.0.1:9999/v1')
+Assert 'F2 legacy-shaped apiKey wrapped as {file:...}' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') 'basalt') 'settings') 'apiKey') -eq '{file:C:/keys/api-key.txt}')
+$godotCmd = Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'mcp') 'servers') 'godot-ai') 'command'
+Assert 'F2 legacy-shaped pythonw/uvx paths substituted' (($godotCmd[0] -eq 'C:/py/pythonw.exe') -and ($godotCmd[3] -eq 'C:/py/uvx.exe'))
 $noKeyWarn = New-Object System.Collections.ArrayList
-$noKeyCfg = Convert-TemplateToConfig -TemplatePath $templatePath -ApiKeyFile '' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) [void]$noKeyWarn.Add($m) }
-Assert 'F2 apiKey omitted when no key file' (-not (Test-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $noKeyCfg 'providers') 'basalt') 'settings') 'apiKey'))
-Assert 'F2 omission is warned about' ($noKeyWarn.Count -gt 0)
-$noMcpCfg = Convert-TemplateToConfig -TemplatePath $templatePath -PythonwPath '' -UvxPath '' -Warn { param($m) }
-Assert 'F3 mcp omitted when no tool paths' (-not (Test-ObjectMember $noMcpCfg 'mcp'))
+$noKeyCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -ApiKeyFile '' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) [void]$noKeyWarn.Add($m) }
+Assert 'F3 apiKey omitted when no key file' (-not (Test-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $noKeyCfg 'providers') 'basalt') 'settings') 'apiKey'))
+Assert 'F3 omission is warned about' ($noKeyWarn.Count -gt 0)
+$noMcpCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -PythonwPath '' -UvxPath '' -Warn { param($m) }
+Assert 'F4 mcp omitted when no tool paths' (-not (Test-ObjectMember $noMcpCfg 'mcp'))
 $onePathWarn = New-Object System.Collections.ArrayList
-$onePathCfg = Convert-TemplateToConfig -TemplatePath $templatePath -PythonwPath 'C:/py/pythonw.exe' -Warn { param($m) [void]$onePathWarn.Add($m) }
+$onePathCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -PythonwPath 'C:/py/pythonw.exe' -Warn { param($m) [void]$onePathWarn.Add($m) }
 Assert 'F4 mcp omitted when only one tool path' (-not (Test-ObjectMember $onePathCfg 'mcp'))
 Assert 'F4 half-provided pair is warned about' (@($onePathWarn | Where-Object { $_ -match 'BOTH' }).Count -gt 0)
 
-# ===========================================================================
-Write-Host '=== G. portable base / @none / merge semantics ==='
+# ===========================================================================Write-Host '=== G. portable base / @none / merge semantics ==='
 # ===========================================================================
 $noneProfile = ConvertFrom-JsonText '{"schema": 1, "providers": {}, "model": "@none"}'
 $noneCfg = New-ConfigFromProfile -ProfilePath (Write-TestJson 'none.json' $noneProfile)

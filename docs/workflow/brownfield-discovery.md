@@ -50,7 +50,7 @@ Plus a provenance header: `last_mapped_commit`, `mapped_at`, `mapped_by`.
 From `.harness/evidence/GSD004/sample-codebase-map.md` (produced read-only during
 GSD004):
 
-- **Stack**: PowerShell 5.1/7 harness engine + self-tests (161 assertions); OpenCode
+- **Stack**: PowerShell 7 harness engine + self-tests (161 assertions); OpenCode
   config + skills; GitHub Actions CI; Markdown workflow contracts.
 - **Architecture**: `orchestration/harness/` (engine + templates), `.harness/`
   (per-project state), `agents/`, `tools/`, `docs/`, `config/`.
@@ -59,4 +59,4 @@ GSD004):
 - **Integrations**: Basalt-Ada (single-resident model), GitHub API/PR workflow,
   opencode-worktrees plugin v0.2.2.
 - **Concerns**: G6 non-admin protection readback, single-resident model swap cost,
-  PS 5.1/7 dual compat, no drift detection, gitignored `.harness/`.
+  no drift detection, gitignored `.harness/`.

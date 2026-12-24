@@ -66,20 +66,24 @@ board P0A–P0D; evidence `.harness/evidence/P0/`, issues #1–#7 in
   engine is a deliberate hold — owner decision, do not edit silently.
 
 ### 4. Apply the workflow contract (issue policy)
-- Search existing issues first (no duplicates); create/link an issue for every
-  actionable task, preserving its T id, with objective, acceptance criteria,
-  dependencies, and accurate status. Historical completed tasks: no issues
-  unless the owner asks.
+- One targeted duplicate search per new request
+  (`gh issue list --search "<distinctive board-id/title terms>" --limit 20
+  --json number,title,state,labels`); reuse the result instead of repeating
+  searches. Create/link an issue for every actionable task, preserving its T
+  id, with objective, acceptance criteria, dependencies, and accurate status.
+  Historical completed tasks: no issues unless the owner asks.
 - Lifecycle rules: new task → issue created/reused and linked to the T id;
-  claim/start → issue updated; blocked → issue reflects the blocker;
-  verify-fail → issue stays open; verified completion → issue closed with
-  evidence; GitHub unavailable → local execution continues and the
-  reconciliation is queued (never lost).
+  comment only at milestones (implementation started; blocked or verify-fail
+  as one consolidated update; implementation completed and verified; concise
+  close evidence); verified completion → issue closed with evidence; GitHub
+  unavailable → local execution continues and the reconciliation is queued
+  (never lost).
 - Mandatory title format (issue #66): every issue title carries the task's
   board ID as a prefix (`Tnnn: Category — Description`), the same ID in the
-  issue body, and the mapping validated with `harness.ps1 -Project <p>
-  issue-map -Issues <gh-export.json>` before dispatch; task IDs are never
-  derived from issue numbers.
+  issue body, and the mapping validated before dispatch with `harness.ps1
+  -Project <p> issue-map -Issues <gh-export.json>` built from only the issues
+  whose titles carry the dispatched board IDs (the validator itself is
+  unchanged); task IDs are never derived from issue numbers.
 
 **Remediation for existing issues**: actionable issues whose titles lack the
 task ID get their title/body edited (`gh issue edit`) to the prefixed format;
@@ -132,6 +136,68 @@ are untouched by engine sync (per-project state; journal events additive).
 When a factory change alters a **per-project contract** (templates, policies,
 agent defs), repeat steps 4–5 for every registered project — the registry is
 the discovery list.
+
+## One-off projects: deterministic issue/board preflight (#530 / T430)
+
+Projects registered in the central registry
+(`%USERPROFILE%\.config\opencode\orchestration\state\projects.json`) may carry
+`"oneOff": true` (plus optional `"issueTarget"`; `null` for one-off projects,
+`Blueblade11/oc-factory-whip` only for the factory). **Work started in a
+one-off project must never create issues or board tasks in
+`Blueblade11/oc-factory-whip`.** Enforcement is deterministic, not advisory:
+
+1. **Mark:** `tools/project-scope-policy.ps1 -Action mark -Project <path> -OneOff`
+   (explicit `-RegistryPath`; backup + canonical LF JSON; never implicit).
+2. **Engine guard:** `harness.ps1` `add`/`claim`/`start`/`retitle` refuse with
+   `ONE-OFF PROJECT REFUSAL` when `-Project` resolves to a `oneOff=true` entry.
+   The canonical registry is consulted by default (env
+   `OPENCODE_FACTORY_PROJECT_REGISTRY` overrides for tests); a corrupt registry
+   fails closed for every mutation. One-off projects track work on their own
+   project-local `.harness/` board via a project-local harness copy (T361
+   task-scope isolation), never through the factory engine.
+3. **Issue creation:** wrap `gh issue create` with
+   `tools/issue-target-guard.ps1 -Title <t> -BodyFile <f>` (defaults the active
+   project to the current directory; `-DryRun` decides without executing).
+   Denies unless the active project is factory-scoped (registered `oneOff=false`
+   or a path under the factory root / `*.worktrees`); a missing or corrupt
+   registry denies fail-closed.
+4. **Decide/audit:** `-Action decide -Project <path> -Intent
+   create-issue|add-board-task|factory-edit` returns ALLOW/DENY (exit 0/2);
+   `-Action audit` is a read-only flag report. Unregistered non-factory projects
+   fail closed in `decide`/issue-target-guard.
+
+## New workspaces stay local: caller-context board isolation (#553 / T448)
+
+Owner directive (2026-12-23): **new projects and one-offs must NEVER add tasks to
+the factory board**; a new workspace stays in its own directory, is **never pushed
+up** to the factory remote, and new projects are **private by default**.
+Enforcement is deterministic and default-deny:
+
+1. **Engine board isolation (`Assert-BoardIsolation`):** `harness.ps1`
+   `add`/`claim`/`start`/`retitle` refuse with `BOARD ISOLATION REFUSAL` when the
+   caller's base project differs from the target board's base project. The caller
+   base is the working directory (or `OPENCODE_FACTORY_CALLER` — hermetic tests /
+   explicit dispatch only); worktree paths (`<base>.worktrees\<name>`) map to their
+   base project. Each project's board is mutated only from within that project.
+2. **Engine self-root (registry-independent):** the engine's own repo board — the
+   factory board — may only be mutated by a caller inside the engine repo root or
+   its `.worktrees`, **even when the central registry is missing**. A brand-new
+   unregistered workspace can only touch its own local board.
+3. **Decide semantics:** `project-scope-policy.ps1 -Action decide` with
+   `create-issue|add-board-task|factory-edit` intents ALLOWs **only factory-scoped
+   callers** (factory root or `<factory>.worktrees\*`); one-off-marked, registered
+   non-factory and unregistered callers all DENY (exit 2).
+4. **Push-leak audit:** `-Action audit` sets `factoryRemoteLeak=true` for any
+   registered project whose git `origin` remote points at
+   `Blueblade11/oc-factory-whip` while the project is not factory-scoped — such a
+   workspace must not be pushed to the factory remote.
+5. **Private by default:** a new project's GitHub repository is created with
+   `visibility=private` (`gh repo create --private`). Making it public — or adding
+   the project to shared factory surfaces (factory board, factory issues) —
+   requires explicit owner approval.
+6. Registering a new project (`harness init -Register`, hard rule 8) grants it a
+   registry entry and its own local board; it does **not** grant factory-board
+   access. Factory-board tasks are factory work only.
 
 ## Cross-links
 

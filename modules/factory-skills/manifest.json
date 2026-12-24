@@ -1,0 +1,67 @@
+{
+  "name": "factory-skills",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "skills",
+  "install": {
+    "target": "either"
+  },
+  "requires": [],
+  "files": [
+    {
+      "src": "skills/human-auth/human-auth-tests.ps1",
+      "dest": "skills/human-auth/human-auth-tests.ps1",
+      "sha256": "508F4CC7F2580A712DA609B6D5A832AC7D1144C521CC7B0CC066871E91AF342A"
+    },
+    {
+      "src": "skills/human-auth/human-auth.ps1",
+      "dest": "skills/human-auth/human-auth.ps1",
+      "sha256": "B3AFFD12EA577C545E5AF245B0F8FC68B57DA093103F474441759ED379ADB546"
+    },
+    {
+      "src": "skills/human-auth/references/github-merge-example.md",
+      "dest": "skills/human-auth/references/github-merge-example.md",
+      "sha256": "2C13F71FD46717BDFDA30D3C5923360DEE4D17408D431F6EAED61BD0D48D1380"
+    },
+    {
+      "src": "skills/human-auth/references/security.md",
+      "dest": "skills/human-auth/references/security.md",
+      "sha256": "2D794836E64D877552EDA491DCD6642A797900883754359BAA363E7E8D62F028"
+    },
+    {
+      "src": "skills/human-auth/references/workflow.md",
+      "dest": "skills/human-auth/references/workflow.md",
+      "sha256": "2CAF7A8933AE519DC864C43AAC14EF3EE971DA48D4D38A9CB00D6E158C36F65F"
+    },
+    {
+      "src": "skills/human-auth/SKILL.md",
+      "dest": "skills/human-auth/SKILL.md",
+      "sha256": "A55BEEEE88DD8E12D9EC5D199DC8D746B9356D4C1E5840E23196E5D8E08B5CFA"
+    },
+    {
+      "src": "skills/local-remote-toggle/SKILL.md",
+      "dest": "skills/local-remote-toggle/SKILL.md",
+      "sha256": "903F4287357C2D08DDD5CF2366717B79CBBC72F2F7ACCE80D485B2A0ED5F6F8B"
+    },
+    {
+      "src": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
+      "dest": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
+      "sha256": "77F600708C5997783048B2DB600374BAA64D807AE933122ABB5CF1B7694896FB"
+    },
+    {
+      "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
+      "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
+      "sha256": "0D95828D5B2F6825F9005EEF3AB66F7D20FEA9E906CE074FDF70D526CB070E79"
+    },
+    {
+      "src": "skills/project-intake-triage/SKILL.md",
+      "dest": "skills/project-intake-triage/SKILL.md",
+      "sha256": "078E5C8E3F70CE1A4D5101F9CFA585D81E68B61DED0016A0911957B1CAA0CF7B"
+    },
+    {
+      "src": "skills/secret-safe-diagnostics/SKILL.md",
+      "dest": "skills/secret-safe-diagnostics/SKILL.md",
+      "sha256": "3270E99EDE466D1ACF498BBD283959F89CF4664AC1D74B7347656F1789E56095"
+    }
+  ]
+}

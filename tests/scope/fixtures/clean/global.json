@@ -1,0 +1,1 @@
+{ "permissions": [ { "action": "read", "resource": "*.txt", "effect": "ask" } ], "model": "opencode-go/hy4-flash" }

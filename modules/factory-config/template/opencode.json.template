@@ -1,0 +1,64 @@
+{
+	"$schema": "https://opencode.ai/config.json",
+	"default_agent": "orchestrator",
+	"compaction": {
+		"auto": true,
+		"background": true,
+		"buffer": "30%",
+		"keep": {
+			"tokens": 15000
+		}
+	},
+	"permissions": [
+		{ "action": "read", "resource": "*api-key*", "effect": "ask" },
+		{ "action": "read", "resource": "*.pem", "effect": "ask" },
+		{ "action": "read", "resource": "*.key", "effect": "ask" },
+		{ "action": "read", "resource": "*.pfx", "effect": "ask" },
+		{ "action": "read", "resource": "*.p12", "effect": "ask" },
+		{ "action": "read", "resource": "*id_rsa*", "effect": "ask" },
+		{ "action": "read", "resource": "*id_ed25519*", "effect": "ask" },
+		{ "action": "read", "resource": "*/.ssh/*", "effect": "ask" },
+		{ "action": "read", "resource": "*credentials*", "effect": "ask" },
+		{ "action": "shell", "resource": "Remove-Item *", "effect": "ask" },
+		{ "action": "shell", "resource": "rm *", "effect": "ask" },
+		{ "action": "shell", "resource": "rmdir *", "effect": "ask" },
+		{ "action": "shell", "resource": "rd *", "effect": "ask" },
+		{ "action": "shell", "resource": "del *", "effect": "ask" },
+		{ "action": "shell", "resource": "erase *", "effect": "ask" },
+		{ "action": "shell", "resource": "git push *", "effect": "ask" },
+		{ "action": "shell", "resource": "git reset --hard *", "effect": "ask" },
+		{ "action": "shell", "resource": "git clean *", "effect": "ask" },
+		{ "action": "shell", "resource": "git branch -D *", "effect": "ask" },
+		{ "action": "shell", "resource": "git checkout -- *", "effect": "ask" },
+		{ "action": "shell", "resource": "git restore *", "effect": "ask" },
+		{ "action": "shell", "resource": "Stop-Process *", "effect": "ask" },
+		{ "action": "shell", "resource": "taskkill *", "effect": "ask" },
+		{ "action": "shell", "resource": "Stop-Service *", "effect": "ask" },
+		{ "action": "shell", "resource": "Restart-Service *", "effect": "ask" },
+		{ "action": "shell", "resource": "Shutdown *", "effect": "ask" },
+		{ "action": "shell", "resource": "Restart-Computer *", "effect": "ask" },
+		{ "action": "shell", "resource": "reg *", "effect": "ask" },
+		{ "action": "shell", "resource": "setx *", "effect": "ask" },
+		{ "action": "shell", "resource": "powercfg *", "effect": "ask" },
+		{ "action": "shell", "resource": "format *", "effect": "ask" },
+		{ "action": "shell", "resource": "diskpart *", "effect": "ask" },
+		{ "action": "shell", "resource": "winget *", "effect": "ask" },
+		{ "action": "shell", "resource": "choco *", "effect": "ask" },
+		{ "action": "shell", "resource": "Invoke-Expression *", "effect": "ask" },
+		{ "action": "shell", "resource": "iex *", "effect": "ask" },
+		{ "action": "shell", "resource": "npm publish *", "effect": "ask" },
+		{ "action": "shell", "resource": "scp *", "effect": "ask" },
+		{ "action": "shell", "resource": "ssh *", "effect": "ask" }
+	],
+	"experimental": {
+		"subagent_depth": 2
+	},
+	"plugins": [
+		{
+			"package": "github:KelpHect/opencode-worktrees#v0.2.2",
+			"options": {
+				"isolatedAgents": ["implementer", "general", "build"]
+			}
+		}
+	]
+}

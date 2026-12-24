@@ -17,6 +17,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Enabl
 # Start the proxy hidden (pythonw) + health-check; writes logs\proxy.pid
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start-proxy.ps1
 
+# Watchdog: start the proxy only when down (safe no-op when healthy).
+# Used by the scheduled task (logon + every 5 min); see docs runbook.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\watchdog.ps1
+
 # Status: gate decision for the current UTC clock + proxy health
 powershell -NoProfile -ExecutionPolicy Bypass -File .\set-gate.ps1 -Action Status `
   -ConfigPath $env:USERPROFILE\.config\opencode\opencode.json

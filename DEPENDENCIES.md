@@ -20,11 +20,10 @@ secrets and runtime **out-of-band**.
 |---|---|---|---|---|
 | OpenCode | 2.5.1 (standalone binary) | Agent runtime; hosts config, agents, plugins, MCP; service on `127.0.0.1:28894` by default | **Required** | Upstream OpenCode install (standalone binary) |
 | git | 2.56.x | Repo clone/pull/commit; the worktree-isolation plugin shells out to git | **Required** | Package manager / upstream git installer |
-| PowerShell | 5.1 (Windows default) | Runs the harness scripts (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`, `harness.ps1`) | **Required** | Ships with Windows |
-| PowerShell 7 (`pwsh`) | any recent | Engine self-tests are documented via `pwsh harness-tests.ps1` | Optional | Upstream PowerShell installer |
+| PowerShell 7 (`pwsh`) | 7.0+ (any recent) | Runs the harness scripts (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`, `harness.ps1`) and the engine self-tests (`pwsh harness-tests.ps1`) | **Required** | Upstream PowerShell installer |
 | opencode-worktrees plugin | **v0.2.2 (pinned)** | Worktree isolation for coding subagents (`implementer`, `general`, `build`); bundled `worktree-isolation` skill | **Required** for isolation | GitHub `github:KelpHect/opencode-worktrees#v0.2.2`, declared in the rendered config's `plugins` array; hot-reloads on config change |
 | Basalt-Ada | local inference server | Single inference path for **all** agents; one resident model enforced by its router | **Required only for the local inference role** (same-machine deployment; not needed when the endpoint is remote) | **Out-of-band** — NOT in this repo, NOT on GitHub (`C:\Users\<you>\Basalt-Ada`, `start-basalt.ps1`, `basalt_config.json` v2) |
-| — profile `qwen4-local` | `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` (~28 GiB) | Production default for every OpenCode agent except Perry (global default, restored 2026-12-16); verified IQ3_XXS quantization; MTP drafting, spec 8. OpenCode display name: `Qwen4 35B-A3B IQ3_XXS`. | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
+| — profile `qwen4-local` | `Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt` (~28 GiB) | Production default for every OpenCode agent except Perry (global default); IQ3_XXS experts + DFlash 2 drafter, spec 8, kv int8, 262144 context. OpenCode display name: `Qwen4 IQ3_XXS (bartowski)`. (Retired pack `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt`, T156/#268.) | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
 | — profile `qwen4-q5-legacy` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` (~43 GiB) | Selectable legacy/rollback profile; verified UD-Q5_K_XL quantization; MTP + DFlash2 drafting, spec 8. OpenCode display name: `Qwen4 35B-A3B UD-Q5_K_XL`. | Optional (selectable legacy/fallback) | Out-of-band pack copy into `Basalt-Ada\models\` |
 | GPU drivers | current NVIDIA stack | VRAM for the resident model pack | Required only for the local inference role | Vendor installer / package manager |
 | gh CLI | 2.106.x | GitHub Issues backlog (D-001); needs `repo` scope, plus `read:project` for Projects v2 | Optional | Upstream gh installer + `gh auth login` (keyring) |
@@ -81,10 +80,10 @@ Both paths are machine-specific; re-render them via `tools/bootstrap.ps1` on a
 new machine. If you do not use Godot, the MCP entry can be omitted — nothing in
 the harness core depends on it.
 
-### PowerShell 5.1 / 7
-All harness scripts run on Windows PowerShell 5.1. PowerShell 7 (`pwsh`) is
-needed only to run the engine self-tests exactly as documented in
-`orchestration/harness/README.md` (`pwsh harness-tests.ps1`).
+### PowerShell 7
+All harness scripts and the engine self-tests require PowerShell 7 (`pwsh`),
+as documented in `orchestration/harness/README.md` (`pwsh harness-tests.ps1`).
+Windows PowerShell 5.1 is no longer supported or tested.
 
 ## 3. What is deliberately NOT a dependency
 

@@ -13,8 +13,23 @@
     excluded by PID snapshot so the gate measures WAVE load, not idle baseline.
     Use -CaptureBaseline once at session idle to record the baseline PID set.
 
+    On top of the plain load thresholds, tools/dispatch-throttle.ps1 adds:
+      * heavy-child classification (-ChildKind/-EstimateChildCost) so known
+        CPU/thread-heavy workloads get a longer stagger and cooldown;
+      * a wave cooldown persisted in a machine-local ignored state file, which
+        staggers consecutive dispatches even while the host reports GO;
+      * burst ramp-up detection: if wave threads/CPU jump between samples, the
+        gate recommends HOLD instead of adding another child to the burst.
+
+    Advisory only: exit 2 = HOLD, exit 0 = GO. The gate never kills processes
+    and never mutates harness state; the parallel cap stays 20.
+
 .PARAMETER CaptureBaseline
-    Record current process PIDs as host baseline (writes tools/dispatch-baseline.json).
+    Record current process PIDs as host baseline (writes dispatch-baseline.json).
+
+.PARAMETER RefreshBaseline
+    Refresh the baseline only when it is missing/stale AND no wave is running
+    (refreshing mid-wave would bake the wave into "idle").
 
 .PARAMETER MaxLoadPercent
     CPU load threshold above which dispatch is HOLD (default 75).
@@ -25,92 +40,620 @@
 .PARAMETER StaggerSec
     Minimum seconds between consecutive dispatches when load is moderate (default 8).
 
+.PARAMETER HoldDelaySec
+    A remaining heavy-child cooldown above this many seconds means HOLD instead
+    of GO-with-delay (default 30).
+
+.PARAMETER RampWindowSec / RampCpuDelta / RampThreadsDelta
+    Burst ramp-up detection: compare the current reading with the latest sample
+    inside the window; a thread or CPU delta at/above the threshold recommends HOLD.
+
+.PARAMETER ChildKind
+    Child cost classification for the workload about to be dispatched:
+    light | standard | harness | serve | godot, or a plain thread count ("38").
+    Default standard. Alias: -EstimateChildCost.
+
+.PARAMETER StatePath
+    Machine-local, git-ignored throttle state file
+    (default tools/dispatch-gate-state.json).
+
+.PARAMETER BaselinePath
+    Baseline PID snapshot path (default tools/dispatch-baseline.json).
+
+.PARAMETER MaxBaselineAgeMin
+    Baseline older than this is stale and eligible for -RefreshBaseline (default 1440).
+
+.PARAMETER Now
+    Injectable UTC clock for tests/replays (default: current UTC time).
+
+.PARAMETER Clock
+    Alias for -Now (injectable UTC clock) for deterministic replay.
+
+.PARAMETER SnapshotPath
+    Injectable load snapshot JSON for deterministic replay (no CIM reads).
+    Schema: cpuPercent,waveThreads,waveProcs,logicalCpus,baselinePids,
+    waveProcesses[{ProcessId,Name,ThreadCount,MB}] and the additive memory
+    fields pagesInputPerSec,availableMB,totalMB,memoryCompressionMB (old
+    snapshots without them behave exactly as before: memory not measured).
+
+.PARAMETER IdleOnly
+    For -CaptureBaseline/-RefreshBaseline: require no active wave (waveProcs==0).
+    Refresh already enforces this; CaptureBaseline refuses when set and a wave exists.
+
+.PARAMETER NoRecord
+    Do not write a sample/lease to the state file (pure status check).
+
 .PARAMETER Json
     Emit machine-readable JSON.
 
 .PARAMETER Wait
     Sleep the recommended stagger delay (bounded to StaggerSec * 2) before returning GO.
+
+.PARAMETER CpuPercent / WaveThreads / WaveProcs / LogicalCpus
+    Diagnostic sample overrides: when supplied, the corresponding live probe is
+    skipped (used by tools/dispatch-gate-tests.ps1 for hermetic CLI tests).
+
+.PARAMETER PagesInputPerSec / AvailableMB / TotalMB / MemoryCompressionMB
+    Memory-pressure sample overrides (T447 / #541): -1 (default) = probe live.
+    Live memory probing happens only for a fully live sample (no snapshot and
+    none of the CPU/wave/cores overrides), or when a memory value is supplied
+    explicitly - an injected sample is treated as complete so replays stay
+    deterministic. Thrash signature: low free memory AND (high page-ins OR a
+    large Memory Compression working set) -> HOLD regardless of CPU verdict.
+
+.PARAMETER ThrashPageInPerSec / ThrashFreePercent / ThrashFreeMB / ThrashCompressionMB
+    Thrash thresholds (defaults 500 page-ins/s, 20% free of total, 4096MB when
+    total is unknown, 1024MB compression) - tuned from the 2026-12-23 evidence;
+    see the tools/dispatch-throttle.ps1 comment block for the rationale.
+
+.PARAMETER SustainedSamples / SustainedCpuPercent / SustainedWindowSec / MaxThreadsPerCpu
+    Sustained-load term (T447 / #541): N consecutive in-window samples at/above
+    the sustained CPU threshold (default 3 samples, threshold MaxLoadPercent-10)
+    or waveThreads/logicalCpus >= MaxThreadsPerCpu (default 3.5) -> HOLD instead
+    of GO at the 75% edge. 0 disables either term.
 #>
 [CmdletBinding()]
 param(
     [switch]$CaptureBaseline,
+    [switch]$RefreshBaseline,
     [int]$MaxLoadPercent = 75,
     [int]$MaxWaveProcs = 6,
     [int]$StaggerSec = 8,
+    [int]$HoldDelaySec = 30,
+    [int]$RampWindowSec = 30,
+    [int]$RampCpuDelta = 15,
+    [int]$RampThreadsDelta = 20,
+    [Alias('EstimateChildCost')]
+    [string[]]$ChildKind = @(),
+    [string]$StatePath,
+    [string]$BaselinePath,
+    [int]$MaxBaselineAgeMin = 1440,
+    [string]$Now,
+    [string]$Clock,
+    [string]$SnapshotPath,
+    [switch]$IdleOnly,
+    [switch]$NoRecord,
     [switch]$Json,
-    [switch]$Wait
+    [switch]$Wait,
+    [switch]$Lightweight,
+    [switch]$DispatchExempt,
+    [int]$CpuPercent = -1,
+    [int]$WaveThreads = -1,
+    [int]$WaveProcs = -1,
+    [int]$LogicalCpus = -1,
+    # ---- memory pressure (T447 / #541): -1 = probe live ----
+    [int]$PagesInputPerSec = -1,
+    [int]$AvailableMB = -1,
+    [int]$TotalMB = -1,
+    [int]$MemoryCompressionMB = -1,
+    [int]$ThrashPageInPerSec = 500,
+    [int]$ThrashFreePercent = 20,
+    [int]$ThrashFreeMB = 4096,
+    [int]$ThrashCompressionMB = 1024,
+    [int]$ThrashHoldDelaySec = 30,
+    # ---- sustained load (T447 / #541) ----
+    [int]$SustainedSamples = 3,
+    [int]$SustainedCpuPercent = -1,
+    [int]$SustainedWindowSec = 120,
+    [double]$MaxThreadsPerCpu = 3.5,
+    [int]$SustainedHoldDelaySec = 20,
+    [int]$RatioHoldDelaySec = 20,
+    # ---- fast telemetry / cache (T005 / #634, T006) ----
+    [int]$TelemetryCacheTtlSec = 15,
+    [string]$TelemetryCachePath = '',
+    # ---- dispatch queue (T366 / #453) ----
+    [switch]$Enqueue,
+    [switch]$Dequeue,
+    [switch]$NextQueued,
+    [switch]$QueueStatus,
+    [string]$CancelTicket = '',
+    [string]$Ticket = '',
+    [int]$Priority = 0,
+    [int]$MaxQueue = 100,
+    [string]$QueuePath = '',
+    [string]$BriefHash = ''
 )
 $ErrorActionPreference = 'Stop'
-
-$baselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json'
-if ($CaptureBaseline) {
-    $pids = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
-    [ordered]@{ capturedAt = (Get-Date).ToUniversalTime().ToString('o'); baselinePids = $pids } |
-        ConvertTo-Json -Depth 4 | Set-Content -Path $baselinePath -Encoding utf8
-    "Captured $($pids.Count) baseline PIDs -> $baselinePath"
+# D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
+# Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
+# or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
+# tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
+# ticket, brief, priority, queue entry, agent role, child kind, cost class,
+# or file claims. Cap 20 is enforced solely by agent-budget.ps1.
+$exemptPolicyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
+$exemptPolicyOn = $false
+if (Test-Path -LiteralPath $exemptPolicyPath) {
+    try {
+        $exemptPolicyJson = Get-Content -LiteralPath $exemptPolicyPath -Raw | ConvertFrom-Json
+        $exemptPolicyOn = ($null -ne $exemptPolicyJson -and $exemptPolicyJson.dispatch_exempt -eq $true)
+    } catch { $exemptPolicyOn = $false }
+}
+if ($DispatchExempt -or $exemptPolicyOn) {
+    $exemptReason = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $exemptReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+    }
     exit 0
 }
-$baseline = @()
-if (Test-Path -LiteralPath $baselinePath) {
-    $b = Get-Content $baselinePath -Raw | ConvertFrom-Json
-    $baseline = @($b.baselinePids | ForEach-Object { [int]$_ })
+
+$throttlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
+if (-not (Test-Path -LiteralPath $throttlePath)) {
+    Write-Error "dispatch throttle helper not found: $throttlePath"
+    exit 2
+}
+. $throttlePath
+
+$queueHelperPath = Join-Path $PSScriptRoot 'dispatch-queue.ps1'
+if (-not (Test-Path -LiteralPath $queueHelperPath)) {
+    Write-Error "dispatch queue helper not found: $queueHelperPath"
+    exit 2
+}
+. $queueHelperPath
+
+$telemetryHelperPath = Join-Path $PSScriptRoot 'dispatch-telemetry.ps1'
+if (-not (Test-Path -LiteralPath $telemetryHelperPath)) {
+    Write-Error "dispatch telemetry helper not found: $telemetryHelperPath"
+    exit 2
+}
+. $telemetryHelperPath
+
+if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
+if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
+if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
+
+$clockValue = $Now
+if ($Clock) { $clockValue = $Clock }
+$nowT = ConvertTo-DispatchTime $clockValue
+if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
+
+$snapshot = $null
+if ($SnapshotPath) {
+    if (-not (Test-Path -LiteralPath $SnapshotPath)) {
+        Write-Error "dispatch snapshot not found: $SnapshotPath"
+        exit 2
+    }
+    $snapshot = Read-DispatchSnapshot -Path $SnapshotPath
 }
 
-$cpu = [Math]::Round(((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average))
-$cores = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
+function Get-DispatchLivePids {
+    # Sorted numeric PID list (live only). Used for capture/refresh.
+    # Get-Process first with CIM fallback (T001/T005: ~10-85 ms vs ~200-450 ms).
+    return @(Get-DispatchSortedPids @(Get-DispatchTelemetryLivePids))
+}
 
-$allHeavy = @(Get-CimInstance Win32_Process | Where-Object {
-    $_.Name -match '^(godot|godot\.engine|pwsh|powershell|opencode|python|node|ffmpeg|sox|whisper)' -and
-    ($_.ThreadCount -ge 12 -or $_.WorkingSetSize -gt 300MB)
-} | Select-Object ProcessId, Name, ThreadCount, @{N='MB';E={[Math]::Round($_.WorkingSetSize/1MB)}})
+function Get-DispatchLiveHeavyProcesses {
+    # Live heavy process list (unsorted; caller sorts canonically).
+    # Get-Process first with CIM fallback; field parity verified in T001.
+    return @(Get-DispatchTelemetryHeavyProcesses)
+}
 
-# Wave = heavy processes NOT present in the idle baseline PID snapshot
-$wave = @($allHeavy | Where-Object { $baseline -notcontains [int]$_.ProcessId })
-$waveCount = $wave.Count
-$waveThreads = ($wave | Measure-Object -Property ThreadCount -Sum).Sum
-if ($null -eq $waveThreads) { $waveThreads = 0 }
+function Get-DispatchMemoryLive {
+    # Live memory-pressure probes (T447 / #541), best-effort and compatible
+    # with Windows PowerShell 5.1 and PowerShell 7. Any value that cannot be
+    # measured stays -1 ("not measured") and the memory term ignores it.
+    # Delegates to the shared fast telemetry helper (T005/T006).
+    return Get-DispatchTelemetryMemoryLive
+}
 
-$verdict = 'GO'
-$delay = 0
-$reason = 'load below threshold; staggered dispatch safe'
-if ($cpu -ge $MaxLoadPercent) {
-    $verdict = 'HOLD'
-    $reason = "CPU load $cpu% >= threshold $MaxLoadPercent% (wave saturation risk)"
-    $delay = 30
+if ($CaptureBaseline) {
+    $capPids = $null
+    $capWaveProcs = 0
+    if ($snapshot) {
+        $capPids = @(Get-DispatchSortedPids $snapshot.BaselinePids)
+        $capWaveProcs = [int]$snapshot.WaveProcs
+    }
+    else {
+        $capPids = @(Get-DispatchLivePids)
+        # For idle validation we need wave count; compute from live unless overridden.
+        if ($IdleOnly) {
+            if ($WaveProcs -ge 0) { $capWaveProcs = $WaveProcs }
+            else {
+                $baseForCap = Read-DispatchBaseline -Path $BaselinePath
+                $basePidsForCap = @($baseForCap.Pids)
+                $capWave = @(Get-DispatchLiveHeavyProcesses | Where-Object { $basePidsForCap -notcontains [int]$_.ProcessId })
+                $capWaveProcs = @($capWave).Count
+            }
+        }
+    }
+    if ($IdleOnly -and $capWaveProcs -gt 0) {
+        $msg = "baseline capture refused: wave active ($capWaveProcs process trees) - capture only when idle"
+        if ($Json) {
+            $out = [ordered]@{ at = (Format-DispatchTimestamp $nowT); verdict = 'HOLD'; reason = $msg; baselineRefreshed = $false; baselineRefreshReason = 'capture-refused-wave-active' }
+            $jsonText = ConvertTo-DispatchCanonicalJson -Object $out -Depth 6
+            $enc = New-Object System.Text.UTF8Encoding($false)
+            $bytes = $enc.GetBytes($jsonText)
+            $stream = [System.Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+        } else {
+            $msg
+        }
+        exit 2
+    }
+    if ($NoRecord) {
+        $msg = "baseline capture skipped (-NoRecord): $(@($capPids).Count) PIDs would be written -> $BaselinePath"
+        if ($Json) {
+            $out = [ordered]@{ at = (Format-DispatchTimestamp $nowT); verdict = 'GO'; reason = $msg; baselinePids = @($capPids).Count; baselineCapturedAt = (Format-DispatchTimestamp $nowT); baselineRefreshed = $false; baselineRefreshReason = 'norecord' }
+            $jsonText = ConvertTo-DispatchCanonicalJson -Object $out -Depth 6
+            $enc = New-Object System.Text.UTF8Encoding($false)
+            $bytes = $enc.GetBytes($jsonText)
+            $stream = [System.Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+        } else {
+            $msg
+        }
+        exit 0
+    }
+    Write-DispatchBaseline -Path $BaselinePath -Pids $capPids -Now $nowT | Out-Null
+    "Captured $($capPids.Count) baseline PIDs -> $BaselinePath"
+    exit 0
 }
-elseif ($waveCount -ge $MaxWaveProcs) {
-    $verdict = 'HOLD'
-    $reason = "$waveCount new heavy process trees >= threshold $MaxWaveProcs (thread fan-out risk)"
-    $delay = 20
+
+$queueState = Read-DispatchQueue -Path $QueuePath
+
+# Determine the effective child kind for the gate decision. For -Dequeue/-NextQueued
+# the gate must be evaluated against the head ticket's child kind (not the caller's).
+$gateChildKind = @()
+if ($ChildKind) { $gateChildKind = @($ChildKind) }
+$dequeueMode = ($Dequeue -or $NextQueued)
+$queueStatusMode = $QueueStatus
+if (($dequeueMode -or $queueStatusMode) -and @($queueState.Tickets).Count -gt 0) {
+    $sortedQ = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+    if ($sortedQ.Count -gt 0) { $gateChildKind = @([string]$sortedQ[0].childKind) }
 }
-elseif ($cpu -ge ($MaxLoadPercent - 20) -or $waveThreads -ge ($cores * 2)) {
-    $delay = $StaggerSec
-    $reason = "moderate load ($cpu%, $waveThreads new heavy threads / $cores logical CPUs); stagger $StaggerSec s"
+if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('standard') }
+
+$baseline = Read-DispatchBaseline -Path $BaselinePath
+
+# Live probes are skipped only for the samples supplied as overrides / snapshot.
+# Captured BEFORE probing: $waveThreads later aliases the case-insensitive
+# $WaveThreads parameter, so the original override flags must be read first.
+$sampleInjected = ($SnapshotPath -ne '') -or ($CpuPercent -ge 0) -or ($WaveThreads -ge 0) -or ($WaveProcs -ge 0) -or ($LogicalCpus -ge 0) -or
+    ($PagesInputPerSec -ge 0) -or ($AvailableMB -ge 0) -or ($TotalMB -ge 0) -or ($MemoryCompressionMB -ge 0)
+$cpu = $CpuPercent
+$cores = $LogicalCpus
+$wave = @()
+$waveCount = $WaveProcs
+$waveThreads = $WaveThreads
+
+if ($snapshot) {
+    if ($cpu -lt 0) { $cpu = [int]$snapshot.CpuPercent }
+    if ($cores -lt 0) { $cores = [int]$snapshot.LogicalCpus }
+    if ($waveCount -lt 0) { $waveCount = [int]$snapshot.WaveProcs }
+    if ($waveThreads -lt 0) { $waveThreads = [int]$snapshot.WaveThreads }
+    $wave = @(Get-DispatchSortedWave $snapshot.Wave)
+    if (@($baseline.Pids).Count -eq 0 -and @($snapshot.BaselinePids).Count -gt 0) {
+        # Snapshot carries baseline PIDs for deterministic replay when no baseline file is present.
+        $baseline = [pscustomobject]@{ CapturedAt = $baseline.CapturedAt; Pids = @(Get-DispatchSortedPids $snapshot.BaselinePids); Exists = $baseline.Exists; Corrupt = $baseline.Corrupt }
+    }
 }
-else {
-    $delay = [Math]::Max(2, [int]($StaggerSec / 2))
-    $reason = "low load ($cpu%, $waveThreads new heavy threads); minimum stagger $delay s"
+
+$liveNeeded = ($cpu -lt 0 -or $cores -lt 0 -or $waveCount -lt 0 -or $waveThreads -lt 0)
+$liveSnapshot = $null
+if ($liveNeeded -and -not $snapshot) {
+    # One coherent host sample via fast .NET telemetry + short-TTL cache
+    # (T001/T005/#634). Never runs for injected snapshots/overrides.
+    $needLiveMemory = (-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)
+    $liveSnapshot = Get-DispatchHostSnapshot -TtlSec $TelemetryCacheTtlSec -CachePath $TelemetryCachePath `
+        -IncludeMemory:$needLiveMemory -NoCacheWrite:$NoRecord
 }
+if ($liveNeeded) {
+    if ($cpu -lt 0) { $cpu = [int]$liveSnapshot.CpuPercent }
+    if ($cores -lt 0) { $cores = [int]$liveSnapshot.LogicalCpus }
+    if ($null -ne $liveSnapshot) {
+        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
+        # Wave = heavy processes NOT present in the idle baseline PID snapshot
+        $wave = @(Get-DispatchSortedWave @($liveSnapshot.AllHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
+        if ($waveThreads -lt 0) {
+            $sum = 0
+            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
+            $waveThreads = [int]$sum
+        }
+    }
+    else {
+        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
+        $allHeavy = @(Get-DispatchLiveHeavyProcesses)
+        $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
+        if ($waveThreads -lt 0) {
+            $sum = 0
+            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
+            $waveThreads = [int]$sum
+        }
+    }
+}
+if ($cpu -lt 0) { $cpu = 0 }
+if ($cores -lt 1) { $cores = 1 }
+if ($waveCount -lt 0) { $waveCount = 0 }
+if ($waveThreads -lt 0) { $waveThreads = 0 }
+
+# Memory-pressure sample (T447 / #541): explicit overrides win, then snapshot
+# fields (old snapshots: absent -> -1), then live probing. Live memory probing
+# runs only for a fully live sample (no snapshot, no sample overrides): once the
+# caller injects any part of the sample, the sample is treated as complete so
+# replays and tests stay deterministic.
+$pagesIn = $PagesInputPerSec
+$availMB = $AvailableMB
+$totalMB = $TotalMB
+$compMB = $MemoryCompressionMB
+if ($snapshot) {
+    if ($pagesIn -lt 0) { $pagesIn = [int]$snapshot.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$snapshot.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$snapshot.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$snapshot.MemoryCompressionMB }
+}
+if ((-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)) {
+    $memLive = if ($null -ne $liveSnapshot) { $liveSnapshot } else { Get-DispatchMemoryLive }
+    if ($pagesIn -lt 0) { $pagesIn = [int]$memLive.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$memLive.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$memLive.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$memLive.MemoryCompressionMB }
+}
+
+# If overrides/snapshot gave counts but no wave list, keep wave as empty list (deterministic).
+$wave = @(Get-DispatchSortedWave $wave)
+
+$baselineRefreshed = $false
+$baselineRefreshReason = ''
+if ($RefreshBaseline) {
+    $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT
+    $baselineRefreshReason = $refresh.Reason
+    if ($refresh.ShouldRefresh) {
+        if ($NoRecord) {
+            $baselineRefreshReason = "$($refresh.Reason); refresh skipped (-NoRecord)"
+        } else {
+            $pids = $null
+            if ($snapshot -and @($snapshot.BaselinePids).Count -gt 0) { $pids = @(Get-DispatchSortedPids $snapshot.BaselinePids) }
+            elseif ($snapshot) { $pids = @(Get-DispatchSortedPids @($snapshot.Wave | ForEach-Object { $_.ProcessId })) }
+            else { $pids = @(Get-DispatchLivePids) }
+            Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
+            $baseline = Read-DispatchBaseline -Path $BaselinePath
+            $baselineRefreshed = $true
+            $baselineRefreshReason = 'refreshed'
+        }
+    }
+}
+
+if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
+$decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
+    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
+    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
+    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
+    -PagesInputPerSec $pagesIn -AvailableMB $availMB -TotalMB $totalMB -MemoryCompressionMB $compMB `
+    -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
+    -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
+    -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
+    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
+
+$topWave = @($wave | Select-Object -First 5 | ForEach-Object {
+    [ordered]@{
+        ProcessId   = [int]$_.ProcessId
+        Name        = [string]$_.Name
+        ThreadCount = [int]$_.ThreadCount
+        MB          = [int]$_.MB
+    }
+})
 
 $result = [ordered]@{
-    at = (Get-Date).ToUniversalTime().ToString('o')
-    verdict = $verdict
-    cpuPercent = $cpu
-    logicalCpus = $cores
-    baselinePids = $baseline.Count
-    waveProcessTrees = $waveCount
-    waveThreads = [int]$waveThreads
-    recommendedDelaySec = $delay
-    reason = $reason
-    topWave = @($wave | Sort-Object -Property ThreadCount -Descending | Select-Object -First 5)
-}
-if ($Json) { $result | ConvertTo-Json -Depth 6 }
-else {
-    "[$verdict] cpu=${cpu}% cores=$cores waveTrees=$waveCount waveThreads=$waveThreads baseline=$($baseline.Count) delay=${delay}s - $reason"
-    foreach ($h in @($result.topWave)) { "  pid=$($h.ProcessId) $($h.Name) threads=$($h.ThreadCount) $($h.MB)MB" }
+    at                    = $decision.At
+    verdict               = $decision.Verdict
+    cpuPercent            = $decision.CpuPercent
+    logicalCpus           = $decision.LogicalCpus
+    baselinePids          = @($baseline.Pids).Count
+    baselineCapturedAt    = (Format-DispatchTimestamp $baseline.CapturedAt)
+    baselineRefreshed     = [bool]$baselineRefreshed
+    baselineRefreshReason = $baselineRefreshReason
+    waveProcessTrees      = $decision.WaveProcs
+    waveThreads           = $decision.WaveThreads
+    childKinds            = @($decision.ChildKinds)
+    childThreads          = $decision.ChildThreads
+    costClass             = $decision.CostClass
+    recommendedDelaySec   = $decision.RecommendedDelaySec
+    cooldownRemainingSec  = $decision.CooldownRemainingSec
+    rampUp                = [bool]$decision.RampUp
+    rampDeltaThreads      = $decision.RampDeltaThreads
+    rampDeltaCpu          = $decision.RampDeltaCpu
+    pagesInputPerSec      = $decision.PagesInputPerSec
+    availableMB           = $decision.AvailableMB
+    totalMB               = $decision.TotalMB
+    freeMemoryPercent     = $decision.FreeMemoryPercent
+    memoryCompressionMB   = $decision.MemoryCompressionMB
+    memoryThrash          = [bool]$decision.MemoryThrash
+    threadsPerCpu         = $decision.ThreadsPerCpu
+    consecutiveHighSamples = $decision.ConsecutiveHighSamples
+    sustainedHold         = [bool]$decision.SustainedHold
+    ratioHold             = [bool]$decision.RatioHold
+    statePath             = $StatePath
+    stateCorrupt          = [bool]$decision.StateCorrupt
+    stateWriteError       = $decision.StateWriteError
+    reason                = $decision.Reason
+    topWave               = @($topWave)
 }
 
-if ($Wait -and $verdict -eq 'GO' -and $delay -gt 0) {
-    Start-Sleep -Seconds ([Math]::Min($delay, $StaggerSec * 2))
+# =========================================================================
+# Dispatch queue handling (T366 / #453)
+# =========================================================================
+$exitCode = if ($decision.Verdict -ne 'GO') { 2 } else { 0 }
+$queueMode = $Enqueue -or $Dequeue -or $NextQueued -or $QueueStatus -or ($CancelTicket -ne '')
+
+if ($QueueStatus) {
+    $sorted = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+    $head = $null
+    if ($sorted.Count -gt 0) { $head = $sorted[0] }
+    $releaseReady = $false
+    if ($head) { $releaseReady = ($decision.Verdict -eq 'GO') }
+    $oldestAge = Get-DispatchQueueOldestAgeSec -State $queueState -Now $nowT
+    $ticketList = @()
+    for ($i = 0; $i -lt $sorted.Count; $i++) {
+        $t = $sorted[$i]
+        $ticketList += [ordered]@{
+            position  = ($i + 1)
+            seq       = [int]$t.seq
+            id        = [string]$t.id
+            ticket    = [string]$t.ticket
+            childKind = [string]$t.childKind
+            priority  = [int]$t.priority
+            timestamp = (Format-DispatchTimestamp $t.timestamp)
+            briefHash = $t.briefHash
+        }
+    }
+    $result = [ordered]@{
+        at             = $decision.At
+        verdict        = 'OK'
+        queueDepth     = $sorted.Count
+        oldestAgeSec   = $oldestAge
+        releaseReady   = [bool]$releaseReady
+        queuePath      = $QueuePath
+        stateCorrupt   = [bool]$queueState.Corrupt
+        tickets        = @($ticketList)
+    }
+    $exitCode = 0
 }
-if ($verdict -ne 'GO') { exit 2 }
+elseif ($CancelTicket -ne '') {
+    $removed = 0
+    if (-not $NoRecord) {
+        $removed = Remove-DispatchQueueTicketById -State $queueState -Id $CancelTicket
+        Write-DispatchQueue -Path $QueuePath -State $queueState
+    } else {
+        foreach ($t in @($queueState.Tickets)) {
+            if ([string]$t.id -eq $CancelTicket -or [string]$t.ticket -eq $CancelTicket) { $removed++ }
+        }
+    }
+    $result = [ordered]@{
+        at           = $decision.At
+        verdict      = 'OK'
+        cancelled    = $CancelTicket
+        removed      = $removed
+        queueDepth   = @($queueState.Tickets).Count
+        queuePath    = $QueuePath
+        stateCorrupt = [bool]$queueState.Corrupt
+    }
+    $exitCode = 0
+}
+elseif ($dequeueMode) {
+    if (@($queueState.Tickets).Count -eq 0) {
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'GO'
+            released   = @()
+            queueDepth = 0
+            queuePath  = $QueuePath
+        }
+        $exitCode = 0
+    } elseif ($decision.Verdict -eq 'GO') {
+        if (-not $NoRecord) {
+            $head = Remove-DispatchQueueHead -State $queueState
+            Write-DispatchQueue -Path $QueuePath -State $queueState
+        } else {
+            $sorted = @(Get-DispatchQueueSortedTickets -Tickets $queueState.Tickets)
+            $head = if ($sorted.Count -gt 0) { $sorted[0] } else { $null }
+        }
+        $released = @()
+        if ($head) { $released = @([string]$head.ticket) }
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'GO'
+            released   = @($released)
+            queueDepth = @($queueState.Tickets).Count
+            queuePath  = $QueuePath
+        }
+        $exitCode = 0
+    } else {
+        $result = [ordered]@{
+            at         = $decision.At
+            verdict    = 'HOLD'
+            released   = @()
+            queueDepth = @($queueState.Tickets).Count
+            queuePath  = $QueuePath
+            reason     = $decision.Reason
+        }
+        $exitCode = 2
+    }
+}
+elseif ($Enqueue) {
+    if ($decision.Verdict -eq 'GO') {
+        $result['queueDepth'] = @($queueState.Tickets).Count
+        $exitCode = 0
+    } else {
+        if ($NoRecord) {
+            $result['verdict'] = 'QUEUED'
+            $result['ticket'] = $Ticket
+            $result['queuePosition'] = $(if ((Get-DispatchQueuePosition -State $queueState -Id $Ticket) -gt 0) { (Get-DispatchQueuePosition -State $queueState -Id $Ticket) } else { @($queueState.Tickets).Count + 1 })
+            $result['estimatedWaitSec'] = $decision.RecommendedDelaySec
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $exitCode = 3
+        } elseif (@($queueState.Tickets).Count -ge $MaxQueue) {
+            $result['verdict'] = 'HOLD'
+            $result['ticket'] = $Ticket
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $result['reason'] = "queue full ($MaxQueue)"
+            $exitCode = 2
+        } else {
+            $added = Add-DispatchQueueTicket -State $queueState -Id $Ticket -Ticket $Ticket -ChildKind ($gateChildKind -join '+') -Priority $Priority -Now $nowT -BriefHash $(if ($BriefHash) { $BriefHash } else { $null })
+            if ($null -ne $added) {
+                Write-DispatchQueue -Path $QueuePath -State $queueState
+            }
+            $pos = Get-DispatchQueuePosition -State $queueState -Id $Ticket
+            $result['verdict'] = 'QUEUED'
+            $result['ticket'] = $Ticket
+            $result['queuePosition'] = $pos
+            $result['estimatedWaitSec'] = $decision.RecommendedDelaySec
+            $result['queueDepth'] = @($queueState.Tickets).Count
+            $result['queuePath'] = $QueuePath
+            $exitCode = 3
+        }
+    }
+}
+
+if ($Json) {
+    $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $enc.GetBytes($jsonText)
+    $stream = [System.Console]::OpenStandardOutput()
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+}
+else {
+    "[$($result.verdict)] cpu=$($result.cpuPercent)% cores=$($result.logicalCpus) waveTrees=$($result.waveProcessTrees) waveThreads=$($result.waveThreads) baseline=$($result.baselinePids) child=$($result.costClass) delay=$($result.recommendedDelaySec)s cooldown=$($result.cooldownRemainingSec)s - $($result.reason)"
+    foreach ($h in @($result.topWave)) { "  pid=$($h.ProcessId) $($h.Name) threads=$($h.ThreadCount) $($h.MB)MB" }
+    if ($result.stateWriteError) { "  state write error: $($result.stateWriteError)" }
+}
+
+if ($Wait -and $decision.Verdict -eq 'GO' -and $decision.RecommendedDelaySec -gt 0) {
+    Start-Sleep -Seconds ([Math]::Min($decision.RecommendedDelaySec, $StaggerSec * 2))
+}
+exit $exitCode

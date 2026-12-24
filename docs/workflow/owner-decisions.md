@@ -70,6 +70,9 @@ must not silently pick for the owner or stall).
 - Architecture-level choices go to `.harness/DECISIONS.md`.
 - Authorization-bound operations use the `human-auth` skill ledger (scoped,
   single-use authorization; the native ask gate is its approval channel).
+  **Exception (2026-12-21 owner directive, D-220 / issue #343):** PR merges into
+  `Blueblade11`-owned repos do NOT use the ledger — see the waiver in
+  `docs/workflow/autonomous-merge-policy.md`; G7 paths remain human-gated.
 - Update the task's notes/status when the answer changes its course.
 
 ## Why the native `question` tool (alternatives considered, 2026-12-17)

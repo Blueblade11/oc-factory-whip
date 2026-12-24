@@ -178,3 +178,34 @@ action.
    `docs/workflow/autonomous-merge-policy.md`).
 3. Adoption into the live config is a separate owner-approved step; the live
    config and all existing pins are untouched by this PR.
+
+## Scheduled trigger and boundary tolerance (`-AtBoundary`)
+
+`tools/model-schedule/set-time-routed-model.ps1` supports a boundary-triggered
+mode for the Windows scheduled task (`-AtBoundary`). When `-AtBoundary` is set,
+the script accepts a run only when the evaluation instant (`-Now` / `-AsOfUtc`,
+or current UTC time) is within `-BoundaryToleranceSec` seconds of a configured
+peak-window boundary (a window `startUtc` or `endUtc`, seconds-of-day, UTC).
+Runs outside that tolerance fail closed (exit 1, no config write, no backup) so
+mid-window or accidental invocations cannot flip the pin.
+
+**Reconciled trigger/tolerance semantics (T108 / #222):** post-peak scheduled
+triggers fire at **boundary+60s** (60 seconds after the peak-window end, e.g.
+`10:01:00Z` for the `06:00-10:00` window). The default
+`-BoundaryToleranceSec` is **120s** = 60s scheduled trigger offset + 60s jitter
+margin. This means a boundary+60s trigger (and normal scheduler jitter around it)
+is accepted, while far-off invocations still fail closed. Pre-peak triggers at
+boundary-60s (e.g. `05:59:00Z` before the `06:00` start) are also within
+tolerance. The tolerance does not change the peak/off-peak decision or the model
+mapping; it only gates whether a boundary-triggered invocation is allowed to act.
+
+**Observed failure (2026-12-18):** the post-peak trigger at 03:01 local /
+`10:01:00Z` (boundary+60s after the `10:00:00Z` peak end) was rejected by a
+strict 60s boundary gate because scheduler jitter pushed the actual invocation
+past the tolerance (`LastTaskResult=1`, no write, stale `hy4-flash` pin during
+off-peak). Widening the default tolerance to 120s (offset + jitter margin)
+accepts the intended boundary+60s trigger while preserving fail-closed behaviour
+for out-of-window runs.
+
+Live scheduled-task re-registration / verification is an operator step after the
+change is verified and merged (not performed by this script).

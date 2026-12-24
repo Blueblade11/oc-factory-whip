@@ -1,0 +1,4 @@
+# Runtime state written beside the engine when it runs from the module source
+# tree (the live install writes to orchestration/state instead). Never commit.
+*
+!.gitignore

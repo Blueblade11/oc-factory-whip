@@ -5,6 +5,23 @@ harness development. This policy tells Oscar (the orchestrator) how to classify,
 create, update and close issues — and why GitHub is never a hard dependency for
 running the harness locally.
 
+## Harness/factory task scope (canonical source only)
+
+Harness and factory tasks (`Tnnn` on the harness board) and the
+`Blueblade11/oc-factory-whip` tracker belong to the canonical harness source
+repository. A session whose active project is **not** that repository - in
+particular a project carrying a project-local `.factory/` layer or a copied
+`.harness/` engine - must **never** create, claim, start, verify, complete or
+comment on harness/factory tasks, and must never file or comment on
+`Blueblade11/oc-factory-whip` issues or PRs. A project-local board holds only
+that project's own tasks, scoped to that project's own issue tracker.
+
+The engine enforces this deterministically (T361, issue #442): mutation verbs
+refuse canonical `Tnnn` ids and canonical-repo issue targets when the project is
+a project-local harness copy. The canonical source is detected by marker (git
+remote slug, `.harness/canonical-source`, or explicit `-CanonicalSource`), never
+by a hardcoded machine path.
+
 ## Classification
 
 Classify every incoming request automatically (do not ask the human to classify):
@@ -23,11 +40,17 @@ core · **P2** workflow efficiency/capability · **P3** optional/experimental.
 ## Triage (on every new request)
 
 1. Understand the intended outcome.
-2. Search existing issues for duplicates/related work (`gh issue list --search`).
-3. Determine classification + priority.
+2. One targeted duplicate search per new request:
+   `gh issue list --search "<distinctive board-id/title terms>" --limit 20
+   --json number,title,state,labels`. Reuse that result for the create/reuse
+   decision and every downstream check; never repeat an unchanged search in the
+   same request; never dump the whole backlog.
+3. Determine classification + priority (classify once at intake).
 4. Decide: standalone issue, parent issue, or sub-issue.
 5. Identify dependencies and scope implications.
-6. Create/update the issue (labels: class + `P<n>`).
+6. Create/update the issue (labels: class + `P<n>`). Fetch full details
+   (`gh issue view`) only when the search result is ambiguous or a mapping
+   repair/close evidence needs them.
 7. Ask the human only when requirements or key design decisions are genuinely
    ambiguous.
 
@@ -47,6 +70,11 @@ core · **P2** workflow efficiency/capability · **P3** optional/experimental.
 - Oscar reviews, tests and integrates completed work; GitHub must reflect the
   real implementation state.
 - Link each issue to its harness task id (`Txxx`) and branch when relevant.
+- Comment only at meaningful milestones: implementation started; blocked or
+  verify-fail as one consolidated update; implementation completed and
+  verified; concise close evidence. No comment per minor step.
+- Change labels/status only when the classification genuinely changes (no
+  redundant edits).
 - Close issues with a short evidence note (what was verified, where).
 
 ## GitHub is not a hard dependency

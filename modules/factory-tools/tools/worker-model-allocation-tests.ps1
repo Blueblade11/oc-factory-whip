@@ -1,0 +1,428 @@
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$auditScript = Join-Path $PSScriptRoot 'worker-model-audit.ps1'
+$selectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1'
+$pass = 0; $fail = 0
+function Assert { param([string]$Name,[bool]$Cond,[string]$Detail='')
+    if ($Cond) { $script:pass++; Write-Host "  PASS  $Name" } else { $script:fail++; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
+}
+$work = Join-Path $env:TEMP ('wma-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# fixture models JSON
+$modelsFixture = @'
+{
+  "object":"list",
+  "data":[
+    {"id":"free-a","name":"Free A","type":"chat","limit":{"context":1000000},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":true},"go":{"monthly_usage":null,"training":true,"zdr":false,"limited_regions":null}},
+    {"id":"free-b","name":"Free B","type":"chat","limit":{"context":262144},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"capabilities":{"tools":{"supported":true},"reasoning":false,"structured_output":false},"go":{"monthly_usage":null,"training":false,"zdr":true,"limited_regions":null},"status":"beta"},
+    {"id":"paid-contradiction","name":"Paid Contradiction","type":"chat","limit":{"context":100000},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":true},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"paid-cheap","name":"Paid Cheap","type":"chat","limit":{"context":1000000},"cost":{"text":{"input":{"price":0.1},"output":{"price":0.2}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":true},"go":{"monthly_usage":{"go":60},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"hy4-flash","name":"HY4 Flash","type":"chat","limit":{"context":500000},"cost":{"text":{"input":{"price":0.2},"output":{"price":0.4}}},"capabilities":{"tools":{"supported":true},"reasoning":true,"structured_output":false},"go":{"monthly_usage":{"go":20},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"paid-mid","name":"Paid Mid","type":"chat","limit":{"context":500000},"cost":{"text":{"input":{"price":0.5},"output":{"price":1.0}}},"capabilities":{"tools":{"supported":false},"reasoning":true,"structured_output":false},"go":{"monthly_usage":{"go":15},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"embed-x","name":"Embed X","type":"embedding","limit":{"context":8192},"cost":{"text":{"input":{"price":0.02},"output":{"price":0}}},"capabilities":{"tools":{"supported":false},"reasoning":false,"structured_output":false},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"decision-y","name":"Decision Y","type":"decision","limit":{"context":262144},"cost":{"text":{"input":{"price":0.1},"output":{"price":0}}},"capabilities":{"tools":{"supported":false},"reasoning":false,"structured_output":false},"go":{"monthly_usage":{"go":10},"training":false,"zdr":true,"limited_regions":null}},
+    {"id":"missing-fields","name":"Missing","type":"chat","limit":{},"cost":{},"capabilities":{},"go":{}}
+  ]
+}
+'@
+$modelsPath = Join-Path $work 'models.json'
+[System.IO.File]::WriteAllText($modelsPath, $modelsFixture)
+$docsPath = Join-Path $work 'docs.html'
+[System.IO.File]::WriteAllText($docsPath, '<html>Free A Free B</html>')
+
+# T01 audit refresh
+$regDir = Join-Path $work 'reg'
+$now = '2026-12-17T12:00:00Z'
+& $auditScript -RegistryDir $regDir -ModelsFixturePath $modelsPath -DocsFixturePath $docsPath -Now $now -MaxAgeDays 7 2>&1 | Out-Null
+Assert 'audit exits 0' ($LASTEXITCODE -eq 0)
+$inf = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | ConvertFrom-Json
+$cheap = Get-Content (Join-Path $regDir 'cheaper-models-audit.json') | ConvertFrom-Json
+Assert 'free-a eligible' (($inf.entries | Where-Object model_id -eq 'free-a').eligibility_status -eq 'eligible')
+Assert 'free-b eligible' (($inf.entries | Where-Object model_id -eq 'free-b').eligibility_status -eq 'eligible')
+Assert 'paid-contradiction ineligible' (($inf.entries | Where-Object model_id -eq 'paid-contradiction').eligibility_status -eq 'ineligible')
+Assert 'missing-fields ineligible' (($inf.entries | Where-Object model_id -eq 'missing-fields').eligibility_status -eq 'ineligible')
+Assert 'cheaper excludes free' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'free-a'))
+Assert 'cheaper excludes embedding' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'embed-x'))
+Assert 'cheaper excludes decision' (-not (@($cheap.top_three | ForEach-Object model_id) -contains 'decision-y'))
+Assert 'cheaper top3 count 3 (fixture candidates)' (@($cheap.top_three).Count -eq 3)
+Assert 'cheaper top1 paid-cheap' ($cheap.top_three[0].model_id -eq 'paid-cheap')
+Assert 'cheaper top2 hy4-flash' ($cheap.top_three[1].model_id -eq 'hy4-flash')
+$auditedAt = $cheap.top_three[0].audited_at
+if ($auditedAt -is [datetime]) { $auditedAt = $auditedAt.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+Assert 'audited_at recorded' ($auditedAt -eq $now)
+
+# snapshot created
+$snaps = Get-ChildItem (Join-Path $regDir 'snapshots')
+Assert 'snapshot files created' ($snaps.Count -ge 2)
+
+# immutable: run again with new now, old snapshot remains
+$now2 = '2026-12-17T13:00:00Z'
+$snapCountBefore = (Get-ChildItem (Join-Path $regDir 'snapshots')).Count
+& $auditScript -RegistryDir $regDir -ModelsFixturePath $modelsPath -DocsFixturePath $docsPath -Now $now2 -MaxAgeDays 7 2>&1 | Out-Null
+$snapCountAfter = (Get-ChildItem (Join-Path $regDir 'snapshots')).Count
+Assert 'new snapshot added' ($snapCountAfter -gt $snapCountBefore)
+
+# atomic valid json still
+$inf2 = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | ConvertFrom-Json
+Assert 'registry valid after refresh' ($null -ne $inf2)
+
+# Check mode
+& $auditScript -RegistryDir $regDir -Now $now2 -Check 2>&1 | Out-Null
+Assert 'check fresh exit 0' ($LASTEXITCODE -eq 0)
+
+# stale check: use old Now
+& $auditScript -RegistryDir $regDir -Now '2026-12-30T00:00:00Z' -Check 2>&1 | Out-Null
+Assert 'check stale exit 2' ($LASTEXITCODE -eq 2)
+
+# network failure fail closed: bad url + no fixture
+$regDir2 = Join-Path $work 'reg2'
+New-Item -ItemType Directory -Force -Path $regDir2 | Out-Null
+Copy-Item (Join-Path $regDir 'infinite-quota-registry.json') (Join-Path $regDir2 'infinite-quota-registry.json')
+try { & $auditScript -RegistryDir $regDir2 -ModelsFixturePath (Join-Path $work 'no-such-models.json') -Now $now 2>&1 | Out-Null } catch { }
+Assert 'network failure non-zero' ($LASTEXITCODE -ne 0)
+$infUnchanged = Get-Content (Join-Path $regDir2 'infinite-quota-registry.json') | ConvertFrom-Json
+$unchangedAt = $infUnchanged.retrieved_at
+if ($unchangedAt -is [datetime]) { $unchangedAt = $unchangedAt.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+Assert 'registry unchanged on failure' ($unchangedAt -eq '2026-12-17T13:00:00Z')
+
+# Selector tests (owner 2026-12-18 depth-based chain + rotation + exclusions)
+$basaltFixture = Join-Path $work 'basalt.json'   # deprecated param; Basalt is not in the current chain
+[System.IO.File]::WriteAllText($basaltFixture, '{"data":[{"id":"qwen4-local","status":"loaded"}]}')
+$workerUnreach = Join-Path $work 'worker_unreach.txt'
+[System.IO.File]::WriteAllText($workerUnreach, 'UNREACHABLE')
+$workerHealthy = Join-Path $work 'worker_healthy.txt'
+[System.IO.File]::WriteAllText($workerHealthy, 'ok')
+$rotPath = Join-Path $work 'rotation-state.json'
+$noCooldown = Join-Path $work 'cooldown-none.json'
+
+# depth 1: free models in rotation, then hy4-flash, then local llama
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+Assert 'selector exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth defaults to 1' ($sel.depth -eq 1)
+Assert 'depth1 tier free-rotation' ($sel.tier -eq 'free-rotation')
+Assert 'depth1 first free in registry order' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'depth1 chain free-a,free-b,basalt,hy4' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,basalt/qwen4-local,opencode-go/hy4-flash')
+Assert 'depth1 rotation_index 0' ($sel.rotation_index -eq 0)
+Assert 'depth1 rotation_count 2' ($sel.rotation_count -eq 2)
+Assert 'depth1 local probe reachable recorded' ($sel.local_availability.llama.reachable -eq $true)
+
+# second call rotates cursor to the next free model
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'rotation advances selected model to free-b' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'rotation advances rotation_index to 1' ($sel.rotation_index -eq 1)
+Assert 'rotated chain wraps around' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,opencode-go/free-a,basalt/qwen4-local,opencode-go/hy4-flash')
+
+# third call wraps back to free-a
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'rotation wraps back to free-a' ($sel.selected_model -eq 'opencode-go/free-a')
+
+# exclude a rate-limited free model -> next free model selected, excluded model absent
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/free-a' 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'excluded model skipped (free-b leads)' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'excluded model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+
+# depth 2: basalt/qwen4-local then hy4-flash, never free models
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 2>&1
+Assert 'depth2 exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth2 tier qwen4-local' ($sel.tier -eq 'qwen4-local')
+Assert 'depth2 selected basalt/qwen4-local' ($sel.selected_model -eq 'basalt/qwen4-local')
+Assert 'depth2 chain basalt then hy4 only' ((@($sel.fallback_chain) -join ',') -eq 'basalt/qwen4-local,opencode-go/hy4-flash')
+Assert 'depth2 excludes free models' ((@($sel.fallback_chain) -join ',') -notmatch 'free-')
+Assert 'depth2 rotation_index null' ($null -eq $sel.rotation_index)
+
+# exclude basalt at depth 2 -> hy4-flash selected
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 -ExcludeModel 'basalt/qwen4-local' 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth2 basalt excluded -> hy4 selected' ($sel.selected_model -eq 'opencode-go/hy4-flash' -and $sel.tier -eq 'hy4-flash')
+
+# no eligible free entry (empty registry) -> basalt then hy4
+$regNone = Join-Path $work 'regNone'
+New-Item -ItemType Directory -Force -Path $regNone | Out-Null
+'{ "schema_version":"1.0","max_age_days":7,"entries":[] }' | Set-Content (Join-Path $regNone 'infinite-quota-registry.json')
+'{ "schema_version":"1.0","max_age_days":7,"audit_at":"2020-01-01T00:00:00Z","top_three":[] }' | Set-Content (Join-Path $regNone 'cheaper-models-audit.json')
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerUnreach -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'no free registry -> basalt selected' ($sel.selected_model -eq 'basalt/qwen4-local' -and $sel.tier -eq 'qwen4-local')
+Assert 'no free registry -> chain basalt then hy4' ((@($sel.fallback_chain) -join ',') -eq 'basalt/qwen4-local,opencode-go/hy4-flash')
+Assert 'unreachable local probe recorded' ($sel.local_availability.llama.reachable -eq $false)
+
+# stale tier1 entry is skipped (not in chain)
+$regStale = Join-Path $work 'regStale'
+New-Item -ItemType Directory -Force -Path $regStale | Out-Null
+$infStale = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | ConvertFrom-Json
+foreach ($e in $infStale.entries) { if ($e.model_id -eq 'free-a') { $e.last_verified_at = '2020-01-01T00:00:00Z'; $e.eligibility_status='eligible' } else { $e.eligibility_status='ineligible' } }
+$infStale | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $regStale 'infinite-quota-registry.json')
+Copy-Item (Join-Path $regDir 'cheaper-models-audit.json') (Join-Path $regStale 'cheaper-models-audit.json')
+$selOut = & $selectScript -RegistryDir $regStale -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'stale tier1 skipped -> basalt/qwen4-local' ($sel.tier -eq 'qwen4-local')
+Assert 'stale free model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+
+# exclude every candidate -> tier none, non-zero, escalate message
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/hy4-flash','basalt/qwen4-local' 2>&1
+Assert 'chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'tier none when chain exhausted' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+Assert 'escalate message present' ((@($sel.reasons) -join ' ') -match 'escalate')
+
+# corrupt rotation state resets to cursor 0 and still succeeds
+$rotCorrupt = Join-Path $work 'rotation-corrupt.json'
+[System.IO.File]::WriteAllText($rotCorrupt, 'not-json')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotCorrupt 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'corrupt rotation state resets to first free model' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.rotation_index -eq 0)
+Assert 'corrupt rotation state noted' ((@($sel.reasons) -join ' ') -match 'rotation state unreadable')
+
+# record path appends JSON records
+$recPath = Join-Path $work 'records\selection.jsonl'
+$null = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -RecordPath $recPath 2>&1
+Assert 'record path written' ((Test-Path $recPath) -and ((Get-Content $recPath).Count -ge 1))
+
+# --- cooldown-state tests (T097: rate-limit cool-off up to 1h) ---
+$cdFuture = '2026-12-17T14:00:00Z'   # now2 is 13:00Z -> active
+$cdPast = '2026-12-17T12:00:00Z'     # before now2 -> expired
+$cdActive = Join-Path $work 'cooldown-active.json'
+$cdActiveJson = '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdActive, $cdActiveJson)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd1.json') -CooldownStatePath $cdActive 2>&1
+Assert 'cooldown selector exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'cooldown free-a skipped -> free-b selected' ($sel.selected_model -eq 'opencode-go/free-b' -and $sel.tier -eq 'free-rotation')
+Assert 'cooldown cooled models absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a' -and (@($sel.fallback_chain) -join ',') -notmatch 'hy4-flash')
+Assert 'cooldown basalt remains in chain after hy4 cooled' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,basalt/qwen4-local')
+Assert 'cooldown active list recorded' ((@($sel.cooldown_state.active) -contains 'opencode-go/free-a') -and (@($sel.cooldown_state.active) -contains 'opencode-go/hy4-flash'))
+Assert 'cooldown reasons mention cooling off' ((@($sel.reasons) -join ' ') -match 'cooling off')
+
+# expired cooldown ignored
+$cdExpired = Join-Path $work 'cooldown-expired.json'
+$cdExpiredJson = '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"2026-12-17T11:00:00Z","cool_off_until":"' + $cdPast + '","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdExpired, $cdExpiredJson)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-exp.json') -CooldownStatePath $cdExpired 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'expired cooldown ignored -> free-a selected' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'expired cooldown not in active list' (-not (@($sel.cooldown_state.active) -contains 'opencode-go/free-a'))
+
+# hy4-flash cooled at depth 2 -> basalt/qwen4-local still selected (basalt is first at depth 2)
+$cdHy4 = Join-Path $work 'cooldown-hy4.json'
+$cdHy4Json = '{ "schema_version":"1.0","models": { "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdHy4, $cdHy4Json)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-hy4.json') -CooldownStatePath $cdHy4 -Depth 2 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth2 cooled hy4 -> basalt selected' ($sel.selected_model -eq 'basalt/qwen4-local' -and $sel.tier -eq 'qwen4-local')
+Assert 'depth2 cooled hy4 absent from chain' ((@($sel.fallback_chain) -join ',') -eq 'basalt/qwen4-local')
+Assert 'depth2 cooling reason recorded' ((@($sel.reasons) -join ' ') -match 'hy4-flash cooling off')
+
+# corrupt cooldown state ignored without blocking
+$cdCorrupt = Join-Path $work 'cooldown-corrupt.json'
+[System.IO.File]::WriteAllText($cdCorrupt, 'not-json')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-bad.json') -CooldownStatePath $cdCorrupt 2>&1
+Assert 'corrupt cooldown selector exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'corrupt cooldown ignored -> free-a selected' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'corrupt cooldown noted in reasons' ((@($sel.reasons) -join ' ') -match 'cooldown state unreadable')
+
+# -NoRotationAdvance leaves rotation state untouched
+$rotNoAdv = Join-Path $work 'rot-noadvance.json'
+Remove-Item -LiteralPath $rotNoAdv -ErrorAction SilentlyContinue
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
+$sel1 = $selOut | ConvertFrom-Json
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
+$sel2 = $selOut | ConvertFrom-Json
+Assert 'NoRotationAdvance keeps same selected model twice' ($sel1.selected_model -eq 'opencode-go/free-a' -and $sel2.selected_model -eq 'opencode-go/free-a')
+Assert 'NoRotationAdvance creates no rotation state file' (-not (Test-Path -LiteralPath $rotNoAdv))
+
+# -SkipLocalProbe reports skipped probe
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-skip.json') -SkipLocalProbe 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'SkipLocalProbe recorded' ((@($sel.reasons) -join ' ') -match 'health probe skipped')
+Assert 'SkipLocalProbe reachable null' ($null -eq $sel.local_availability.basalt.reachable)
+
+# exhausted chain still reports cooldown_state (verifier minor fix)
+$cdAll = Join-Path $work 'cooldown-all.json'
+$cdAllJson = '{ "schema_version":"1.0","models": { "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "basalt/qwen4-local": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdAll, $cdAllJson)
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-all.json') -CooldownStatePath $cdAll -Depth 2 2>&1
+Assert 'all-cooled chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'all-cooled tier none' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+Assert 'exhausted result still reports cooldown_state' ($null -ne $sel.cooldown_state -and (@($sel.cooldown_state.active) -contains 'opencode-go/hy4-flash') -and (@($sel.cooldown_state.active) -contains 'basalt/qwen4-local'))
+
+# --- escalation mode (T279: hard engineering only) ---
+$rotEsc = Join-Path $work 'rot-esc.json'
+Remove-Item -LiteralPath $rotEsc -ErrorAction SilentlyContinue
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotEsc -Escalation 2>&1
+Assert 'escalation exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'escalation selected deepseek' ($sel.selected_model -eq 'opencode-go/deepseek-v4.1-flash')
+Assert 'escalation tier deepseek-escalation' ($sel.tier -eq 'deepseek-escalation')
+Assert 'escalation chain deepseek,hy4,basalt' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/deepseek-v4.1-flash,opencode-go/hy4-flash,basalt/qwen4-local')
+Assert 'escalation flag true' ($sel.escalation -eq $true)
+Assert 'escalation does not advance rotation' (-not (Test-Path -LiteralPath $rotEsc))
+Assert 'escalation rotation_count 0' ($sel.rotation_count -eq 0)
+
+# escalation with deepseek cooled -> hy4 then basalt
+$cdEsc = Join-Path $work 'cooldown-esc.json'
+$cdEscJson = '{ "schema_version":"1.0","models": { "opencode-go/deepseek-v4.1-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdEsc, $cdEscJson)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $cdEsc -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-esc2.json') -Escalation 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'escalation deepseek cooled -> hy4 selected' ($sel.selected_model -eq 'opencode-go/hy4-flash')
+Assert 'escalation deepseek cooled chain hy4,basalt' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,basalt/qwen4-local')
+
+# depth 1 no free registry selects basalt (local-in-place)
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-nofree2.json') -Depth 1 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'depth1 no free -> basalt first (in-place local)' ($sel.selected_model -eq 'basalt/qwen4-local' -and $sel.tier -eq 'qwen4-local')
+
+# --- #299 free-first rotation: rate limit / timeout -> next chain entry, never the same model ---
+$checkScript = Join-Path $PSScriptRoot 'worker-rate-limit-check.ps1'
+$rotRl = Join-Path $work 'rot-rl.json'
+Remove-Item -LiteralPath $rotRl -ErrorAction SilentlyContinue
+$selRl1 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotRl -CooldownStatePath $cdActive | ConvertFrom-Json)
+$selRl2 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotRl -CooldownStatePath $cdActive | ConvertFrom-Json)
+Assert 'rate-limit rotation selects next free model' ($selRl1.selected_model -eq 'opencode-go/free-b') "got=$($selRl1.selected_model)"
+Assert 'rate-limited model never retried (attempt 1)' (-not (@($selRl1.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'rate-limited model never retried (attempt 2)' (-not (@($selRl2.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'rotation never reselects the rate-limited model' ($selRl2.selected_model -ne 'opencode-go/free-a')
+
+# timeout mark (written by the checker; no inference) follows the same rotation contract
+$cdTimeout = Join-Path $work 'cooldown-timeout.json'
+$null = & $checkScript -Now $now2 -CooldownStatePath $cdTimeout -MarkTimeout 'opencode-go/free-a' -SkipDetection -NoNextSelection 2>&1
+$selT = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-timeout.json') -CooldownStatePath $cdTimeout | ConvertFrom-Json)
+Assert 'timeout rotation selects next free model' ($selT.selected_model -eq 'opencode-go/free-b') "got=$($selT.selected_model)"
+Assert 'timed-out model absent from chain' (-not (@($selT.fallback_chain) -contains 'opencode-go/free-a'))
+Assert 'timeout recorded in cooldown state' (@($selT.cooldown_state.active) -contains 'opencode-go/free-a')
+
+# all free models exhausted (+ local maintenance switch) -> hy4-flash, no local fallback
+$cdFreeAll = Join-Path $work 'cooldown-free-all.json'
+[System.IO.File]::WriteAllText($cdFreeAll, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/free-b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selAll = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-free-all.json') -CooldownStatePath $cdFreeAll -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'all free exhausted -> hy4-flash' ($selAll.selected_model -eq 'opencode-go/hy4-flash' -and $selAll.tier -eq 'hy4-flash') "got=$($selAll.selected_model)"
+Assert 'all free exhausted chain has no local fallback' ((@($selAll.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash')
+
+# --- #302 local-exclusion maintenance switch (default OFF = unchanged) ---
+$selDef = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-def.json') -CooldownStatePath $noCooldown | ConvertFrom-Json)
+Assert 'local exclusion default off (flag false)' ($selDef.exclude_local_models -eq $false)
+Assert 'local exclusion off keeps local fallback' (@($selDef.fallback_chain) -contains 'basalt/qwen4-local')
+$selOn = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-on.json') -CooldownStatePath $noCooldown -ExcludeLocalModels | ConvertFrom-Json)
+$localOn = @($selOn.fallback_chain | Where-Object { $_ -like 'basalt/*' -or $_ -like 'llama-local/*' })
+Assert 'local exclusion on: flag true' ($selOn.exclude_local_models -eq $true)
+Assert 'local exclusion on: no local model in chain' ($localOn.Count -eq 0) "got=$($localOn -join ',')"
+Assert 'local exclusion on: free rotation then hy4' ((@($selOn.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,opencode-go/hy4-flash')
+Assert 'local exclusion on: probe skipped' ($null -eq $selOn.local_availability.basalt.reachable -and (@($selOn.reasons) -join ' ') -match 'local models excluded')
+$selD2 = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-d2.json') -CooldownStatePath $noCooldown -Depth 2 -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'local exclusion on depth2: hy4 only' ((@($selD2.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash')
+$selEsc = (& $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-esc.json') -CooldownStatePath $noCooldown -Escalation -ExcludeLocalModels | ConvertFrom-Json)
+Assert 'local exclusion on escalation: no local model' ((@($selEsc.fallback_chain) -join ',') -eq 'opencode-go/deepseek-v4.1-flash,opencode-go/hy4-flash')
+$selNoneOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-none.json') -CooldownStatePath $cdActive -ExcludeLocalModels 2>&1
+Assert 'local exclusion on with nothing remote left exits non-zero' ($LASTEXITCODE -ne 0)
+$selNone = $selNoneOut | ConvertFrom-Json
+Assert 'local exclusion on never falls back to local (tier none)' ($selNone.tier -eq 'none')
+
+# --- T331 (#399): provider health probe + circuit breaker (fixture-based, no live network) ---
+$probeScript = Join-Path $PSScriptRoot '..\..\..\tools\provider-health-probe.ps1'
+$probeScript = [System.IO.Path]::GetFullPath($probeScript)
+Assert 'provider-health-probe.ps1 exists' (Test-Path -LiteralPath $probeScript -PathType Leaf)
+
+$fxBadLocal = Join-Path $work 'health-bad-local.json'
+[System.IO.File]::WriteAllText($fxBadLocal, '{ "local_llama": { "healthy": false, "http_status": null, "reason": "connection_refused" }, "opencode_go": { "healthy": true, "http_status": 200, "reason": "ok" } }')
+$fxGoodLocal = Join-Path $work 'health-good-local.json'
+[System.IO.File]::WriteAllText($fxGoodLocal, '{ "local_llama": { "healthy": true, "http_status": 200, "reason": "ok" }, "opencode_go": { "healthy": true, "http_status": 200, "reason": "ok" } }')
+$fxBadRemote = Join-Path $work 'health-bad-remote.json'
+[System.IO.File]::WriteAllText($fxBadRemote, '{ "local_llama": { "healthy": true, "http_status": 200, "reason": "ok" }, "opencode_go": { "healthy": false, "http_status": 503, "reason": "http_503" } }')
+$healthState = Join-Path $work 'state\worker-model-health.json'
+
+# standalone probe: fixtures, TTLs, atomic state, circuit preservation, cache hit
+$probeOut = (& $probeScript -HealthStatePath $healthState -HealthFixturePath $fxBadLocal -HealthNow $now2 | Out-String | ConvertFrom-Json)
+Assert 'probe fixture local unhealthy' ($probeOut.providers.local_llama.healthy -eq $false -and $probeOut.providers.local_llama.reason -eq 'connection_refused')
+Assert 'probe fixture remote healthy 200' ($probeOut.providers.opencode_go.healthy -eq $true -and $probeOut.providers.opencode_go.http_status -eq 200)
+Assert 'probe negative TTL 60 / positive TTL 30' ($probeOut.providers.local_llama.ttl_sec -eq 60 -and $probeOut.providers.opencode_go.ttl_sec -eq 30)
+Assert 'probe state written atomically (valid JSON)' ($null -ne (Get-Content -LiteralPath $healthState -Raw | ConvertFrom-Json))
+$stateText = Get-Content -LiteralPath $healthState -Raw
+Assert 'probe state contains no credentials' ($stateText -notmatch '(?i)bearer|api-key|authorization|sk-[a-z0-9]{10}')
+$hStateObj = $stateText | ConvertFrom-Json
+$hStateObj.circuits = [pscustomobject]@{ 'opencode-go' = [pscustomobject]@{ state = 'open'; consecutive_failures = 2; failures = @() } }
+[System.IO.File]::WriteAllText($healthState, ($hStateObj | ConvertTo-Json -Depth 20))
+$probeHit = (& $probeScript -HealthStatePath $healthState -HealthNow $now2 | Out-String | ConvertFrom-Json)
+Assert 'probe cache hit skips network' ($probeHit.cache_hits.Count -eq 2 -and $probeHit.probed.Count -eq 0)
+Assert 'probe preserves circuit state on cache write' ($probeHit -and ((Get-Content -LiteralPath $healthState -Raw | ConvertFrom-Json).circuits.'opencode-go'.state -eq 'open'))
+
+# selector: provider_health + healthy_candidates present
+$selHealth = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-t331-h.json') -CooldownStatePath $noCooldown | ConvertFrom-Json
+Assert 'selector reports provider_health' ($null -ne $selHealth.provider_health -and $null -ne $selHealth.provider_health.local_llama -and $null -ne $selHealth.provider_health.opencode_go)
+Assert 'selector reports healthy_candidates' ((@($selHealth.healthy_candidates) -join ',') -eq (@($selHealth.fallback_chain) -join ','))
+Assert 'Basalt-Ada :8080 never probed' ($selHealth.provider_health.basalt.probed -eq $false)
+
+# unreachable llama-local excluded from fallback_chain with explicit reason
+$selLlamaUnreach = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -LocalFallbackModel 'llama-local/qwen3.5-4b' -ProviderHealthFixturePath $fxBadLocal -ProviderHealthStatePath (Join-Path $work 'state\llama-unreach.json') -RotationStatePath (Join-Path $work 'rot-t331-lu.json') -CooldownStatePath $noCooldown 2>&1
+$llamaUnreach = $selLlamaUnreach | ConvertFrom-Json
+Assert 'unreachable llama-local excluded from chain' (-not (@($llamaUnreach.fallback_chain) -contains 'llama-local/qwen3.5-4b'))
+Assert 'unreachable llama-local excluded with reason' ((@($llamaUnreach.reasons) -join ' ') -match 'llama-local/qwen3.5-4b excluded: local llama health probe unhealthy')
+Assert 'unreachable llama-local absent from healthy_candidates' (-not (@($llamaUnreach.healthy_candidates) -contains 'llama-local/qwen3.5-4b'))
+Assert 'provider_health reports local_llama unhealthy' ($llamaUnreach.provider_health.local_llama.healthy -eq $false -and $llamaUnreach.provider_health.local_llama.reason -eq 'connection_refused')
+
+# healthy llama-local fixture -> candidate allowed
+$selLlamaOk = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -LocalFallbackModel 'llama-local/qwen3.5-4b' -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath (Join-Path $work 'state\llama-ok.json') -RotationStatePath (Join-Path $work 'rot-t331-lo.json') -CooldownStatePath $noCooldown 2>&1
+$llamaOk = $selLlamaOk | ConvertFrom-Json
+Assert 'healthy llama-local included in chain' ($llamaOk.selected_model -eq 'llama-local/qwen3.5-4b' -and (@($llamaOk.fallback_chain) -contains 'llama-local/qwen3.5-4b'))
+Assert 'healthy llama-local in healthy_candidates' (@($llamaOk.healthy_candidates) -contains 'llama-local/qwen3.5-4b')
+
+# HTTP 429 never opens the provider circuit (model-level cooldown only)
+$cbState429 = Join-Path $work 'state\cb-429.json'
+$sel429 = & $selectScript -RegistryDir $regDir -Now $now2 -Depth 2 -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState429 -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'rate_limit' -TransportFailureStatus 429 -RotationStatePath (Join-Path $work 'rot-t331-429.json') -CooldownStatePath $noCooldown 2>&1
+$sel429Obj = $sel429 | ConvertFrom-Json
+Assert 'HTTP 429 keeps circuit closed' ($sel429Obj.provider_health.opencode_go.circuit -eq 'closed' -and $sel429Obj.provider_health.opencode_go.consecutive_transport_failures -eq 0)
+Assert 'HTTP 429 chain unchanged' (@($sel429Obj.fallback_chain) -contains 'opencode-go/hy4-flash')
+Assert 'HTTP 429 reason states model-level' ((@($sel429Obj.reasons) -join ' ') -match 'provider circuit NOT opened')
+
+# two transport failures within 5 min -> circuit open, candidates excluded, tier none when no healthy candidate remains
+$cbStateOpen = Join-Path $work 'state\cb-open.json'
+$selFail1 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'ECONNREFUSED' -RotationStatePath (Join-Path $work 'rot-t331-cb1.json') -CooldownStatePath $noCooldown 2>&1
+$fail1 = $selFail1 | ConvertFrom-Json
+Assert 'first transport failure keeps circuit closed' ($fail1.provider_health.opencode_go.circuit -eq 'closed' -and $fail1.selected_model -eq 'opencode-go/hy4-flash')
+$selFail2 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RecordTransportFailure 'opencode-go/hy4-flash' -TransportFailureReason 'ENOTFOUND' -RotationStatePath (Join-Path $work 'rot-t331-cb2.json') -CooldownStatePath $noCooldown 2>&1
+$fail2 = $selFail2 | ConvertFrom-Json
+Assert 'second transport failure opens circuit' ($fail2.provider_health.opencode_go.circuit -eq 'open')
+Assert 'circuit-open reason recorded' ((@($fail2.reasons) -join ' ') -match 'opencode-go circuit OPEN after 2 consecutive provider.transport failures')
+Assert 'circuit-open excludes provider model from chain' (-not (@($fail2.fallback_chain) -contains 'opencode-go/hy4-flash'))
+Assert 'no healthy candidate -> tier none and non-zero' ($fail2.tier -eq 'none' -and $null -eq $fail2.selected_model -and $LASTEXITCODE -ne 0)
+Assert 'tier none result still reports provider_health/healthy_candidates' ($null -ne $fail2.provider_health -and @($fail2.healthy_candidates).Count -eq 0)
+
+# half-open ONLY on successful probe; second healthy probe closes circuit
+$selHalf = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RotationStatePath (Join-Path $work 'rot-t331-ho.json') -CooldownStatePath $noCooldown 2>&1
+$half = $selHalf | ConvertFrom-Json
+Assert 'successful probe sets circuit half-open (not closed)' ($half.provider_health.opencode_go.circuit -eq 'half-open' -and $half.selected_model -eq 'opencode-go/hy4-flash')
+$selClosed = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStateOpen -RotationStatePath (Join-Path $work 'rot-t331-cl.json') -CooldownStatePath $noCooldown 2>&1
+$closed = $selClosed | ConvertFrom-Json
+Assert 'second successful probe closes circuit' ($closed.provider_health.opencode_go.circuit -eq 'closed' -and $closed.provider_health.opencode_go.consecutive_transport_failures -eq 0)
+
+# 5xx transport failures also open the circuit; stale (>5 min) failures do not
+$cbState5xx = Join-Path $work 'state\cb-5xx.json'
+$null = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState5xx -RecordTransportFailure 'opencode-go' -TransportFailureReason 'provider.transport' -TransportFailureStatus 503 -RotationStatePath (Join-Path $work 'rot-t331-5a.json') -CooldownStatePath $noCooldown 2>&1
+$sel5xx2 = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbState5xx -RecordTransportFailure 'opencode-go' -TransportFailureReason 'provider.transport' -TransportFailureStatus 502 -RotationStatePath (Join-Path $work 'rot-t331-5b.json') -CooldownStatePath $noCooldown 2>&1
+Assert 'two 5xx failures open circuit' (($sel5xx2 | ConvertFrom-Json).provider_health.opencode_go.circuit -eq 'open')
+$cbStale = Join-Path $work 'state\cb-stale.json'
+[System.IO.File]::WriteAllText($cbStale, '{ "schema_version":"1.0","updated_at":"2026-12-17T13:00:00Z","providers":{},"circuits": { "opencode-go": { "state":"closed","consecutive_failures":2,"failures":[{"at":"2026-12-17T11:00:00Z","reason":"ECONNREFUSED","status":0},{"at":"2026-12-17T11:01:00Z","reason":"ENOTFOUND","status":0}] } } }')
+$selStale = & $selectScript -RegistryDir $regNone -Now $now2 -Depth 2 -ExcludeLocalModels -ProviderHealthFixturePath $fxGoodLocal -ProviderHealthStatePath $cbStale -RotationStatePath (Join-Path $work 'rot-t331-st.json') -CooldownStatePath $noCooldown 2>&1
+Assert 'stale (>5 min) transport failures do not open circuit' (($selStale | ConvertFrom-Json).provider_health.opencode_go.circuit -eq 'closed')
+
+# circuit state file contains no credentials
+$cbStateText = Get-Content -LiteralPath $cbStateOpen -Raw
+Assert 'circuit state contains no credentials' ($cbStateText -notmatch '(?i)bearer|api-key|authorization|sk-[a-z0-9]{10}')
+
+# no server-control code path: tools only read state/probe health
+function Get-CodeLines { param([string]$Path) @(Get-Content -LiteralPath $Path | Where-Object { $_ -notmatch '^\s*#' }) }
+$serverControl = '(/v1/(load|unload))|(Stop-Process)|(Start-Process)|(Stop-Service)|(Start-Service)|(Restart-Service)|(taskkill)'
+$codeHits = @(@(Get-CodeLines $selectScript) + @(Get-CodeLines $checkScript) + @(Get-CodeLines $probeScript) | Select-String -Pattern $serverControl)
+Assert 'no server-control code path in selector/checker/probe' ($codeHits.Count -eq 0) "hits=$($codeHits.Count)"
+
+Write-Host ""
+Write-Host "PASS=$pass FAIL=$fail"
+if ($fail -gt 0) { exit 1 } else { exit 0 }

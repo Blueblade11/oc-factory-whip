@@ -2,7 +2,7 @@
 
 ## Invocation
 
-Skill id: `human-auth`. Load via `skill` tool or `@human-auth`. Helper: `skills/human-auth/human-auth.ps1` (PS 5.1 + 7).
+Skill id: `human-auth`. Load via `skill` tool or `@human-auth`. Helper: `skills/human-auth/human-auth.ps1` (PowerShell 7).
 
 State dir default: `~/.config/opencode/state/human-auth/` (override with `-StateDir`). Tests are hermetic (temp dirs) and never touch the default.
 

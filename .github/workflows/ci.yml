@@ -1,9 +1,13 @@
 name: harness-ci
 
-# Runs the harness engine self-test suite on Windows under BOTH PowerShell
-# editions (Windows PowerShell 5.1 + PowerShell 7). Required status check for
-# the autonomous-merge policy (docs/workflow/autonomous-merge-policy.md, gate
-# G2/G6): any nonzero exit or test failure fails the job; logs are archived.
+# Runs the harness engine self-test suite and the module-layout tests on
+# Windows under BOTH PowerShell editions (Windows PowerShell 5.1 + PowerShell
+# 7) IN PARALLEL, plus the factory module manifest verification, and
+# aggregates their results into the required status check `selftest`
+# (branch protection and docs/workflow/autonomous-merge-policy.md, gate
+# G2/G6). Any nonzero exit or test failure fails its job; the `selftest`
+# aggregator fails unless every parallel job succeeded. Logs are archived
+# per job as workflow artifacts.
 
 on:
   pull_request:
@@ -11,7 +15,8 @@ on:
     branches: [main]
 
 jobs:
-  selftest:
+  selftest_ps51:
+    name: Self-tests (Windows PowerShell 5.1)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +32,33 @@ jobs:
           $tail | Write-Host
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
+      - name: Module layout tests (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/module-layout-tests.ps1 2>&1 |
+            Tee-Object -FilePath module-layout-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 module layout tests FAILED'; exit 1 }
+          $tail = Get-Content module-layout-winps.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Archive test logs (Windows PowerShell 5.1)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-logs-winps
+          path: |
+            selftest-winps.log
+            module-layout-winps.log
+          if-no-files-found: warn
+
+  selftest_ps7:
+    name: Self-tests (PowerShell 7)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Self-tests (PowerShell 7)
         shell: pwsh
         run: |
@@ -38,12 +70,70 @@ jobs:
           $tail | Write-Host
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
-      - name: Archive test logs
+      - name: Module layout tests (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/module-layout-tests.ps1 2>&1 |
+            Tee-Object -FilePath module-layout-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'pwsh 7 module layout tests FAILED'; exit 1 }
+          $tail = Get-Content module-layout-pwsh7.log | Select-Object -Last 3
+          $tail | Write-Host
+          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
+
+      - name: Archive test logs (PowerShell 7)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: selftest-logs
+          name: selftest-logs-pwsh7
           path: |
-            selftest-winps.log
             selftest-pwsh7.log
+            module-layout-pwsh7.log
           if-no-files-found: warn
+
+  factory_modules_verify:
+    name: Factory modules verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Factory modules verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/factory-modules.ps1 verify 2>&1 |
+            Tee-Object -FilePath factory-modules-verify.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'factory-modules verify FAILED'; exit 1 }
+
+      - name: Archive test logs (Factory modules verify)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-modules-verify-log
+          path: factory-modules-verify.log
+          if-no-files-found: warn
+
+  # Required status check: branch protection and the autonomous-merge policy
+  # match the check name `selftest` exactly. Runs even when a parallel job
+  # fails (`if: always()`) and fails unless every needed job succeeded.
+  selftest:
+    name: selftest
+    if: always()
+    needs: [selftest_ps51, selftest_ps7, factory_modules_verify]
+    runs-on: windows-latest
+    steps:
+      - name: Aggregate parallel job results
+        shell: pwsh
+        run: |
+          $results = [ordered]@{
+            'Self-tests (Windows PowerShell 5.1)' = '${{ needs.selftest_ps51.result }}'
+            'Self-tests (PowerShell 7)'           = '${{ needs.selftest_ps7.result }}'
+            'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
+          }
+          $failed = $false
+          foreach ($entry in $results.GetEnumerator()) {
+            Write-Host ("{0}: {1}" -f $entry.Key, $entry.Value)
+            if ($entry.Value -ne 'success') { $failed = $true }
+          }
+          if ($failed) { Write-Host 'one or more parallel jobs did not succeed'; exit 1 }
+          Write-Host 'all parallel jobs succeeded'

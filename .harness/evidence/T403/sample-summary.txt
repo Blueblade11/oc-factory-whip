@@ -1,0 +1,32 @@
+# Hung worker scan (report-only)
+
+- as_of:   2026-01-01T12:00:00.0000000Z
+- verdict: suspected-hung
+
+## Inputs
+- tasks.json: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\.harness\tasks.json (4 record(s), readable)
+- agent-budget.json: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\agent-budget.json (5 record(s), readable)
+- journal.jsonl: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\.harness\journal.jsonl (5 event(s), 0 bad line(s), last 2026-01-01T11:30:00.0000000Z, readable)
+
+## Summary
+- active tasks: 4 (paused/held: 1)
+- budget slots: 5 (expired leases: 1, orphan slots: 1)
+- findings: 8 (info=1, warning=6, critical=1; deterministic=8, heuristic=0)
+- suspects: T200, T400
+
+## Suspects
+- T200 [warning, deterministic] reasons: budget-slot-lease-expired, task-journal-stale, task-stale-claim
+- T400 [critical, deterministic] reasons: task-journal-stale, task-no-worker-pid, task-stale-claim
+
+## Findings
+- [warning][deterministic] task-stale-claim (task T200): InProgress for 4.0h (threshold 180m)
+- [warning][deterministic] task-journal-stale (task T200): last journal event for the task was 3.9h ago (threshold 120m)
+- [info][deterministic] task-paused (task T300): task is Assigned with a paused marker; excluded from hung age checks (deliberate hold)
+- [critical][deterministic] task-stale-claim (task T400): Assigned for 3.0h (threshold 60m)
+- [warning][deterministic] task-no-worker-pid (task T400): Assigned for 3.0h with no workerPid recorded
+- [warning][deterministic] task-journal-stale (task T400): last journal event for the task was 2.9h ago (threshold 120m)
+- [warning][deterministic] budget-slot-lease-expired (task T200): lease expired 60m ago (held by owner 'implementer')
+- [warning][deterministic] budget-slot-orphan-task (slot slot-orphan): budget slot references task 'T999' which is not on the board
+
+## Boundary
+- report-only: no board/budget/journal mutation, no session interrupt, no process termination

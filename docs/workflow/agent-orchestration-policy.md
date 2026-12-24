@@ -7,7 +7,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 - **Installed version:** `opencode v2.5.1` (`C:\Users\Blu\.opencode\bin\opencode.exe`; verified with `opencode --version`).
 - **`experimental.subagent_depth` semantics** (docs `https://opencode.ai/docs/config?format=md` → Experimental → "Subagent depth"; source `packages/core/src/session/subagent-depth.ts` in anomalyco/opencode — `reached()` walks the parent chain, default `experimental.subagent_depth ?? 1`): "sets how deeply subagents can start their own subagents. Defaults to 1 ... Set to 2 to allow one additional level of nested subagents, or 0 to prevent all subagent launches."
   - With **depth 2**: primary/top-level session (Oscar) → **worker = level-1 subagent** → **child = level-2 subagent**. A level-2 child cannot spawn further (fails `Subagent depth limit reached (2)`). So a top-level worker can sponsor children, and children cannot spawn agents — mechanically by the OpenCode depth limit.
-- **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 6) are enforced by the central budget tool + protocol, not by OpenCode.
+- **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 20) are enforced by the central budget tool + protocol, not by OpenCode.
 - **Per-agent permissions:** OpenCode agent config supports `permissions` (e.g. deny a tool for an agent); the subagent tool requires the `subagent` permission. Denying `subagent` for child agents is a possible extra hardening but is NOT applied in this task (agent definitions other than `agents/orchestrator.md` are out of scope) — follow-up. Depth-2 children are already mechanically unable to spawn.
 - **Lifecycle hooks:** OpenCode v2 plugin API exposes server hooks / tool transforms / permission evaluate hooks (`https://opencode.ai/docs/build/plugins/server`). A plugin-based hard interceptor for direct `subagent` tool calls is therefore theoretically possible, but is NOT implemented here (would require installing/deploying a plugin into live config — out of scope). Current strongest enforced boundary = central budget tool + harness claim/transition integration + orchestrator protocol; direct OpenCode subagent tool calls remain protocol-only (**documented limitation**).
 - **Template inheritance:** `tools/bootstrap.ps1` renders `config/opencode.json.template` → live `~/.config/opencode/opencode.json` (bootstrap.ps1 reads the template and applies machine-specific values; see also `INSTALLATION.md`). The canonical template is the right place for `subagent_depth: 2`; rendered project/live configs inherit it when re-rendered.
@@ -15,28 +15,40 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 ## Target configuration
 
 - OpenCode `experimental.subagent_depth`: **2** (`config/opencode.json.template`).
-- Factory `maxParallel`: **3** (unchanged; engine default and live board).
+- Factory `maxParallel`: **5** (engine default, raised from 3 per D-065/T109; the factory live board was already set to 5 by D-064).
 - Maximum child agents per top-level worker: **2** (budget tool).
 - Child agents cannot spawn further agents (OpenCode depth 2 + budget tool depth rule).
-- Single global active-agent budget governing all sessions (default cap **6**).
+- Single global active-agent budget governing all sessions (default cap **20**).
 
-## Model selection per depth (owner 2026-12-18, current harness)
+## Model selection per depth (owner 2026-12-20, current harness; #279)
 
 Subagent models are chosen **at dispatch time** with `tools/worker-model-select.ps1 -Depth <N>`
-(never a static per-agent pin); full policy: `docs/workflow/worker-model-allocation.md`.
+(or `-Escalation` for hard-engineering only); never a static per-agent pin.
+Full policy: `docs/workflow/worker-model-allocation.md`.
 
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
-  `subq-savant-1.4-free`, `iceman-contributor-free`) → `opencode-go/hy4-flash`
-  → `llama-local/qwen3.5-4b` (local llama.cpp).
-- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash` →
-  `llama-local/qwen3.5-4b`.
-- **Rate limit / failure:** swap to the next `fallback_chain` entry and retry the
-  same brief; record the swap; escalate when the chain is exhausted.
+  `iceman-contributor-free`) -> `basalt/qwen4-local`
+  -> `opencode-go/hy4-flash`.
+- **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
+  `opencode-go/hy4-flash`.
+- **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
+  `opencode-go/hy4-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
+  the DeepSeek entry is hard-blocked by the dispatch gate (#304), so the chain
+  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+- **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
+  and retry the same brief; never retry the same model; record the swap (model,
+  reason, timestamp); escalate when the chain is exhausted.
+- **Local maintenance:** pass `-ExcludeLocalModels` to the selector to drop all
+  local-provider models (`basalt/*`, `llama-local/*`) from the chain. It is
+  read-only: no load/unload, no service restart, no process stop; the local
+  health probe is skipped while it is ON. Default OFF = chain unchanged. With
+  it ON, depth 1 is free rotation -> `opencode-go/hy4-flash`, depth 2 is
+  `opencode-go/hy4-flash`.
 - Depth is read from the active `experimental.subagent_depth` at runtime; with
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
-  child-cap rules).
+  child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
 
 ## Per-worker child budget
 
@@ -55,7 +67,7 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 
 - `claim` acquires a top-level slot (after all validations — a refused claim leaves no slot and no state change); task records `agentSlot`; journal `claim` carries `slot=<id>`.
 - Slot released on `impl-done`, `fail`, `block`, `complete`, and `reap` (abandoned/stale sessions); `reap` also invokes budget `-Reap` (lease expiry).
-- `next` reflects exhaustion by reducing/zeroing dispatchable slots (reads the persisted `maxTotal`; no hardcoded cap).
+- `next` reflects exhaustion by reducing/zeroing dispatchable slots (reads the persisted `maxTotal`; falls back to the engine constant 20 when state is missing).
 - Accounting survives journal rebuild: the rebuilt task's `agentSlot` is restored from the claim journal `slot=` field, so release still works after recovery.
 - **Independent verification** consumes the same global budget: the orchestrator acquires a slot for the verifier session via the budget tool before dispatch and releases after; this must not block the mandatory verification gate (if capacity is exhausted, defer/queue the verification dispatch — never skip verification).
 
@@ -82,5 +94,5 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 
 ## Test coverage
 
-- `tools/agent-budget-tests.ps1` (19 assertions, both PS 5.1 and pwsh 7): acquire/release, capacity exhaustion, child cap 2, grandchild refused, idempotency, reap/expiry, corrupt fail-closed, concurrency (4 parallel acquires with maxTotal 2 → ≤2 succeed), renew survival, idempotent release, child of expired parent refused, verification-session acquire/release, ReleaseAll without -Force refused.
-- `orchestration/harness/harness-tests.ps1` (T076 block B1–B7 + full suite, both editions): claim acquires slot + task `agentSlot`; release on impl-done; failed claim leaves no slot; capacity exhaustion refused (activeCount unchanged); release on fail/block; `next` respects exhausted budget; rebuild restores `agentSlot` and release after recovery; stale `reap` releases slot; parity of full suite (384+ assertions, README pin).
+- `tools/agent-budget-tests.ps1` (20 assertions, PowerShell 7): acquire/release, capacity exhaustion, child cap 2, grandchild refused, idempotency, reap/expiry, corrupt fail-closed, concurrency (4 parallel acquires with maxTotal 2 → ≤2 succeed), renew survival, idempotent release, child of expired parent refused, verification-session acquire/release, ReleaseAll without -Force refused, default state path matches the engine resolution.
+- `orchestration/harness/harness-tests.ps1` (T076 block B1–B7 + full suite, PowerShell 7): claim acquires slot + task `agentSlot`; release on impl-done; failed claim leaves no slot; capacity exhaustion refused (activeCount unchanged); release on fail/block; `next` respects exhausted budget; rebuild restores `agentSlot` and release after recovery; stale `reap` releases slot; parity of full suite (384+ assertions, README pin).

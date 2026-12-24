@@ -1,0 +1,24 @@
+{
+  "name": "factory-commands",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "commands",
+  "install": {
+    "target": "either"
+  },
+  "requires": [
+    "factory-tools@>=1.0"
+  ],
+  "files": [
+    {
+      "src": "commands/pause.md",
+      "dest": "commands/pause.md",
+      "sha256": "0704409F889E6CDE8A139278A62EA786E9334A47F40F71085E72021D4CE7D590"
+    },
+    {
+      "src": "commands/play.md",
+      "dest": "commands/play.md",
+      "sha256": "B2BBE3FAE32A9DD4F3319A9C6089159F8BB44BD13986CEF61EA00B21BFF48C5A"
+    }
+  ]
+}

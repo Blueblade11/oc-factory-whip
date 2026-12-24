@@ -1,17 +1,17 @@
 # Architecture — oc-factory-whip
 
-Evidence basis: `orchestration/harness/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
+Evidence basis: `modules/factory-core/engine/README.md` (protocol), `orchestration/harness/HARNESS_AUDIT_REPORT.md`
 (audit, 2026-12-14), `docs/DECISIONS.md` (D-001..D-013), `docs/reports/20261214-worktree-isolation-verification.md`,
-`agents/*.md`, `config/opencode.json.template`, `config/AGENTS.md`, `orchestration/README.md` (retired-stack history).
+`modules/factory-agents/agents/*.md`, `config/opencode.json.template`, `config/AGENTS.md`, `orchestration/README.md` (retired-stack history).
 Items not exercised in verification are marked *assumed*.
 
 ## 1. Component overview
 
 | Component | Path / location | Role |
 |---|---|---|
-| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `plan` exception `model: opencode-go/kimi-k3.1-pro` (fallback `basalt/qwen4-local`), `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 1`, plugins (audit §2.1) |
-| Agent definitions | `agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
-| Harness engine | `orchestration/harness/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (22 commands; 357/357 self-tests) |
+| OpenCode configuration | `config/opencode.json.template` (deployed: `~/.config/opencode/opencode.json`) | Global config: `default_agent: orchestrator`, `model: basalt/qwen4-local`, `plan` exception `model: opencode-go/kimi-k3.1-pro` (fallback `basalt/qwen4-local`), `basalt` provider (OpenAI-compatible, `http://127.0.0.1:8080/v1`), compaction settings, 39 `ask` permission rules, `experimental.subagent_depth: 2`, plugins (audit §2.1) |
+| Agent definitions | `modules/factory-agents/agents/{orchestrator,implementer,verifier,documenter}.md` | Custom agents with YAML frontmatter (description, mode, model, steps) + role prompt; no per-agent permission/tool overrides (audit §2.2) |
+| Harness engine | `modules/factory-core/engine/harness.ps1` (+ `harness-tests.ps1`, `templates/`) | Deterministic task board: task graph, 9-status lifecycle, file-claim conflict control, verification gating, retry escalation, append-only journal, rendered reports (command set via `harness.ps1 help`; 396/396 self-tests) |
 | Worktree plugin | `github:KelpHect/opencode-worktrees#v0.2.2` (pinned in `plugins`, `isolatedAgents: ["implementer","general","build"]`) | Per-dispatch git worktree + branch for coding subagents; enforcement hooks; lifecycle cleanup; bundled `worktree-isolation` skill (audit §3.D) |
 | Basalt-Ada inference | External: `%USERPROFILE%\Basalt-Ada` (`http://127.0.0.1:8080`) | Single local server; router enforces one resident model; stable profile IDs `qwen4-local` (IQ3_XXS pack, global default; OpenCode display `Qwen4 35B-A3B IQ3_XXS`) and `qwen4-q5-legacy` (UD-Q5_K_XL pack, selectable legacy/fallback; display `Qwen4 35B-A3B UD-Q5_K_XL`) (audit §2.5, `config/AGENTS.md`) |
 | llama-swap router | `config/local/llama-swap/` (runtime `%USERPROFILE%\llama-swap\`, v282) | Client-facing router on `127.0.0.1:8090` when live; manages controlled handoffs between Basalt-Ada (Qwen4, proxied via `basalt-hold.ps1`) and optional Qwen3.5 worker models served by llama.cpp (`qwen3.5-4b`, `qwen3.5-9b`); exclusive residency (one resident model, stop-siblings-first, FIFO); `:8080` direct is the recovery path; delegation **disabled by default** (D-012, `docs/workflow/bounded-delegation.md`) |
@@ -24,15 +24,16 @@ Retired history: `orchestration/retired/` (2026-12-12 multi-model stack), `orche
 
 Adapted from audit§4.2. Every agent runs `basalt/qwen4-local` except `plan`
 (Perry), which is pinned to the external `opencode-go/kimi-k3.1-pro` (owner-approved
-exception; fallback `basalt/qwen4-local`); subagent depth is 1
-(`experimental.subagent_depth: 1`) — subagents cannot spawn children, so briefs are self-contained.
+exception; fallback `basalt/qwen4-local`); subagent depth is 2
+(`experimental.subagent_depth: 2`) — subagents may spawn one further level (no
+grandchildren), so briefs stay self-contained.
 
 ```mermaid
 flowchart TD
     H[Human: goals, feedback, priorities] --> O
     subgraph Session[OpenCode session - model basalt/qwen4-local; plan: opencode-go/kimi-k3.1-pro]
         O[orchestrator Oscar - primary]
-        O -- "subagent tool (depth 1)" --> I[implementer / general / build - ISOLATED worktree+branch]
+        O -- "subagent tool (depth 2)" --> I[implementer / general / build - ISOLATED worktree+branch]
         O -- "subagent tool" --> V[verifier - live tree, .harness/evidence]
         O -- "subagent tool" --> D[documenter - live tree, .harness/*.md]
         O -- "subagent tool" --> E[explore - read-only]
@@ -99,7 +100,7 @@ All steps verified live except the discard path (`worktree remove --force` +
 
 ## 4. Task lifecycle and verification gating
 
-Source: `orchestration/harness/README.md` ("Task model", "Verification stages").
+Source: `modules/factory-core/engine/README.md` ("Task model", "Verification stages").
 
 ```
 Pending ──deps satisfied──▶ Ready ──claim (conflict-checked)──▶ Assigned
@@ -109,7 +110,7 @@ side states: Blocked (block/unblock), Failed (fail / verify-fail)
 Failed ──reopen (attempts < maxAttempts)──▶ Ready; at limit → Blocked + escalation
 ```
 
-Key invariants (engine-enforced, 357/357 self-tested):
+Key invariants (engine-enforced, 396/396 self-tested):
 
 - **Verification gate**: `complete` is refused unless the task is Verified — all
   declared stages 1–6 resolved with evidence. Stages: (1) implementation checks,
@@ -132,7 +133,7 @@ category C below).
 
 ## 5. Worktree isolation design
 
-Source: `orchestration/harness/README.md` ("Worktree isolation"), D-003/D-004,
+Source: `modules/factory-core/engine/README.md` ("Worktree isolation"), D-003/D-004,
 verification record.
 
 - **Scope (D-004):** isolated = `implementer`, `general`, `build` (file-modifying
@@ -169,7 +170,7 @@ Source: audit §2.1, §3.E, §6; `config/opencode.json.template`.
 
 - Auto background compaction: `buffer: 30%`, `keep.tokens: 15000` (verified live values; H002 template sync).
 - Steps budgets: 500 for primary agents (`orchestrator`, built-ins), 300 for
-  harness subagents (`agents/*.md` frontmatter).
+  harness subagents (`modules/factory-agents/agents/*.md` frontmatter).
 - The plugin re-injects isolation status into system context after compaction.
 - Harness state is deliberately **outside** inference context: everything needed to
   resume is on disk (`tasks.json`, journal, rendered reports), so compaction or
@@ -208,11 +209,13 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
   consume Basalt residency. No agent swaps Basalt profiles during ordinary use
   (`config/AGENTS.md`, audit §3.C).
 - **Perry fallback:** OpenCode v2 agent `model` is single-valued (the config schema
-  has no per-agent fallback field), so the `plan` fallback to `basalt/qwen4-local` is
-  an operational procedure: when OpenCode Go is unreachable/unavailable, set
-  `agents.plan.model` back to `basalt/qwen4-local` (one-line edit; config
-  hot-reloads). Automatic fallback is implemented by `tools/perry-fallback.ps1`
-  (T058, D-019; scheduled-task registration is a deployment step).
+  has no per-agent fallback field), so a `plan` fallback is an operational
+  procedure: the host adapter supplies the primary and fallback models and the
+  host config hot-reloads after the one-line edit. Automatic fallback is
+  implemented by `tools/perry-fallback.ps1` (T058, D-019; scheduled-task
+  registration is a deployment step). The tool names no provider, model,
+  endpoint or key path itself - host identity comes from the adapter
+  (`docs/workflow/model-fallback-adapter.md`).
 - Exclusive residency is now **also enforced across backends by llama-swap**
   (v282, `config/local/llama-swap/`): when the router is live (client-facing
   `:8090`; Basalt `:8080` stays as the direct recovery path), its default
@@ -222,17 +225,17 @@ Source: `config/opencode.json.template`, audit §2.1, §3.F, §6.
 - **Throughput implication (audit §4.4, §6):** "parallel" subagents share one
   resident model — requests interleave on a single inference server. Wall-clock
   parallelism is bounded by the router, not by OpenCode; this is the dominant
-  throughput constraint. `maxParallel` (default 3, engine-enforced) caps task-level
+  throughput constraint. `maxParallel` (default 5, engine-enforced; raised from 3 per D-065/T109) caps task-level
   concurrency; parallelism is treated as architectural interleave, not speedup.
 - Hard rules (never kill the server; swaps only via API; config changes need a
   coordinated restart) are inherited from `config/AGENTS.md`.
-- Perry (`plan`) external-model exception (D-018) with automatic Basalt fallback
-  (T058, D-019): `tools/perry-fallback.ps1` probes OpenCode Go
-  (`https://opencode.ai/inference/go/v1/models`, free GET) and rewrites only
-  `agents.plan.model` — unreachable → `basalt/qwen4-local`, reachable →
-  `opencode-go/kimi-k3.1-pro`. Config hot-reload applies (no restart, no
-  Basalt interaction); the fallback resolves to the existing global default, so
-  single-resident rules and every other agent are unaffected.
+- Perry (`plan`) external-model exception (D-018) with automatic host-adapter
+  fallback (T058, D-019, T351): `tools/perry-fallback.ps1` probes the models
+  endpoint configured by the host adapter (free GET) and rewrites only
+  `agents.plan.model` between the adapter's primary and fallback models. The
+  shipped tool carries no provider, model, endpoint or key-path default; config
+  hot-reload applies (no restart, no inference-server interaction). The adapter
+  contract is documented in `docs/workflow/model-fallback-adapter.md`.
 
 ### 8.1 Bounded delegation (D-012)
 

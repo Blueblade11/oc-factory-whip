@@ -1,0 +1,169 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Deterministic D-224 same-session 429 model-swap ledger (#513 / T409).
+
+.DESCRIPTION
+    On HTTP 429 / quota exhaustion, the orchestrator swaps the model INSIDE the
+    same subagent session (resume via subagent with sessionID + next fallback_chain
+    model + identical brief) instead of spawning a duplicate worker for the same
+    task. Canonical LF/UTF-8-no-BOM JSON at
+    orchestration/state/agent-fallback-ledger.json. Never kills processes or
+    mutates the task board. Verbs: record, swap, close, audit.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('record','swap','close','audit')][string]$Action = 'audit',
+    [string]$TaskId = '',
+    [string]$SessionId = '',
+    [string]$Model = '',
+    [string[]]$FallbackChain = @(),
+    [string]$Reason = '',
+    [string]$LedgerPath = '',
+    [string]$BudgetPath = '',
+    [string]$Now = '',
+    [switch]$Json
+)
+$ErrorActionPreference = 'Stop'
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
+if (-not $LedgerPath) { $LedgerPath = Join-Path $repoRoot '.harness\agent-fallback-ledger.json' }
+if (-not $BudgetPath) { $BudgetPath = Join-Path $repoRoot 'orchestration\state\agent-budget.json' }
+$nowT = if ($Now) { [DateTimeOffset]::Parse($Now) } else { [DateTimeOffset]::UtcNow }
+$stamp = $nowT.ToUniversalTime().ToString('o')
+
+function Read-JsonSafe([string]$Path, $Default) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $Default }
+    try {
+        $raw = [System.IO.File]::ReadAllText($Path)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $Default }
+        return ($raw | ConvertFrom-Json)
+    } catch { return $Default }
+}
+function Flatten($Value) {
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string] -or $Value -is [bool] -or $Value.GetType().IsPrimitive) { return $Value }
+    if ($Value -is [System.Array] -or $Value -is [System.Collections.IList]) {
+        $a = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($i in @($Value)) { $a.Add((Flatten $i)) }
+        return $a.ToArray()
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $h = @{}
+        foreach ($k in $Value.Keys) { $h[[string]$k] = Flatten $Value[$k] }
+        return $h
+    }
+    if ($Value -is [pscustomobject]) {
+        $h = @{}
+        foreach ($p in $Value.PSObject.Properties) { $h[$p.Name] = Flatten $p.Value }
+        return $h
+    }
+    return [string]$Value
+}
+function Save-Ledger([string]$Path, [hashtable]$Entries, [string]$Stamp) {
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $sorted = @{}
+    foreach ($k in ($Entries.Keys | Sort-Object)) { $sorted[[string]$k] = Flatten $Entries[$k] }
+    $doc = @{ version = 1; updatedAt = $Stamp; entries = $sorted }
+    $json = ($doc | ConvertTo-Json -Depth 8 -Compress).Replace("`r`n","`n").Replace("`r","`n")
+    [System.IO.File]::WriteAllText($Path, $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+function Get-DefaultChain {
+    $sel = Join-Path $repoRoot 'tools\worker-model-select.ps1'
+    if (Test-Path -LiteralPath $sel) {
+        try {
+            $out = & (Get-Process -Id $PID | Select-Object -ExpandProperty Path) -NoProfile -ExecutionPolicy Bypass -File $sel -Depth 1 2>$null | Out-String
+            $j = $out | ConvertFrom-Json
+            if ($j -and $j.fallback_chain) { return @($j.fallback_chain | ForEach-Object { [string]$_ }) }
+        } catch { }
+    }
+    return @('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4-flash')
+}
+
+$loaded = Read-JsonSafe $LedgerPath $null
+$entries = @{}
+if ($null -ne $loaded -and $null -ne $loaded.entries) {
+    foreach ($p in $loaded.entries.PSObject.Properties) {
+        $h = @{}
+        foreach ($vp in $p.Value.PSObject.Properties) {
+            $h[$vp.Name] = if ($vp.Value -is [System.Array]) { @($vp.Value | ForEach-Object { [string]$_ }) } else { $vp.Value }
+        }
+        $entries[[string]$p.Name] = $h
+    }
+}
+
+switch ($Action) {
+    'record' {
+        if (-not $TaskId -or -not $SessionId) { throw "record requires -TaskId and -SessionId" }
+        if ($entries.ContainsKey($TaskId) -and $entries[$TaskId].status -in @('active','swapped') -and $entries[$TaskId].sessionId -ne $SessionId) {
+            throw "D-224 refusal: task '$TaskId' already has active session '$($entries[$TaskId].sessionId)' (next_model=$($entries[$TaskId].nextModel)). Resume that session instead of spawning a new worker."
+        }
+        $chain = if ($FallbackChain.Count -gt 0) {
+            @($FallbackChain | ForEach-Object { ([string]$_ -split ',') } | ForEach-Object { $_.Trim("'","`"",' ') } | Where-Object { $_ })
+        } else { Get-DefaultChain }
+        $first = if ($Model) { $Model } elseif ($chain.Count -gt 0) { $chain[0] } else { '' }
+        $entries[$TaskId] = @{
+            taskId = $TaskId; sessionId = $SessionId; worktree = ''
+            originalModel = $first; attemptedModels = @($first); fallbackChain = $chain
+            nextModel = ''; status = 'active'; recordedAt = $stamp; updatedAt = $stamp
+        }
+        Save-Ledger $LedgerPath $entries $stamp
+        Write-Output "recorded $TaskId -> $SessionId (model=$first, chain=$($chain -join ','))"
+    }
+    'swap' {
+        if (-not $TaskId) { throw "swap requires -TaskId" }
+        if (-not $entries.ContainsKey($TaskId)) { throw "D-224 refusal: no active ledger entry for '$TaskId'; record the original session first." }
+        $e = $entries[$TaskId]
+        if ($e.status -notin @('active','swapped')) { throw "D-224 refusal: task '$TaskId' ledger status is '$($e.status)' (closed)." }
+        $attempted = @($e.attemptedModels | Where-Object { $_ })
+        $chain = @($e.fallbackChain | Where-Object { $_ })
+        $next = $null
+        foreach ($m in $chain) { if ($attempted -notcontains $m) { $next = $m; break } }
+        if (-not $next) {
+            Write-Output "ESCALATION REQUIRED: D-224 fallback_chain exhausted for task '$TaskId' ($($attempted -join ',')). Do NOT spawn a duplicate worker - ask owner or reopen with explicit escalation."
+            exit 3
+        }
+        $attempted += $next
+        $e.attemptedModels = @($attempted)
+        $e.nextModel = $next
+        $e.status = 'swapped'
+        $e.updatedAt = $stamp
+        $e.lastSwapAt = $stamp
+        if ($Reason) { $e.lastReason = $Reason }
+        $entries[$TaskId] = $e
+        Save-Ledger $LedgerPath $entries $stamp
+        Write-Output "D-224 SAME-SESSION SWAP (no new worker):"
+        Write-Output "subagent(sessionID='$($e.sessionId)', model='$next', brief=<identical original brief for $TaskId>)"
+    }
+    'close' {
+        if (-not $TaskId) { throw "close requires -TaskId" }
+        if (-not $entries.ContainsKey($TaskId)) { Write-Output "no entry for '$TaskId'"; exit 0 }
+        $e = $entries[$TaskId]
+        $e.status = 'closed'; $e.closedAt = $stamp; $e.updatedAt = $stamp
+        if ($Reason) { $e.closeReason = $Reason }
+        $entries[$TaskId] = $e
+        Save-Ledger $LedgerPath $entries $stamp
+        Write-Output "closed $TaskId (session=$($e.sessionId))"
+    }
+    'audit' {
+        $budget = Read-JsonSafe $BudgetPath @{ slots = @() }
+        $slots = @($budget.slots | Where-Object { $_ })
+        $active = @($entries.Values | Where-Object { $_.status -in @('active','swapped') })
+        $activeIds = @($active | ForEach-Object { [string]$_.taskId })
+        $staleSlots = @($slots | Where-Object { $activeIds -notcontains [string]$_.task_id } | ForEach-Object { [string]$_.task_id } | Sort-Object)
+        $missingSlots = @($active | Where-Object { @($slots | Where-Object { [string]$_.task_id -eq [string]$_.taskId }).Count -eq 0 } | ForEach-Object { [string]$_.taskId } | Sort-Object)
+        $activeReport = @($active | ForEach-Object {
+            [ordered]@{ taskId=$_.taskId; sessionId=$_.sessionId; status=$_.status; nextModel=$_.nextModel; attemptedModels=@($_.attemptedModels) }
+        })
+        $report = [ordered]@{
+            at = $stamp; activeSessions = $active.Count; budgetSlots = $slots.Count
+            staleSlots = @($staleSlots); sessionsWithoutSlot = @($missingSlots); active = $activeReport
+        }
+        if ($Json) { $report | ConvertTo-Json -Depth 8 }
+        else {
+            Write-Output "D-224 audit: activeSessions=$($active.Count) budgetSlots=$($slots.Count) staleSlots=$($staleSlots.Count) sessionsWithoutSlot=$($missingSlots.Count)"
+            foreach ($a in $report.active) { Write-Output "  $($a.taskId) session=$($a.sessionId) status=$($a.status) next=$($a.nextModel)" }
+        }
+    }
+}

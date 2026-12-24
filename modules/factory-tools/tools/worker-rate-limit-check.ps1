@@ -1,0 +1,686 @@
+<#
+.SYNOPSIS
+    Periodic (10-minute) subagent rate-limit check + model cool-off (T097, issue #204).
+
+.DESCRIPTION
+    Inspects subagent OpenCode sessions (sessions carrying a parentID) for
+    provider rate-limit errors (HTTP 429 / provider.rate-limit / "rate limit")
+    on messages inside the lookback window. Each affected model
+    (providerID/modelID) is cooled off in the durable cooldown state
+    (default orchestration/state/worker-model-cooldown.json) for up to 1 hour:
+
+        duration = clamp(retryAfterMs/1000, 60s, CooldownMinutes*60)
+        (no retry-after => CooldownMinutes, default 60 min)
+
+    worker-model-select.ps1 omits cooling models from selection/fallback_chain;
+    the orchestrator retries the SAME brief with the next model priority from
+    the selector chain (depth 1: free opencode-go rotation -> basalt/qwen4-local
+    -> opencode-go/hy4-flash; depth 2: basalt/qwen4-local -> opencode-go/hy4-flash;
+    escalation: deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local). A model
+    that was rate-limited or timed out is NEVER retried in the same rotation: it
+    stays cooled off here and is skipped by the selector until expiry.
+
+    -MarkRateLimited <model...> marks models immediately (e.g. on a dispatch
+    failure) for the same cool-off cap. -MarkTimeout <model...> marks dispatch
+    timeouts (source 'timeout', default 5 minutes, -MarkTimeoutMinutes, clamped
+    to [1, CooldownMinutes]). -SkipDetection disables the session scan (manual
+    marking / tests).
+
+    Outputs a JSON summary (checked_at, sessions_scanned, detected models,
+    cooled models, active cooldowns, and next_selection — a selector preview
+    invoked with -NoRotationAdvance -SkipLocalProbe showing the next-priority
+    model/chain after cooldown; pass -ExcludeLocalModels to preview the
+    local-maintenance chain).
+
+    Resume directives (D-224, issue #342): every subagent session with a
+    detected rate-limit error also yields a resume_directives entry - a
+    read-only handoff object (sessionID, task, brief reference, failed_model,
+    next_model/next_selection, chain_source, chain_exhausted/escalate,
+    retry_key, mode). mode 'resume-in-session' means the orchestrator continues
+    the SAME child via the subagent tool with sessionID and next_model (D-224);
+    'spawn-fallback' is used only when resumption is impossible. Sessions that
+    are already running, completed, or already retried (retry_key recorded) are
+    listed in suppressed_resume_directives with a suppression_reason instead of
+    being emitted twice. The checker never modifies sessions: it only emits the
+    directive and the orchestrator performs the resume.
+
+    -DispatchLedgerPath <file> optionally points at the orchestrator's
+    dispatch/retry ledger (JSON, read-only; schema in
+    docs/workflow/worker-model-allocation.md). Per sessionID it supplies the
+    recorded fallback_chain, attempted models, retry keys, task id, brief
+    reference and resumability; without it the directive uses the selector
+    preview for the chain and the session's first user message for the brief.
+
+    Scheduled every 10 minutes as Windows task "OpenCode Worker Rate-Limit
+    Check". Never modifies OpenCode sessions, inference servers or live config;
+    writes only the cooldown state (atomic temp+rename) and optional
+    -RecordPath log line.
+#>
+[CmdletBinding()]
+param(
+    [string]$CooldownStatePath = $null,
+    [int]$CooldownMinutes = 60,
+    [int]$LookbackMinutes = 15,
+    [string]$Now = $null,
+    [string]$OpenCodeBin = $null,
+    [string]$SessionsFixturePath = $null,
+    [string]$ActiveFixturePath = $null,
+    [string]$MessagesFixtureDir = $null,
+    [string]$DispatchLedgerPath = $null,   # optional orchestrator dispatch/retry ledger (read-only)
+    [string[]]$MarkRateLimited = @(),
+    [double]$MarkRetryAfterMs = 0,
+    [string[]]$MarkTimeout = @(),
+    [int]$MarkTimeoutMinutes = 5,
+    [string]$RegistryDir = $null,
+    [string]$RotationStatePath = $null,
+    [string]$SelectScript = $null,
+    [switch]$ExcludeLocalModels,
+    [switch]$SkipDetection,
+    [switch]$NoNextSelection,
+    [string]$RecordPath = $null
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-UtcNow {
+    if ($Now) { return [DateTime]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) }
+    return [DateTime]::UtcNow
+}
+function Iso([DateTime]$d) { $d.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+function ConvertTo-UtcOrNull {
+    param($Value)
+    if (-not $Value) { return $null }
+    try {
+        if ($Value -is [datetime]) { return ([datetime]$Value).ToUniversalTime() }
+        return [DateTime]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal)
+    } catch { return $null }
+}
+function ConvertFrom-EpochMs {
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    try {
+        $ms = [double]$Value
+        if ($ms -le 0) { return $null }
+        return [DateTimeOffset]::FromUnixTimeMilliseconds([long]$ms).UtcDateTime
+    } catch { return $null }
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+    # module source layout: <repo>/modules/factory-tools/tools -> <repo>
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+}
+$utc = Get-UtcNow
+$checkedAt = Iso $utc
+if ($CooldownMinutes -lt 1) { $CooldownMinutes = 1 }
+if ($CooldownMinutes -gt 60) { $CooldownMinutes = 60 }
+$maxCoolSeconds = $CooldownMinutes * 60
+if ($MarkTimeoutMinutes -lt 1) { $MarkTimeoutMinutes = 1 }
+if ($MarkTimeoutMinutes -gt $CooldownMinutes) { $MarkTimeoutMinutes = $CooldownMinutes }
+if ($LookbackMinutes -lt 1) { $LookbackMinutes = 1 }
+$lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
+if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
+if (-not $SelectScript) { $SelectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+
+# --- load existing cooldown state (tolerant; corrupt resets to empty) ---
+$models = @{}
+$loadWarnings = New-Object System.Collections.Generic.List[string]
+if (Test-Path -LiteralPath $CooldownStatePath) {
+    try {
+        $raw = [System.IO.File]::ReadAllText($CooldownStatePath)
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            $obj = $raw | ConvertFrom-Json
+            if ($obj.models) {
+                foreach ($p in $obj.models.PSObject.Properties) {
+                    $name = [string]$p.Name
+                    if (-not $name) { continue }
+                    $until = ConvertTo-UtcOrNull $p.Value.cool_off_until
+                    $at = ConvertTo-UtcOrNull $p.Value.rate_limited_at
+                    if ($until -and $at) {
+                        $models[$name] = [ordered]@{
+                            model = $name
+                            rate_limited_at = (Iso $at)
+                            cool_off_until = (Iso $until)
+                            source = $p.Value.source
+                            retry_after_ms = $p.Value.retry_after_ms
+                            last_status = $p.Value.last_status
+                        }
+                    }
+                }
+            }
+        }
+    } catch {
+        $models = @{}
+        $loadWarnings.Add("cooldown state unreadable; reset ($CooldownStatePath)")
+    }
+}
+
+$newCooledKeys = New-Object System.Collections.Generic.List[string]
+$notes = New-Object System.Collections.Generic.List[string]
+
+function Get-CoolSeconds {
+    param([double]$RetryMs)
+    $seconds = $maxCoolSeconds
+    if ($RetryMs -gt 0) { $seconds = [Math]::Ceiling($RetryMs / 1000.0) }
+    if ($seconds -lt 60) { $seconds = 60 }
+    if ($seconds -gt $maxCoolSeconds) { $seconds = $maxCoolSeconds }
+    return [int]$seconds
+}
+
+function Add-Cooldown {
+    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null, [int]$DurationSeconds = 0)
+    if (-not $ModelId) { return }
+    $dur = Get-CoolSeconds $RetryAfterMs
+    if ($DurationSeconds -gt 0) { $dur = [Math]::Min($DurationSeconds, $maxCoolSeconds) }
+    $until = $utc.AddSeconds($dur)
+    $rateAt = $utc
+    if ($models.ContainsKey($ModelId)) {
+        $existingUntil = ConvertTo-UtcOrNull $models[$ModelId].cool_off_until
+        if ($existingUntil -and $existingUntil -gt $until) { $until = $existingUntil }
+        $existingAt = ConvertTo-UtcOrNull $models[$ModelId].rate_limited_at
+        if ($existingAt -and $existingAt -lt $rateAt) { $rateAt = $existingAt }
+    }
+    $retryVal = $null
+    if ($RetryAfterMs -gt 0) { $retryVal = [long][Math]::Round($RetryAfterMs) }
+    $models[$ModelId] = [ordered]@{
+        model = $ModelId
+        rate_limited_at = (Iso $rateAt)
+        cool_off_until = (Iso $until)
+        source = $Source
+        retry_after_ms = $retryVal
+        last_status = $Status
+    }
+    if (-not ($newCooledKeys -contains $ModelId)) { $newCooledKeys.Add($ModelId) }
+}
+
+# --- manual rate-limit marks (immediate dispatch-failure path) ---
+foreach ($m in $MarkRateLimited) {
+    $mid = ([string]$m).Trim()
+    if (-not $mid) { continue }
+    Add-Cooldown -ModelId $mid -RetryAfterMs $MarkRetryAfterMs -Source 'manual' -Status 429
+}
+
+# --- manual timeout marks (dispatch timeout: rotate, never retry the same model) ---
+foreach ($m in $MarkTimeout) {
+    $mid = ([string]$m).Trim()
+    if (-not $mid) { continue }
+    Add-Cooldown -ModelId $mid -RetryAfterMs 0 -Source 'timeout' -Status 'timeout' -DurationSeconds ($MarkTimeoutMinutes * 60)
+}
+
+# --- OpenCode API access (or fixtures for hermetic tests) ---
+function Resolve-OpenCodeBin {
+    if ($OpenCodeBin) { return $OpenCodeBin }
+    $cmd = Get-Command opencode -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $fallback = Join-Path (Join-Path $env:USERPROFILE '.opencode') 'bin\opencode.exe'
+    if (Test-Path -LiteralPath $fallback) { return $fallback }
+    throw 'opencode CLI not found (pass -OpenCodeBin)'
+}
+function Get-ApiJson {
+    param([string]$Path, [string[]]$ExtraArgs = @())
+    $bin = Resolve-OpenCodeBin
+    $out = & $bin api get $Path @ExtraArgs 2>&1 | Out-String
+    $trim = $out.Trim()
+    if (-not ($trim.StartsWith('{') -or $trim.StartsWith('['))) {
+        throw "opencode api failed for $Path (exit=$LASTEXITCODE): $($trim.Substring(0, [Math]::Min(200, $trim.Length)))"
+    }
+    return ($trim | ConvertFrom-Json)
+}
+
+function Get-MessageField {
+    # Message payloads are read flat (fixtures, current API shape) with a
+    # nested `info` fallback; only fields the API already returns are read.
+    param($Msg, [string]$Name)
+    if ($null -eq $Msg) { return $null }
+    $v = $Msg.$Name
+    if ($null -ne $v) { return $v }
+    if ($Msg.info) { return $Msg.info.$Name }
+    return $null
+}
+function Get-MessageRole {
+    param($Msg)
+    $role = [string](Get-MessageField $Msg 'role')
+    if (-not $role) {
+        $type = [string](Get-MessageField $Msg 'type')
+        if ($type -eq 'user' -or $type -eq 'assistant') { $role = $type }
+    }
+    return $role
+}
+function Get-MessageText {
+    # Text parts only (tool/reasoning parts are never interpreted).
+    param($Msg)
+    $chunks = New-Object System.Collections.Generic.List[string]
+    $parts = $null
+    if ($Msg.parts) { $parts = $Msg.parts }
+    elseif ($Msg.info -and $Msg.info.parts) { $parts = $Msg.info.parts }
+    if ($parts) {
+        foreach ($p in @($parts)) {
+            if (-not $p) { continue }
+            if ($p.type -and [string]$p.type -ne 'text') { continue }
+            if ($p.text) { $chunks.Add([string]$p.text) }
+        }
+    }
+    if ($chunks.Count -eq 0) {
+        $direct = Get-MessageField $Msg 'text'
+        if (-not $direct) { $direct = Get-MessageField $Msg 'content' }
+        if ($direct -is [string] -and $direct) { $chunks.Add($direct) }
+    }
+    return ($chunks -join "`n")
+}
+function Get-MessageId {
+    param($Msg)
+    $id = [string](Get-MessageField $Msg 'id')
+    return $id
+}
+
+$sessionsScanned = 0
+$rateLimitsDetected = 0
+$scannedIds = New-Object System.Collections.Generic.List[string]
+$activeIds = @()
+# Read-only directive inputs (D-224 / #342): rate-limit events + first user
+# message (the brief) per session. Nothing here mutates a session.
+$rateLimitEvents = New-Object System.Collections.Generic.List[object]
+$briefBySession = @{}
+$sessionById = @{}
+
+if (-not $SkipDetection) {
+    $fixtureMode = [bool]($SessionsFixturePath -or $ActiveFixturePath -or $MessagesFixtureDir)
+
+    # sessions list
+    if ($SessionsFixturePath) {
+        $sessionsResp = [System.IO.File]::ReadAllText($SessionsFixturePath) | ConvertFrom-Json
+    } else {
+        $sessionsResp = Get-ApiJson -Path '/api/session' -ExtraArgs @('--param', 'limit=100')
+    }
+    # active session ids (running)
+    if ($ActiveFixturePath) {
+        $activeResp = [System.IO.File]::ReadAllText($ActiveFixturePath) | ConvertFrom-Json
+    } else {
+        $activeResp = Get-ApiJson -Path '/api/session/active'
+    }
+    $activeIds = @()
+    if ($activeResp -and $activeResp.data) {
+        foreach ($p in $activeResp.data.PSObject.Properties) { $activeIds += [string]$p.Name }
+    }
+
+    $sessionList = New-Object System.Collections.Generic.List[object]
+    $byId = @{}
+    if ($sessionsResp -and $sessionsResp.data) {
+        foreach ($s in @($sessionsResp.data)) {
+            if ($s -and $s.id) {
+                $sid = [string]$s.id
+                if (-not $byId.ContainsKey($sid)) { $byId[$sid] = $s; $sessionList.Add($s) }
+            }
+        }
+    }
+    # include active sessions missing from the list (API mode only)
+    if (-not $fixtureMode) {
+        foreach ($aid in $activeIds) {
+            if (-not $byId.ContainsKey($aid)) {
+                try {
+                    $one = Get-ApiJson -Path "/api/session/$aid"
+                    if ($one -and $one.data -and $one.data.id) { $byId[$aid] = $one.data; $sessionList.Add($one.data) }
+                } catch { $notes.Add("active session not readable: $aid") }
+            }
+        }
+    }
+
+    foreach ($s in $sessionList) {
+        $sid = [string]$s.id
+        if (-not $sid) { continue }
+        if (-not $s.parentID) { continue }   # subagents only (sessions with a parent)
+        $isActive = ($activeIds -contains $sid)
+        $updated = $null
+        if ($s.time -and $s.time.updated) { $updated = ConvertFrom-EpochMs $s.time.updated }
+        $recent = ($updated -and $updated -ge $lookbackStart)
+        if (-not ($isActive -or $recent)) { continue }
+
+        # messages
+        $msgResp = $null
+        if ($fixtureMode) {
+            if (-not $MessagesFixtureDir) { continue }
+            $mf = Join-Path $MessagesFixtureDir "$sid.json"
+            if (-not (Test-Path -LiteralPath $mf)) { continue }
+            $msgResp = [System.IO.File]::ReadAllText($mf) | ConvertFrom-Json
+        } else {
+            try { $msgResp = Get-ApiJson -Path "/api/session/$sid/message" }
+            catch { $notes.Add("messages not readable for $sid"); continue }
+        }
+        $sessionsScanned++
+        $scannedIds.Add($sid)
+        $sessionById[$sid] = $s
+        if (-not $msgResp -or -not $msgResp.data) { continue }
+
+        foreach ($msg in @($msgResp.data)) {
+            if (-not $msg) { continue }
+            # capture the brief once: first user message text (read-only)
+            if (-not $briefBySession.ContainsKey($sid)) {
+                if ((Get-MessageRole $msg) -eq 'user') {
+                    $briefText = Get-MessageText $msg
+                    if ($briefText) {
+                        $briefBySession[$sid] = [ordered]@{ message_id = (Get-MessageId $msg); text = $briefText }
+                    }
+                }
+            }
+            $err = $null
+            $atMs = $null
+            if ($msg.retry -and $msg.retry.error) {
+                $err = $msg.retry.error
+                if ($msg.retry.at) { $atMs = $msg.retry.at }
+            } elseif ($msg.error) {
+                $err = $msg.error
+                if ($msg.time -and $msg.time.updated) { $atMs = $msg.time.updated }
+            }
+            if (-not $err) { continue }
+
+            $errType = [string]$err.type
+            $errStatus = [string]$err.status
+            $errMsg = [string]$err.message
+            $isRateLimit = $false
+            if ($errType -match 'rate.?limit') { $isRateLimit = $true }
+            elseif ($errStatus -eq '429') { $isRateLimit = $true }
+            elseif ($errMsg -match 'rate.?limit|too many requests|\b429\b') { $isRateLimit = $true }
+            if (-not $isRateLimit) { continue }
+
+            $evtUtc = ConvertFrom-EpochMs $atMs
+            if (-not $evtUtc) {
+                if ($msg.time -and $msg.time.created) { $evtUtc = ConvertFrom-EpochMs $msg.time.created }
+                elseif ($msg.time -and $msg.time.updated) { $evtUtc = ConvertFrom-EpochMs $msg.time.updated }
+            }
+            if (-not $evtUtc) { $evtUtc = $utc }
+            if ($evtUtc -lt $lookbackStart) { continue }   # stale error outside the lookback window
+
+            $mid = $null
+            $pid2 = $null
+            if ($msg.model) { $mid = [string]$msg.model.id; $pid2 = [string]$msg.model.providerID }
+            if (-not $mid -or -not $pid2) { $notes.Add("rate-limit message without model in $sid"); continue }
+
+            $retryMs = 0.0
+            if ($err.retryAfterMs) { $retryMs = [double]$err.retryAfterMs }
+            elseif ($msg.retry -and $msg.retry.retryAfterMs) { $retryMs = [double]$msg.retry.retryAfterMs }
+
+            $modelKey = "$pid2/$mid"
+            Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status 429
+            $rateLimitsDetected++
+            $rateLimitEvents.Add([ordered]@{
+                session = $sid
+                model = $modelKey
+                message_id = (Get-MessageId $msg)
+                at = (Iso $evtUtc)
+            })
+        }
+    }
+}
+
+# --- persist state (atomic temp+rename; only active entries retained) ---
+$activeNow = @{}
+$modelsOut = [ordered]@{}
+foreach ($k in ($models.Keys | Sort-Object)) {
+    $u = ConvertTo-UtcOrNull $models[$k].cool_off_until
+    if ($u -and $u -gt $utc) {
+        $activeNow[$k] = $u
+        $modelsOut[$k] = $models[$k]
+    }
+}
+
+$cooledThis = @()
+foreach ($k in ($newCooledKeys | Select-Object -Unique | Sort-Object)) {
+    if ($modelsOut.Contains($k)) {
+        $cooledThis += [ordered]@{
+            model = $k
+            cool_off_until = $modelsOut[$k].cool_off_until
+            source = $modelsOut[$k].source
+            retry_after_ms = $modelsOut[$k].retry_after_ms
+        }
+    }
+}
+
+$stateObj = [ordered]@{
+    schema_version = '1.0'
+    updated_at = $checkedAt
+    last_check = [ordered]@{
+        checked_at = $checkedAt
+        lookback_minutes = $LookbackMinutes
+        sessions_scanned = $sessionsScanned
+        rate_limits_detected = $rateLimitsDetected
+        cooled_this_check = $cooledThis
+    }
+    models = $modelsOut
+}
+try {
+    $stateDir = Split-Path -Parent $CooldownStatePath
+    if ($stateDir -and -not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null }
+    $stateJson = $stateObj | ConvertTo-Json -Depth 20
+    $tmp = "$CooldownStatePath.tmp-$PID"
+    [System.IO.File]::WriteAllText($tmp, $stateJson, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $CooldownStatePath -Force
+} catch {
+    $notes.Add("could not persist cooldown state: $($_.Exception.Message)")
+}
+
+# --- next-priority preview (selector, read-only: no rotation advance, no probe) ---
+$nextSelection = $null
+if (-not $NoNextSelection) {
+    if (Test-Path -LiteralPath $SelectScript) {
+        $selParams = @{ Depth = 1; CooldownStatePath = $CooldownStatePath; NoRotationAdvance = $true; SkipLocalProbe = $true }
+        if ($Now) { $selParams['Now'] = $Now }
+        if ($RegistryDir) { $selParams['RegistryDir'] = $RegistryDir }
+        if ($RotationStatePath) { $selParams['RotationStatePath'] = $RotationStatePath }
+        if ($ExcludeLocalModels) { $selParams['ExcludeLocalModels'] = $true }
+        try {
+            $selRaw = & $SelectScript @selParams 2>&1 | Out-String
+            $selObj = $selRaw | ConvertFrom-Json
+            $nextSelection = [ordered]@{
+                depth = $selObj.depth
+                selected_model = $selObj.selected_model
+                fallback_chain = @($selObj.fallback_chain)
+                tier = $selObj.tier
+            }
+        } catch {
+            $nextSelection = [ordered]@{ error = "$($_.Exception.Message)" }
+        }
+    } else {
+        $nextSelection = [ordered]@{ error = "selector not found: $SelectScript" }
+    }
+}
+
+$activeList = @()
+foreach ($k in ($activeNow.Keys | Sort-Object)) {
+    $activeList += [ordered]@{
+        model = $k
+        rate_limited_at = $modelsOut[$k].rate_limited_at
+        cool_off_until = $modelsOut[$k].cool_off_until
+        source = $modelsOut[$k].source
+    }
+}
+
+# --- resume directives (D-224 / issue #342): read-only handoff, never a session write ---
+# One directive per session with a detected rate-limit event. The directive only
+# describes the resume; the orchestrator performs it (subagent tool, sessionID +
+# next_model). Idempotency: retry_key = sessionID|next_model; a session already
+# running, completed, or with that key recorded in the dispatch ledger is
+# suppressed (never emitted twice).
+$dispatchLedger = $null
+if ($DispatchLedgerPath) {
+    try {
+        if (Test-Path -LiteralPath $DispatchLedgerPath) {
+            $ledgerRaw = [System.IO.File]::ReadAllText($DispatchLedgerPath)
+            if (-not [string]::IsNullOrWhiteSpace($ledgerRaw)) { $dispatchLedger = $ledgerRaw | ConvertFrom-Json }
+        }
+    } catch {
+        $dispatchLedger = $null
+        $notes.Add("dispatch ledger unreadable; directives fall back to the selector preview ($DispatchLedgerPath)")
+    }
+}
+function Get-LedgerSession {
+    param($Ledger, [string]$Sid)
+    if (-not $Ledger -or -not $Ledger.sessions) { return $null }
+    $prop = $Ledger.sessions.PSObject.Properties[$Sid]
+    if ($prop) { return $prop.Value }
+    return $null
+}
+function Get-TaskLabel {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    $m = [regex]::Match($Text, '\bT\d{2,4}\b|#\d+')
+    if ($m.Success) { return $m.Value }
+    return $null
+}
+
+$resumeDirectives = New-Object System.Collections.Generic.List[object]
+$suppressedDirectives = New-Object System.Collections.Generic.List[object]
+$eventsBySession = @{}
+foreach ($ev in $rateLimitEvents) {
+    if (-not $eventsBySession.ContainsKey($ev.session)) { $eventsBySession[$ev.session] = New-Object System.Collections.Generic.List[object] }
+    $eventsBySession[$ev.session].Add($ev)
+}
+foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
+    $evts = $eventsBySession[$sid]
+    $latest = $evts[0]
+    foreach ($ev in $evts) { if ([string]$ev.at -ge [string]$latest.at) { $latest = $ev } }
+    $sessObj = $sessionById[$sid]
+    $ledgerEntry = Get-LedgerSession $dispatchLedger $sid
+
+    # models already tried for this session: this session's 429 models, every
+    # model this session cooled off, and the ledger's attempted list
+    $attempted = New-Object System.Collections.Generic.List[string]
+    foreach ($ev in $evts) { if ($ev.model -and -not ($attempted -contains [string]$ev.model)) { $attempted.Add([string]$ev.model) } }
+    foreach ($k in $modelsOut.Keys) {
+        if ([string]$modelsOut[$k].source -eq "session:$sid" -and -not ($attempted -contains $k)) { $attempted.Add($k) }
+    }
+    if ($ledgerEntry -and $ledgerEntry.attempted_models) {
+        foreach ($am in @($ledgerEntry.attempted_models)) {
+            $amId = [string]$am
+            if ($amId -and -not ($attempted -contains $amId)) { $attempted.Add($amId) }
+        }
+    }
+
+    # ordered chain: the dispatch's recorded fallback_chain when the ledger has
+    # it, otherwise the existing selector preview (same logic, no new chain)
+    $chain = New-Object System.Collections.Generic.List[string]
+    $chainSource = 'unavailable'
+    if ($ledgerEntry -and $ledgerEntry.fallback_chain) {
+        foreach ($cm in @($ledgerEntry.fallback_chain)) {
+            $cmId = [string]$cm
+            if ($cmId -and -not ($chain -contains $cmId)) { $chain.Add($cmId) }
+        }
+        if ($chain.Count -gt 0) { $chainSource = 'dispatch-ledger' }
+    }
+    if ($chainSource -eq 'unavailable' -and $nextSelection -and -not $nextSelection.error -and $nextSelection.fallback_chain) {
+        foreach ($cm in @($nextSelection.fallback_chain)) {
+            $cmId = [string]$cm
+            if ($cmId -and -not ($chain -contains $cmId)) { $chain.Add($cmId) }
+        }
+        if ($chain.Count -gt 0) { $chainSource = 'selector' }
+    }
+
+    $remaining = New-Object System.Collections.Generic.List[string]
+    foreach ($cm in $chain) {
+        if ($attempted -contains $cm) { continue }      # never retry a failed/attempted model
+        if ($activeNow.ContainsKey($cm)) { continue }   # never repeat a cooled model
+        if (-not ($remaining -contains $cm)) { $remaining.Add($cm) }
+    }
+    $nextModel = $null
+    if ($remaining.Count -gt 0) { $nextModel = $remaining[0] }
+    $chainExhausted = ($chainSource -ne 'unavailable' -and $remaining.Count -eq 0)
+    $escalate = ($chainExhausted -or -not $nextModel)
+    $retryKey = "$sid|exhausted"
+    if ($nextModel) { $retryKey = "$sid|$nextModel" }
+
+    # D-224: in-session resume is the default; spawn-fallback only when the
+    # ledger says the child cannot be resumed (gone/compacted/different parent)
+    $resumable = $true
+    $ledgerStatus = ''
+    if ($ledgerEntry) {
+        $ledgerStatus = [string]$ledgerEntry.status
+        if ($ledgerEntry.PSObject.Properties['resumable'] -and $ledgerEntry.resumable -eq $false) { $resumable = $false }
+        if (@('gone', 'compacted', 'unresumable') -contains $ledgerStatus) { $resumable = $false }
+    }
+    $mode = 'resume-in-session'
+    if (-not $resumable) { $mode = 'spawn-fallback' }
+
+    $suppress = $null
+    if ($activeIds -contains $sid) { $suppress = 'session-running' }
+    elseif (@('completed', 'done') -contains $ledgerStatus) { $suppress = 'session-completed' }
+    elseif ($ledgerStatus -eq 'running') { $suppress = 'session-running' }
+    elseif ($ledgerEntry -and $ledgerEntry.retry_keys -and (@($ledgerEntry.retry_keys) -contains $retryKey)) { $suppress = 'retry-recorded' }
+
+    # brief reference: ledger path/text wins; else the session's first user message
+    $brief = [ordered]@{ source = 'unavailable'; message_id = $null; path = $null; text = $null }
+    if ($ledgerEntry -and $ledgerEntry.brief) {
+        $brief.source = 'dispatch-ledger'; $brief.path = [string]$ledgerEntry.brief
+    } elseif ($ledgerEntry -and $ledgerEntry.brief_text) {
+        $brief.source = 'dispatch-ledger'; $brief.text = [string]$ledgerEntry.brief_text
+    } elseif ($briefBySession.ContainsKey($sid)) {
+        $brief.source = 'session-message'
+        $brief.message_id = $briefBySession[$sid].message_id
+        $brief.text = $briefBySession[$sid].text
+    }
+
+    $task = $null
+    if ($ledgerEntry -and $ledgerEntry.task) { $task = [string]$ledgerEntry.task }
+    if (-not $task -and $sessObj -and $sessObj.title) { $task = Get-TaskLabel ([string]$sessObj.title) }
+    if (-not $task -and $brief.text) { $task = Get-TaskLabel ([string]$brief.text) }
+
+    $agentName = $null
+    $parentId = $null
+    if ($sessObj) { $agentName = [string]$sessObj.agent; $parentId = [string]$sessObj.parentID }
+
+    $directive = [ordered]@{
+        sessionID = $sid
+        task = $task
+        agent = $agentName
+        parentID = $parentId
+        failed_model = [string]$latest.model
+        failed_message_id = [string]$latest.message_id
+        rate_limited_at = [string]$latest.at
+        mode = $mode
+        next_model = $nextModel
+        next_selection = [ordered]@{
+            depth = $null
+            selected_model = $nextModel
+            fallback_chain = @($remaining)
+        }
+        chain_source = $chainSource
+        chain_remaining = @($remaining)
+        chain_exhausted = [bool]$chainExhausted
+        escalate = [bool]$escalate
+        retry_key = $retryKey
+        brief = $brief
+        suppressed = $false
+        suppression_reason = $null
+    }
+    if ($nextSelection) { $directive.next_selection.depth = $nextSelection.depth }
+    if ($suppress) {
+        $directive.suppressed = $true
+        $directive.suppression_reason = $suppress
+        $suppressedDirectives.Add($directive)
+    } else {
+        $resumeDirectives.Add($directive)
+    }
+}
+
+$result = [ordered]@{
+    checked_at = $checkedAt
+    cooldown_minutes = $CooldownMinutes
+    lookback_minutes = $LookbackMinutes
+    sessions_scanned = $sessionsScanned
+    scanned_sessions = @($scannedIds)
+    rate_limits_detected = $rateLimitsDetected
+    cooled_this_check = $cooledThis
+    active_cooldowns = $activeList
+    next_selection = $nextSelection
+    resume_directives = $resumeDirectives.ToArray()
+    suppressed_resume_directives = $suppressedDirectives.ToArray()
+    notes = @($loadWarnings) + @($notes)
+}
+$json = $result | ConvertTo-Json -Depth 20
+Write-Output $json
+if ($RecordPath) {
+    try {
+        $rdir = Split-Path -Parent $RecordPath
+        if ($rdir -and -not (Test-Path -LiteralPath $rdir)) { New-Item -ItemType Directory -Force -Path $rdir | Out-Null }
+        Add-Content -LiteralPath $RecordPath -Value ($json -replace "`r?`n", ' ')
+    } catch { }
+}
+exit 0
