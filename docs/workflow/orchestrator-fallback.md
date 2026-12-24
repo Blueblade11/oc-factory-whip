@@ -61,24 +61,30 @@ the fallback is opt-in. The adapter contract is documented in
 ## Diagnostics
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -ProbeOnly
+pwsh -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -ProbeOnly
 ```
 
 ## One-shot enforce
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -Quiet
+pwsh -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -Quiet
 ```
 
 ## Scheduled-task deployment (DOCUMENTED ONLY - do NOT register live)
 
+**Canonical registration (this machine):** OpenCode shell cron
+`orchestrator-model-fallback` (`*/5 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md).
+
 Registration is an owner/coordinator deployment step, not performed by this
-script and not performed by the implementer. Example (run manually by the owner
-after verification):
+script and not performed by the implementer. The Windows Scheduled Task example
+below is a legacy/manual fallback for a machine without the OpenCode cron
+(use `pwsh` per T397/#489 PS7-only policy):
 
 ```powershell
 schtasks /Create /F /TN "Orchestrator Model Fallback" /SC MINUTE /MO 5 ^
-  /TR "powershell -NoProfile -ExecutionPolicy Bypass -File \"<deploy root>\tools\orchestrator-fallback.ps1\" -Quiet"
+  /TR "pwsh -NoProfile -ExecutionPolicy Bypass -File \"<deploy root>\tools\orchestrator-fallback.ps1\" -Quiet"
 ```
 
 Adjust the path to the deployed copy as needed. The task runs every 5 minutes and

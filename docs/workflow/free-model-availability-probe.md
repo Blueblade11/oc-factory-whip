@@ -129,9 +129,14 @@ pwsh tools/worker-model-availability-probe-tests.ps1             # offline tests
 
 ## Daily scheduled task (deployment step - NOT registered by this change)
 
-The task is documented only; nothing is registered live. To deploy on the
-machine that runs the harness (one run per day, after the weekly registry
-refresh window):
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-model-availability-probe` (`10 5 * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md).
+
+The Windows Scheduled Task example below is a legacy/manual fallback; nothing
+is registered live by this doc. To deploy on a machine without the OpenCode
+cron (one run per day, after the weekly registry refresh window):
 
 ```powershell
 $action  = New-ScheduledTaskAction -Execute 'pwsh.exe' `
@@ -160,7 +165,6 @@ patterns.
 
 ```powershell
 pwsh tools/worker-model-availability-probe-tests.ps1                              # 78 assertions
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/worker-model-availability-probe-tests.ps1
 ```
 
 ## Limitations
