@@ -30,7 +30,7 @@ Mandatory before any engine edit:
 1. Take a backup copy outside the write pipeline (separate command, verified non-zero).
 2. Apply the change with an exact-string edit / validated transform.
 3. Read back and validate before moving on: file length > 0, expected content present, and a parse/`-?` check succeeds where applicable.
-4. Run `harness-tests.ps1` (PS7 + PS5.1) before commit.
+4. Run `harness-tests.ps1` (PowerShell 7) before commit.
 
 ## Per-project state
 
@@ -76,7 +76,7 @@ reader. A board may additionally carry a SQLite mirror, created explicitly with
   mirror transaction rolls back; rebuild with `migrate -Force`.
 - The mirror never changes engine reads (no cutover), and `authoritative_store`
   stays `legacy-json`. On hosts without Python the engine runs the plain JSON
-  backend unchanged (D2); Windows PowerShell 5.1 keeps working without SQLite.
+  backend unchanged (D2) - no SQLite is required.
 
 ## Task model
 
@@ -583,9 +583,8 @@ in the issue body. `Category — Description` is the canonical recommended style
   writes (I85D journal-first); the probe cache itself (`lastProbe`/`lastOk`)
   is deliberately NOT replayed — a rebuild leaves it empty so the next dispatch
   re-probes (only the write ORDER changed; T-85o4/o5).
-- **PowerShell 5.1 + 7 compatibility** — the engine and self-tests run on both
-  Windows PowerShell 5.1 and PowerShell 7+ (JSON hashtable fallback, edition-safe
-  sorting, UTF-8 BOM for 5.1 parsing).
+- **PowerShell 7+ requirement** — the engine and self-tests require PowerShell 7+
+  (`pwsh`); Windows PowerShell 5.1 is no longer supported or tested.
 
 ### Hardening (2026-12-14, audit issue #20)
 
@@ -917,7 +916,7 @@ represented as completed):**
    (verifier/orchestrator), exactly like the existing stage-1..6 evidence
    convention.
 
-**Regression coverage (suite T-84 — 40 new regression checks, both editions):** claimed-
+**Regression coverage (suite T-84 — 40 new regression checks, PowerShell 7):** claimed-
 without-dispatch; fabricated/mismatched result (+ evidence/`-Expect` refusal at
 the receipt layer); error-claimed-success; success-without-state-change;
 ambiguous-stays-unverified; genuine-execution-verified-outcome accepted end to
@@ -1177,4 +1176,4 @@ suite-reported count (I85F).
   `update` verb applied once; asserts both projects' `tasks.json` byte-identical,
   one `engine-update` journal event each (prior lines intact), updated engine
   serves both projects (`stats` reports the source version), source engine
-  unchanged. 9/9 on PS 5.1 + 7; hermetic (temp dirs only).
+  unchanged. 9/9 on PowerShell 7; hermetic (temp dirs only).

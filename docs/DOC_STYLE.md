@@ -44,7 +44,7 @@ file, defaults are:
 Additional paths may be excluded for concurrent work with
 `-ExcludePath docs/path.md`; canonical records are always excluded. Exit 0 =
 pass, 1 = violation, 2 = usage/IO error. Tests: `pwsh tools/docs-linter-tests.ps1`
-(hermetic, both PowerShell editions).
+(hermetic, PowerShell 7).
 
 Merge-readiness runs the linter as a mechanical gate
 (`tools/merge-readiness.ps1`; `-DocsRoot`, `-SkipDocsLint`). A clean docs tree
