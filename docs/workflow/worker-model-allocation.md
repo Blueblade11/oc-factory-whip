@@ -16,7 +16,7 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4-flash` |
+| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4-flash` |
 | **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
