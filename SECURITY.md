@@ -33,8 +33,11 @@ Coding subagents (`implementer`, `general`, `build`) run in their own git
 worktree + branch; the `opencode-worktrees` plugin refuses edits, shell
 commands and git operations targeting the main checkout. This contains
 parallel agents and protects the orchestrator's uncommitted work. It is
-pattern-based (common reach-paths), not a sandbox — treat it as collision
+pattern-based (common reach-paths), not a sandbox - treat it as collision
 avoidance plus a guardrail, not a security sandbox against a hostile agent.
+
+Full threat model, protected vs. unprotected resources, phased hybrid path
+(Phase 0-5), and the secret-injection standard: `docs/workflow/container-isolation.md`.
 
 ## 4. Inference-layer hard rules (Basalt-Ada)
 

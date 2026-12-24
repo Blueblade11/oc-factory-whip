@@ -197,7 +197,8 @@ this repo is now the designated target, D-001).
 | [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md) | Full 2026-12-14 audit: feature inventory, agent architecture, workflows, assessments, roadmap |
 | [`docs/features/central-engine-design.md`](docs/features/central-engine-design.md) | Central-engine design (C001–C005): registry, atomic update, pins, mission tests |
 | [`docs/workflow/github-identity.md`](docs/workflow/github-identity.md) | GitHub identity separation (Blueblade11 owner / OscarOcHarness developer), access automation, merge authority |
-| [`docs/workflow/autonomous-merge-policy.md`](docs/workflow/autonomous-merge-policy.md) | Policy-controlled autonomous merges: gates G1–G8, hard rules, branch-protection spec, readiness tooling |
+| [`docs/workflow/autonomous-merge-policy.md`](docs/workflow/autonomous-merge-policy.md) | Policy-controlled autonomous merges: gates G1-G8, hard rules, branch-protection spec, readiness tooling |
+| [`docs/workflow/container-isolation.md`](docs/workflow/container-isolation.md) | Container isolation threat model, phased hybrid path, and secret-injection standard (T466, T471) |
 
 ## Hard safety rules (inherited)
 
