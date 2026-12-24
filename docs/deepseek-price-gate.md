@@ -3,8 +3,8 @@
 Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests**
 through a UTC price gate, so no request is ever sent to `api.deepseek.com`
 during DeepSeek's official peak hours. Python standard library only
-(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on both
-Windows PowerShell 5.1 and pwsh 7.
+(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on
+PowerShell 7 (`pwsh`).
 
 Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
 and in the runbook below.
@@ -130,8 +130,8 @@ A corrupt or missing calendar file makes the proxy refuse to start.
 
 ## Runbook
 
-All commands from `tools/deepseek-gate/` (use `pwsh` or `powershell`, both
-work; scripts are UTF-8 BOM for 5.1 safety).
+All commands from `tools/deepseek-gate/` (use `pwsh`; scripts are UTF-8
+with BOM).
 
 **Enable the gate:**
 
@@ -213,7 +213,7 @@ config/calendar validation, weekday/weekend boundary sweeps, holiday exemption
 and coverage-gap treatment, next-peak math, proxy integration with injected
 clock (402 block, forwarding, 5xx→502, SSE streaming, health/status,
 `enabled:false`, 413 cap, log-failure fallback), canary key hygiene,
-fail-closed subprocesses, and `set-gate.ps1` on both pwsh 7 and PS 5.1 temp
+fail-closed subprocesses, and `set-gate.ps1` on pwsh 7 temp
 copies. Full case list: `tools/deepseek-gate/test_gate.py`.
 
 ### DST independence

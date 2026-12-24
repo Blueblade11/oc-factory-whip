@@ -15,12 +15,6 @@ From the repository root:
 pwsh tools/dashboard/launch.ps1
 ```
 
-or with Windows PowerShell 5.1:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/dashboard/launch.ps1
-```
-
 The launcher prints the bound URL (e.g. `http://127.0.0.1:51234/`) and opens it
 in your default browser unless `-NoBrowser` is given. Press **Ctrl+C** to stop;
 the listener is closed in a `finally` block.
@@ -43,7 +37,7 @@ pwsh tools/dashboard/launch.ps1 -SmokeTest
 ```
 
 The `.ps1` is saved as UTF-8 **with BOM** per repo convention and uses only
-PowerShell 5.1-compatible syntax (no ternary, no `??`, no pwsh-only cmdlets).
+conservative PowerShell syntax (no ternary, no `??`, no pwsh-only cmdlets).
 
 ## Endpoints
 
@@ -110,7 +104,7 @@ own URL in a browser.
 
 ## Files
 
-- `launch.ps1` — PowerShell HTTP launcher (PS 5.1 + pwsh 7)
+- `launch.ps1` — PowerShell HTTP launcher (PowerShell 7)
 - `index.html` — dashboard shell
 - `style.css` - light default theme with dark override via data-theme
 - `architecture-data.js` — static structured architecture model (`ARCH_DATA`)

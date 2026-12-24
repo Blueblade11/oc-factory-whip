@@ -87,4 +87,4 @@ Exit codes: `0` ok/no-op, `1` error (no write), `2` fallback applied,
 - `tools/orchestrator-fallback-tests.ps1`
 
 Both suites are offline and host-neutral: synthetic `demo/*` model IDs and a
-loopback mock server only. They run on Windows PowerShell 5.1 and PowerShell 7.
+loopback mock server only. They run on PowerShell 7.

@@ -77,6 +77,6 @@ Verdicts are only as fresh as the last fetch - the audit never fetches. Run
 
 ## Tests
 
-`pwsh tools/git-hygiene-audit-tests.ps1` runs hermetic TEMP fixtures under both
-PowerShell editions and asserts classifications, JSON validity, zero mutations
+`pwsh tools/git-hygiene-audit-tests.ps1` runs hermetic TEMP fixtures on
+PowerShell 7 and asserts classifications, JSON validity, zero mutations
 and that no destructive flag is ever suggested.
