@@ -1,0 +1,728 @@
+{
+  "edges": [
+    {
+      "declared": false,
+      "evidence": [
+        "modules/tools/agent-budget.ps1",
+        "modules/tools/global-pause.ps1",
+        "modules/tools/merge-readiness.ps1"
+      ],
+      "exemptReason": null,
+      "from": "compat-shims",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "docs/workflow/*"
+      ],
+      "exemptReason": null,
+      "from": "docs",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "doc",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "docs/workflow/*"
+      ],
+      "exemptReason": null,
+      "from": "docs",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "doc",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-adapters/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-adapters",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-config",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-agents/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-agents",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-commands/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-commands",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-core/engine/harness.ps1:4227 (update forwarder)",
+        "modules/factory-core/engine/harness-tests.ps1:3292+ (global-pause/play)"
+      ],
+      "exemptReason": "engine update/audit forwarder to tools; control-plane edge exempt from runtime downward rule (design §2.1 C1)",
+      "from": "factory-core",
+      "layerExempt": true,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "control",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-skills/skills/project-intake-triage/SKILL.md:22"
+      ],
+      "exemptReason": null,
+      "from": "factory-skills",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "doc",
+      "uncertain": true
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-tools/tools/model-schedule/deepseek-peak-gate.ps1:194",
+        "modules/factory-tools/tools/model-schedule/set-time-routed-model.ps1:275"
+      ],
+      "exemptReason": null,
+      "from": "factory-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-adapters",
+      "type": "runtime",
+      "uncertain": true
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-tools/tools/bootstrap.ps1",
+        "modules/factory-tools/tools/factory-modules.ps1",
+        "modules/factory-tools/tools/doctor.ps1"
+      ],
+      "exemptReason": null,
+      "from": "factory-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-agents",
+      "type": "control",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-tools/tools/bootstrap.ps1 (deploys commands)"
+      ],
+      "exemptReason": "control-plane deploy edge; exempt from runtime downward rule (design §2.1)",
+      "from": "factory-tools",
+      "layerExempt": true,
+      "layerLegal": true,
+      "to": "factory-commands",
+      "type": "control",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-tools/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-config",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-tools/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-tools/tools/bootstrap.ps1 (deploys skills)"
+      ],
+      "exemptReason": "control-plane deploy edge; exempt from runtime downward rule (design §2.1)",
+      "from": "factory-tools",
+      "layerExempt": true,
+      "layerLegal": true,
+      "to": "factory-skills",
+      "type": "control",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "modules/factory-tools/tools/bootstrap.ps1 (deploys themes)"
+      ],
+      "exemptReason": null,
+      "from": "factory-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-themes",
+      "type": "control",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "orchestration/harness/*"
+      ],
+      "exemptReason": null,
+      "from": "orchestration-docs",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "doc",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "tools/ mirrors module-managed factory-tools (operational subset)"
+      ],
+      "exemptReason": null,
+      "from": "repo-tools",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "runtime",
+      "uncertain": true
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "tests exercise harness/core behaviors"
+      ],
+      "exemptReason": null,
+      "from": "tests",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "test",
+      "uncertain": false
+    },
+    {
+      "declared": false,
+      "evidence": [
+        "tests/*.ps1 exercise tools"
+      ],
+      "exemptReason": null,
+      "from": "tests",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-tools",
+      "type": "test",
+      "uncertain": false
+    }
+  ],
+  "id": "oc-factory-whip",
+  "layers": [
+    {
+      "id": 0,
+      "label": "Foundations",
+      "rationale": "no runtime dependencies; consumed by everything"
+    },
+    {
+      "id": 1,
+      "label": "Kernel",
+      "rationale": "engine + adapters"
+    },
+    {
+      "id": 2,
+      "label": "Agent surface",
+      "rationale": "agent definitions depend on core"
+    },
+    {
+      "id": 3,
+      "label": "Control plane",
+      "rationale": "tooling deploys/verifies modules; runtime deps point down to core/config"
+    },
+    {
+      "id": 4,
+      "label": "Interfaces & content",
+      "rationale": "commands/skills/shims/tests consume tools/core"
+    },
+    {
+      "id": 5,
+      "label": "Documentation",
+      "rationale": "docs reference packages but are not runtime deps"
+    }
+  ],
+  "metadata": {
+    "bodySha256": "AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574",
+    "generatedAt": "2026-12-23T00:00:00Z",
+    "generator": "pdg-build.ps1",
+    "generatorVersion": "1.0.0",
+    "immutable": true,
+    "sourceRevision": "d75e0ae9"
+  },
+  "metrics": {
+    "blastRadius": {
+      "compat-shims": [],
+      "docs": [],
+      "factory-adapters": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-agents": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-commands": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-config": [
+        "compat-shims",
+        "docs",
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-core": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-skills": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-themes": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "factory-tools": [
+        "compat-shims",
+        "docs",
+        "factory-agents",
+        "factory-commands",
+        "factory-core",
+        "factory-skills",
+        "factory-tools",
+        "orchestration-docs",
+        "repo-tools",
+        "tests"
+      ],
+      "orchestration-docs": [],
+      "repo-tools": [],
+      "tests": []
+    },
+    "cycles": [
+      {
+        "edgeClasses": [
+          "control",
+          "doc",
+          "runtime"
+        ],
+        "packages": [
+          "factory-adapters",
+          "factory-agents",
+          "factory-commands",
+          "factory-config",
+          "factory-core",
+          "factory-skills",
+          "factory-themes",
+          "factory-tools"
+        ],
+        "severity": "platform"
+      }
+    ],
+    "dependencyCone": {
+      "compat-shims": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "docs": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "factory-adapters": [
+        "factory-config"
+      ],
+      "factory-agents": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "factory-commands": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "factory-config": [],
+      "factory-core": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "factory-skills": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "factory-themes": [],
+      "factory-tools": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "orchestration-docs": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "repo-tools": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
+      "tests": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ]
+    },
+    "fanIn": {
+      "compat-shims": 0,
+      "docs": 0,
+      "factory-adapters": 1,
+      "factory-agents": 1,
+      "factory-commands": 1,
+      "factory-config": 2,
+      "factory-core": 5,
+      "factory-skills": 1,
+      "factory-themes": 1,
+      "factory-tools": 7,
+      "orchestration-docs": 0,
+      "repo-tools": 0,
+      "tests": 0
+    },
+    "fanOut": {
+      "compat-shims": 1,
+      "docs": 2,
+      "factory-adapters": 1,
+      "factory-agents": 1,
+      "factory-commands": 1,
+      "factory-config": 0,
+      "factory-core": 1,
+      "factory-skills": 1,
+      "factory-themes": 0,
+      "factory-tools": 7,
+      "orchestration-docs": 1,
+      "repo-tools": 1,
+      "tests": 2
+    },
+    "largestCone": [
+      "compat-shims",
+      "docs",
+      "factory-agents",
+      "factory-commands",
+      "factory-core",
+      "factory-skills",
+      "factory-tools",
+      "orchestration-docs",
+      "repo-tools",
+      "tests",
+      "factory-adapters"
+    ],
+    "mostDependedUpon": [
+      "factory-tools",
+      "factory-core",
+      "factory-config",
+      "factory-adapters",
+      "factory-agents",
+      "factory-commands",
+      "factory-skills",
+      "factory-themes"
+    ],
+    "violations": [],
+    "widestBlastRadius": [
+      "factory-config",
+      "factory-adapters",
+      "factory-agents",
+      "factory-commands",
+      "factory-core",
+      "factory-skills",
+      "factory-themes",
+      "factory-tools"
+    ]
+  },
+  "packages": [
+    {
+      "kind": "shim",
+      "layer": 4,
+      "layerOverride": true,
+      "manifest": "",
+      "name": "compat-shims",
+      "path": "modules/tools",
+      "sha256": "",
+      "version": ""
+    },
+    {
+      "kind": "doc-group",
+      "layer": 5,
+      "layerOverride": true,
+      "manifest": "",
+      "name": "docs",
+      "path": "docs",
+      "sha256": "",
+      "version": ""
+    },
+    {
+      "kind": "module",
+      "layer": 1,
+      "layerOverride": true,
+      "manifest": "modules/factory-adapters/manifest.json",
+      "name": "factory-adapters",
+      "path": "modules/factory-adapters",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 2,
+      "layerOverride": true,
+      "manifest": "modules/factory-agents/manifest.json",
+      "name": "factory-agents",
+      "path": "modules/factory-agents",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 4,
+      "layerOverride": true,
+      "manifest": "modules/factory-commands/manifest.json",
+      "name": "factory-commands",
+      "path": "modules/factory-commands",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 0,
+      "layerOverride": true,
+      "manifest": "modules/factory-config/manifest.json",
+      "name": "factory-config",
+      "path": "modules/factory-config",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 1,
+      "layerOverride": true,
+      "manifest": "modules/factory-core/manifest.json",
+      "name": "factory-core",
+      "path": "modules/factory-core",
+      "sha256": "",
+      "version": "2.2.5"
+    },
+    {
+      "kind": "module",
+      "layer": 4,
+      "layerOverride": true,
+      "manifest": "modules/factory-skills/manifest.json",
+      "name": "factory-skills",
+      "path": "modules/factory-skills",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 0,
+      "layerOverride": true,
+      "manifest": "modules/factory-themes/manifest.json",
+      "name": "factory-themes",
+      "path": "modules/factory-themes",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "module",
+      "layer": 3,
+      "layerOverride": true,
+      "manifest": "modules/factory-tools/manifest.json",
+      "name": "factory-tools",
+      "path": "modules/factory-tools",
+      "sha256": "",
+      "version": "1.0.0"
+    },
+    {
+      "kind": "doc-group",
+      "layer": 5,
+      "layerOverride": true,
+      "manifest": "",
+      "name": "orchestration-docs",
+      "path": "orchestration",
+      "sha256": "",
+      "version": ""
+    },
+    {
+      "kind": "tool-group",
+      "layer": 4,
+      "layerOverride": true,
+      "manifest": "",
+      "name": "repo-tools",
+      "path": "tools",
+      "sha256": "",
+      "version": ""
+    },
+    {
+      "kind": "test",
+      "layer": 4,
+      "layerOverride": true,
+      "manifest": "",
+      "name": "tests",
+      "path": "tests",
+      "sha256": "",
+      "version": ""
+    }
+  ],
+  "schema": 1
+}
