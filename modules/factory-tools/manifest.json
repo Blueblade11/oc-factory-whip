@@ -44,12 +44,12 @@
     {
       "src": "tools/boundary-check-tests.ps1",
       "dest": "tools/boundary-check-tests.ps1",
-      "sha256": "C414ED1121B74FB9C1D2B6EF52E06B9E3BE7CBFF8B5B21BDC3B9A63D88BCA339"
+      "sha256": "A459FA1C92B3360C28156984AC0F2341D9347CA8D37697ED2273390CBCD32FB2"
     },
     {
       "src": "tools/boundary-check.ps1",
       "dest": "tools/boundary-check.ps1",
-      "sha256": "842BA87819469EA22CC9A358F652CB10112840BFB143118BC7F117303706E741"
+      "sha256": "84F1EEB11AC2149DF369931F46B30C1867DAE71EF6187B154FBDCAB0E2871701"
     },
     {
       "src": "tools/context-budget-compact-tests.ps1",
