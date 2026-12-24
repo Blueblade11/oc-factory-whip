@@ -93,6 +93,7 @@ For multi-step project work, run the harness
   subagents cannot spawn children, so every dispatch must be complete in
   itself. Prefer the `implementer` / `verifier` / `documenter` agents when
   available; fall back to `general`/`explore` with the same role brief.
+- **Dispatch gate & queue (T459 / #573)**: before EVERY subagent dispatch run `tools/dispatch-gate.ps1`. On HOLD, enqueue each pending ready dispatch with `-Enqueue -Ticket <taskId>:<attempt> -ChildKind <kind> -Priority <p>` so no HOLD turn ends with unqueued ready work, and include a `-QueueStatus` summary in the owner status report. Drain queued tickets with `-Wait`/`-Dequeue` (or an automation wake-up) as capacity frees; queued tickets release only on a fresh GO, preserving T366 FIFO+priority order. The 20-worker cap is enforced by `tools/agent-budget.ps1` (never re-implemented here); HOLD still blocks dispatch.
 - **Dispatch model selection (current harness)**: before each subagent
   dispatch run
   `pwsh -NoProfile -ExecutionPolicy Bypass -File tools/worker-model-select.ps1 -Depth <N>`

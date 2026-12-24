@@ -270,6 +270,87 @@ try {
         Write-Host '  SKIP  N1 other PowerShell edition (not installed)'
     }
 
+    # ========================================================================
+    Write-Host 'P. orchestrator-loop-level (T459 / #573): auto-enqueue + drain'
+    $spP = New-StatePath 'loopstate'
+    $qpP = New-QueuePath 'loopq'
+    $readyIds = @('T10', 'T11', 'T12')
+    $prioMap = @{ 'T10' = 5; 'T11' = 10; 'T12' = 1 }
+    foreach ($rid in $readyIds) {
+        $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spP -QueuePath $qpP -Now $now -Enqueue -Ticket "$rid`:1" -ChildKind standard -Priority $prioMap[$rid] -Json 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $j = $out | ConvertFrom-Json
+        Assert "P1 auto-enqueue $rid on HOLD -> QUEUED" ($code -eq 3 -and $j.verdict -eq 'QUEUED') "exit=$code verdict=$($j.verdict)"
+    }
+    $qs = Read-DispatchQueue -Path $qpP
+    Assert 'P2 queue depth matches ready work (no silent drops)' (@($qs.Tickets).Count -eq $readyIds.Count) "depth=$(@($qs.Tickets).Count)"
+    $queuedIds = @($qs.Tickets | ForEach-Object { [string]$_.id })
+    $allQueued = $true
+    foreach ($rid in $readyIds) { if ($queuedIds -notcontains "$rid`:1") { $allQueued = $false } }
+    Assert 'P3 every ready task has a ticket (no silent drops)' $allQueued "ids=$($queuedIds -join ',')"
+    # duplicate prevention under loop re-enqueue
+    foreach ($rid in $readyIds) {
+        $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spP -QueuePath $qpP -Now $now -Enqueue -Ticket "$rid`:1" -ChildKind standard -Priority $prioMap[$rid] -Json 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $j = $out | ConvertFrom-Json
+        Assert "P4 duplicate re-enqueue $rid stays QUEUED" ($code -eq 3 -and $j.verdict -eq 'QUEUED') "exit=$code verdict=$($j.verdict)"
+    }
+    $qs = Read-DispatchQueue -Path $qpP
+    Assert 'P5 no duplicate tickets after re-enqueue' (@($qs.Tickets).Count -eq $readyIds.Count) "depth=$(@($qs.Tickets).Count)"
+
+    # gate bypass prevention: dequeue under HOLD must not mutate/release
+    $beforeP = (Get-Content -LiteralPath $qpP -Raw)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spP -QueuePath $qpP -Now $now -Dequeue -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $afterP = (Get-Content -LiteralPath $qpP -Raw)
+    $j = $out | ConvertFrom-Json
+    Assert 'P6 dequeue under HOLD -> exit 2 (no bypass)' ($code -eq 2) "exit=$code"
+    Assert 'P7 no queue mutation/release on HOLD dequeue' ($beforeP -eq $afterP) "mutated=$($beforeP -ne $afterP)"
+    Assert 'P8 released empty on HOLD' (@($j.released).Count -eq 0) "released=$(@($j.released) -join ',')"
+
+    # QueueStatus summary (HOLD): fields present
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spP -QueuePath $qpP -Now $now -QueueStatus -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'P9 QueueStatus exit 0 on HOLD' ($code -eq 0)
+    Assert 'P10 QueueStatus depth matches' ($j.queueDepth -eq $readyIds.Count) "depth=$($j.queueDepth)"
+    Assert 'P11 QueueStatus tickets present' (@($j.tickets).Count -eq $readyIds.Count)
+    Assert 'P12 QueueStatus releaseReady false on HOLD' ($j.releaseReady -eq $false)
+    Assert 'P13 QueueStatus oldestAgeSec present' ($null -ne $j.oldestAgeSec)
+
+    # auto-drain under GO preserves FIFO+priority order
+    $drained = @()
+    for ($i = 0; $i -lt $readyIds.Count; $i++) {
+        $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spP -QueuePath $qpP -Now $now -Dequeue -Json 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $j = $out | ConvertFrom-Json
+        Assert "P14 drain #$($i+1) on GO -> exit 0" ($code -eq 0) "exit=$code"
+        if (@($j.released).Count -gt 0) { $drained += [string]$j.released[0] }
+    }
+    $qs = Read-DispatchQueue -Path $qpP
+    Assert 'P15 queue empty after drain' (@($qs.Tickets).Count -eq 0) "depth=$(@($qs.Tickets).Count)"
+    $expectedDrain = @('T11:1', 'T10:1', 'T12:1')
+    Assert 'P16 drain order = FIFO+priority' (($drained -join ',') -eq ($expectedDrain -join ',')) "drained=$($drained -join ',')"
+
+    # QueueStatus releaseReady true on GO (seed one)
+    $spQ = New-StatePath 'loopqstate2'
+    $qpQ = New-QueuePath 'loopq2'
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spQ -QueuePath $qpQ -Now $now -Enqueue -Ticket 'REL1:1' -Priority 3 -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spQ -QueuePath $qpQ -Now $now -QueueStatus -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    Assert 'P17 QueueStatus releaseReady true on GO' ($j.releaseReady -eq $true) "releaseReady=$($j.releaseReady)"
+
+    # -Wait/-Dequeue combined drains without bypass
+    $spW = New-StatePath 'loopwait'
+    $qpW = New-QueuePath 'loopwaitq'
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spW -QueuePath $qpW -Now $now -Enqueue -Ticket 'WAIT1:1' -Priority 2 -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spW -QueuePath $qpW -Now $now -StaggerSec 0 -Wait -Dequeue -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'P18 -Wait/-Dequeue drains on GO' ($code -eq 0 -and (@($j.released) -contains 'WAIT1:1')) "exit=$code released=$(@($j.released) -join ',')"
+    $qs = Read-DispatchQueue -Path $qpW
+    Assert 'P19 queue empty after -Wait/-Dequeue' (@($qs.Tickets).Count -eq 0) "depth=$(@($qs.Tickets).Count)"
+
     # parse checks
     Write-Host 'O. parse checks'
     foreach ($f in @($gate, $throttle, $queueHelper, $PSCommandPath)) {

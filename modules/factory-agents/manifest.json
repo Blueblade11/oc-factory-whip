@@ -23,7 +23,7 @@
     {
       "src": "agents/orchestrator.md",
       "dest": "agents/orchestrator.md",
-      "sha256": "2C23A18E929C0D71B8BB33FADF955540EC1F6AB4AD739B0172CE532D39EDFDAA"
+      "sha256": "BEB259D1C99D2C87D590AD56DB423081DE167C77009719665E7BC2D43A5D3848"
     },
     {
       "src": "agents/qwen35-worker.md",
