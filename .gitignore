@@ -43,7 +43,8 @@ models/
 Thumbs.db
 desktop.ini
 
-# === Machine-local dispatch-gate state (D-232 / #386) ===
+# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634) ===
 tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
 tools/dispatch-queue.json
+tools/dispatch-telemetry-cache.json

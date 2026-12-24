@@ -53,7 +53,7 @@ function Read-DispatchQueue {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw
             if ($raw -and $raw.Trim()) {
-                $j = $raw | ConvertFrom-Json
+                $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 if ($null -ne $j.schemaVersion) { $state.SchemaVersion = [int]$j.schemaVersion }
                 if ($null -ne $j.sequence) { $state.Sequence = [int]$j.sequence }
                 $tickets = @()
