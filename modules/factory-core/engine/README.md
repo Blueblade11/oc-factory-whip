@@ -1177,3 +1177,22 @@ suite-reported count (I85F).
   one `engine-update` journal event each (prior lines intact), updated engine
   serves both projects (`stats` reports the source version), source engine
   unchanged. 9/9 on PowerShell 7; hermetic (temp dirs only).
+
+### Single-session project-board owner lease (T500, 2026-12-24, issue #645)
+
+- **Purpose:** prevent two orchestrator sessions on the same `<project>\.harness` board from racing claims/verifiers/PRs.
+- **Lease file:** `.harness/owner.json` (atomic write). Schema:
+  `{ "sessionID": "<id>", "host": "<machine>", "pid": <int>, "acquiredAt": "<ISO8601>", "heartbeatAt": "<ISO8601>" }`
+  `pid` is 0 when not tracked (CLI default); when a real long-lived PID is recorded, a dead PID is stale.
+- **Command:** `harness.ps1 owner -Project <p> -Action <status|acquire|heartbeat|release|takeover> -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-WorkerPid <pid>] [-Reason <why>]`
+  - `status`: reports owner presence/liveness/TTL (no mutation).
+  - `acquire`: creates lease if none/stale; idempotent for the same live session (refreshes heartbeat).
+  - `heartbeat`: refreshes heartbeat for the same live owner.
+  - `release`: removes lease for the same owner (idempotent when no lease).
+  - `takeover`: replaces a **stale/dead** owner only; requires `-Reason` (destructive/bypass class). Refuses a live different owner (fail closed).
+- **Enforcement (fail closed):** `add`, `claim`, `start`, `impl-done`, `verify` (`verify-batch`), and `complete` refuse with an actionable `OWNER-CONFLICT` error naming the owning session/host when a different LIVE session owns the board. No owner / stale owner => no block (backward compatible). Anonymous callers (no `-SessionID`) are refused while a live owner exists.
+- **Claim session identity:** `claim` records `sessionID` and `host` on the task record and in the journal (`claim` detail includes `sessionID='..' host='..'`), backward-compatible with legacy records. `claim` also refuses when the task is `Assigned`/`InProgress`/`AwaitingVerification` under a different LIVE `sessionID`.
+- **Staleness:** stale when heartbeat age > `OwnerTtlMinutes` (default 15) or heartbeat missing/unparseable, or when a tracked `pid` (>0) is dead.
+- **Preflight (orchestrator):** before dispatch/mutation run `harness.ps1 owner -Project <p> -Action status`; if owned by a different live session, **stand down** (DECISION-REQUIRED) and do not dispatch. Acquire/heartbeat your own session before claiming work.
+- **Dispatch gate:** `tools/dispatch-gate.ps1` detects a live owner conflict via `.harness/owner.json` and returns verdict `OWNER-CONFLICT` (exit 2, distinct from HOLD/GO). `-OwnerStatePath` overrides the owner file for hermetic tests; `-SessionID` identifies the caller. `tools/dispatch-gate-exempt.ps1` honours `OWNER-CONFLICT` (owner check runs before the D-238 exempt short-circuit; never bypassed).
+- **Journal:** owner actions append `owner-acquire`/`owner-heartbeat`/`owner-release`/`owner-takeover` journal-only audit events (no task-state mutation); recovery replay treats them as no-ops.
