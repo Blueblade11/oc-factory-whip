@@ -49,9 +49,12 @@ skills/livestream-setup/
 Thumbs.db
 desktop.ini
 
-# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634) ===
+# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634, T506 / #655) ===
+# Runtime policy/state written by dispatch-turbo.ps1 and the dispatch gate family.
+# Never shipped in a fresh checkout: absent = turbo OFF (fail closed).
 tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
 tools/dispatch-queue.json
 tools/dispatch-telemetry-cache.json
+tools/dispatch-turbo.json
 modules/factory-adapters/adapters/deepseek-gate/logs/proxy.pid
