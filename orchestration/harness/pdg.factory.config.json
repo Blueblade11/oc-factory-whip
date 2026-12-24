@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "oc-factory-whip",
+  "layers": [
+    { "id": 0, "label": "Foundations", "rationale": "no runtime dependencies; consumed by everything" },
+    { "id": 1, "label": "Kernel", "rationale": "engine + adapters" },
+    { "id": 2, "label": "Agent surface", "rationale": "agent definitions depend on core" },
+    { "id": 3, "label": "Control plane", "rationale": "tooling deploys/verifies modules; runtime deps point down to core/config" },
+    { "id": 4, "label": "Interfaces & content", "rationale": "commands/skills/shims/tests consume tools/core" },
+    { "id": 5, "label": "Documentation", "rationale": "docs reference packages but are not runtime deps" }
+  ],
+  "packages": [
+    { "name": "factory-config", "kind": "module", "layer": 0, "path": "modules/factory-config", "manifest": "modules/factory-config/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-themes", "kind": "module", "layer": 0, "path": "modules/factory-themes", "manifest": "modules/factory-themes/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-core", "kind": "module", "layer": 1, "path": "modules/factory-core", "manifest": "modules/factory-core/manifest.json", "version": "2.2.5", "layerOverride": true },
+    { "name": "factory-adapters", "kind": "module", "layer": 1, "path": "modules/factory-adapters", "manifest": "modules/factory-adapters/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-agents", "kind": "module", "layer": 2, "path": "modules/factory-agents", "manifest": "modules/factory-agents/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-tools", "kind": "module", "layer": 3, "path": "modules/factory-tools", "manifest": "modules/factory-tools/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-commands", "kind": "module", "layer": 4, "path": "modules/factory-commands", "manifest": "modules/factory-commands/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "factory-skills", "kind": "module", "layer": 4, "path": "modules/factory-skills", "manifest": "modules/factory-skills/manifest.json", "version": "1.0.0", "layerOverride": true },
+    { "name": "compat-shims", "kind": "shim", "layer": 4, "path": "modules/tools", "manifest": "", "version": "", "layerOverride": true },
+    { "name": "repo-tools", "kind": "tool-group", "layer": 4, "path": "tools", "manifest": "", "version": "", "layerOverride": true },
+    { "name": "tests", "kind": "test", "layer": 4, "path": "tests", "manifest": "", "version": "", "layerOverride": true },
+    { "name": "docs", "kind": "doc-group", "layer": 5, "path": "docs", "manifest": "", "version": "", "layerOverride": true },
+    { "name": "orchestration-docs", "kind": "doc-group", "layer": 5, "path": "orchestration", "manifest": "", "version": "", "layerOverride": true }
+  ],
+  "edges": [
+    { "from": "factory-tools", "to": "factory-adapters", "type": "runtime", "declared": false, "evidence": ["modules/factory-tools/tools/model-schedule/deepseek-peak-gate.ps1:194", "modules/factory-tools/tools/model-schedule/set-time-routed-model.ps1:275"], "layerExempt": false, "exemptReason": null, "uncertain": true },
+    { "from": "factory-tools", "to": "factory-agents", "type": "control", "declared": false, "evidence": ["modules/factory-tools/tools/bootstrap.ps1", "modules/factory-tools/tools/factory-modules.ps1", "modules/factory-tools/tools/doctor.ps1"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "factory-tools", "to": "factory-commands", "type": "control", "declared": false, "evidence": ["modules/factory-tools/tools/bootstrap.ps1 (deploys commands)"], "layerExempt": true, "exemptReason": "control-plane deploy edge; exempt from runtime downward rule (design §2.1)", "uncertain": false },
+    { "from": "factory-tools", "to": "factory-skills", "type": "control", "declared": false, "evidence": ["modules/factory-tools/tools/bootstrap.ps1 (deploys skills)"], "layerExempt": true, "exemptReason": "control-plane deploy edge; exempt from runtime downward rule (design §2.1)", "uncertain": false },
+    { "from": "factory-tools", "to": "factory-themes", "type": "control", "declared": false, "evidence": ["modules/factory-tools/tools/bootstrap.ps1 (deploys themes)"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "factory-skills", "to": "factory-tools", "type": "doc", "declared": false, "evidence": ["modules/factory-skills/skills/project-intake-triage/SKILL.md:22"], "layerExempt": false, "exemptReason": null, "uncertain": true },
+    { "from": "factory-core", "to": "factory-tools", "type": "control", "declared": false, "evidence": ["modules/factory-core/engine/harness.ps1:4227 (update forwarder)", "modules/factory-core/engine/harness-tests.ps1:3292+ (global-pause/play)"], "layerExempt": true, "exemptReason": "engine update/audit forwarder to tools; control-plane edge exempt from runtime downward rule (design §2.1 C1)", "uncertain": false },
+    { "from": "compat-shims", "to": "factory-tools", "type": "runtime", "declared": false, "evidence": ["modules/tools/agent-budget.ps1", "modules/tools/global-pause.ps1", "modules/tools/merge-readiness.ps1"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "repo-tools", "to": "factory-tools", "type": "runtime", "declared": false, "evidence": ["tools/ mirrors module-managed factory-tools (operational subset)"], "layerExempt": false, "exemptReason": null, "uncertain": true },
+    { "from": "tests", "to": "factory-tools", "type": "test", "declared": false, "evidence": ["tests/*.ps1 exercise tools"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "tests", "to": "factory-core", "type": "test", "declared": false, "evidence": ["tests exercise harness/core behaviors"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "docs", "to": "factory-core", "type": "doc", "declared": false, "evidence": ["docs/workflow/*"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "docs", "to": "factory-tools", "type": "doc", "declared": false, "evidence": ["docs/workflow/*"], "layerExempt": false, "exemptReason": null, "uncertain": false },
+    { "from": "orchestration-docs", "to": "factory-core", "type": "doc", "declared": false, "evidence": ["orchestration/harness/*"], "layerExempt": false, "exemptReason": null, "uncertain": false }
+  ]
+}

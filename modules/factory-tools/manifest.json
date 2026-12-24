@@ -212,6 +212,16 @@
       "sha256": "7CD693D43BCB21187F9AC2D9F1A07054811A67CFD68708F26D757400CC635355"
     },
     {
+      "src": "tools/pdg-build-tests.ps1",
+      "dest": "tools/pdg-build-tests.ps1",
+      "sha256": "E3101B78971B2F52F1257A875BE721342C399B4C6B531425F974CEE8E583B355"
+    },
+    {
+      "src": "tools/pdg-build.ps1",
+      "dest": "tools/pdg-build.ps1",
+      "sha256": "47175F120D468DB6D9627980F9AE0580EE98F5281ABE2F4C0BEFD7EB6AA16847"
+    },
+    {
       "src": "tools/perry-fallback-tests.ps1",
       "dest": "tools/perry-fallback-tests.ps1",
       "sha256": "0131A878BD6349F45A13FCA8487BAB0E0C4D25F6FE2D63CB22B9009E0514A8EC"
