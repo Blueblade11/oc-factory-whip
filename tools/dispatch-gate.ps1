@@ -171,7 +171,8 @@ param(
     [int]$Priority = 0,
     [int]$MaxQueue = 100,
     [string]$QueuePath = '',
-    [string]$BriefHash = ''
+    [string]$BriefHash = '',
+    [string]$TurboPolicyPath = ''
 )
 $ErrorActionPreference = 'Stop'
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
@@ -206,6 +207,47 @@ if ($DispatchExempt -or $exemptPolicyOn) {
         } | ConvertTo-Json -Depth 5
     } else {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+    }
+    exit 0
+}
+
+# T499 / #642: owner-controlled turbo mode. When enabled, all host-load HOLDs
+# (CPU, wave trees/threads, memory pressure, sustained load, cooldown) are
+# bypassed with a visible banner. Fails closed on malformed policy file.
+# Does NOT bypass agent-budget cap, G7 owner review, or hard invariants.
+if (-not $TurboPolicyPath) { $TurboPolicyPath = Join-Path $PSScriptRoot 'dispatch-turbo.json' }
+$turboPolicyPath = $TurboPolicyPath
+$turboPolicyOn = $false
+if (Test-Path -LiteralPath $turboPolicyPath) {
+    $turboPolicyJson = Get-Content -LiteralPath $turboPolicyPath -Raw | ConvertFrom-Json
+    if ($null -eq $turboPolicyJson -or -not ($turboPolicyJson.PSObject.Properties.Name -contains 'turbo_enabled')) {
+        throw "dispatch-turbo policy is malformed ($turboPolicyPath); refusing to guess state"
+    }
+    if ($turboPolicyJson.turbo_enabled -isnot [bool]) {
+        throw "dispatch-turbo turbo_enabled must be boolean ($turboPolicyPath)"
+    }
+    $turboPolicyOn = $turboPolicyJson.turbo_enabled
+}
+if ($turboPolicyOn) {
+    $turboReason = "TURBO ENABLED: dispatch gate HOLDs bypassed (host load ignored; agent-budget still applies; reason='$($turboPolicyJson.reason)')"
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $turboReason
+            turbo               = $true
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+        } | ConvertTo-Json -Depth 5
+    } else {
+        Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
+        "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
     }
     exit 0
 }
