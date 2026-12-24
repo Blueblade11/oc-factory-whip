@@ -28,7 +28,7 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
-  `subq-savant-1.4-free`, `iceman-contributor-free`) -> `basalt/qwen4-local`
+  `iceman-contributor-free`) -> `basalt/qwen4-local`
   -> `opencode-go/hy4-flash`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
   `opencode-go/hy4-flash`.

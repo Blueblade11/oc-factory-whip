@@ -442,6 +442,193 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CaptureBaseline -BaselinePath $bpNr2 -SnapshotPath $snapIdle -Now $now -NoRecord 2>&1 | Out-String
     $code = $LASTEXITCODE
     Assert 'I13 -NoRecord capture does not write baseline' ($code -eq 0 -and (-not (Test-Path -LiteralPath $bpNr2)) -and $out -match 'skipped') "exit=$code exists=$(Test-Path -LiteralPath $bpNr2) out=$out"
+
+    # ========================================================================
+    Write-Host 'J. memory pressure (thrash signature, T447 / #541)'
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400
+    Assert 'J1 high page-ins + low free memory -> thrash' ($m.Thrash -and $m.LowFree -and $m.HighPageIn -and $m.Reason -match 'memory pressure thrash') "reason=$($m.Reason)"
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 24000 -TotalMB 32768 -MemoryCompressionMB 100
+    Assert 'J2 high page-ins but ample free memory -> no thrash' (-not $m.Thrash)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 20 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 100
+    Assert 'J3 low free memory without paging -> no thrash' (-not $m.Thrash)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec -1 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400
+    Assert 'J4 large Memory Compression + low free -> thrash even without a page-in probe' ($m.Thrash -and $m.HighCompression -and $m.Reason -match 'memory compression')
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec -1 -AvailableMB 24000 -TotalMB 32768 -MemoryCompressionMB 1400
+    Assert 'J5 large Memory Compression with ample free memory -> no thrash' (-not $m.Thrash)
+    $m = Get-DispatchMemoryPressure
+    Assert 'J6 no memory inputs -> not measured, no thrash' ((-not $m.Thrash) -and $m.AvailableMB -eq -1 -and $m.FreePercent -eq -1)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 499 -AvailableMB 2048 -TotalMB 32768
+    Assert 'J7 page-ins below the default threshold -> no thrash' (-not $m.Thrash)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 500 -AvailableMB 2048 -TotalMB 32768
+    Assert 'J8 page-ins exactly at the threshold -> high (>= semantics)' ($m.HighPageIn -and $m.Thrash)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 2048 -TotalMB 32768 -ThrashPageInPerSec 5000
+    Assert 'J9 threshold override raises the page-in cutoff -> no thrash' (-not $m.Thrash)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 2048
+    Assert 'J10 total memory unknown -> absolute free-MB fallback flags low memory' ($m.LowFree -and $m.Thrash -and $m.FreePercent -eq -1)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 8192
+    Assert 'J11 total memory unknown + 8GB free -> not low' (-not $m.LowFree)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 6553 -TotalMB 32768
+    Assert 'J12 just below 20% free -> low' ($m.LowFree)
+    $m = Get-DispatchMemoryPressure -PagesInputPerSec 2283 -AvailableMB 6554 -TotalMB 32768
+    Assert 'J13 just above 20% free -> not low' (-not $m.LowFree)
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -NoRecord -Now $now -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768
+    Assert 'J14 memory thrash holds regardless of the CPU verdict' ($d.Verdict -eq 'HOLD' -and $d.MemoryThrash -and $d.RecommendedDelaySec -eq 30 -and $d.Reason -match 'memory pressure thrash') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -ChildKind light -Lightweight -NoRecord -Now $now -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768
+    Assert 'J15 memory thrash is not overridden by the lightweight exemption' ($d.Verdict -eq 'HOLD' -and $d.MemoryThrash)
+    $sp = New-StatePath 'mem-hold'
+    $null = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -Now $now -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768
+    $st = Get-State $sp
+    Assert 'J16 memory HOLD records the sample but no lease' (@($st.samples).Count -eq 1 -and @($st.leases).Count -eq 0) "samples=$(@($st.samples).Count) leases=$(@($st.leases).Count)"
+
+    # ========================================================================
+    Write-Host 'K. sustained load / wave-thread ratio (T447 / #541)'
+    $sp = New-StatePath 'sustained'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K1 3 prior edge samples + current edge sample -> sustained HOLD' ($d.Verdict -eq 'HOLD' -and $d.SustainedHold -and $d.ConsecutiveHighSamples -eq 4 -and $d.Reason -match 'sustained load') "verdict=$($d.Verdict) n=$($d.ConsecutiveHighSamples) reason=$($d.Reason)"
+    $sp = New-StatePath 'sustained-short'
+    Seed-State -Path $sp -Samples @([ordered]@{ at = (Get-ClockSec -20); cpuPercent = 70; waveThreads = 10; waveProcs = 1 })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K2 only one prior edge sample -> GO' ($d.Verdict -eq 'GO' -and -not $d.SustainedHold -and $d.ConsecutiveHighSamples -eq 2) "verdict=$($d.Verdict) n=$($d.ConsecutiveHighSamples)"
+    $sp = New-StatePath 'sustained-drop'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 40 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K3 current reading dropped -> no sustained hold from stale history' ($d.Verdict -eq 'GO' -and -not $d.SustainedHold -and $d.ConsecutiveHighSamples -eq 0) "verdict=$($d.Verdict) n=$($d.ConsecutiveHighSamples)"
+    $sp = New-StatePath 'sustained-stale'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -200); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -190); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -180); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K4 samples outside the sustained window are ignored' ((-not $d.SustainedHold) -and $d.ConsecutiveHighSamples -eq 1) "n=$($d.ConsecutiveHighSamples)"
+    $sp = New-StatePath 'sustained-param'
+    Seed-State -Path $sp -Samples @([ordered]@{ at = (Get-ClockSec -20); cpuPercent = 70; waveThreads = 10; waveProcs = 1 })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now -SustainedSamples 2
+    Assert 'K5 SustainedSamples override (2) holds with one prior sample' ($d.SustainedHold)
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 102 -LogicalCpus 28 -NoRecord -Now $now
+    Assert 'K6 waveThreads 102 / 28 CPUs = 3.64 -> ratio HOLD' ($d.Verdict -eq 'HOLD' -and $d.RatioHold -and $d.Reason -match 'wave thread saturation' -and $d.ThreadsPerCpu -eq 3.64) "verdict=$($d.Verdict) ratio=$($d.ThreadsPerCpu)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 40 -LogicalCpus 16 -NoRecord -Now $now
+    Assert 'K7 2.5 threads/CPU stays moderate GO (no ratio hold)' ($d.Verdict -eq 'GO' -and (-not $d.RatioHold) -and $d.RecommendedDelaySec -eq 8) "verdict=$($d.Verdict) delay=$($d.RecommendedDelaySec)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 102 -LogicalCpus 28 -NoRecord -Now $now -MaxThreadsPerCpu 4.0
+    Assert 'K8 MaxThreadsPerCpu override raises the ratio cutoff -> GO' ($d.Verdict -eq 'GO' -and -not $d.RatioHold)
+    $sp = New-StatePath 'sustained-cooldown'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    ) -Leases @([ordered]@{ at = $now; expiresAt = (Get-ClockSec 60); childKind = 'godot'; costClass = 'heavy'; threads = 38 })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K9 cooldown HOLD keeps precedence over sustained' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'cooldown 60s' -and $d.SustainedHold) "reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 6 -WaveThreads 102 -LogicalCpus 28 -ChildKind light -Lightweight -NoRecord -Now $now
+    Assert 'K10 ratio HOLD is not overridden by the lightweight exemption' ($d.Verdict -eq 'HOLD' -and $d.RatioHold)
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 6 -WaveThreads 10 -LogicalCpus 16 -ChildKind light -Lightweight -NoRecord -Now $now
+    Assert 'K11 lightweight exemption still applies to a wave-proc HOLD without memory/ratio pressure' ($d.Verdict -eq 'GO' -and $d.RecommendedDelaySec -eq 1) "verdict=$($d.Verdict) delay=$($d.RecommendedDelaySec)"
+    $sp = New-StatePath 'sustained-off'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now -SustainedSamples 0
+    Assert 'K12 SustainedSamples 0 disables the sustained term' ($d.Verdict -eq 'GO' -and -not $d.SustainedHold)
+    $sp = New-StatePath 'sustained-order'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K13 out-of-order samples are sorted before counting' ($d.SustainedHold -and $d.ConsecutiveHighSamples -eq 4) "n=$($d.ConsecutiveHighSamples)"
+    $sp = New-StatePath 'sustained-ramp'
+    Seed-State -Path $sp -Samples @(
+        [ordered]@{ at = (Get-ClockSec -40); cpuPercent = 70; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 71; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 73 -WaveProcs 1 -WaveThreads 40 -LogicalCpus 16 -StatePath $sp -NoRecord -Now $now
+    Assert 'K14 burst ramp-up keeps precedence over sustained' ($d.Verdict -eq 'HOLD' -and $d.RampUp -and $d.Reason -match 'burst ramp-up') "reason=$($d.Reason)"
+
+    # ========================================================================
+    Write-Host 'L. 2026-12-23 evidence replay fixture (T447 / #541)'
+    # Live evidence: gate GO at cpu=71% (cutoff 75), 102 wave threads / 28
+    # logical CPUs, 6GB free of 32GB, Pages Input/sec ~2283, Memory Compression
+    # 1.37GB, basalt.exe 10.7GB. Replayed exactly; must HOLD now.
+    $evidenceThrash = Join-Path $work 'snapshot-2026-12-23-thrash.json'
+    $evidenceObj = [ordered]@{
+        at                  = $now
+        cpuPercent          = 71
+        logicalCpus         = 28
+        waveProcs           = 3
+        waveThreads         = 102
+        availableMB         = 6144
+        totalMB             = 32768
+        pagesInputPerSec    = 2283
+        memoryCompressionMB = 1400
+        baselinePids        = @(4, 100, 200)
+        waveProcesses       = @(
+            [ordered]@{ ProcessId = 4242; Name = 'basalt.exe'; ThreadCount = 67; MB = 10960 },
+            [ordered]@{ ProcessId = 5555; Name = 'Memory Compression'; ThreadCount = 20; MB = 1400 },
+            [ordered]@{ ProcessId = 6666; Name = 'pwsh'; ThreadCount = 15; MB = 210 }
+        )
+    }
+    Write-DispatchCanonicalText -Path $evidenceThrash -Text (ConvertTo-DispatchCanonicalJson -Object $evidenceObj -Depth 6)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -SnapshotPath $evidenceThrash -StatePath (New-StatePath 'replay-thrash') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'L1 evidence replay (thrash) -> HOLD exit 2 with memory fields' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.memoryThrash -and $j.pagesInputPerSec -eq 2283 -and $j.availableMB -eq 6144 -and $j.totalMB -eq 32768 -and $j.memoryCompressionMB -eq 1400 -and $j.reason -match 'memory pressure thrash') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    $evidenceIdle = Join-Path $work 'snapshot-2026-12-23-idle.json'
+    $idleEvidenceObj = [ordered]@{
+        at                  = $now
+        cpuPercent          = 5
+        logicalCpus         = 28
+        waveProcs           = 0
+        waveThreads         = 4
+        availableMB         = 24000
+        totalMB             = 32768
+        pagesInputPerSec    = 20
+        memoryCompressionMB = 120
+        baselinePids        = @(4, 100, 200)
+        waveProcesses       = @()
+    }
+    Write-DispatchCanonicalText -Path $evidenceIdle -Text (ConvertTo-DispatchCanonicalJson -Object $idleEvidenceObj -Depth 6)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -SnapshotPath $evidenceIdle -StatePath (New-StatePath 'replay-idle') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'L2 evidence replay (idle) -> GO exit 0 without memory fields' ($code -eq 0 -and $j.verdict -eq 'GO' -and (-not $j.memoryThrash) -and $j.pagesInputPerSec -eq 20 -and $j.availableMB -eq 24000) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 71 -WaveThreads 102 -WaveProcs 3 -LogicalCpus 28 -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400 -StatePath (New-StatePath 'replay-overrides') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'L3 same evidence via CLI overrides -> HOLD exit 2' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.memoryThrash) "exit=$code verdict=$($j.verdict)"
+    $oldSnapCli = Join-Path $work 'snapshot-old-cli.json'
+    Write-DispatchCanonicalText -Path $oldSnapCli -Text (ConvertTo-DispatchCanonicalJson -Object ([ordered]@{ cpuPercent = 5; waveThreads = 4; waveProcs = 0; logicalCpus = 28 }) -Depth 4)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -SnapshotPath $oldSnapCli -StatePath (New-StatePath 'replay-old') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $j = $out | ConvertFrom-Json
+    Assert 'L4 old snapshot without memory fields still works -> GO' ($code -eq 0 -and $j.verdict -eq 'GO' -and (-not $j.memoryThrash) -and $j.pagesInputPerSec -eq -1) "exit=$code verdict=$($j.verdict)"
+
+    # ========================================================================
+    Write-Host 'M. additive output / snapshot schema compatibility'
+    $snapNew = Join-Path $work 'snapshot-new-fields.json'
+    Write-DispatchCanonicalText -Path $snapNew -Text (ConvertTo-DispatchCanonicalJson -Object ([ordered]@{ cpuPercent = 10; waveThreads = 10; waveProcs = 1; logicalCpus = 16; pagesInputPerSec = 123; availableMB = 8000; totalMB = 16000; memoryCompressionMB = 300 }) -Depth 4)
+    $s = Read-DispatchSnapshot -Path $snapNew
+    Assert 'M1 new snapshot memory fields roundtrip' ($s.PagesInputPerSec -eq 123 -and $s.AvailableMB -eq 8000 -and $s.TotalMB -eq 16000 -and $s.MemoryCompressionMB -eq 300)
+    $s = Read-DispatchSnapshot -Path $oldSnapCli
+    Assert 'M2 old snapshot -> memory fields not measured (-1)' ($s.PagesInputPerSec -eq -1 -and $s.AvailableMB -eq -1 -and $s.TotalMB -eq -1 -and $s.MemoryCompressionMB -eq -1)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'additive') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    $names = @($j.PSObject.Properties.Name)
+    $expected = @('at','verdict','cpuPercent','logicalCpus','baselinePids','waveProcessTrees','waveThreads','childKinds','childThreads','costClass','recommendedDelaySec','cooldownRemainingSec','rampUp','rampDeltaThreads','rampDeltaCpu','pagesInputPerSec','availableMB','totalMB','freeMemoryPercent','memoryCompressionMB','memoryThrash','threadsPerCpu','consecutiveHighSamples','sustainedHold','ratioHold','statePath','reason','topWave')
+    $missing = @($expected | Where-Object { $names -notcontains $_ })
+    Assert 'M3 JSON keeps legacy fields and adds memory/sustained fields additively' ($missing.Count -eq 0) "missing=$($missing -join ',')"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
