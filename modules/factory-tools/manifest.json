@@ -144,12 +144,12 @@
     {
       "src": "tools/shell-orphan-reaper.ps1",
       "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "D2144D3B0924A483C45A51D175D9904CE807BFF509ABE88566A0FC803073BFB3"
+      "sha256": "1F21FE61CE58D147A37CFE0866BBB9CFB8B18402978B9C94C0A54B90A464BA93"
     },
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
       "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "AE815E9F1ACC71209BE4AAEB10D37EE5E42595F53380DEB358A1F0364E26B9C6"
+      "sha256": "47EC6AA49E15C7FAC079A6496BA82B9B04ADE364519E77C5C4C6272F5FB5F133"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",

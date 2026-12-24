@@ -118,13 +118,35 @@ function Invoke-Audit {
         HarnessDir = $Fixture.Harness
         LeasePath = $Fixture.Lease
         LogPath = $Fixture.Log
-        JournalPath = $Fixture.Journal
         ProcessFixturePath = $Fixture.Procs
         Now = $Now
         StaleMinutes = 15
     }
     foreach ($k in $Extra.Keys) { $p[$k] = $Extra[$k] }
     return (Invoke-ShellOrphanReaper -Params $p)
+}
+
+$script:PsExe = (Get-Process -Id $PID).Path
+function Invoke-NativeCapture {
+    param([string]$Exe, [string[]]$ArgsList)
+    # Windows PowerShell 5.1 turns native stderr into a terminating error when
+    # $ErrorActionPreference='Stop'; capture both streams as text instead.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = (& $Exe @ArgsList 2>&1 | Out-String)
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+    } finally { $ErrorActionPreference = $prev }
+}
+function Invoke-ReaperCli {
+    param([string[]]$CliArgs)
+    $allArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $reaperScript) + @($CliArgs)
+    return (Invoke-NativeCapture -Exe $script:PsExe -ArgsList $allArgs)
+}
+function Invoke-HarnessCli {
+    param([string]$HarnessScript, [string[]]$CliArgs)
+    $allArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HarnessScript) + @($CliArgs)
+    return (Invoke-NativeCapture -Exe $script:PsExe -ArgsList $allArgs)
 }
 
 try {
@@ -193,7 +215,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     Assert '4a exit 0' ($out.ExitCode -eq 0) "exit=$($out.ExitCode)"
@@ -206,12 +228,10 @@ try {
     $logObj = $logLines[0] | ConvertFrom-Json
     Assert '4g log records reap action' ($logObj.action -eq 'reap')
     Assert '4h log records pid 210' ([int]$logObj.pid -eq 210)
-    Assert '4i journal written' (Test-Path $f.Journal)
-    $jLines = @(Get-Content -LiteralPath $f.Journal)
-    Assert '4j journal has entry' ($jLines.Count -ge 1)
-    $jObj = $jLines[0] | ConvertFrom-Json
-    Assert '4k journal cmd shell-orphan-reaper' ($jObj.cmd -eq 'shell-orphan-reaper')
-    Assert '4l journal mentions pid 210' ($jObj.detail -match 'pid=210')
+    Assert '4i board journal NOT written' (-not (Test-Path $f.Journal))
+    Assert '4j dedicated log is in state/' ($f.Log -like '*\state\shell-orphan-reaper.jsonl')
+    Assert '4k dedicated log entry has no board cmd field' ($null -eq $logObj.cmd)
+    Assert '4l dedicated log records reap result' ($logObj.result -eq 'reaped')
 
     # ================================================================ 5. Basalt/opencode-pty never killed
     Write-Host '5. Basalt/opencode/node protected'
@@ -226,7 +246,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     $killedPids = @($script:KillCalls | ForEach-Object { [int]$_.pid })
@@ -253,7 +273,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     $killedPids = @($script:KillCalls | ForEach-Object { [int]$_.pid })
@@ -319,7 +339,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; DryRun = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     Assert '9a exit 0' ($out.ExitCode -eq 0)
@@ -330,7 +350,8 @@ try {
     $logObj = (Get-Content -LiteralPath $f.Log | Select-Object -First 1) | ConvertFrom-Json
     Assert '9f log action would-reap' ($logObj.action -eq 'would-reap')
     Assert '9g log dryRun true' ($logObj.dryRun -eq $true)
-    Assert '9h journal written' (Test-Path $f.Journal)
+    Assert '9h board journal NOT written' (-not (Test-Path $f.Journal))
+    Assert '9i dedicated log has would-reap entry' (@(Get-Content -LiteralPath $f.Log).Count -eq 1)
 
     # ================================================================ 10. CheckBeforeDispatch
     Write-Host '10. CheckBeforeDispatch GO/HOLD'
@@ -373,7 +394,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     Assert '11a exit 2 (fail closed)' ($out.ExitCode -eq 2) "exit=$($out.ExitCode)"
@@ -389,7 +410,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; ActiveFixturePath = $f.Active; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; ActiveFixturePath = $f.Active; Now = $Now; StaleMinutes = 15
     }
     $r = $out.Result
     Assert '11d exit 2 (bad session fixture fail closed)' ($out.ExitCode -eq 2) "exit=$($out.ExitCode)"
@@ -411,7 +432,7 @@ try {
     Reset-KillCalls
     $out2 = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     Assert '12d zombie reaped' ($out2.Result.killed -eq 1) "killed=$($out2.Result.killed)"
     Assert '12e kill call made' ($script:KillCalls.Count -eq 1)
@@ -445,7 +466,7 @@ try {
     Assert '14a no candidates (not under pty)' ($r.counts.totalCandidates -eq 0) "got=$($r.counts.totalCandidates)"
     $out2 = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     Assert '14b no kills' ($script:KillCalls.Count -eq 0)
 
@@ -484,7 +505,7 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     Assert '17a not killed' ($script:KillCalls.Count -eq 0)
     Assert '17b classified ACTIVE' ($out.Result.candidates[0].classification -eq 'ACTIVE') "got=$($out.Result.candidates[0].classification)"
@@ -499,9 +520,201 @@ try {
     Reset-KillCalls
     $out = Invoke-ShellOrphanReaper -Params @{
         Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
-        LogPath = $f.Log; JournalPath = $f.Journal; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
     }
     Assert '18a self not killed' (-not (@($script:KillCalls | Where-Object { $_.pid -eq $PID }).Count -gt 0))
+
+    # ================================================================ 19. protected processes under pty ancestry
+    Write-Host '19. Basalt/opencode-pty protected UNDER pty ancestry'
+    $f = New-Fixture 'protected-under-pty'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty --serve' -CreationDate $Old),
+        (New-Proc -ProcessId 51 -ParentProcessId 100 -Name 'Basalt.Ada.exe' -CommandLine 'Basalt.Ada serve' -CreationDate $Old),
+        (New-Proc -ProcessId 52 -ParentProcessId 100 -Name 'node.exe' -CommandLine 'node server.js' -CreationDate $Old),
+        (New-Proc -ProcessId 53 -ParentProcessId 100 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty child' -CreationDate $Old),
+        (New-Proc -ProcessId 54 -ParentProcessId 100 -Name 'llama-server.exe' -CommandLine 'llama-server --model x' -CreationDate $Old),
+        (New-Proc -ProcessId 220 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old)
+    )
+    $procArr = [object[]](Get-ShellReaperProcesses -FixturePath $f.Procs)
+    $procById = @{}
+    $childrenMap = Get-ShellReaperChildrenMap -Processes $procArr
+    foreach ($p in $procArr) { $procById[[string][int]$p.ProcessId] = $p }
+    foreach ($protectedPid in @(51, 52, 53, 54)) {
+        $pp = $procById[[string]$protectedPid]
+        $anc = Get-ShellReaperCandidateRecord -Proc $pp -ProcById $procById -ChildrenMap $childrenMap -ActiveLeaseByPid @{} -SessionInfo $null -NowUtc ([DateTime]::Parse($Now)) -StaleMinutes 15
+        Assert "19 protected pid $protectedPid ($($pp.Name)) recognized by Test-ShellReaperProtectedProcess" (Test-ShellReaperProtectedProcess -Name ([string]$pp.Name) -CommandLine ([string]$pp.CommandLine))
+        Assert "19 protected pid $protectedPid classified PROTECTED (under pty ppid=100)" ($anc.classification -eq 'PROTECTED') "got=$($anc.classification)"
+        Assert "19 protected pid $protectedPid blocked by protected-name-or-cmdline" (@($anc.safetyBlocks) -contains 'protected-name-or-cmdline')
+        Assert "19 protected pid $protectedPid not safe to reap" ($anc.safeToReap -eq $false)
+    }
+    Reset-KillCalls
+    $out = Invoke-ShellOrphanReaper -Params @{
+        Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
+        LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+    }
+    $killedPids = @($script:KillCalls | ForEach-Object { [int]$_.pid })
+    Assert '19a exit 0' ($out.ExitCode -eq 0)
+    Assert '19b only stale orphan shell killed' (($killedPids.Count -eq 1) -and ($killedPids -contains 220)) "killed=$($killedPids -join ',')"
+    Assert '19c Basalt/node/pty/llama under pty never killed' (-not (@(51, 52, 53, 54) | Where-Object { $killedPids -contains $_ })) "killed=$($killedPids -join ',')"
+
+    # ================================================================ 20. board journal / tasks.json refusal (fail closed)
+    Write-Host '20. explicit board journal path refused (fail closed)'
+    foreach ($badName in @('journal.jsonl', 'tasks.json')) {
+        $f = New-Fixture "refuse-$($badName -replace '\.', '-')"
+        Write-ProcFixture $f @(
+            (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+            (New-Proc -ProcessId 290 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old)
+        )
+        $badPath = Join-Path $f.Harness $badName
+        [System.IO.File]::WriteAllText($badPath, "{`"at`":`"2026-01-01T00:00:00Z`",`"cmd`":`"init`",`"task`":`"`",`"detail`":`"initialized`"}`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        $before = (Get-FileHash -LiteralPath $badPath).Hash
+        Reset-KillCalls
+        $refused = $false
+        try {
+            $null = Invoke-ShellOrphanReaper -Params @{
+                Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease
+                LogPath = $f.Log; JournalPath = $badPath; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15
+            }
+        } catch { $refused = $true }
+        Assert "20a $badName write refused" $refused
+        Assert "20b $badName unchanged" ((Get-FileHash -LiteralPath $badPath).Hash -eq $before)
+        Assert "20c no kills when $badName refused" ($script:KillCalls.Count -eq 0)
+        $cli = Invoke-ReaperCli @('-Reap', '-DryRun', '-ProjectPath', $f.Root, '-ProcessFixturePath', $f.Procs, '-JournalPath', $badPath)
+        Assert "20d CLI refuses -JournalPath $badName" ($cli.ExitCode -ne 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+        Assert "20e CLI refusal left $badName unchanged" ((Get-FileHash -LiteralPath $badPath).Hash -eq $before)
+    }
+
+    # ================================================================ 21. static script-scope parameter collision guard
+    Write-Host '21. no script-scope assignment collides with a [switch]/param name'
+    $parseErrors = $null
+    $reaperAst = [System.Management.Automation.Language.Parser]::ParseFile($reaperScript, [ref]$null, [ref]$parseErrors)
+    $paramNames = @($reaperAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $functions = @($reaperAst.EndBlock.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
+    $scriptAssignments = @($reaperAst.EndBlock.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) |
+        Where-Object {
+            $a = $_
+            -not @($functions | Where-Object { $_.Extent.StartOffset -le $a.Extent.StartOffset -and $_.Extent.EndOffset -ge $a.Extent.EndOffset }).Count
+        })
+    $collisions = @()
+    foreach ($asg in $scriptAssignments) {
+        foreach ($v in @($asg.Left.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true))) {
+            $vn = $v.VariablePath.UserPath
+            if (@($paramNames | Where-Object { $_ -ieq $vn }).Count -gt 0) { $collisions += $vn }
+        }
+    }
+    Assert '21a script parses cleanly' ($parseErrors.Count -eq 0)
+    Assert '21b zero script-scope parameter-name collisions' ($collisions.Count -eq 0) "collisions=$($collisions -join ',')"
+
+    # ================================================================ 22. CLI-level invocations (real script file)
+    Write-Host '22. CLI-level default -Audit, -Reap, -Audit -Json, -Reap -DryRun'
+    $f = New-Fixture 'cli-audit'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 99999 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old)
+    )
+    $cli = Invoke-ReaperCli @('-Audit', '-ProjectPath', $f.Root, '-ProcessFixturePath', $f.Procs)
+    Assert '22a default -Audit exit 0' ($cli.ExitCode -eq 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+    Assert '22b default -Audit lists orphans' ($cli.Output -match 'shell-orphan-reaper audit' -and $cli.Output -match '\[STALE\].*pid=99999')
+    Assert '22c default -Audit no SwitchParameter error' ($cli.Output -notmatch 'SwitchParameter|Write-Error')
+    Assert '22d default -Audit no board journal' (-not (Test-Path $f.Journal))
+
+    $cli = Invoke-ReaperCli @('-Audit', '-Json', '-ProjectPath', $f.Root, '-ProcessFixturePath', $f.Procs)
+    Assert '22e -Audit -Json exit 0' ($cli.ExitCode -eq 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+    $jsonObj = $null
+    try { $jsonObj = $cli.Output | ConvertFrom-Json } catch { }
+    Assert '22f -Audit -Json emits structured audit' ($null -ne $jsonObj -and $jsonObj.mode -eq 'audit' -and [int]$jsonObj.counts.stale -eq 1)
+    Assert '22g -Audit -Json no SwitchParameter error' ($cli.Output -notmatch 'SwitchParameter')
+
+    $cli = Invoke-ReaperCli @('-Reap', '-DryRun', '-ProjectPath', $f.Root, '-ProcessFixturePath', $f.Procs)
+    Assert '22h -Reap -DryRun exit 0' ($cli.ExitCode -eq 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+    Assert '22i -Reap -DryRun human output wouldReap=1 killed=0' ($cli.Output -match 'reap: dryRun=True killed=0 wouldReap=1')
+    Assert '22j -Reap -DryRun no SwitchParameter error' ($cli.Output -notmatch 'SwitchParameter|Write-Error')
+    Assert '22k -Reap -DryRun wrote dedicated log' (Test-Path $f.Log)
+    Assert '22l -Reap -DryRun no board journal' (-not (Test-Path $f.Journal))
+
+    # Default -Reap (no -Json/-Quiet/-DryRun) against a real owned throwaway process.
+    $f = New-Fixture 'cli-reap'
+    $dummy = Start-Process -FilePath $script:PsExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden
+    try {
+        $dummyCreated = (Get-Date).ToUniversalTime().AddMinutes(-60).ToString('o')
+        Write-ProcFixture $f @(
+            (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+            (New-Proc -ProcessId ([int]$dummy.Id) -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $dummyCreated)
+        )
+        $cli = Invoke-ReaperCli @('-Reap', '-ProjectPath', $f.Root, '-ProcessFixturePath', $f.Procs)
+        Assert '22m default -Reap exit 0' ($cli.ExitCode -eq 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+        Assert '22n default -Reap lists orphans and reap summary' ($cli.Output -match 'shell-orphan-reaper audit' -and $cli.Output -match 'reap: dryRun=False')
+        Assert '22o default -Reap no SwitchParameter error' ($cli.Output -notmatch 'SwitchParameter|Write-Error')
+        for ($i = 0; $i -lt 20 -and -not $dummy.HasExited; $i++) { Start-Sleep -Milliseconds 100; $dummy.Refresh() }
+        Assert '22p default -Reap actually killed owned orphan' $dummy.HasExited
+        Assert '22q default -Reap wrote dedicated log' (Test-Path $f.Log)
+        $reapLog = @(Get-Content -LiteralPath $f.Log | Where-Object { $_ -match '"action":"reap"' })
+        Assert '22r dedicated log records reap action' ($reapLog.Count -ge 1)
+        Assert '22s default -Reap no board journal' (-not (Test-Path $f.Journal))
+    }
+    finally {
+        if ($null -ne $dummy -and -not $dummy.HasExited) {
+            try { Stop-Process -Id ([int]$dummy.Id) -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    }
+
+    # ================================================================ 23. journal recovery regression (real init project + defaults)
+    Write-Host '23. default -Reap -DryRun cannot poison harness journal / recovery'
+    $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    $harnessScript = Join-Path $repoRoot 'modules/factory-core/engine/harness.ps1'
+    if (Test-Path -LiteralPath $harnessScript) {
+        $proj = Join-Path $work 'journal-recovery'
+        New-Item -ItemType Directory -Force -Path $proj | Out-Null
+        $harnessDir = Join-Path $proj '.harness'
+        $boardJournal = Join-Path $harnessDir 'journal.jsonl'
+        $tasksFile = Join-Path $harnessDir 'tasks.json'
+        $dedicatedLog = Join-Path (Join-Path $harnessDir 'state') 'shell-orphan-reaper.jsonl'
+
+        $init = Invoke-HarnessCli -HarnessScript $harnessScript -CliArgs @('-Command', 'init', '-Project', $proj)
+        Assert '23a harness init succeeded' ($init.ExitCode -eq 0) "init=$($init.Output)"
+        $add = Invoke-HarnessCli -HarnessScript $harnessScript -CliArgs @('-Command', 'add', '-Title', 'journal guard task', '-Project', $proj)
+        Assert '23b harness add succeeded' ($add.ExitCode -eq 0) "add=$($add.Output)"
+        $journalBefore = [System.IO.File]::ReadAllText($boardJournal)
+        $tasksBefore = [System.IO.File]::ReadAllText($tasksFile)
+
+        $f = New-Fixture 'journal-recovery-procs'
+        Write-ProcFixture $f @(
+            (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+            (New-Proc -ProcessId 99997 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old)
+        )
+        # Deterministic candidate, but ALL journal/log paths left at defaults.
+        $cli = Invoke-ReaperCli @('-Reap', '-DryRun', '-ProjectPath', $proj, '-ProcessFixturePath', $f.Procs)
+        Assert '23c default -Reap -DryRun exit 0' ($cli.ExitCode -eq 0) "exit=$($cli.ExitCode) out=$($cli.Output)"
+        Assert '23d dedicated log written' (Test-Path -LiteralPath $dedicatedLog)
+        $logEntries = @(Get-Content -LiteralPath $dedicatedLog)
+        Assert '23e dedicated log has would-reap entry' (@($logEntries | Where-Object { $_ -match '"action":"would-reap"' }).Count -ge 1)
+        Assert '23f board journal byte-identical' ([System.IO.File]::ReadAllText($boardJournal) -ceq $journalBefore)
+        Assert '23g tasks.json byte-identical' ([System.IO.File]::ReadAllText($tasksFile) -ceq $tasksBefore)
+        $allLines = @(Get-Content -LiteralPath $boardJournal)
+        $parseOk = $true
+        foreach ($line in $allLines) {
+            try { $null = $line | ConvertFrom-Json } catch { $parseOk = $false }
+        }
+        Assert '23h every board journal line parseable' $parseOk
+        Assert '23i no shell-orphan-reaper cmd in board journal' (@($allLines | Where-Object { $_ -match '"cmd":"shell-orphan-reaper"' }).Count -eq 0)
+
+        # Also run with ALL defaults (live process enumeration, no fixture flag).
+        $cliLive = Invoke-ReaperCli @('-Reap', '-DryRun', '-ProjectPath', $proj)
+        Assert '23j all-default -Reap -DryRun exit 0' ($cliLive.ExitCode -eq 0) "exit=$($cliLive.ExitCode) out=$($cliLive.Output)"
+        Assert '23k board journal still byte-identical after all-default run' ([System.IO.File]::ReadAllText($boardJournal) -ceq $journalBefore)
+
+        # Simulate crash recovery: corrupt tasks.json, then let harness.ps1 list rebuild
+        # from journal.jsonl. Poisoned journal would make this fail (unknown cmd).
+        [System.IO.File]::WriteAllText($tasksFile, '{corrupt', (New-Object System.Text.UTF8Encoding($false)))
+        $list = Invoke-HarnessCli -HarnessScript $harnessScript -CliArgs @('-Command', 'list', '-Project', $proj)
+        Assert '23l harness recovery/list succeeds after reaper run' ($list.ExitCode -eq 0) "list=$($list.Output)"
+        $rebuilt = $null
+        try { $rebuilt = [System.IO.File]::ReadAllText($tasksFile) | ConvertFrom-Json } catch { }
+        Assert '23m tasks.json rebuilt with T001' ($null -ne $rebuilt -and (@($rebuilt.tasks | Where-Object { $_.id -eq 'T001' }).Count -eq 1))
+    }
+    else {
+        Assert '23 harness.ps1 located' $false "missing=$harnessScript"
+    }
 
 }
 finally {

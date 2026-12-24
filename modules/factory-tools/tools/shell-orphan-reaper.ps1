@@ -29,7 +29,9 @@
       * Active-session protection: a shell with a live (non-expired) lease or a
         live OpenCode session mapping is never reaped.
       * -Audit/-CheckBeforeDispatch/-DryRun NEVER kill processes.
-      * This script never mutates harness tasks/board state.
+      * This script never mutates harness tasks/board state, and NEVER writes to
+        the harness board journal (journal.jsonl) or tasks.json; audit events go
+        only to the dedicated .harness/state/shell-orphan-reaper.jsonl.
 
     LEASE REGISTRY (.harness/state/shell-leases.json):
       Orchestrator/watchers register long-running shells with pid + owner +
@@ -67,7 +69,9 @@
     Explicit audit log (JSONL). Default: <harness>/state/shell-orphan-reaper.jsonl.
 
 .PARAMETER JournalPath
-    Explicit harness journal.jsonl for audit events. Default: <harness>/journal.jsonl.
+    Optional dedicated audit journal path. Default: <harness>/state/shell-orphan-reaper.jsonl
+    (identical to -LogPath). Writing to the harness board journal (journal.jsonl)
+    or tasks.json is REFUSED (fail closed) to protect crash recovery.
 
 .PARAMETER StaleMinutes
     Age threshold for STALE classification (default 15).
@@ -160,11 +164,7 @@ $script:ShellReaperScriptRoot = $PSScriptRoot
 $script:ShellReaperKillAllowNames = @('pwsh.exe', 'pwsh', 'powershell.exe', 'powershell')
 # Names that indicate a parent/host we classify under (not killed).
 $script:ShellReaperPtyNames = @('opencode-pty.exe', 'opencode-pty')
-# Deny patterns: if name or command line matches, NEVER kill (fail-closed).
-$script:ShellReaperProtectedPatterns = @(
-    'basalt', 'llama-server', 'llama-server.exe', 'llama-cli', 'opencode.exe',
-    'node.exe', '\bnode\b', 'bun.exe', '\bbun\b', 'ollama'
-)
+# Protected process names are enforced by Test-ShellReaperProtectedProcess below.
 # Zombie command-line signatures (heuristic). Only used for classification;
 # safety filters still gate any reap.
 $script:ShellReaperZombieSignatures = @(
@@ -314,9 +314,27 @@ function Write-ShellReaperJsonFileAtomic {
     Move-Item -LiteralPath $tmp -Destination $Path -Force
 }
 
+function Test-ShellReaperBoardJournalPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    # harness.ps1 replays journal.jsonl on crash recovery and rejects unknown cmd
+    # values; tasks.json is the board state projection. Never append reaper events
+    # to either file, regardless of how the path was supplied.
+    $leaf = [System.IO.Path]::GetFileName($Path.TrimEnd('\', '/'))
+    return ($leaf -ieq 'journal.jsonl' -or $leaf -ieq 'tasks.json')
+}
+
+function Assert-ShellReaperAuditPathSafe {
+    param([string]$Path, [string]$Label)
+    if (Test-ShellReaperBoardJournalPath -Path $Path) {
+        throw "refusing to write shell-orphan-reaper $Label to harness board state ('$Path'); use dedicated .harness/state/shell-orphan-reaper.jsonl"
+    }
+}
+
 function Add-ShellReaperJournalEvent {
     param([string]$JournalPath, [hashtable]$Event)
     if (-not $JournalPath) { return }
+    Assert-ShellReaperAuditPathSafe -Path $JournalPath -Label 'journal event'
     $dir = Split-Path -Parent $JournalPath
     if ($dir -and -not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -792,18 +810,18 @@ function Get-ShellReaperCandidateRecord {
     $safeToReap = $false
     $safetyBlocks = New-Object System.Collections.Generic.List[string]
 
-    # Hard deny: not a shell process we manage.
-    if (-not $isShell) {
-        $classification = 'IGNORE'
-        $reason = 'not a pwsh/powershell shell'
-        $safetyBlocks.Add('not-shell-name') | Out-Null
-    }
-    # Hard deny: protected name/cmdline (Basalt/opencode/node/pty etc). Should not
-    # happen for shell names, but fail closed.
-    elseif ($isProtectedName) {
+    # Hard deny: protected name (Basalt-Ada/opencode-pty/node/bun/llama-server).
+    # Evaluated FIRST so hard protection never depends on the shell allowlist.
+    if ($isProtectedName) {
         $classification = 'PROTECTED'
         $reason = 'protected process (Basalt-Ada/opencode/node/deny-pattern match)'
         $safetyBlocks.Add('protected-name-or-cmdline') | Out-Null
+    }
+    # Hard deny: not a shell process we manage.
+    elseif (-not $isShell) {
+        $classification = 'IGNORE'
+        $reason = 'not a pwsh/powershell shell'
+        $safetyBlocks.Add('not-shell-name') | Out-Null
     }
     # Only consider shells under opencode-pty.
     elseif (-not $underPty) {
@@ -1202,6 +1220,8 @@ function Invoke-ShellOrphanReap {
 
 function Write-ShellReaperAuditLog {
     param([string]$LogPath, [string]$JournalPath, [hashtable]$Event)
+    Assert-ShellReaperAuditPathSafe -Path $LogPath -Label 'audit log'
+    Assert-ShellReaperAuditPathSafe -Path $JournalPath -Label 'journal event'
     if ($LogPath) {
         $dir = Split-Path -Parent $LogPath
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -1210,14 +1230,22 @@ function Write-ShellReaperAuditLog {
         $sw = New-Object System.IO.StreamWriter($LogPath, $true, $enc)
         try { $sw.WriteLine($line) } finally { $sw.Dispose() }
     }
-    if ($JournalPath) {
+    # Only emit the compact journal-shaped event when writing to a DISTINCT
+    # dedicated journal; default JournalPath == LogPath, so one entry per action.
+    $sameTarget = $false
+    if ($LogPath -and $JournalPath) {
+        try {
+            $sameTarget = ([System.IO.Path]::GetFullPath($LogPath) -ieq [System.IO.Path]::GetFullPath($JournalPath))
+        } catch { $sameTarget = $false }
+    }
+    if ($JournalPath -and -not $sameTarget) {
         $j = @{
             at     = $Event.at
             cmd    = 'shell-orphan-reaper'
             task   = ''
             detail = ("action={0} pid={1} ppid={2} class={3} result={4} age={5}" -f $Event.action, $Event.pid, $Event.ppid, $Event.classification, $Event.result, $Event.ageMinutes)
         }
-        try { Add-ShellReaperJournalEvent -JournalPath $JournalPath -Event $j } catch { }
+        Add-ShellReaperJournalEvent -JournalPath $JournalPath -Event $j
     }
 }
 
@@ -1297,73 +1325,76 @@ function Invoke-ShellOrphanReaper {
         [hashtable]$Params
     )
     # internal entrypoint for tests; Params mirrors script params.
-    $Audit = [bool]$Params.Audit
-    $Reap = [bool]$Params.Reap
-    $CheckBeforeDispatch = [bool]$Params.CheckBeforeDispatch
-    $DryRun = [bool]$Params.DryRun
-    $RegisterLease = [bool]$Params.RegisterLease
-    $SweepLeases = [bool]$Params.SweepLeases
-    $ProjectPath = [string]$Params.ProjectPath
-    $HarnessDir = [string]$Params.HarnessDir
-    $LeasePath = [string]$Params.LeasePath
-    $LogPath = [string]$Params.LogPath
-    $JournalPath = [string]$Params.JournalPath
-    $StaleMinutes = [int]$Params.StaleMinutes
-    $OrphanThreshold = [int]$Params.OrphanThreshold
-    $Now = [string]$Params.Now
-    $ProcessFixturePath = [string]$Params.ProcessFixturePath
-    $SessionsFixturePath = [string]$Params.SessionsFixturePath
-    $ActiveFixturePath = [string]$Params.ActiveFixturePath
-    $SessionStorePath = [string]$Params.SessionStorePath
-    $LeasePid = [int]$Params.LeasePid
-    $LeaseOwner = [string]$Params.LeaseOwner
-    $LeaseTtlMinutes = [int]$Params.LeaseTtlMinutes
-    $LeaseTask = [string]$Params.LeaseTask
-    $LeaseSessionId = [string]$Params.LeaseSessionId
-    $Json = [bool]$Params.Json
-    $Quiet = [bool]$Params.Quiet
+    # Prefixed option locals avoid ANY case-insensitive collision with script
+    # parameter names ($Audit, $Reap, $Json, $Quiet, ...).
+    $optAudit = [bool]$Params.Audit
+    $optReap = [bool]$Params.Reap
+    $optCheckBeforeDispatch = [bool]$Params.CheckBeforeDispatch
+    $optDryRun = [bool]$Params.DryRun
+    $optRegisterLease = [bool]$Params.RegisterLease
+    $optSweepLeases = [bool]$Params.SweepLeases
+    $optProjectPath = [string]$Params.ProjectPath
+    $optHarnessDir = [string]$Params.HarnessDir
+    $optLeasePath = [string]$Params.LeasePath
+    $optLogPath = [string]$Params.LogPath
+    $optJournalPath = [string]$Params.JournalPath
+    $optStaleMinutes = [int]$Params.StaleMinutes
+    $optOrphanThreshold = [int]$Params.OrphanThreshold
+    $optNow = [string]$Params.Now
+    $optProcessFixturePath = [string]$Params.ProcessFixturePath
+    $optSessionsFixturePath = [string]$Params.SessionsFixturePath
+    $optActiveFixturePath = [string]$Params.ActiveFixturePath
+    $optSessionStorePath = [string]$Params.SessionStorePath
+    $optLeasePid = [int]$Params.LeasePid
+    $optLeaseOwner = [string]$Params.LeaseOwner
+    $optLeaseTtlMinutes = [int]$Params.LeaseTtlMinutes
+    $optLeaseTask = [string]$Params.LeaseTask
+    $optLeaseSessionId = [string]$Params.LeaseSessionId
 
-    if (-not $ProjectPath) { $ProjectPath = '.' }
-    if (-not $HarnessDir) { $HarnessDir = Join-Path $ProjectPath '.harness' }
-    if (-not $LeasePath) { $LeasePath = Get-ShellLeaseDefaultPath -HarnessDir $HarnessDir }
-    if (-not $LogPath) { $LogPath = Join-Path (Join-Path $HarnessDir 'state') 'shell-orphan-reaper.jsonl' }
-    if (-not $JournalPath) { $JournalPath = Join-Path $HarnessDir 'journal.jsonl' }
-    if ($StaleMinutes -le 0) { $StaleMinutes = 15 }
-    if ($OrphanThreshold -le 0) { $OrphanThreshold = 1 }
-    if ($LeaseTtlMinutes -le 0) { $LeaseTtlMinutes = 30 }
+    if (-not $optProjectPath) { $optProjectPath = '.' }
+    if (-not $optHarnessDir) { $optHarnessDir = Join-Path $optProjectPath '.harness' }
+    if (-not $optLeasePath) { $optLeasePath = Get-ShellLeaseDefaultPath -HarnessDir $optHarnessDir }
+    if (-not $optLogPath) { $optLogPath = Join-Path (Join-Path $optHarnessDir 'state') 'shell-orphan-reaper.jsonl' }
+    if (-not $optJournalPath) { $optJournalPath = $optLogPath }
+    # Fail closed BEFORE any audit, kill, or file write if a board state path was supplied.
+    Assert-ShellReaperAuditPathSafe -Path $optLogPath -Label 'audit log'
+    Assert-ShellReaperAuditPathSafe -Path $optJournalPath -Label 'journal event'
+    if ($optStaleMinutes -le 0) { $optStaleMinutes = 15 }
+    if ($optOrphanThreshold -le 0) { $optOrphanThreshold = 1 }
+    if ($optLeaseTtlMinutes -le 0) { $optLeaseTtlMinutes = 30 }
 
-    $nowUtc = Get-ShellReaperUtcNow -NowValue $Now
-    if ($null -eq $nowUtc) { throw "invalid -Now value: $Now" }
+    $nowUtc = Get-ShellReaperUtcNow -NowValue $optNow
+    if ($null -eq $nowUtc) { throw "invalid -Now value: $optNow" }
 
     # Mode resolution
-    $modeCount = @($Audit, $Reap, $CheckBeforeDispatch, $RegisterLease, $SweepLeases) | Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
+    $modeCount = @($optAudit, $optReap, $optCheckBeforeDispatch, $optRegisterLease, $optSweepLeases) | Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
     if ($modeCount -gt 1) { throw "choose only one mode: -Audit, -Reap, -CheckBeforeDispatch, -RegisterLease, -SweepLeases" }
     $mode = 'audit'
-    if ($Reap) { $mode = 'reap' }
-    elseif ($CheckBeforeDispatch) { $mode = 'check-before-dispatch' }
-    elseif ($RegisterLease) { $mode = 'register-lease' }
-    elseif ($SweepLeases) { $mode = 'sweep-leases' }
+    if ($optReap) { $mode = 'reap' }
+    elseif ($optCheckBeforeDispatch) { $mode = 'check-before-dispatch' }
+    elseif ($optRegisterLease) { $mode = 'register-lease' }
+    elseif ($optSweepLeases) { $mode = 'sweep-leases' }
 
     # Register lease
     if ($mode -eq 'register-lease') {
-        if ($LeasePid -le 0) { throw "-RegisterLease requires -LeasePid > 0" }
-        if ([string]::IsNullOrWhiteSpace($LeaseOwner)) { throw "-RegisterLease requires -LeaseOwner" }
-        $state = Read-ShellLeases -Path $LeasePath
+        if ($optLeasePid -le 0) { throw "-RegisterLease requires -LeasePid > 0" }
+        if ([string]::IsNullOrWhiteSpace($optLeaseOwner)) { throw "-RegisterLease requires -LeaseOwner" }
+        $state = Read-ShellLeases -Path $optLeasePath
         $existing = @()
         if ($state.readable) { $existing = @($state.leases) }
         elseif ($state.present -and -not $state.readable) { throw "lease registry unreadable/corrupt (fail closed): $($state.error)" }
-        $newLeases = Add-ShellLeaseRecord -Leases $existing -LeaseProcessId $LeasePid -Owner $LeaseOwner -NowUtc $nowUtc -TtlMinutes $LeaseTtlMinutes -Task $LeaseTask -SessionId $LeaseSessionId
-        Save-ShellLeases -Path $LeasePath -Leases $newLeases
+        $newLeases = Add-ShellLeaseRecord -Leases $existing -LeaseProcessId $optLeasePid -Owner $optLeaseOwner -NowUtc $nowUtc -TtlMinutes $optLeaseTtlMinutes -Task $optLeaseTask -SessionId $optLeaseSessionId
+        Save-ShellLeases -Path $optLeasePath -Leases $newLeases
         $result = [ordered]@{
             mode      = 'register-lease'
             asOf      = (Format-ShellReaperTime $nowUtc)
-            leasePath = $LeasePath
-            pid       = $LeasePid
-            owner     = $LeaseOwner
-            task      = $LeaseTask
-            sessionId = $LeaseSessionId
-            ttlMinutes = $LeaseTtlMinutes
-            leaseExpiresAt = (Format-ShellReaperTime $nowUtc.AddMinutes($LeaseTtlMinutes))
+            leasePath = $optLeasePath
+            pid       = $optLeasePid
+            owner     = $optLeaseOwner
+            task      = $optLeaseTask
+            sessionId = $optLeaseSessionId
+            ttlMinutes = $optLeaseTtlMinutes
+            leaseExpiresAt = (Format-ShellReaperTime $nowUtc.AddMinutes($optLeaseTtlMinutes))
             leaseCount = @($newLeases).Count
         }
         return [pscustomobject]@{ ExitCode = 0; Result = [pscustomobject]$result }
@@ -1371,18 +1402,18 @@ function Invoke-ShellOrphanReaper {
 
     # Sweep leases
     if ($mode -eq 'sweep-leases') {
-        $state = Read-ShellLeases -Path $LeasePath
+        $state = Read-ShellLeases -Path $optLeasePath
         if ($state.present -and -not $state.readable) { throw "lease registry unreadable/corrupt (fail closed): $($state.error)" }
         $existing = @()
         if ($state.readable) { $existing = @($state.leases) }
         $swept = Sweep-ShellLeases -Leases $existing -NowUtc $nowUtc
-        if ($state.present -or $state.readable -or (Test-Path -LiteralPath (Split-Path -Parent $LeasePath))) {
-            Save-ShellLeases -Path $LeasePath -Leases $swept.kept
+        if ($state.present -or $state.readable -or (Test-Path -LiteralPath (Split-Path -Parent $optLeasePath))) {
+            Save-ShellLeases -Path $optLeasePath -Leases $swept.kept
         }
         $result = [ordered]@{
             mode         = 'sweep-leases'
             asOf         = (Format-ShellReaperTime $nowUtc)
-            leasePath    = $LeasePath
+            leasePath    = $optLeasePath
             removedCount = @($swept.removed).Count
             keptCount    = @($swept.kept).Count
             removed      = @($swept.removed)
@@ -1391,10 +1422,10 @@ function Invoke-ShellOrphanReaper {
     }
 
     # Audit / Check / Reap
-    $auditResult = Invoke-ShellOrphanAudit -HarnessDir $HarnessDir -LeasePath $LeasePath -ProcessFixturePath $ProcessFixturePath -SessionsFixturePath $SessionsFixturePath -ActiveFixturePath $ActiveFixturePath -SessionStorePath $SessionStorePath -StaleMinutes $StaleMinutes -NowUtc $nowUtc
+    $auditResult = Invoke-ShellOrphanAudit -HarnessDir $optHarnessDir -LeasePath $optLeasePath -ProcessFixturePath $optProcessFixturePath -SessionsFixturePath $optSessionsFixturePath -ActiveFixturePath $optActiveFixturePath -SessionStorePath $optSessionStorePath -StaleMinutes $optStaleMinutes -NowUtc $nowUtc
 
     if ($mode -eq 'check-before-dispatch') {
-        $check = Invoke-ShellOrphanCheckBeforeDispatch -AuditResult $auditResult -OrphanThreshold $OrphanThreshold
+        $check = Invoke-ShellOrphanCheckBeforeDispatch -AuditResult $auditResult -OrphanThreshold $optOrphanThreshold
         $result = [ordered]@{
             mode       = 'check-before-dispatch'
             asOf       = $auditResult.asOf
@@ -1407,18 +1438,33 @@ function Invoke-ShellOrphanReaper {
             threshold  = $check.threshold
             reason     = $check.reason
             errors     = @($check.errors)
-            leasePath  = $LeasePath
+            leasePath  = $optLeasePath
         }
         $exit = $(if ($check.verdict -eq 'GO') { 0 } else { 2 })
         return [pscustomobject]@{ ExitCode = $exit; Result = [pscustomobject]$result }
     }
 
     if ($mode -eq 'reap') {
-        $reap = Invoke-ShellOrphanReap -AuditResult $auditResult -DryRun:$DryRun -LogPath $LogPath -JournalPath $JournalPath -NowUtc $nowUtc
+        $reap = Invoke-ShellOrphanReap -AuditResult $auditResult -DryRun:$optDryRun -LogPath $optLogPath -JournalPath $optJournalPath -NowUtc $nowUtc
         $result = [ordered]@{
             mode      = 'reap'
             asOf      = $auditResult.asOf
-            dryRun    = [bool]$DryRun
+            staleMinutes = $auditResult.staleMinutes
+            dryRun    = [bool]$optDryRun
+            leasePath = $auditResult.leasePath
+            leasePresent = $auditResult.leasePresent
+            leaseReadable = $auditResult.leaseReadable
+            leaseError = $auditResult.leaseError
+            leaseCount = $auditResult.leaseCount
+            activeLeaseCount = $auditResult.activeLeaseCount
+            expiredLeaseCount = $auditResult.expiredLeaseCount
+            sessionSource = $auditResult.sessionSource
+            sessionKnown = $auditResult.sessionKnown
+            activeSessionIds = @($auditResult.activeSessionIds)
+            sessionError = $auditResult.sessionError
+            processEnumError = $auditResult.processEnumError
+            processCount = $auditResult.processCount
+            opencodePtyPids = @($auditResult.opencodePtyPids)
             counts    = $auditResult.counts
             killed    = $reap.killed
             wouldReap = $reap.wouldReap
@@ -1426,8 +1472,7 @@ function Invoke-ShellOrphanReaper {
             errors    = @($auditResult.errors) + @($reap.errors)
             actions   = @($reap.actions)
             candidates = @($auditResult.candidates)
-            leasePath = $LeasePath
-            logPath   = $LogPath
+            logPath   = $optLogPath
         }
         $exit = $(if ((@($result.errors)).Count -gt 0 -and $reap.killed -eq 0 -and $reap.wouldReap -eq 0) { 2 } else { 0 })
         # fail-closed on enum/lease errors even in reap mode
@@ -1504,7 +1549,9 @@ if ($MyInvocation.InvocationName -ne '.') {
             } elseif ($res.mode -eq 'register-lease' -or $res.mode -eq 'sweep-leases') {
                 $res | ConvertTo-Json -Depth 10
             } else {
-                $audit = [pscustomobject]@{
+                # NOTE: never name this $audit - it collides case-insensitively with
+                # the [switch]$Audit script parameter in this scope.
+                $auditView = [pscustomobject]@{
                     asOf = $res.asOf; staleMinutes = $res.staleMinutes; harnessDir = $HarnessDir; leasePath = $res.leasePath
                     leasePresent = $res.leasePresent; leaseReadable = $res.leaseReadable; leaseError = $res.leaseError
                     leaseCount = $res.leaseCount; activeLeaseCount = $res.activeLeaseCount; expiredLeaseCount = $res.expiredLeaseCount
@@ -1512,7 +1559,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                     sessionError = $res.sessionError; processEnumError = $res.processEnumError; processCount = $res.processCount
                     opencodePtyPids = $res.opencodePtyPids; counts = $res.counts; candidates = $res.candidates; errors = $res.errors
                 }
-                Write-Output (Format-ShellOrphanAuditText -AuditResult $audit)
+                Write-Output (Format-ShellOrphanAuditText -AuditResult $auditView)
                 if ($res.mode -eq 'reap') {
                     Write-Output ""
                     Write-Output ("reap: dryRun={0} killed={1} wouldReap={2} skipped={3} errors={4}" -f $res.dryRun, $res.killed, $res.wouldReap, $res.skipped, @($res.errors).Count)
