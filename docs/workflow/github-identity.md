@@ -80,7 +80,10 @@ repos and transfers are prohibited). The gap is closed by a polling routine:
   always restored (finally block).
 - **Usage:** `pwsh tools/grant-new-repo-access.ps1` (default run), `-DryRun`,
   `-SeedBaseline` (initialisation), `-All` (explicitly touch existing repos).
-- **Scheduling (optional):** Windows Task Scheduler, e.g.
+- **Scheduling (optional):** **Canonical registration (this machine):** OpenCode shell cron
+  `grant-new-repo-access` (`0 9 * * *`, UTC) — see
+  [`config/cron-registry.json`](../../config/cron-registry.json) and
+  [`cron-registry.md`](cron-registry.md). Legacy/manual fallback (Windows Task Scheduler):
   `schtasks /Create /TN "grant-new-repo-access" /SC DAILY /ST 09:00 /TR "pwsh -NoProfile -File <repo-root>\tools\grant-new-repo-access.ps1"`.
   The script is safe to run repeatedly (no-op when nothing is new).
 

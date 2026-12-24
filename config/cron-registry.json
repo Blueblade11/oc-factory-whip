@@ -20,7 +20,7 @@
       "cron": "*/5 * * * *",
       "shell": "tools/deepseek-gate/watchdog.ps1 -PythonExe \"C:\\Users\\BLULAP23\\AppData\\Local\\Programs\\Python\\Python312\\pythonw.exe\"",
       "legacyTaskName": "DeepSeek-PriceGate-Watchdog",
-      "doc": "docs/deepseek-price-gate.md:229-273",
+      "doc": "docs/deepseek-price-gate.md:229-279",
       "note": "Cron runs only while opencode service is up; AtLogOn recovery requires service autostart. -PythonExe required on this machine because python.exe on PATH is the WindowsApps stub with no sibling pythonw.exe."
     },
     {
