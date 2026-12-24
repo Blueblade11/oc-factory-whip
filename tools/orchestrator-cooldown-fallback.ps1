@@ -28,13 +28,27 @@ param(
     [int]$Depth = 1,
     [string]$ConfigPath = '',
     [string]$SelectorPath = '',
-    [string]$ModelOverride = ''
+    [string]$ModelOverride = '',
+    [string]$OvernightStatePath = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json' }
 if (-not $SelectorPath) { $SelectorPath = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
-
+if (-not $OvernightStatePath) { $OvernightStatePath = Join-Path $env:USERPROFILE '.local\state\opencode\overnight-oscar.json' }
 function Write-Msg { param([string]$M) if (-not $Quiet) { Write-Output $M } }
+
+# Overnight lock: never override the owner's active qwen3.5 takeover.
+if (-not $Force -and (Test-Path -LiteralPath $OvernightStatePath)) {
+    try {
+        $overnight = Get-Content -LiteralPath $OvernightStatePath -Raw | ConvertFrom-Json
+        if ($null -ne $overnight -and $overnight.active -eq $true) {
+            Write-Msg "[orchestrator-cooldown-fallback] NO_CHANGE overnight qwen3.5 takeover active (target='$($overnight.target_model)'); pass -Force to override"
+            exit 0
+        }
+    } catch {
+        throw "malformed overnight state '$OvernightStatePath'; refusing to guess"
+    }
+}
 
 $raw = Get-Content -LiteralPath $ConfigPath -Raw
 if ([string]::IsNullOrWhiteSpace($raw)) { throw "empty config: $ConfigPath" }

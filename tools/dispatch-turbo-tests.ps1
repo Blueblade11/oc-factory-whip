@@ -103,6 +103,31 @@ try {
     $r = Run-Script $overnight @('-Enable', '-SkipHealthCheck', '-Model', 'llama-local/no-such-model', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 'undeclared target model refused' ($r.exit -ne 0)
 
+    # Re-enable 9b takeover for overnight-lock + escalation tests
+    $r = Run-Script $overnight @('-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    Assert-True 're-enable 9b for lock/escalation tests' ($r.exit -eq 0)
+
+    # Overnight lock on cooldown-fallback cron
+    $fallback = Join-Path $root 'orchestrator-cooldown-fallback.ps1'
+    $r = Run-Script $fallback @('-ModelOverride', 'opencode-go/iceman-contributor-free', '-ConfigPath', $cfgPath, '-OvernightStatePath', $statePath)
+    Assert-True 'cooldown fallback respects overnight lock' ($r.out -match 'NO_CHANGE' -and $r.out -match 'overnight')
+    $still = Read-JsonStrictSafe $cfgPath
+    Assert-True 'overnight lock prevented model change' ($still.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
+
+    # Stuck-detection escalation + restore
+    $esc = Join-Path $root 'orchestrator-escalate.ps1'
+    $escState = Join-Path $tmp 'escalation.json'
+    $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
+    Assert-True 'failure 1 of 2 does not escalate' ($r.out -match 'recorded failure 1/2')
+    $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
+    $escCfg = Read-JsonStrictSafe $cfgPath
+    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    $r = Run-Script $esc @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $escState)
+    $restored2 = Read-JsonStrictSafe $cfgPath
+    Assert-True 'escalate restore returns to 9b' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
+    $r = Run-Script $esc @('-Escalate', '-EscalateModel', 'subq-savant-1.4-free', '-ConfigPath', $cfgPath, '-StatePath', $escState)
+    Assert-True 'savant escalation refused' ($r.exit -ne 0)
+
     Assert-True 'no temp residue from atomic writes' (-not (Get-ChildItem -LiteralPath $tmp -Filter '*.tmp.*' -ErrorAction SilentlyContinue))
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
