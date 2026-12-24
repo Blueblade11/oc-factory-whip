@@ -172,9 +172,75 @@ param(
     [int]$MaxQueue = 100,
     [string]$QueuePath = '',
     [string]$BriefHash = '',
-    [string]$TurboPolicyPath = ''
+    [string]$TurboPolicyPath = '',
+    # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
+    [string]$SessionID = '',
+    [string]$OwnerStatePath = '',
+    [int]$OwnerTtlMinutes = 15
 )
 $ErrorActionPreference = 'Stop'
+# T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
+# circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
+# Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
+$ownerConflict = $null
+$ownerStateResolved = $OwnerStatePath
+if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
+    $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
+}
+if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
+    $ownerObj = $null
+    $ownerReadErr = $null
+    try { $ownerObj = Get-Content -LiteralPath $ownerStateResolved -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $ownerReadErr = $_.Exception.Message }
+    if ($null -ne $ownerReadErr) {
+        $ownerConflict = "owner lease unreadable/corrupt: $ownerReadErr (fail closed)"
+    } elseif ($null -ne $ownerObj) {
+        $ownerPid = 0
+        try { $ownerPid = [int]$ownerObj.pid } catch { $ownerPid = 0 }
+        $ownerSid = [string]$ownerObj.sessionID
+        $ownerHost = [string]$ownerObj.host
+        $hbRaw = $ownerObj.heartbeatAt
+        $hbAt = ''
+        if ($hbRaw -is [DateTimeOffset]) { $hbAt = $hbRaw.ToUniversalTime().ToString('o') }
+        elseif ($hbRaw -is [DateTime]) { $hbAt = ([DateTimeOffset]$hbRaw).ToUniversalTime().ToString('o') }
+        else { $hbAt = [string]$hbRaw }
+        $hbAgeMin = $null
+        if (-not [string]::IsNullOrWhiteSpace($hbAt)) {
+            try { $hbAgeMin = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($hbAt)).TotalMinutes } catch { $hbAgeMin = $null }
+        }
+        $pidAlive = $true
+        if ($ownerPid -gt 0) { $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) }
+        # pid<=0 => not tracked (CLI default); heartbeat TTL is the liveness signal.
+        $ownerLive = $pidAlive -and ($null -ne $hbAgeMin) -and ($hbAgeMin -le [double]$OwnerTtlMinutes)
+        $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
+        if ($ownerLive) {
+            if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
+                $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
+            }
+        }
+    }
+}
+if ($null -ne $ownerConflict) {
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'OWNER-CONFLICT'
+            recommendedDelaySec = 0
+            reason              = $ownerReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            ownerStatePath      = $ownerStateResolved
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[OWNER-CONFLICT] $ownerReason"
+    }
+    exit 2
+}
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
 # Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
 # or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
@@ -699,3 +765,5 @@ if ($Wait -and $decision.Verdict -eq 'GO' -and $decision.RecommendedDelaySec -gt
     Start-Sleep -Seconds ([Math]::Min($decision.RecommendedDelaySec, $StaggerSec * 2))
 }
 exit $exitCode
+
+
