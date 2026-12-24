@@ -39,6 +39,12 @@ models/
 *.gguf
 *.safetensors
 
+# === Local-only skills (never publish/upload) ===
+# livestream-setup is a machine-specific stream-start routine kept only in the
+# live user config (C:\Users\Blu\.config\opencode\skills). Ignore any copy that
+# lands in this repo so it can never be committed by accident.
+skills/livestream-setup/
+
 # === OS noise ===
 Thumbs.db
 desktop.ini

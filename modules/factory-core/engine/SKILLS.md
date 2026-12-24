@@ -38,6 +38,7 @@ Companion files: `README.md` (harness protocol), `COMMUNITY_SKILLS.md`
 | `git-workflow` | Safe version control; defers mechanics to the worktrees plugin | — |
 | `documentation-maintenance` | Evidence-only documentation; reader-testing | — |
 | `human-auth` | Reusable human authorization gate (single-use, target-bound, fail-closed) | `references/workflow.md`, `references/security.md`, `references/github-merge-example.md` |
+| `xqc-swarm` | Translate xQc coding shorthand into Oscar-side actions on the existing factory (swarm, cook, Astra'd) | — |
 
 Attribution: `ATTRIBUTION.md` beside the skills root records sources/licenses
 (mattpocock MIT, obra/superpowers MIT, anthropics Apache-2.0 per README).
