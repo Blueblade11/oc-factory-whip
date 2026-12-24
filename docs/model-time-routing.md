@@ -90,8 +90,14 @@ profile/stickiness rule documented for the Basalt/Perry setup in
 
 ## Scheduled trigger and boundary tolerance (`-AtBoundary`)
 
+**Canonical registration (this machine):** OpenCode shell cron
+`time-routed-model-boundary` (`1 1,4,6,10 * * 1-5`, UTC) — see
+[`config/cron-registry.json`](../config/cron-registry.json) and
+[`docs/workflow/cron-registry.md`](workflow/cron-registry.md). Legacy Windows
+Scheduled Task name: **`Time-Routed Model Boundary`**.
+
 `tools/model-schedule/set-time-routed-model.ps1` supports a boundary-triggered
-mode for the Windows scheduled task (`-AtBoundary`). When `-AtBoundary` is set,
+mode for cron/scheduled-task use (`-AtBoundary`). When `-AtBoundary` is set,
 the script accepts a run only when the evaluation instant (`-Now` / `-AsOfUtc`,
 or current UTC time) is within `-BoundaryToleranceSec` seconds of a configured
 peak-window boundary (a window `startUtc` or `endUtc`, seconds-of-day, UTC).
