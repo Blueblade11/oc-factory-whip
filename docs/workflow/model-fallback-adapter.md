@@ -52,13 +52,19 @@ Explicit command-line parameters always win over adapter values, so a host can
 run one-off overrides without editing the adapter:
 
 ```powershell
-# Adapter-driven (what a scheduled task runs):
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\perry-fallback.ps1 -Quiet
+# Adapter-driven (what the cron/scheduled task runs):
+pwsh -NoProfile -ExecutionPolicy Bypass -File tools\perry-fallback.ps1 -Quiet
 
 # Explicit values, no adapter file:
 pwsh tools\perry-fallback.ps1 -ExternalModel 'provider/model-a' `
     -FallbackModel 'provider/model-b' -ProbeUrl 'https://example.invalid/v1/models'
 ```
+
+**Canonical registration (this machine):** OpenCode shell cron
+`adapter-model-fallback` (`*/5 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name:
+`Adapter Model Fallback`.
 
 ## Behaviour
 

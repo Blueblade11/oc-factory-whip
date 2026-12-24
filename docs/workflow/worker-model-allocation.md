@@ -78,7 +78,13 @@ chain entry for the orchestrator's resume.
 
 ## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
-Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs `tools/worker-rate-limit-check.ps1` every 10 minutes,
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-rate-limit-check` (`*/10 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name:
+**`OpenCode Worker Rate-Limit Check`**.
+
+`tools/worker-rate-limit-check.ps1` runs every 10 minutes,
 inspecting recent subagent sessions (`parentID`, active/updated in lookback) via `/api/session/active`,
 `/api/session`, `/api/session/{id}/message` for HTTP 429 / `provider.rate-limit` / "rate limit" and cooling off
 affected models.
