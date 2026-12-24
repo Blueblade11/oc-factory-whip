@@ -309,6 +309,65 @@ Assert-True 'T446-8 engine-pattern HOLD reason surfaced' ($outH -match 'saturate
 Assert-True 'T446-8 engine-pattern HOLD no slot created' ($slotsAfter -eq 0)
 Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 
+# T503 / #650: hermetic verdict-fixture hook (no gate subprocess, no host probe)
+
+# T503-1: GO verdict fixture allows acquire
+$sp = New-TempState
+$goFixture = Join-Path $env:TEMP "ab-gate-fixture-go-$([guid]::NewGuid()).json"
+@{ verdict = 'GO'; reason = 'fixture-go' } | ConvertTo-Json | Set-Content -LiteralPath $goFixture -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx1','-TaskId','TFX1','-StatePath',$sp,'-GateVerdictFixture',$goFixture) $null
+Assert-True 'T503-1 GO verdict fixture allows acquire' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+# T503-2: HOLD verdict fixture refuses acquire (fail-closed) and surfaces reason
+$sp = New-TempState
+$holdFixture = Join-Path $env:TEMP "ab-gate-fixture-hold-$([guid]::NewGuid()).json"
+@{ verdict = 'HOLD'; reason = 'fixture-saturated' } | ConvertTo-Json | Set-Content -LiteralPath $holdFixture -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx2','-TaskId','TFX2','-StatePath',$sp,'-GateVerdictFixture',$holdFixture) $null
+$joinedFx = ($r.Out -join "`n")
+Assert-True 'T503-2 HOLD verdict fixture refuses acquire exit 2' ($r.Code -eq 2)
+Assert-True 'T503-2 HOLD verdict fixture reason surfaced' ($joinedFx -match 'fixture-saturated')
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+Assert-True 'T503-2 HOLD verdict fixture grants no slot' (($bs.Out | ConvertFrom-Json).activeCount -eq 0)
+
+# T503-3: missing verdict fixture fails closed
+$sp = New-TempState
+$missingFixture = Join-Path $env:TEMP "ab-gate-fixture-missing-$([guid]::NewGuid()).json"
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx3','-TaskId','TFX3','-StatePath',$sp,'-GateVerdictFixture',$missingFixture) $null
+$joinedFxM = ($r.Out -join "`n")
+Assert-True 'T503-3 missing verdict fixture fails closed exit 2' ($r.Code -eq 2)
+Assert-True 'T503-3 missing verdict fixture reason surfaced' ($joinedFxM -match 'fixture not found')
+
+# T503-4: verdict fixture also governs renew
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx4','-TaskId','TFX4','-StatePath',$sp,'-GateVerdictFixture',$goFixture) $null
+$slotFx = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r2 = Invoke-Budget @('-Renew','-Slot',$slotFx,'-StatePath',$sp,'-LeaseSeconds','300','-GateVerdictFixture',$holdFixture) $null
+Assert-True 'T503-4 HOLD verdict fixture refuses renew exit 2' ($r2.Code -eq 2)
+$r3 = Invoke-Budget @('-Renew','-Slot',$slotFx,'-StatePath',$sp,'-LeaseSeconds','300','-GateVerdictFixture',$goFixture) $null
+Assert-True 'T503-4 GO verdict fixture allows renew' ($r3.Code -eq 0)
+
+# T503-5: env var AGENT_BUDGET_GATE_VERDICT_FIXTURE is honored (harness-tests pattern)
+$sp = New-TempState
+$oldFx = $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+$oldGs = $env:AGENT_BUDGET_GATE_SCRIPT_PATH
+try {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $goFixture
+    $env:AGENT_BUDGET_GATE_SCRIPT_PATH = $null
+    # No -GateVerdictFixture, no -GateScriptPath: env fixture must be used.
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx5','-TaskId','TFX5','-StatePath',$sp) $null
+    Assert-True 'T503-5 env verdict fixture allows acquire' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+} finally {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $oldFx
+    $env:AGENT_BUDGET_GATE_SCRIPT_PATH = $oldGs
+}
+
+# T503-6: explicit -DispatchExempt still wins over HOLD fixture (passthrough contract)
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx6','-TaskId','TFX6','-StatePath',$sp,'-DispatchExempt','-GateVerdictFixture',$holdFixture) $null
+Assert-True 'T503-6 DispatchExempt wins over HOLD fixture' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+Remove-Item -LiteralPath $goFixture,$holdFixture -Force -ErrorAction SilentlyContinue
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 

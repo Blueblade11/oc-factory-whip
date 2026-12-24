@@ -39,7 +39,8 @@ param(
     [int]$MaxChildrenPerParent = 2,
     [int]$LeaseSeconds = 3600,
     [switch]$DispatchExempt,
-    [string]$GateScriptPath
+    [string]$GateScriptPath,
+    [string]$GateVerdictFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,6 +63,15 @@ if (-not $StatePath) {
 
 $lockPath = "$StatePath.lock"
 
+# Hermetic test hooks (T503 / #650): env fallbacks let harness selftests and
+# CI fixtures override the gate without plumbing params through harness.ps1.
+# Explicit params win over env; env wins over the default gate script path.
+if (-not $GateVerdictFixture -and $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $GateVerdictFixture = $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
+if (-not $GateScriptPath -and $env:AGENT_BUDGET_GATE_SCRIPT_PATH) {
+    $GateScriptPath = $env:AGENT_BUDGET_GATE_SCRIPT_PATH
+}
 if (-not $GateScriptPath) {
     # dispatch-gate.ps1 lives in <repoRoot>/tools/ (not the module tools dir).
     $GateScriptPath = Join-Path $repoRoot 'tools\dispatch-gate.ps1'
@@ -74,6 +84,34 @@ function Invoke-DispatchGateCheck {
     # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
     # Honored locally so missing gate script cannot block an exempt caller.
     if ($DispatchExempt) { return }
+
+    # Hermetic test hook (T503 / #650): a verdict fixture JSON file stands in for
+    # the live gate probe. Format: {"verdict":"GO","reason":"..."} (or HOLD).
+    # Production behavior unchanged when the param/env is not set.
+    if ($GateVerdictFixture) {
+        if (-not (Test-Path -LiteralPath $GateVerdictFixture)) {
+            [Console]::Error.WriteLine("dispatch gate HOLD: gate verdict fixture not found: $GateVerdictFixture (fail-closed)")
+            exit 2
+        }
+        $fixtureRaw = Get-Content -LiteralPath $GateVerdictFixture -Raw -ErrorAction SilentlyContinue
+        $verdict = $null
+        $reason = $null
+        if ($fixtureRaw) {
+            try {
+                $fixtureObj = $fixtureRaw | ConvertFrom-Json
+                if ($null -ne $fixtureObj) {
+                    if ($fixtureObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$fixtureObj.verdict }
+                    if ($fixtureObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$fixtureObj.reason }
+                }
+            } catch {
+                # fail closed below
+            }
+        }
+        if ($verdict -eq 'GO') { return }
+        if (-not $reason) { $reason = "dispatch gate denied $Action (invalid verdict fixture)" }
+        [Console]::Error.WriteLine("dispatch gate HOLD: $reason")
+        exit 2
+    }
 
     if (-not (Test-Path -LiteralPath $GateScriptPath)) {
         [Console]::Error.WriteLine("dispatch gate HOLD: dispatch gate script not found: $GateScriptPath (fail-closed)")
