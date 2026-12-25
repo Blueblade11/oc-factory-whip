@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Zero-token gate-release watcher for tools/dispatch-queue.json (T542 / #712).

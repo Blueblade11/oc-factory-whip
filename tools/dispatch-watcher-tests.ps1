@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic tests for tools/dispatch-watcher.ps1 (T542 / #712).
