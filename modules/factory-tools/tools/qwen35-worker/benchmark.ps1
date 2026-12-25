@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Z006 benchmark: Qwen3.5-4B worker vs Qwen4 baseline (serialized inference, overhead charged).
 

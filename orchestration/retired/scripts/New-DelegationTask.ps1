@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Opens a delegated task: validates the context package, persists task state,
     acquires the global GPU lock, unloads the primary model and waits until the

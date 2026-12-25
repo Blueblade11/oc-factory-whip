@@ -771,6 +771,26 @@
                         "docs_corroboration":  "docs mention Beam Contributor"
                     },
                     {
+                        "model_id":  "hy4.1-flash",
+                        "provider":  "opencode-go",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://opencode.ai/inference/go/v1/models",
+                                            "https://opencode.ai/docs/go/"
+                                        ],
+                        "evidence":  "owner-confirmed active session model 2026-12-25: hy4.1 flash free via opencode API (D-243, #669); 2026-12-24T23:30Z models endpoint probe (42 models) did not list it",
+                        "retrieved_at":  "2026-12-25T00:00:00Z",
+                        "last_verified_at":  "2026-12-25T00:00:00Z",
+                        "caveats":  [
+                                        "endpoint probe 2026-12-24T23:30Z omitted hy4.1-flash; owner-confirmed active session model ID is authoritative (D-243)"
+                                    ],
+                        "docs_corroboration":  null
+                    },
+                    {
                         "model_id":  "glm-5.4",
                         "provider":  "opencode-go",
                         "type":  "chat",

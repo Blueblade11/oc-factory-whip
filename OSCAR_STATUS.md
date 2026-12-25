@@ -9,7 +9,7 @@
 
 - **Execution model:** single-server Basalt-Ada, one resident model at a time;
   orchestrator + dispatch-time worker-model rotation (`opencode-go` free pool →
-  `opencode-go/hy4-flash`). Worker-model and
+  `opencode-go/hy4.1-flash`). Worker-model and
   DeepSeek price-gate rules are authoritative in
   [`docs/workflow/worker-model-allocation.md`](docs/workflow/worker-model-allocation.md),
   [`docs/deepseek-price-gate.md`](docs/deepseek-price-gate.md) and

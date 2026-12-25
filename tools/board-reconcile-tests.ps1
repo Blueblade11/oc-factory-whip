@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline tests for tools/board-reconcile.ps1 (T464, #589).
 #>

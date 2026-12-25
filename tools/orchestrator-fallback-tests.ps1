@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for tools\orchestrator-fallback.ps1 (board task T228 /
     issue #315, host-adapter follow-through T351 / issue #432).

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     human-auth.ps1 - deterministic one-time authorization ledger for the human-auth skill.

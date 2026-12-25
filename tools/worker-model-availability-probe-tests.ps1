@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline tests for tools/worker-model-availability-probe.ps1 (T229, #316).
 

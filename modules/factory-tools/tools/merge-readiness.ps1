@@ -3,12 +3,12 @@
 .SYNOPSIS
     Merge-readiness checker for the autonomous merge policy
     (docs/workflow/autonomous-merge-policy.md). Mechanical gates: the REQUIRED
-    admission-record gate (I85C, issue #85 work order 2 — a persisted
+    admission-record gate (I85C, issue #85 work order 2 - a persisted
     `harness.ps1 merge-admission` record with verdict ACCEPT; fail closed when
     absent), then GitHub-side gates G3 (diff scope), G4 (review state),
     G5 (base + mergeable/clean), G6-partial (status check rollup). G1/G2
     (board + suite evidence), G7 (path whitelist) and G8 (audit) are process
-    gates — the operator/Oscar confirms them from the board, evidence archives,
+    gates - the operator/Oscar confirms them from the board, evidence archives,
     and the policy doc.
 
 .DESCRIPTION
@@ -51,11 +51,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $fail = 0
 function Gate { param([string]$Name, [bool]$Ok, [string]$Detail)
-    if ($Ok) { Write-Host "PASS  $Name — $Detail" }
-    else { $script:fail++; Write-Host "FAIL  $Name — $Detail" -ForegroundColor Red }
+    if ($Ok) { Write-Host "PASS  $Name - $Detail" }
+    else { $script:fail++; Write-Host "FAIL  $Name - $Detail" -ForegroundColor Red }
 }
 
-# --- Admission record gate (I85C, issue #85 work order 2) — REQUIRED, fail closed.
+# --- Admission record gate (I85C, issue #85 work order 2) - REQUIRED, fail closed.
 # A persisted `harness.ps1 merge-admission` record with verdict ACCEPT must exist
 # at the conventional path <Project>\.harness\evidence\admission\<task>-<ref>\record.json.
 # Missing / unreadable / non-ACCEPT = FAIL: missing evidence is rejection, never a
@@ -83,7 +83,7 @@ if ($Project -and $AdmissionTask -and $AdmissionRef) {
     }
 }
 Gate 'Admission record' $admOk $admDetail
-if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) — do NOT merge"; exit 1 }
+if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 
 # --- Context budget gate (T312, issue #355) -------------------------------------------
 # Runs the read-only context-budget linter against the repo. Non-blocking when
@@ -180,7 +180,7 @@ query($owner:String!,$name:String!,$num:Int!){
 '@
 
 $json = & gh api graphql -f query=$query -F owner=$Owner -F name=$Repo -F num=$Pr 2>&1
-if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  query — gh api graphql failed: $json"; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  query - gh api graphql failed: $json"; exit 1 }
 $prData = ($json | ConvertFrom-Json).data.repository.pullRequest
 if (-not $prData) { Write-Host "FAIL  query - PR #$Pr not found"; exit 1 }
 
@@ -188,7 +188,7 @@ if (-not $prData) { Write-Host "FAIL  query - PR #$Pr not found"; exit 1 }
 if ($ExpectedBase) {
     Gate 'G5 base' ($prData.baseRefName -eq $ExpectedBase) "base=$($prData.baseRefName) expected=$ExpectedBase"
 } else {
-    Write-Host "WARN  G5 base — -ExpectedBase not given; skipped"
+    Write-Host "WARN  G5 base - -ExpectedBase not given; skipped"
 }
 Gate 'G5 mergeable' ($prData.mergeable -eq 'MERGEABLE') "mergeable=$($prData.mergeable)"
 Gate 'G5 clean' ($prData.mergeStateStatus -eq 'CLEAN') "mergeStateStatus=$($prData.mergeStateStatus)"
@@ -205,7 +205,7 @@ Gate 'G4 threads resolved' ($unresolved.Count -eq 0) "unresolved=$($unresolved.C
 # --- G6-partial: status check rollup ----------------------------------------------------
 $rollup = @($prData.commits.nodes | ForEach-Object { $_.commit.statusCheckRollup })
 if ($rollup.Count -eq 0 -or -not $rollup[0]) {
-    Write-Host 'WARN  G6 rollup — no status checks on head commit yet (CI may not have run)'
+    Write-Host 'WARN  G6 rollup - no status checks on head commit yet (CI may not have run)'
 } else {
     $r = $rollup[0]
     $names = @($r.contexts.nodes | ForEach-Object { if ($_.name) { $_.name } elseif ($_.context) { $_.context } })
@@ -219,7 +219,7 @@ if ($rollup.Count -eq 0 -or -not $rollup[0]) {
 
 # --- G3: diff-scope containment ---------------------------------------------------------
 $paths = @($prData.files.nodes | ForEach-Object { $_.path })
-if ($prData.files.nodes.Count -ge 100) { Write-Host 'WARN  G3 — file list truncated at 100; manifest comparison incomplete' }
+if ($prData.files.nodes.Count -ge 100) { Write-Host 'WARN  G3 - file list truncated at 100; manifest comparison incomplete' }
 if ($ExpectedFiles) {
     $expected = @($ExpectedFiles -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $outside = @($paths | Where-Object { $expected -notcontains $_ })
@@ -227,10 +227,10 @@ if ($ExpectedFiles) {
     Gate 'G3 scope' ($outside.Count -eq 0) "files=$($paths.Count) outside-scope=$($outside -join '; ')"
     if ($missing.Count) { Write-Host "INFO  expected-but-absent files: $($missing -join ', ')" }
 } else {
-    Write-Host "WARN  G3 — -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
+    Write-Host "WARN  G3 - -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
 }
 
 Write-Host ''
-if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) — do NOT merge"; exit 1 }
-Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates — confirm per policy)'
+if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)'
 exit 0

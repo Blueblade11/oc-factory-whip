@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Recovery tool: releases a stale or orphaned global delegation lock.
 .DESCRIPTION

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic, zero-token drift detector for the root README.md.
@@ -33,6 +33,11 @@ param(
     [string]$ReportPath
 )
 $ErrorActionPreference = 'Stop'
+
+# Model IDs must start and end with an alphanumeric character so trailing
+# sentence punctuation ('.') or trailing dashes are never swallowed into the ID
+# (D2, #636). Shared by the catalog and README extraction passes.
+$modelIdPattern = '\b(?:basalt|opencode-go|llama-local)/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?'
 
 function New-Finding {
     param([string]$Kind, [string]$Severity, [string]$Message, [string]$Evidence)
@@ -118,7 +123,7 @@ foreach ($cf in $configFiles) {
 $selector = Join-Path $Root 'modules/factory-tools/tools/worker-model-select.ps1'
 if (-not (Test-Path -LiteralPath $selector)) { $selector = Join-Path $Root 'tools/worker-model-select.ps1' }
 if (Test-Path -LiteralPath $selector) {
-    foreach ($ml in (Get-Content -LiteralPath $selector -Raw | Select-String -Pattern '(?:opencode-go|llama-local|basalt)/[A-Za-z0-9._-]+' -AllMatches).Matches) {
+    foreach ($ml in (Get-Content -LiteralPath $selector -Raw | Select-String -Pattern $modelIdPattern -AllMatches).Matches) {
         [void]$liveModelIds.Add($ml.Value)
     }
 }
@@ -128,7 +133,7 @@ foreach ($agent in $liveAgentNames) {
     }
 }
 # Model IDs named in README that are absent from the live catalog (medium: may be historical mention)
-$readmeModels = [regex]::Matches($readme, '\b(?:basalt|opencode-go|llama-local)/[A-Za-z0-9._-]+') | ForEach-Object { $_.Value } | Sort-Object -Unique
+$readmeModels = [regex]::Matches($readme, $modelIdPattern) | ForEach-Object { $_.Value } | Sort-Object -Unique
 foreach ($rm in $readmeModels) {
     if (-not $liveModelIds.Contains($rm)) {
         $findings.Add((New-Finding 'model-pin-drift' 'medium' "README mentions model '$rm' absent from live config/rotation catalog" 'README.md / modules/factory-config / worker-model-select.ps1'))
@@ -146,7 +151,9 @@ if (Test-Path -LiteralPath $engineScript) {
         $findings.Add((New-Finding 'engine-version' 'low' "README omits current engine version v$($verMatch.Groups[1].Value)" $engineScript))
     }
     $verbs = [regex]::Matches($helpOut, '(?m)^  ([a-z][a-z0-9-]+)\s+-') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
-    $missingVerbs = @($verbs | Where-Object { -not [regex]::IsMatch($readme, "\b$([regex]::Escape($_))\b") })
+    # Require a non-word, non-hyphen boundary: \b alone treats '-' as a boundary
+    # and would match e.g. 'report' inside 'docs-drift-report.json' (D3, #636).
+    $missingVerbs = @($verbs | Where-Object { -not [regex]::IsMatch($readme, "(?<![\w-])$([regex]::Escape($_))(?![\w-])") })
     if ($missingVerbs.Count -gt 0) {
         $findings.Add((New-Finding 'verb-list' 'low' ("README omits $($missingVerbs.Count) engine verb(s): " + ($missingVerbs -join ', ')) $engineScript))
     }

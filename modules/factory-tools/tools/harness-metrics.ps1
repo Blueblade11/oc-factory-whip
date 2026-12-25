@@ -1,12 +1,12 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Harness baseline metrics (T320 / #376, T306 §5.2 step 2): read-only
+    Harness baseline metrics (T320 / #376, T306 section5.2 step 2): read-only
     derivation of swarm/flow metrics from an existing .harness journal.
 
 .DESCRIPTION
     Reads <harness>/journal.jsonl (and tasks.json when present) and reports
-    the baseline metrics defined in T306 Appendix B / §5.6. No new
+    the baseline metrics defined in T306 Appendix B / section5.6. No new
     instrumentation; no writes; no engine changes.
 
     Metrics (per Appendix B):
@@ -427,7 +427,7 @@ function Get-HarnessMetrics {
     }
 
     $caveats = @(
-        'Read-only derivation; no new instrumentation (T306 §5.2 step 2 / Appendix B).',
+        'Read-only derivation; no new instrumentation (T306 section5.2 step 2 / Appendix B).',
         'Legacy events may lack fields; malformed lines are skipped and counted.',
         'Timestamps are wall-clock; multi-agent interleaving makes attribution approximate.',
         'Lead time falls back to start.at when claim.at is missing (count reported).',
@@ -479,7 +479,7 @@ function Format-MetricLine {
 function Format-HarnessMetricsReport {
     param($Result)
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add('# Harness baseline metrics (T306 Appendix B / §5.2 step 2)') | Out-Null
+    $lines.Add('# Harness baseline metrics (T306 Appendix B / section5.2 step 2)') | Out-Null
     $lines.Add('') | Out-Null
     $lines.Add(('- generatedAt: {0}' -f $Result.generatedAt)) | Out-Null
     $lines.Add(('- harnessDir:  {0}' -f $Result.harnessDir)) | Out-Null

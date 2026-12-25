@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Ollama control wrapper for the sequential delegation architecture.
 .DESCRIPTION

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Global factory pause (T030 / issue #82). Durable, shared across projects.
   Sets orchestration/state/global-pause.json, refuses new dispatch/claims,
