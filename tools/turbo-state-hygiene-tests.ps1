@@ -55,6 +55,13 @@ $statePath = Join-Path $work 'gate-state.json'
 $queuePath = Join-Path $work 'dispatch-queue.json'
 $baselinePath = Join-Path $work 'dispatch-baseline.json'
 $now = '2026-12-22T10:00:00Z'
+# T554 (#729): hermetic model-drift-guard bypass for every gate invocation.
+# Without it the gate runs the guard against $HOME/.config/opencode/opencode.json;
+# on hosts without that config (bare CI runners) the guard FAILs and the gate
+# writes "[WARN] MODEL-DRIFT-WARN: ..." to stderr, which Invoke-Tool's 2>&1
+# capture merges into the output and ConvertFrom-Json then rejects (same
+# contamination class as the T541/#695 N9 failure, fixed in a10fa77).
+$guardNoop = Join-Path $env:TEMP 'no-such-guard.ps1'
 
 try {
     Write-Host 'A. repo hygiene'
@@ -72,7 +79,7 @@ try {
     Assert 'A3 source policy dispatch-exempt.json not ignored' (-not ($ignoreLines -contains 'tools/dispatch-exempt.json'))
 
     Write-Host 'B. absent turbo policy -> fail-closed (turbo OFF, no silent bypass)'
-    $saturated = @('-Json', '-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
+    $saturated = @('-Json', '-ModelDriftGuardPath', $guardNoop, '-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
         '-LogicalCpus', '28', '-StatePath', $statePath, '-BaselinePath', $baselinePath,
         '-Now', $now, '-NoRecord', '-TurboPolicyPath', $absentTurbo)
     $r = Invoke-Tool $gate $saturated
@@ -82,14 +89,14 @@ try {
     Assert 'B2 no turbo short-circuit banner/flag in JSON' ($null -ne $j -and -not ($j.PSObject.Properties.Name -contains 'turbo'))
     Assert 'B3 throttle reason evaluated, not bypassed' ($null -ne $j -and [string]$j.reason -match 'CPU load 99%') "reason=$($j.reason)"
 
-    $plainArgs = @('-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
+    $plainArgs = @('-ModelDriftGuardPath', $guardNoop, '-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
         '-LogicalCpus', '28', '-StatePath', $statePath, '-BaselinePath', $baselinePath,
         '-Now', $now, '-NoRecord', '-TurboPolicyPath', $absentTurbo)
     $r = Invoke-Tool $gate $plainArgs
     Assert 'B4 no [TURBO] banner with policy absent' ($r.exit -eq 2 -and $r.out -match '^\[HOLD\]' -and $r.out -notmatch '\[TURBO\]') "out=$($r.out)"
 
     Write-Host 'C. absent turbo policy -> normal throttle/queue evaluation'
-    $lowArgs = @('-Json', '-CpuPercent', '10', '-WaveThreads', '10', '-WaveProcs', '1',
+    $lowArgs = @('-Json', '-ModelDriftGuardPath', $guardNoop, '-CpuPercent', '10', '-WaveThreads', '10', '-WaveProcs', '1',
         '-LogicalCpus', '16', '-StatePath', $statePath, '-BaselinePath', $baselinePath,
         '-Now', $now, '-NoRecord', '-TurboPolicyPath', $absentTurbo)
     $r = Invoke-Tool $gate $lowArgs
@@ -98,7 +105,7 @@ try {
     Assert 'C1 low load GO through normal throttle path' ($r.exit -eq 0 -and $null -ne $j -and $j.verdict -eq 'GO' -and $j.cpuPercent -eq 10 -and [string]$j.reason -match 'stagger') "exit=$($r.exit) out=$($r.out)"
     Assert 'C2 throttle state path reported, no turbo flag' ($null -ne $j -and $j.statePath -eq $statePath -and -not ($j.PSObject.Properties.Name -contains 'turbo'))
 
-    $qArgs = @('-Json', '-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
+    $qArgs = @('-Json', '-ModelDriftGuardPath', $guardNoop, '-CpuPercent', '99', '-WaveThreads', '999', '-WaveProcs', '99',
         '-LogicalCpus', '28', '-StatePath', $statePath, '-QueuePath', $queuePath,
         '-BaselinePath', $baselinePath, '-Now', $now, '-Enqueue', '-Ticket', 'HYG1',
         '-TurboPolicyPath', $absentTurbo)
