@@ -80,6 +80,11 @@ jobs:
     needs: changes
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history: the changed-.ps1 syntax guard below diffs against the
+          # PR base (origin/<base>...HEAD); a shallow checkout has no merge base
+          # and the guard silently saw "no changed .ps1 files".
+          fetch-depth: 0
 
       - name: Manifest + root-module drift guard
         shell: pwsh

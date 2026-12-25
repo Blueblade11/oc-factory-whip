@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/dispatch-gate.ps1 + tools/dispatch-throttle.ps1 (D-232 / #386).
