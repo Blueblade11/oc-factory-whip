@@ -8,6 +8,11 @@ name: harness-ci
 # G2/G6). Any nonzero exit or test failure fails its job; the `selftest`
 # aggregator fails unless every parallel job succeeded. Logs are archived
 # per job as workflow artifacts.
+#
+# Change-scoped selection (T525 / #684): a `changes` job computes the
+# changed-path set and selects which test suites are relevant. harness-tests
+# and module-layout-tests steps are skipped when irrelevant; unknown .ps1
+# changes fail closed to the full run. factory-modules verify ALWAYS runs.
 
 on:
   pull_request:
@@ -15,13 +20,64 @@ on:
     branches: [main]
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: windows-latest
+    outputs:
+      harness: ${{ steps.scope.outputs.harness }}
+      module_layout: ${{ steps.scope.outputs.module_layout }}
+      targeted_tools: ${{ steps.scope.outputs.targeted_tools }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      full_fallback: ${{ steps.scope.outputs.full_fallback }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute changed paths
+        id: changed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              $changed = @(git ls-tree -r --name-only HEAD)
+            } else {
+              $changed = @(git diff --name-only "$before..${{ github.sha }}")
+            }
+          }
+          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+          Write-Host 'Changed paths:'
+          foreach ($p in $changed) { Write-Host "  $p" }
+
+      - name: Select CI scope
+        id: scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          $json = & (Join-Path $env:GITHUB_WORKSPACE 'tools/select-ci-scope.ps1') -Paths $paths -Json
+          Write-Host "Selected scope: $json"
+          $scope = $json | ConvertFrom-Json
+          "harness=$($scope.harness.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "module_layout=$($scope.module_layout.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "targeted_tools=$($scope.targeted_tools.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "docs_only=$($scope.docs_only.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "full_fallback=$($scope.full_fallback.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
   selftest_ps51:
     name: Self-tests (Windows PowerShell 5.1)
     runs-on: windows-latest
+    needs: changes
     steps:
       - uses: actions/checkout@v4
 
       - name: Self-tests (Windows PowerShell 5.1)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.harness == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -33,6 +89,7 @@ jobs:
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
       - name: Module layout tests (Windows PowerShell 5.1)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.module_layout == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -56,10 +113,12 @@ jobs:
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
+    needs: changes
     steps:
       - uses: actions/checkout@v4
 
       - name: Self-tests (PowerShell 7)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.harness == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -71,6 +130,7 @@ jobs:
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
       - name: Module layout tests (PowerShell 7)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.module_layout == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -115,17 +175,19 @@ jobs:
 
   # Required status check: branch protection and the autonomous-merge policy
   # match the check name `selftest` exactly. Runs even when a parallel job
-  # fails (`if: always()`) and fails unless every needed job succeeded.
+  # fails (`if: always()`) and fails unless every needed job succeeded or
+  # was skipped (change-scoped selection). Never weakens on failure.
   selftest:
     name: selftest
     if: always()
-    needs: [selftest_ps51, selftest_ps7, factory_modules_verify]
+    needs: [changes, selftest_ps51, selftest_ps7, factory_modules_verify]
     runs-on: windows-latest
     steps:
       - name: Aggregate parallel job results
         shell: pwsh
         run: |
           $results = [ordered]@{
+            'Changes detection'              = '${{ needs.changes.result }}'
             'Self-tests (Windows PowerShell 5.1)' = '${{ needs.selftest_ps51.result }}'
             'Self-tests (PowerShell 7)'           = '${{ needs.selftest_ps7.result }}'
             'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
@@ -133,7 +195,7 @@ jobs:
           $failed = $false
           foreach ($entry in $results.GetEnumerator()) {
             Write-Host ("{0}: {1}" -f $entry.Key, $entry.Value)
-            if ($entry.Value -ne 'success') { $failed = $true }
+            if ($entry.Value -ne 'success' -and $entry.Value -ne 'skipped') { $failed = $true }
           }
           if ($failed) { Write-Host 'one or more parallel jobs did not succeed'; exit 1 }
-          Write-Host 'all parallel jobs succeeded'
+          Write-Host 'all parallel jobs succeeded or were skipped'
