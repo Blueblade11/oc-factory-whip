@@ -177,6 +177,16 @@
       "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
     },
     {
+      "src": "tools/model-drift-guard-tests.ps1",
+      "dest": "tools/model-drift-guard-tests.ps1",
+      "sha256": "53A6DCB4892DDFE078E3AC939D8A0F294FEF5301758E5C53D2E92A8958CEBA12"
+    },
+    {
+      "src": "tools/model-drift-guard.ps1",
+      "dest": "tools/model-drift-guard.ps1",
+      "sha256": "BFB5AA97437A7EC314D6A6BB888CAEB040460BD6D3816817618DC791472B9B75"
+    },
+    {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
