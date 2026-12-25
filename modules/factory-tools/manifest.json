@@ -199,7 +199,7 @@
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
+      "sha256": "3C6CC93449825CEC91A1112A311489A83EB534F05EE593A13811048C2B7EDBF4"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate.ps1",
@@ -209,12 +209,12 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "5D06BAACFBE181EDA4E792353536AA9C35477646A99CCDAD5939196C3EBF50F7"
+      "sha256": "580277678BA81C41696B9C630AA6DFB3AE4DFE77AE65569CE94BA377D855C813"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
       "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "3516FE11224C0C0B88FAFEEE0351B3A45EA33BB706381508D91EE9FFECEBC098"
+      "sha256": "E886D8A7F42C7145D1AC21C1ED206F7176CDEFC661DA50E84A07A2369E37C3D0"
     },
     {
       "src": "tools/module-layout-tests.ps1",
