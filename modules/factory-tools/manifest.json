@@ -119,7 +119,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "7A8E807B44B0FE5F2F3E38ED9C7A645C43BF65EAF142BA68AC390BA8E6B7C47D"
+      "sha256": "10E486FF7C30C882F5B944CC98DE9BB57B588C9051B043ACF17943139EFE34FC"
     },
     {
       "src": "tools/factory-project-tests.ps1",
