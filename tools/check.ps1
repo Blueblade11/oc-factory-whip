@@ -196,7 +196,7 @@ if ($mode -eq 'all' -and $selectedSuites.Count -eq 0) {
 # Apply quarantine (#703).
 $filtered = @()
 foreach ($s in $selectedSuites) {
-    $rel = $s.Substring($Root.Length).TrimStart('\', '/')
+    $rel = ($s.Substring($Root.Length).TrimStart('\', '/')) -replace '\\','/'
     if ($script:QuarantinedSuites -contains $rel) {
         Write-Host "QUARANTINED (#703): $rel - reason: see issue #703 / T537"
     } else { $filtered += $s }
