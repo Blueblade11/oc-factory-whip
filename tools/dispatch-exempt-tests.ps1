@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for the task-agnostic deterministic always-GO dispatch exception

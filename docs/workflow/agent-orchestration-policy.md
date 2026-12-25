@@ -29,13 +29,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
   `iceman-contributor-free`) -> `basalt/qwen4-local`
-  -> `opencode-go/hy4-flash`.
+  -> `opencode-go/hy4.1-flash`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
-  `opencode-go/hy4-flash`.
+  `opencode-go/hy4.1-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
+  `opencode-go/hy4.1-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
   the DeepSeek entry is hard-blocked by the dispatch gate (#304), so the chain
-  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+  is `opencode-go/hy4.1-flash` -> `basalt/qwen4-local`.
 - **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
   and retry the same brief; never retry the same model; record the swap (model,
   reason, timestamp); escalate when the chain is exhausted.
@@ -43,12 +43,19 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   local-provider models (`basalt/*`, `llama-local/*`) from the chain. It is
   read-only: no load/unload, no service restart, no process stop; the local
   health probe is skipped while it is ON. Default OFF = chain unchanged. With
-  it ON, depth 1 is free rotation -> `opencode-go/hy4-flash`, depth 2 is
-  `opencode-go/hy4-flash`.
+  it ON, depth 1 is free rotation -> `opencode-go/hy4.1-flash`, depth 2 is
+  `opencode-go/hy4.1-flash`.
 - Depth is read from the active `experimental.subagent_depth` at runtime; with
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
   child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
+- **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** both
+  roles use free rotation (`iceman-contributor-free`, `beam-contributor`,
+  `hy4.1-flash`) plus `basalt/qwen4-local` only — never the legacy paid
+  Hy4-Flash pin. Membership, cooldown fallback and forbidden entries live in
+  `docs/registries/role-model-pool.json` (content), enforced by the
+  provider-agnostic `tools/role-model-pool.ps1` and
+  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7).
 
 ## Per-worker child budget
 
@@ -57,6 +64,7 @@ Each top-level worker may sponsor at most 2 children; a third acquire is rejecte
 ## Global active-agent budget
 
 Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGENT_BUDGET_STATE_PATH`, e.g. test isolation). Centralized single-writer manager `tools/agent-budget.ps1` (exclusive lock file, atomic temp+rename writes, unique slot ids, lease/TTL, idempotent acquire/release).
+- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-236/D-238, task-agnostic). Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset.
 - Operations: `-Acquire -Kind top-level|child [-ParentSlot <id>] -Owner <id> -TaskId <t> [-LeaseSeconds N]`, `-Release -Slot <id>`, `-Renew -Slot <id> [-LeaseSeconds N]`, `-Status`, `-Reap`, `-ReleaseAll -Force [-Reason ...]`.
 - Slot record: `slot_id`, `kind` (top-level|child), `parent_slot`, `depth`, `owner`, `task_id`, `acquired_at`, `lease_expires_at`.
 - Capacity exhausted (global cap or per-parent child cap) ⇒ explicit refusal: non-zero exit + clear `capacity exhausted` message; never blocks/waits.

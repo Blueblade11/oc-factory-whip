@@ -16,26 +16,45 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4-flash` |
-| **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
+| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4.1-flash` |
+| **2** — child of a level-1 worker | `opencode-go/hy4.1-flash` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4.1-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation, so consecutive
-  depth-1 dispatches cycle through all eligible ones. `opencode-go/hy4-flash` is the paid fallback after free
+  depth-1 dispatches cycle through all eligible ones. `opencode-go/hy4.1-flash` is the paid fallback after free
   rotation. `basalt/qwen4-local` (Basalt-Ada local) and `llama-local/qwen3.5-4b` are no longer in the default
   dispatch chains (#279).
 - Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict;
   swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
   that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
-  probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
-  escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+  probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4.1-flash`; depth 2 = `opencode-go/hy4.1-flash`;
+  escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4.1-flash`.
 - **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill
   (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and
   `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent),
   never starting/stopping servers; worker dispatch chains are unaffected.
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
+
+### Constrained role pool: `verifier` and `explorer` (#683, #669 / D-243, owner 2026-12-25)
+
+Independent `verifier` and read-only `explorer` dispatches are restricted to
+**free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`,
+`opencode-go/beam-contributor`, `opencode-go/hy4.1-flash`, then
+`basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role
+in active config, rules or tools.
+
+- Role membership, fallback order and the forbidden-model list are **content**,
+  declared in `docs/registries/role-model-pool.json`; the shipped resolver
+  `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host
+  model defaults (T348/#429 provider-agnostic deployability).
+- Cooldown/exclusion fallback skips cooling entries in free rotation first, then
+  uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never
+  falls back to a forbidden model. `-ConfigPath` validates an existing
+  `agents.<role>.model` pin against the pool and fails closed on violation.
+- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65
+  assertions, PowerShell 5.1 + PowerShell 7).
 
 ## DeepSeek peak-price gate (#304, enforced) and search override
 
@@ -48,7 +67,7 @@ traffic and cannot see `opencode-go/*` requests, hence this dispatch-layer gate.
 - `tools/worker-model-select.ps1` evaluates the schedule via `tools/model-schedule/deepseek-peak-gate.ps1` and
   **omits every DeepSeek model from ALL emitted chains during peak** (free rotation, depth 1/2, escalation),
   reporting `deepseek_gate` (`allowed`, `reason_code`, `reason`, `gate_config_path`, `evaluated_at`). Peak
-  escalation = `opencode-go/hy4-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
+  escalation = `opencode-go/hy4.1-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
   preferred. **Fail closed** on corrupt/missing config/calendar, invalid schedule or unparseable instant
   (`gate_error`).
 - **Manual/direct pins** bypass the selector: before pinning DeepSeek run
@@ -56,7 +75,7 @@ traffic and cannot see `opencode-go/*` requests, hence this dispatch-layer gate.
   `-Model` prints decision JSON.
 - **Search delegation (T104 / #218, owner 2026-12-18):** every search operation (`websearch`/`webfetch`;
   `grep`, `glob`, `explore`-style lookups) runs in a subagent explicitly dispatched with `model:
-  opencode-go/hy4-flash` and a self-contained brief — never inline by the orchestrator, even when the session
+  opencode-go/hy4.1-flash` and a self-contained brief — never inline by the orchestrator, even when the session
   model matches. Narrow override of depth/rotation for searches only (do not consult `worker-model-select.ps1`);
   all non-search dispatches keep the chains. Rate-limit swap rules still apply (after `hy4-flash`, follow the
   dispatch's chain). Record model, subagent `sessionID`, query/brief and artifact for the verifier; a search

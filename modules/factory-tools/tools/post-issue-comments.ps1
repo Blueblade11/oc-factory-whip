@@ -1,4 +1,4 @@
-# post-issue-comments.ps1 - post derived harness issue comments (T239/#331).
+﻿# post-issue-comments.ps1 - post derived harness issue comments (T239/#331).
 #
 # Calls harness `issue-comments` (read-only, deterministic) and posts/updates
 # the rendered comments to GitHub issues. The engine never calls gh/network;

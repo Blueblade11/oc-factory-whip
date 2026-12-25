@@ -38,6 +38,38 @@ Resolution order (first match wins):
 The adapter is host state: keep it in the live user config directory, not in
 this shipped skill directory (an upgrade would overwrite it).
 
+## Canonical owner default and drift recovery (T501 / #646)
+
+On this host the canonical default is **Remote = `opencode-go/hy4-flash`**;
+Local = `basalt/qwen4-local`. Both managed fields must hold the same managed
+model (`model` and `agents.orchestrator.model`).
+
+If the config drifted to an unmanaged pin (for example
+`llama-local/qwen3.5-9b`), a mixed pair, or a missing key, `toggle-local-remote`
+fails closed (no write) with `Unexpected` status. Recover to the canonical
+default with:
+
+```powershell
+pwsh skills/local-remote-toggle/toggle-local-remote.ps1 -Mode Remote
+```
+
+Pass `-ConfigPath <live config>` plus `-AdapterPath <adapter>` when running
+from a repo checkout against the live user config. Restore creates a timestamped
+backup and touches only the two managed fields.
+
+Read-only deterministic drift check (no writes, exit 0 PASS / 1 FAIL / 2 usage):
+
+```powershell
+pwsh tools/model-drift-guard.ps1 -Mode Remote
+pwsh tools/model-drift-guard.ps1 -ConfigPath <fixture> -Json
+```
+
+`tools/model-drift-guard.ps1` is called read-only as a non-blocking WARN by
+`tools/dispatch-gate.ps1` before dispatch. It detects disagreeing fields,
+unmanaged pins, missing/duplicate keys and malformed JSON, and emits a human
+summary plus `GUARD_JSON` (or pure JSON with `-Json`). Follow-up: wire the same
+guard into `tools/doctor.ps1` (G7, owner review required).
+
 ## When to use
 
 - The user asks to switch between local and remote/online models, or to enter

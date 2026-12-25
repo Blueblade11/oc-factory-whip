@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Switch Oscar (orchestrator) to a lightweight local qwen3.5 model for

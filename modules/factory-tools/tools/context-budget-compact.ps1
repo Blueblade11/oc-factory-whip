@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Lossless context compaction for .harness/DECISIONS.md (T312, issue #355).

@@ -49,9 +49,12 @@ skills/livestream-setup/
 Thumbs.db
 desktop.ini
 
-# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634) ===
+# === Machine-local dispatch-gate state (D-232 / #386, T005 / #634, T506 / #655) ===
+# Runtime state written by the dispatch gate family; never ship in a checkout.
+# tools/dispatch-exempt.json is source policy and stays tracked.
 tools/dispatch-baseline.json
 tools/dispatch-gate-state.json
 tools/dispatch-queue.json
 tools/dispatch-telemetry-cache.json
+tools/dispatch-turbo.json
 modules/factory-adapters/adapters/deepseek-gate/logs/proxy.pid

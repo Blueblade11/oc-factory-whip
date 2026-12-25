@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic tests for tools/pdg-build.ps1 (T445 / #537).
 .DESCRIPTION

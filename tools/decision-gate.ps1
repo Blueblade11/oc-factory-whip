@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Opt-in decision-model gate for cheap harness routing/escalation (T300 / #325).
 

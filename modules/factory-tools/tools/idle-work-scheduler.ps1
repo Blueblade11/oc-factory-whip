@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Idle-work scheduler helper (T061 / issue #126).
   Read-only: computes eligible idle-work candidates from a harness board and a

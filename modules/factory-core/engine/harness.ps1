@@ -1,4 +1,4 @@
-# harness.ps1 - OpenCode project execution harness: task board engine.
+﻿# harness.ps1 - OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -125,13 +125,22 @@ param(
     [string]$SessionID,       # caller session identity (owner lease + claim records)
     [string]$OwnerHost,       # host override (default: local machine name)
     [int]$OwnerTtlMinutes = 15, # stale-owner TTL (heartbeat age or dead PID)
-    [string]$Action           # owner subcommand: status|acquire|heartbeat|release|takeover
+    [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover
+    # T449 (#558): issue-first enforcement (tracker config + auto-issue + sync --issues)
+    [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
+    [int]$IssueNumber = 0,    # add: alias for -Issue (explicit issue number)
+    [switch]$AutoIssue,       # add: auto-create a GitHub issue when -Issue is not supplied
+    [switch]$NoIssueCheck,    # add: explicit override - bypass the fail-closed "no tracker configured" refusal
+    [switch]$SyncIssues,      # sync: reconcile board <-> issue tracker (create missing issues, report mismatches)
+    [string]$GhExe = 'gh'     # gh CLI executable (test seam; override with a mock script in tests)
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
 $script:EngineVersion = '2.2.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
+# T449 (#558): gh CLI seam (overridable for hermetic tests). Never call real gh in tests.
+$script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 
 # ---------------------------------------------------------------- utilities
 
@@ -405,10 +414,11 @@ function New-RebuiltTask {
     #   [ correctiveOf=ID ]   (T236/#328: corrective link, NO hard dep edge)
     #   [ taskKind=KIND ]     (T236/#328: task kind preset, e.g. doc-only)
     #   [ issue=#N ]          (T239/#331: linked GitHub issue number)
+    #   [ issueRepo=owner/repo ] (T449/#558: tracker repo the issue belongs to)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?(?: issueRepo=(\S+))?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -447,6 +457,9 @@ function New-RebuiltTask {
     # T239 (#331): linked GitHub issue number (optional trailing group).
     $issue = $null
     if ($full.Groups.Count -ge 14 -and $full.Groups[13].Value) { $issue = [int]$full.Groups[13].Value }
+    # T449 (#558): linked issue repo (optional trailing group).
+    $issueRepo = $null
+    if ($full.Groups.Count -ge 15 -and $full.Groups[14].Value) { $issueRepo = $full.Groups[14].Value }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -472,6 +485,7 @@ function New-RebuiltTask {
         correctiveOf = $correctiveOf # T236 (#328): corrective link (no hard dep edge)
         taskKind     = $taskKind     # T236 (#328): task kind preset (e.g. doc-only)
         issue        = $issue        # T239 (#331): linked GitHub issue number (null = none)
+        issueRepo    = $issueRepo    # T449 (#558): tracker repo the issue belongs to (null = none/legacy)
         sessionID    = $null         # T500 (#645): claiming session identity (null on legacy records)
         host         = $null         # T500 (#645): claiming host (null on legacy records)
         createdAt    = $At
@@ -610,6 +624,31 @@ function Repair-StateFromJournal {
                 # loses nothing on the board: re-running init -Register is idempotent.
                 $m = [regex]::Match($detail, "^project='(.*)' registry='(.*)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'register' journal event detail: $detail" }
+            }
+            'sync-issues' {
+                # T449 (#558): board<->tracker reconciliation. The event records repo and
+                # created mappings (T001=#123,...). Replay applies the mappings so a
+                # crash after journal write but before state write is recoverable.
+                $m = [regex]::Match($detail, '^repo=(\S+)\s+created=\[(.*?)\]')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'sync-issues' journal event detail: $detail" }
+                $repo = $m.Groups[1].Value
+                $pairsRaw = $m.Groups[2].Value
+                if ($pairsRaw) {
+                    foreach ($pair in @($pairsRaw -split ',')) {
+                        if ($pair -match '^(T\d+)=#(\d+)$') {
+                            $tid = $Matches[1]; $inum = [int]$Matches[2]
+                            if (-not $byId.ContainsKey($tid)) { throw "Recovery refused: sync-issues references unknown task '$tid' ($detail)" }
+                            $tt = $byId[$tid]
+                            $tt['issue'] = $inum
+                            $tt['issueRepo'] = $repo
+                            $tag = "Issue: $repo#$inum"
+                            $curDesc = [string]$tt['description']
+                            if (-not $curDesc) { $tt['description'] = $tag }
+                            elseif ($curDesc -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $tt['description'] = "$curDesc`n$tag" }
+                            $tt['updatedAt'] = $at
+                        }
+                    }
+                }
             }
             'add' {
                 if ($byId.ContainsKey($id)) { throw "Recovery refused: duplicate 'add' for task '$id' while tasks.json is corrupted ($CorruptReason). Refusing to guess state." }
@@ -1121,6 +1160,27 @@ function Init-Harness {
         if (-not (Test-Path $dest) -and (Test-Path $src)) { Copy-Item $src $dest }
     }
 
+    # T449 (#558): issue tracker config. Record in PROJECT.md when -IssueRepo is
+    # supplied (or when a configured tracker already exists, preserve it). Non-
+    # interactive by default; never prompts in tests/automation.
+    $trackerRepo = $IssueRepo
+    $trackerVis = $IssueVisibility
+    if ($trackerRepo) {
+        $written = Write-IssueTrackerConfig -ProjectPath $projectRoot -Repo $trackerRepo -Visibility $trackerVis
+        Write-Output "Issue tracker: $($written.repo) (visibility=$($written.visibility))"
+    }
+    else {
+        $existingTracker = Read-IssueTrackerConfig -ProjectPath $projectRoot
+        if ($existingTracker) {
+            Write-Output "Issue tracker: $($existingTracker.repo) (configured)"
+        }
+        else {
+            # No prompt in non-interactive contexts; loud warning so the operator knows
+            # add/sync --issues will refuse until configured.
+            Write-Warning "No issue tracker configured. Re-run init with -IssueRepo <owner/repo> [-IssueVisibility public|private] or edit .harness/PROJECT.md '## Issue Tracker'. 'add' will refuse without -NoIssueCheck until a tracker is configured (T449/#558)."
+        }
+    }
+
     if (-not (Test-Path (Get-StatePath $harnessDir))) {
         $state = [ordered]@{
             version     = $script:HarnessVersion
@@ -1324,11 +1384,56 @@ function Add-Task {
     }
     if ($State.tasks | Where-Object { $_.id -eq $taskId }) { throw "Task id already exists: $taskId" }
 
+    # T449 (#558): resolve issue number (supports -Issue and -IssueNumber alias).
+    $effectiveIssue = 0
+    if ($Issue -gt 0 -and $IssueNumber -gt 0 -and $Issue -ne $IssueNumber) {
+        throw "Conflicting issue numbers: -Issue $Issue vs -IssueNumber $IssueNumber"
+    }
+    if ($Issue -gt 0) { $effectiveIssue = [int]$Issue }
+    elseif ($IssueNumber -gt 0) { $effectiveIssue = [int]$IssueNumber }
+
+    # T449 (#558): issue-first enforcement. Determine tracker; auto-create when requested.
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    if ($effectiveIssue -le 0 -and $AutoIssue) {
+        if (-not $tracker) {
+            throw "Cannot auto-create issue: no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo. (T449/#558)"
+        }
+        $issueTitle = "${taskId}: $Title"
+        $issueBody = @(
+            "Task: $taskId"
+            "Title: $Title"
+            $(if ($Desc) { "Description: $Desc" } else { "Description: (none)" })
+            $(if ($Outcome) { "Outcome: $Outcome" } else { "Outcome: (none)" })
+            $(if ($Accept) { "Acceptance: $Accept" } else { "Acceptance: (none)" })
+            ''
+            '_Created by harness.ps1 add -AutoIssue (T449/#558)._'
+        ) -join "`n"
+        $createdIssue = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
+        $effectiveIssue = [int]$createdIssue
+        # When auto-creating, bind the issue to the tracker repo unless caller specified -IssueRepo.
+        if (-not $IssueRepo) { $IssueRepo = $tracker.repo }
+        Write-Output "Auto-created issue #$effectiveIssue in $($tracker.repo) for $taskId"
+    }
+
+    # Fail-closed / loud warning when no issue linkage (T449/#558).
+    # Backward compat: existing projects without a configured tracker are allowed
+    # but warned loudly (they can pass -NoIssueCheck to silence). Projects WITH a
+    # configured tracker are fail-closed to prevent the unlinked-task gap (T001-T017).
+    if ($effectiveIssue -le 0 -and -not $AutoIssue -and -not $NoIssueCheck) {
+        $configured = Read-IssueTrackerConfig -ProjectPath $ProjectPath
+        if ($configured) {
+            # Tracker is configured but caller didn't provide issue/auto-issue. Fail closed.
+            throw "Issue-first enforcement (T449/#558): tracker '$($configured.repo)' is configured but no issue was linked. Pass -AutoIssue to create an issue automatically, or -Issue/-IssueNumber to link an existing issue, or -NoIssueCheck to override explicitly."
+        }
+        # No tracker configured: loud warning (backward compat for legacy projects).
+        Write-Warning "Issue-first enforcement (T449/#558): no issue tracker configured and task '$taskId' has no linked issue. Configure tracker via 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -NoIssueCheck to silence. This task will be created WITHOUT issue linkage."
+    }
+
     # T361 (issue #442): task-scope isolation - a project-local harness copy
     # must not create harness/factory tasks or canonical-repo issue links.
-    if ($IssueRepo -and $Issue -le 0) { throw '-IssueRepo requires -Issue' }
+    if ($IssueRepo -and $effectiveIssue -le 0) { throw '-IssueRepo requires -Issue/-IssueNumber (or -AutoIssue)' }
     $scopeIssue = ''
-    if ($Issue -gt 0) { $scopeIssue = $(if ($IssueRepo) { "$IssueRepo#$Issue" } else { "#$Issue" }) }
+    if ($effectiveIssue -gt 0) { $scopeIssue = $(if ($IssueRepo) { "$IssueRepo#$effectiveIssue" } else { "#$effectiveIssue" }) }
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $taskId -IssueTarget $scopeIssue
 
     $depList = @(ConvertTo-NameList -Value $Deps -Name 'Deps')
@@ -1374,10 +1479,11 @@ function Add-Task {
     # T239 (issue #331): optional GitHub issue linkage (opt-in). Validate and
     # fail closed on duplicate mapping against other open/ready (non-terminal)
     # tasks so one issue number never maps to two active tasks.
+    # T449 (#558): uses $effectiveIssue (resolved from -Issue/-IssueNumber/-AutoIssue).
     $issueNum = 0
-    if ($Issue -ne 0) {
-        if ($Issue -lt 0) { throw "Issue number must be a positive integer: $Issue" }
-        $issueNum = [int]$Issue
+    if ($effectiveIssue -ne 0) {
+        if ($effectiveIssue -lt 0) { throw "Issue number must be a positive integer: $effectiveIssue" }
+        $issueNum = [int]$effectiveIssue
         $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
         if ($dup.Count -gt 0) {
             $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
@@ -1385,10 +1491,20 @@ function Add-Task {
         }
     }
 
+    # T449 (#558): record issue linkage in description (acceptance: "writes the issue
+    # number into the task description") without clobbering existing description.
+    $descOut = $Desc
+    if ($issueNum -gt 0) {
+        $issueTag = "Issue: #$issueNum"
+        if ($IssueRepo) { $issueTag = "Issue: $IssueRepo#$issueNum" }
+        if (-not $descOut) { $descOut = $issueTag }
+        elseif ($descOut -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $descOut = "$descOut`n$issueTag" }
+    }
+
     $task = [ordered]@{
         id           = $taskId
         title        = $Title
-        description  = $Desc
+        description  = $descOut
         outcome      = $Outcome
         accept       = $Accept
         agent        = $(if ($Agent) { $Agent } else { 'implementer' })
@@ -1410,6 +1526,7 @@ function Add-Task {
         correctiveOf = $correctiveOfId    # T236: corrective link (no hard dep edge)
         taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
         issue        = $(if ($issueNum -gt 0) { $issueNum } else { $null }) # T239 (#331): linked GitHub issue (null = none)
+        issueRepo    = $(if ($issueNum -gt 0 -and $IssueRepo) { $IssueRepo } else { $null }) # T449 (#558): tracker/repo the issue belongs to
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -1424,6 +1541,7 @@ function Add-Task {
     if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
     if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
     if ($issueNum -gt 0) { $addDetail += " issue=#$issueNum" }
+    if ($issueNum -gt 0 -and $IssueRepo) { $addDetail += " issueRepo=$IssueRepo" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -1440,6 +1558,104 @@ function Sync-Only {
     Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+}
+
+function Sync-Issues {
+    # T449 (#558): reconcile board <-> issue tracker.
+    # - tasks missing issues: create issues (with mandatory Tnnn: title prefix) and link them
+    # - closed/open mismatches: report
+    # Hermetic in tests via -GhExe mock seam.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-TaskScopeBoard -ProjectPath $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    if (-not $tracker) {
+        throw "sync -SyncIssues (T449/#558): no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo."
+    }
+
+    $issues = @(Get-HarnessIssueList -Repo $tracker.repo)
+    $byNumber = @{}
+    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[[int]$it.number] = $it } }
+
+    $created = New-Object System.Collections.Generic.List[object]
+    $mismatches = New-Object System.Collections.Generic.List[string]
+    $missing = New-Object System.Collections.Generic.List[string]
+    $dirty = $false
+
+    foreach ($t in @($State.tasks)) {
+        $tid = [string]$t.id
+        $issueNum = 0
+        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = [int]$t.issue }
+
+        if ($issueNum -le 0) {
+            $missing.Add($tid) | Out-Null
+            # Create missing issue (T449 acceptance: "tasks missing issues get created").
+            $issueTitle = "${tid}: $($t.title)"
+            $issueBody = @(
+                "Task: $tid"
+                "Title: $($t.title)"
+                "Status: $($t.status)"
+                $(if ($t.description) { "Description: $($t.description)" } else { "Description: (none)" })
+                ''
+                '_Created by harness.ps1 sync -SyncIssues (T449/#558)._'
+            ) -join "`n"
+            $newNum = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
+            $t.issue = [int]$newNum
+            if (-not $t.PSObject.Properties['issueRepo']) {
+                $t | Add-Member -NotePropertyName issueRepo -NotePropertyValue $tracker.repo -Force
+            } else { $t.issueRepo = $tracker.repo }
+            # Also annotate description
+            $tag = "Issue: $($tracker.repo)#$newNum"
+            if (-not $t.description) { $t.description = $tag }
+            elseif ([string]$t.description -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $t.description = "$($t.description)`n$tag" }
+            $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+            $created.Add([pscustomobject]@{ task = $tid; issue = [int]$newNum }) | Out-Null
+            $byNumber[[int]$newNum] = @{ number = [int]$newNum; state = 'open'; title = $issueTitle }
+            $dirty = $true
+            continue
+        }
+
+        # Reconcile existing linked issue.
+        if ($byNumber.ContainsKey($issueNum)) {
+            $iss = $byNumber[$issueNum]
+            $istate = ([string]$iss.state).ToLowerInvariant()
+            $tstatus = [string]$t.status
+            $isClosed = $istate -in @('closed','completed')
+            $taskDone = $tstatus -in @('Completed','Failed')
+            $taskActive = $tstatus -in @('Pending','Ready','Assigned','InProgress','AwaitingVerification','Verified','Blocked')
+            if ($isClosed -and $taskActive) {
+                $mismatches.Add("MISMATCH: ${tid} -> issue #$issueNum is $istate but task status is $tstatus") | Out-Null
+            }
+            elseif (-not $isClosed -and $tstatus -eq 'Completed') {
+                $mismatches.Add("MISMATCH: ${tid} -> issue #$issueNum is $istate but task status is Completed") | Out-Null
+            }
+        }
+        else {
+            # Linked issue not found in tracker list (may be in another repo or deleted). Report only.
+            $mismatches.Add("MISSING-ISSUE: ${tid} links issue #$issueNum but it was not found in $($tracker.repo)") | Out-Null
+        }
+    }
+
+    if ($dirty) {
+        # Journal-first (P008): record the sync-issues mutation before writing state.
+        $createdPairs = ($created | ForEach-Object { "$($_.task)=#$($_.issue)" }) -join ','
+        Write-Journal $harnessDir 'sync-issues' '' "repo=$($tracker.repo) created=[$createdPairs] missing=$($missing.Count) mismatches=$($mismatches.Count)"
+        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        Write-State $State $harnessDir
+    }
+
+    # Report
+    Write-Output "sync-issues: repo=$($tracker.repo) tasks=$(@($State.tasks).Count) missing=$($missing.Count) created=$($created.Count) mismatches=$($mismatches.Count)"
+    if ($missing.Count -gt 0) {
+        Write-Output "Missing issue links (T001-T017-style gap): $($missing -join ',')"
+    }
+    foreach ($c in $created) { Write-Output "CREATED: $($c.task) -> #$($c.issue) ($($tracker.repo))" }
+    foreach ($m in $mismatches) { Write-Output $m }
+    if ($missing.Count -eq 0 -and $mismatches.Count -eq 0) { Write-Output 'OK: all tasks linked and no state mismatches detected.' }
 }
 
 function List-Tasks {
@@ -1645,6 +1861,155 @@ function Get-ProjectGitRemoteSlug {
         return (ConvertTo-GitRemoteSlug ([string](@($out)[0])))
     }
     catch { return $null }
+}
+
+# ---------------------------------------------------------------- T449 (#558): issue-first enforcement helpers
+# Tracker config is recorded in .harness/PROJECT.md as a small machine-readable
+# block. The gh CLI is invoked only through Invoke-HarnessGh so tests can swap the
+# executable (-GhExe) for a hermetic mock (no real GitHub API calls in tests).
+
+function Get-HarnessProjectDocPath {
+    param([string]$ProjectPath)
+    return (Join-Path $ProjectPath '.harness\PROJECT.md')
+}
+
+function Read-IssueTrackerConfig {
+    # Returns @{ repo=<string>; visibility=<string> } or $null when not configured.
+    param([string]$ProjectPath)
+    $doc = Get-HarnessProjectDocPath -ProjectPath $ProjectPath
+    if (-not (Test-Path -LiteralPath $doc)) { return $null }
+    $raw = Get-Content -LiteralPath $doc -Raw -Encoding UTF8
+    $repo = $null
+    $vis = $null
+    # Accept lines like "- Repo: owner/repo" or "Repo: owner/repo" (case-insensitive).
+    $mRepo = [regex]::Match($raw, '(?im)^\s*-?\s*Repo\s*:\s*([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)\s*$')
+    if ($mRepo.Success) { $repo = $mRepo.Groups[1].Value.Trim() }
+    $mVis = [regex]::Match($raw, '(?im)^\s*-?\s*Visibility\s*:\s*(public|private|internal)\s*$')
+    if ($mVis.Success) { $vis = $mVis.Groups[1].Value.Trim().ToLowerInvariant() }
+    if (-not $repo) { return $null }
+    return @{ repo = $repo; visibility = $vis }
+}
+
+function Write-IssueTrackerConfig {
+    # Idempotently writes/updates the "## Issue Tracker" section in PROJECT.md.
+    param([string]$ProjectPath, [string]$Repo, [string]$Visibility)
+    if (-not $Repo) { throw 'Issue tracker repo is required (owner/repo).' }
+    $slug = ConvertTo-GitRemoteSlug $Repo
+    if (-not $slug) { throw "Invalid issue tracker repo slug: '$Repo' (expected owner/repo)." }
+    $visNorm = $null
+    if ($Visibility) {
+        $v = $Visibility.Trim().ToLowerInvariant()
+        if ($v -notin @('public','private','internal')) { throw "Invalid -IssueVisibility '$Visibility' (expected public|private|internal)." }
+        $visNorm = $v
+    }
+    $doc = Get-HarnessProjectDocPath -ProjectPath $ProjectPath
+    $dir = Split-Path -Parent $doc
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $content = ''
+    if (Test-Path -LiteralPath $doc) { $content = Get-Content -LiteralPath $doc -Raw -Encoding UTF8 }
+    $block = @(
+        '## Issue Tracker',
+        '',
+        "- Repo: $slug",
+        "- Visibility: $(if ($visNorm) { $visNorm } else { 'unknown' })",
+        '',
+        '<!-- T449 (#558): issue-first enforcement. `harness.ps1 add` auto-links issues against this tracker; `sync -SyncIssues` reconciles board <-> tracker. -->'
+    ) -join "`n"
+    $pattern = '(?ms)^## Issue Tracker\s*$.*?(?=^## |\z)'
+    if ($content -match $pattern) {
+        $content = [regex]::Replace($content, $pattern, ($block + "`n"))
+    }
+    else {
+        if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
+        $content += "`n" + $block + "`n"
+    }
+    Set-Content -LiteralPath $doc -Value $content -Encoding UTF8
+    return @{ repo = $slug; visibility = $(if ($visNorm) { $visNorm } else { 'unknown' }) }
+}
+
+function Invoke-HarnessGh {
+    # Single gh seam. Returns @{ Exit=<int>; Out=<string>; Err=<string> }.
+    # Never throws on non-zero exit; callers decide. $script:GhExe is set from -GhExe.
+    param([string[]]$GhArgs, [string]$WorkDir)
+    $exe = $script:GhExe
+    if (-not $exe) { $exe = 'gh' }
+    $out = ''
+    $err = ''
+    $exit = 0
+    try {
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            # Support mock as a .ps1 script (run via pwsh -File) or as an executable/command name.
+            if ($exe -match '(?i)\.ps1$') {
+                $result = & pwsh -NoProfile -File $exe @GhArgs 2>&1
+            }
+            else {
+                $result = & $exe @GhArgs 2>&1
+            }
+            $exit = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = $prevEAP }
+        $out = ($result | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+        $err = ($result | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+        if (-not $out -and $result) { $out = ($result | ForEach-Object { "$_" }) -join "`n" }
+    }
+    catch {
+        $exit = if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }
+        $err = $_.Exception.Message
+    }
+    return @{ Exit = $exit; Out = $out; Err = $err }
+}
+
+function Resolve-IssueTracker {
+    # Resolves the tracker for a project. Returns @{ repo; visibility; source } or $null.
+    param([string]$ProjectPath, [string]$ExplicitRepo)
+    if ($ExplicitRepo) {
+        $slug = ConvertTo-GitRemoteSlug $ExplicitRepo
+        if (-not $slug) { throw "Invalid -IssueRepo '$ExplicitRepo' (expected owner/repo)." }
+        return @{ repo = $slug; visibility = $null; source = 'param' }
+    }
+    $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath
+    if ($cfg) { return @{ repo = $cfg.repo; visibility = $cfg.visibility; source = 'project' } }
+    # Fallback: git origin (convenience) - but only as a hint, not a configured tracker.
+    return $null
+}
+
+function New-HarnessIssue {
+    # Creates a GitHub issue and returns the issue number (int). Throws on failure.
+    param([string]$Repo, [string]$Title, [string]$Body)
+    $ghArgs = @('issue','create','--repo', $Repo, '--title', $Title, '--body', $Body)
+    $r = Invoke-HarnessGh -GhArgs $ghArgs
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "gh issue create failed (exit $($r.Exit)) for '$Repo': $msg"
+    }
+    # Parse issue number from URL or output (e.g. https://github.com/owner/repo/issues/123)
+    $text = (($r.Out | Out-String) + "`n" + ($r.Err | Out-String)).Trim()
+    $m = [regex]::Match($text, '/issues/(\d+)')
+    if (-not $m.Success) { $m = [regex]::Match($text, '(?m)#(\d+)\s*$') }
+    if (-not $m.Success) { $m = [regex]::Match($text, '(?<!\d)(\d+)(?!\d)') }
+    if (-not $m.Success) { throw "gh issue create returned no parseable issue number for '$Repo'. Output: $text" }
+    return [int]$m.Groups[1].Value
+}
+
+function Get-HarnessIssueList {
+    # Returns an array of @{ number=<int>; state=<string>; title=<string> } for the repo.
+    param([string]$Repo)
+    $r = Invoke-HarnessGh -GhArgs @('issue','list','--repo', $Repo, '--state', 'all', '--limit', '500', '--json', 'number,state,title')
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "gh issue list failed (exit $($r.Exit)) for '$Repo': $msg"
+    }
+    $raw = ($r.Out | Out-String).Trim()
+    if (-not $raw) { return @() }
+    $items = $raw | ConvertFrom-Json
+    $out = @()
+    foreach ($it in @($items)) {
+        if ($null -eq $it) { continue }
+        $out += @{ number = [int]$it.number; state = [string]$it.state; title = [string]$it.title }
+    }
+    return ,$out
 }
 
 function ConvertTo-ScopeFullPath {
@@ -2134,10 +2499,16 @@ function Get-AdmissionChangedFiles {
     if (-not $Base -or -not $Head) {
         throw 'merge-admission needs a diff source: -Files <list>, or -Base <ref> -Head <ref> (git diff). Refusing (fail closed).'
     }
+    # EAP Continue around native git call: PS5.1 turns stderr 2>&1 into terminating
+    # ErrorRecord under EAP Stop (C4/T509). Preserve fail-closed semantics.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try { $out = @(git -C $ProjectRoot diff --name-status -M "$Base...$Head" 2>&1) }
-    catch { throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
-    if ($LASTEXITCODE -ne 0) {
-        throw "merge-admission: git diff '$Base...$Head' failed (exit $LASTEXITCODE): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
+    catch { $ErrorActionPreference = $prevEap; throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
+    $gitExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($gitExit -ne 0) {
+        throw "merge-admission: git diff '$Base...$Head' failed (exit $gitExit): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
     }
     $result = @()
     foreach ($line in $out) {
@@ -5958,7 +6329,10 @@ try {
         'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
         'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
         'add'        { Add-Task -ProjectPath $Project }
-        'sync'       { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+        'sync'       {
+            if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
+            else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+        }
         'list'       { List-Tasks -ProjectPath $Project }
         'next'       { Get-NextTasks -ProjectPath $Project }
         'claim'      { Claim-Task -ProjectPath $Project }
@@ -6045,7 +6419,9 @@ try {
 harness.ps1 - task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
   init      -Project <path> [-MaxParallel N (default 20)] [-Force]
+            [-IssueRepo <owner/repo>] [-IssueVisibility public|private|internal]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
+            T449/#558: records issue tracker in .harness/PROJECT.md (issue-first enforcement)
   owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
             -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-Reason <why>]
             T500/#645: single-session project-board owner lease (cross-session guard)
@@ -6054,9 +6430,12 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>] [-IssueRepo <owner/repo>]
-                                                         register a task (-IssueRepo = repository
-                                                         the issue belongs to; scope-guard check)
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>|-IssueNumber <int>] [-IssueRepo <owner/repo>]
+            [-AutoIssue] [-NoIssueCheck]
+                                                         register a task (T449/#558: issue-first enforcement -
+                                                         when tracker configured, requires -AutoIssue or -Issue/-IssueNumber;
+                                                         -AutoIssue files a 'Tnnn: <title>' issue and records the number;
+                                                         -NoIssueCheck = explicit legacy override when no tracker configured)
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
@@ -6201,7 +6580,10 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         atomic swap + *.prev rollback; -Check = report only)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
-  sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)
+  sync      -Project <path> [-SyncIssues] [-IssueRepo <owner/repo>]
+                                                         promote Pending -> Ready where deps Completed (implicit in list/next/add);
+                                                         -SyncIssues (T449/#558): reconcile board <-> tracker (create missing
+                                                         issues, report closed/open status mismatches)
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Board-vs-reality reconciliation (T464 / issue #589, Class 3). READ-ONLY.

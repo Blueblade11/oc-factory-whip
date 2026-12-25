@@ -1,21 +1,40 @@
-<#
+﻿<#
 .SYNOPSIS
     Periodic audit tool for the worker model allocation registries (T075, #161).
 
 .DESCRIPTION
     Refreshes docs/registries/worker-models/{infinite-quota-registry.json,cheaper-models-audit.json}
-    from the OpenCode Go models endpoint (+ docs page), writes a timestamped
+    from a provider models endpoint (+ docs page), writes a timestamped
     snapshot under snapshots/, atomically. Also supports -Check/-Status read-only
     freshness reports.
+
+    Portable by default: this tool names NO provider, endpoint or model. The
+    endpoint comes from -ModelsUrl/-DocsUrl (or the host profile keys
+    registry.models_url / registry.docs_url / registry.provider), and entries
+    are labelled with -ProviderId (entries without one fall back to the
+    registry-level "provider").
 
 .PARAMETER RegistryDir
     Registry directory. Default: docs/registries/worker-models (repo-relative).
 
 .PARAMETER ModelsUrl
-    Models endpoint. Default https://opencode.ai/inference/go/v1/models.
+    Models endpoint (e.g. https://<provider-host>/v1/models). Required for a
+    live refresh unless -ModelsFixturePath is given; also recorded in the
+    registry source_urls.
 
 .PARAMETER DocsUrl
-    Docs page. Default https://opencode.ai/docs/go/.
+    Docs page used for best-effort corroboration (optional).
+
+.PARAMETER ProviderId
+    Provider label written on each entry and at registry level (e.g. the
+    provider id used in "<provider>/<model>" dispatch ids). Optional.
+
+.PARAMETER HostProfilePath
+    Host profile JSON supplying registry.models_url / registry.docs_url /
+    registry.provider when the explicit parameters are omitted. Same
+    resolution order as worker-model-select.ps1 (-HostProfilePath,
+    $env:OPENCODE_FACTORY_HOST_PROFILE, docs/host-profiles, live state,
+    installed adapter).
 
 .PARAMETER Now
     Injectable UTC time (ISO) for tests.
@@ -41,8 +60,10 @@
 [CmdletBinding()]
 param(
     [string]$RegistryDir = 'docs/registries/worker-models',
-    [string]$ModelsUrl = 'https://opencode.ai/inference/go/v1/models',
-    [string]$DocsUrl = 'https://opencode.ai/docs/go/',
+    [string]$ModelsUrl = '',
+    [string]$DocsUrl = '',
+    [string]$ProviderId = '',
+    [string]$HostProfilePath = $null,
     [string]$Now = $null,
     [int]$TimeoutSec = 30,
     [int]$MaxAgeDays = 0,
@@ -87,6 +108,39 @@ if (-not [System.IO.Path]::IsPathRooted($RegistryDir)) {
 $infPath = Join-Path $RegistryDir 'infinite-quota-registry.json'
 $cheapPath = Join-Path $RegistryDir 'cheaper-models-audit.json'
 $snapDir = Join-Path $RegistryDir 'snapshots'
+
+# host profile: supplies the provider/endpoint identity when not passed explicitly
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+}
+$profilePath = $HostProfilePath
+if (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) { $profilePath = [string]$env:OPENCODE_FACTORY_HOST_PROFILE }
+if (-not $profilePath) {
+    $homeDir = $HOME
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
+    $profileCandidates = @((Join-Path $repoRoot 'docs\host-profiles\host-profile.json'), (Join-Path $repoRoot 'orchestration\state\host-profile.json'))
+    if (-not [string]::IsNullOrWhiteSpace($homeDir)) {
+        $profileCandidates += (Join-Path $homeDir '.config\opencode\adapters\worker-model-host-profile.json')
+    }
+    foreach ($candidate in $profileCandidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $profilePath = $candidate; break }
+    }
+}
+if ($profilePath -and (Test-Path -LiteralPath $profilePath -PathType Leaf) -and (-not $ModelsUrl -or -not $DocsUrl -or -not $ProviderId)) {
+    try {
+        $hostProfile = [System.IO.File]::ReadAllText($profilePath) | ConvertFrom-Json
+        $registryCfg = $hostProfile.registry
+        if ($registryCfg) {
+            if (-not $ModelsUrl -and $registryCfg.models_url) { $ModelsUrl = [string]$registryCfg.models_url }
+            if (-not $DocsUrl -and $registryCfg.docs_url) { $DocsUrl = [string]$registryCfg.docs_url }
+            if (-not $ProviderId -and $registryCfg.provider) { $ProviderId = [string]$registryCfg.provider }
+        }
+    } catch {
+        Write-Warning "host profile unreadable ($profilePath): $($_.Exception.Message)"
+    }
+}
+$sourceUrls = @($ModelsUrl, $DocsUrl) | Where-Object { $_ }
 
 $utc = Get-UtcNow
 $stamp = $utc.ToString('yyyyMMddTHHmmssZ')
@@ -141,9 +195,11 @@ if ($Check -or $Status) {
 try {
     if ($ModelsFixturePath) {
         $modelsRaw = [System.IO.File]::ReadAllText($ModelsFixturePath)
-    } else {
+    } elseif ($ModelsUrl) {
         $resp = Invoke-WebRequest -Uri $ModelsUrl -UseBasicParsing -TimeoutSec $TimeoutSec
         $modelsRaw = $resp.Content
+    } else {
+        throw "no models endpoint configured: pass -ModelsUrl, a host profile registry.models_url, or -ModelsFixturePath"
     }
     $modelsObj = $modelsRaw | ConvertFrom-Json
 } catch {
@@ -160,7 +216,7 @@ $docsText = ''
 try {
     if ($DocsFixturePath) {
         $docsText = [System.IO.File]::ReadAllText($DocsFixturePath)
-    } else {
+    } elseif ($DocsUrl) {
         $dresp = Invoke-WebRequest -Uri $DocsUrl -UseBasicParsing -TimeoutSec $TimeoutSec
         $docsText = $dresp.Content
     }
@@ -227,13 +283,13 @@ foreach ($m in $modelsObj.data) {
 
     $entry = [ordered]@{
         model_id = $id
-        provider = 'opencode-go'
+        provider = $(if ($ProviderId) { $ProviderId } else { $null })
         type = $type
         eligibility_status = $eligStatus
         cost_input_per_1m = $inPrice
         cost_output_per_1m = $outPrice
         monthly_usage = $mu
-        source_urls = @($ModelsUrl, $DocsUrl)
+        source_urls = @($sourceUrls)
         evidence = if ($free) { "cost.text.input.price=$inPrice, cost.text.output.price=$outPrice, go.monthly_usage=null (unlimited/free tier)" } else { $reason }
         retrieved_at = $retrievedIso
         last_verified_at = $retrievedIso
@@ -245,10 +301,11 @@ foreach ($m in $modelsObj.data) {
 
 $infReg = [ordered]@{
     schema_version = '1.0'
+    provider = $(if ($ProviderId) { $ProviderId } else { $null })
     generated_at = $retrievedIso
     retrieved_at = $retrievedIso
     max_age_days = $MaxAgeDays
-    source_urls = @($ModelsUrl, $DocsUrl)
+    source_urls = @($sourceUrls)
     entries = $infEntries
 }
 
@@ -284,7 +341,7 @@ foreach ($m in $modelsObj.data) {
     if ($null -eq $mu) { continue }
     $candidates += [ordered]@{
         model_id = $m.id
-        provider = 'opencode-go'
+        provider = $(if ($ProviderId) { $ProviderId } else { $null })
         in_price = $inPrice
         out_price = $outPrice
         context = [int]$m.limit.context
@@ -322,7 +379,7 @@ foreach ($c in $ranked | Select-Object -First 3) {
         }
         context_capacity = $c.context
         reliability_notes = "monthly_usage allowance: go=$($c.monthly_usage.go), go-plus=$($c.monthly_usage.'go-plus'), go-teams=$($c.monthly_usage.'go-teams'); training=$($c.training); zdr=$($c.zdr); limited_regions=$($c.limited_regions); status=$($c.status)"
-        source_urls = @($ModelsUrl, $DocsUrl)
+        source_urls = @($sourceUrls)
         audited_at = $retrievedIso
     }
 }

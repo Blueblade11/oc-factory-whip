@@ -1,4 +1,4 @@
-# harness-tests.ps1 - deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 - deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -6,6 +6,13 @@ $ErrorActionPreference = 'Stop'
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
+# T503 / #650: isolate the dispatch gate so harness lifecycle tests are hermetic
+# (the real gate probes host load and HOLDs on saturated CI runners). The gate
+# itself is tested in agent-budget-tests.ps1 and dispatch-gate-tests.ps1.
+if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $env:TEMP "harness-agent-budget-gate-go-$PID.json"
+    @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
 $script:Pass = 0
 $script:Fail = 0
@@ -5180,6 +5187,125 @@ Run-H $pT456 @('add', '-Id', 'T003', '-Title', 'ready task', '-Files', 'src/c.ps
 Assert-RefusedSideEffectFree 'T456j reassign refused on Ready task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
 Run-H $pT456 @('claim', '-Id', 'T003', '-Agent', 'implementer')
 Assert-RefusedSideEffectFree 'T456k reassign refused on Assigned task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
+
+# ---------------------------------------------------------------- T449 issue-first enforcement (issue #558)
+Write-Host ''
+Write-Host '--- T449 issue-first enforcement (issue #558) ---'
+$p449 = New-TestProject 't449'
+$mockGh = Join-Path $p449 'mock-gh.ps1'
+$mockState = Join-Path $p449 'gh-state.json'
+@{ next = 100; issues = @(); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState -Encoding UTF8
+@'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+if (-not $st.calls) { $st | Add-Member -NotePropertyName calls -NotePropertyValue @() -Force }
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $num = [int]$st.next
+  $title = ''
+  for ($i=0; $i -lt $Args.Count; $i++) { if ($Args[$i] -eq '--title' -and ($i+1) -lt $Args.Count) { $title = $Args[$i+1] } }
+  $st.issues = @($st.issues) + ,@{ number = $num; state = 'open'; title = $title }
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/repo/issues/$num"
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  (@($st.issues) | ConvertTo-Json -Depth 10 -Compress)
+  exit 0
+}
+$st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mockGh -Encoding UTF8
+$env:GH_MOCK_STATE = $mockState
+
+# T449a: init records tracker in PROJECT.md
+Assert-Ok 'T449a init records issue tracker in PROJECT.md' $p449 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+$projMd449 = Get-Content (Join-Path $p449 '.harness/PROJECT.md') -Raw
+if ($projMd449 -match '(?im)^\s*-?\s*Repo\s*:\s*Blueblade11/oc-factory-whip\s*$' -and $projMd449 -match '(?im)^\s*-?\s*Visibility\s*:\s*public\s*$') {
+    $script:Pass++; Write-Host 'PASS  T449a2 PROJECT.md contains tracker repo+visibility'
+} else { $script:Fail++; $script:Failures += 'T449a2'; Write-Host "FAIL  T449a2 - PROJECT.md missing tracker lines`n$projMd449" }
+
+# T449b: add -AutoIssue creates issue (mock gh) and records issue number in task
+$r449b = Invoke-HInProcess $p449 @('add', '-Title', 'First tracked task', '-Desc', 'seed desc', '-AutoIssue', '-GhExe', $mockGh)
+$st449b = Get-Content (Join-Path $p449 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t449b = $st449b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mockSt449b = Get-Content $mockState -Raw | ConvertFrom-Json
+$createdTitle = @($mockSt449b.issues | Where-Object { [int]$_.number -eq 101 } | ForEach-Object { $_.title }) | Select-Object -First 1
+if ($r449b.Exit -eq 0 -and $t449b -and [int]$t449b.issue -eq 101 -and $t449b.description -match 'Issue:.*#101' -and $createdTitle -eq 'T001: First tracked task') {
+    $script:Pass++; Write-Host 'PASS  T449b add -AutoIssue creates issue and records issue number in task'
+} else { $script:Fail++; $script:Failures += 'T449b'; Write-Host "FAIL  T449b - exit=$($r449b.Exit) issue=$($t449b.issue) desc=$($t449b.description) title=$createdTitle out=$($r449b.Out) err=$($r449b.Err)" }
+
+# T449c: add refuses when tracker configured but no issue/auto-issue/noissuecheck
+$r449c = Invoke-HInProcess $p449 @('add', '-Title', 'unlinked should fail', '-GhExe', $mockGh)
+if ($r449c.Threw -and (($r449c.Out + $r449c.Err) -match 'Issue-first enforcement')) {
+    $script:Pass++; Write-Host 'PASS  T449c add refuses when tracker configured but no issue linkage'
+} else { $script:Fail++; $script:Failures += 'T449c'; Write-Host "FAIL  T449c - exit=$($r449c.Exit) threw=$($r449c.Threw) out=$($r449c.Out) err=$($r449c.Err)" }
+
+# T449d: add -NoIssueCheck overrides when tracker configured
+Assert-Ok 'T449d add -NoIssueCheck overrides issue-first enforcement' $p449 @('add', '-Title', 'explicit override', '-NoIssueCheck', '-GhExe', $mockGh) 'T002 ->'
+
+# T449e: sync -SyncIssues reports gap and creates missing issues (T001-T017-style gap)
+$p449g = New-TestProject 't449gap'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $p449g '.harness')
+Set-Content -LiteralPath (Join-Path $p449g '.harness/PROJECT.md') -Value "# Project brief`n`n## Issue Tracker`n`n- Repo: Blueblade11/oc-factory-whip`n- Visibility: public`n" -Encoding UTF8
+$mockGh2 = Join-Path $p449g 'mock-gh.ps1'
+$mockState2 = Join-Path $p449g 'gh-state.json'
+@{ next = 200; issues = @(); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState2 -Encoding UTF8
+Copy-Item -LiteralPath $mockGh -Destination $mockGh2 -Force
+$env:GH_MOCK_STATE = $mockState2
+Run-H $p449g @('init')
+Run-H $p449g @('add', '-Title', 'Legacy one', '-NoIssueCheck')
+Run-H $p449g @('add', '-Title', 'Legacy two', '-NoIssueCheck')
+Run-H $p449g @('add', '-Title', 'Legacy three', '-NoIssueCheck')
+$r449e = Invoke-HInProcess $p449g @('sync', '-SyncIssues', '-GhExe', $mockGh2)
+$st449e = Get-Content (Join-Path $p449g '.harness/tasks.json') -Raw | ConvertFrom-Json
+$linked = @($st449e.tasks | Where-Object { [int]$_.issue -gt 0 })
+$mockSt449e = Get-Content $mockState2 -Raw | ConvertFrom-Json
+$createdCount = @($mockSt449e.issues).Count
+if ($r449e.Exit -eq 0 -and $linked.Count -eq 3 -and $createdCount -eq 3 -and ($r449e.Out -match 'Missing issue links') -and ($r449e.Out -match 'T001') -and ($r449e.Out -match 'CREATED: T001')) {
+    $script:Pass++; Write-Host "PASS  T449e sync -SyncIssues detects gap and creates missing issues (3 created)"
+} else { $script:Fail++; $script:Failures += 'T449e'; Write-Host "FAIL  T449e - exit=$($r449e.Exit) linked=$($linked.Count) created=$createdCount out=$($r449e.Out) err=$($r449e.Err)" }
+
+# T449f: sync -SyncIssues reports closed-issue vs task-status mismatch
+$p449m = New-TestProject 't449mismatch'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $p449m '.harness')
+Set-Content -LiteralPath (Join-Path $p449m '.harness/PROJECT.md') -Value "# Project brief`n`n## Issue Tracker`n`n- Repo: Blueblade11/oc-factory-whip`n- Visibility: public`n" -Encoding UTF8
+$mockGh3 = Join-Path $p449m 'mock-gh.ps1'
+$mockState3 = Join-Path $p449m 'gh-state.json'
+@{ next = 300; issues = @(@{ number = 300; state = 'closed'; title = 'T001: Done-ish' }); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState3 -Encoding UTF8
+Copy-Item -LiteralPath $mockGh -Destination $mockGh3 -Force
+$env:GH_MOCK_STATE = $mockState3
+Run-H $p449m @('init')
+Run-H $p449m @('add', '-Title', 'Active but issue closed', '-Issue', '300', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-NoIssueCheck')
+$r449f = Invoke-HInProcess $p449m @('sync', '-SyncIssues', '-GhExe', $mockGh3)
+if ($r449f.Exit -eq 0 -and ($r449f.Out -match 'MISMATCH: T001') -and ($r449f.Out -match 'closed')) {
+    $script:Pass++; Write-Host 'PASS  T449f sync -SyncIssues reports closed-issue vs active-task mismatch'
+} else { $script:Fail++; $script:Failures += 'T449f'; Write-Host "FAIL  T449f - exit=$($r449f.Exit) out=$($r449f.Out) err=$($r449f.Err)" }
+
+# T449g: init without tracker warns loudly but still succeeds (backward compat / non-interactive)
+$p449n = New-TestProject 't449notracker'
+$r449g = Invoke-HInProcess $p449n @('init')
+$projMd449n = Get-Content (Join-Path $p449n '.harness/PROJECT.md') -Raw
+# warning is emitted to warning stream (may not be captured by Invoke-HInProcess); assert behavioral contract.
+if (-not $r449g.Threw -and $projMd449n -notmatch '(?im)^\s*-?\s*Repo\s*:') {
+    $script:Pass++; Write-Host 'PASS  T449g init without tracker warns loudly and succeeds (no tracker written)'
+} else { $script:Fail++; $script:Failures += 'T449g'; Write-Host "FAIL  T449g - threw=$($r449g.Threw) out=$($r449g.Out) err=$($r449g.Err) md=$projMd449n" }
+
+# T449h: add on project with no tracker warns but succeeds (backward compat)
+$r449h = Invoke-HInProcess $p449n @('add', '-Title', 'legacy no tracker add')
+$st449h = Get-Content (Join-Path $p449n '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t449h = $st449h.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+# warning is emitted to warning stream (may not be captured by Invoke-HInProcess); assert behavioral contract.
+if (-not $r449h.Threw -and $t449h -and $null -eq $t449h.issue) {
+    $script:Pass++; Write-Host 'PASS  T449h add without tracker warns but succeeds (backward compat)'
+} else { $script:Fail++; $script:Failures += 'T449h'; Write-Host "FAIL  T449h - threw=$($r449h.Threw) issue=$($t449h.issue) out=$($r449h.Out) err=$($r449h.Err)" }
+
+# cleanup env
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

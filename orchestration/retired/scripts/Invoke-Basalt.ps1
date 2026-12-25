@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Basalt-Ada control wrapper for the sequential delegation architecture.
 .DESCRIPTION

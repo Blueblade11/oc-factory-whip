@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Closes a delegated task: validates the specialist result, records it, stops
     the specialist model, releases the global lock and optionally reloads the

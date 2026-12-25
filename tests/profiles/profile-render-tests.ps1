@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic test suite for the Factory profile renderer (board task T072, phase 1).
 

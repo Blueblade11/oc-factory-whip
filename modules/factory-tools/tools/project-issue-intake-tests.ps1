@@ -1,4 +1,4 @@
-# project-issue-intake-tests.ps1 - hermetic tests for T304 / issue #350.
+﻿# project-issue-intake-tests.ps1 - hermetic tests for T304 / issue #350.
 #
 # Every fixture (project boards, journals, registries, gh/harness stubs) is
 # built under a temp directory; no real gh call, network call or registered

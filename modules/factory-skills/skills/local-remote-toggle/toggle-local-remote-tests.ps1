@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for toggle-local-remote.ps1.
 
@@ -484,16 +484,28 @@ try {
         @('llama', '-local')
     )
     $forbidden = @($fragmentPairs | ForEach-Object { $_ -join '' })
+    # T501 / #646: SKILL.md documents this repo's canonical default, an
+    # unmanaged-pin example and drift recovery. Assemble the allowed model IDs
+    # from the fragments above so this test file stays identity-free too.
+    # Code and fixtures remain strictly host-agnostic.
+    $canonical = @(
+        (($fragmentPairs[2] -join '') + '/' + ($fragmentPairs[3] -join '')),
+        (($fragmentPairs[0] -join '') + '/' + (($fragmentPairs[1] -join '') + '4-local')),
+        (($fragmentPairs[9] -join '') + '/' + (($fragmentPairs[1] -join '') + '3.5-9b'))
+    )
     $identityHits = @()
     foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -File)) {
         $text = [System.IO.File]::ReadAllText($file.FullName)
+        if ($file.Name -eq 'SKILL.md') {
+            foreach ($allowed in $canonical) { $text = $text.Replace($allowed, '') }
+        }
         foreach ($needle in $forbidden) {
             if ($text.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
                 $identityHits += ($file.Name + ':' + $needle)
             }
         }
     }
-    Assert 'T17 no host identity in any shipped skill file' ($identityHits.Count -eq 0) ($identityHits -join '; ')
+    Assert 'T17 no host identity in shipped skill code (canonical default allowed in SKILL.md only)' ($identityHits.Count -eq 0) ($identityHits -join '; ')
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

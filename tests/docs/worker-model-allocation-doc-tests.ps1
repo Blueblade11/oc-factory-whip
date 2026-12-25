@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Static documentation test for the search-delegation rule (T104 / #218).
 
@@ -6,7 +6,7 @@
     Guards docs/workflow/worker-model-allocation.md: the owner directive
     (2026-12-18) requires every search operation (websearch/webfetch,
     grep/glob, explore) to run in a subagent explicitly dispatched with model
-    opencode-go/hy4-flash, overriding the depth-based rotation for searches
+    opencode-go/hy4.1-flash, overriding the depth-based rotation for searches
     only. The rule is instruction-doc policy: no model identifier is added to
     agents/** or the engine (T067/Q-2 invariant, D-061).
 
@@ -52,7 +52,7 @@ try {
     }
 
     Assert 'search-delegation section present' ($section.Length -gt 0)
-    Assert 'section pins opencode-go/hy4-flash' ($section -match 'opencode-go/hy4-flash')
+    Assert 'section pins opencode-go/hy4.1-flash' ($section -match 'opencode-go/hy4.1-flash')
     Assert 'requires explicit subagent dispatch' ($section -match '(?i)explicitly dispatched')
     Assert 'covers websearch' ($section -match '`websearch`')
     Assert 'covers webfetch' ($section -match '`webfetch`')

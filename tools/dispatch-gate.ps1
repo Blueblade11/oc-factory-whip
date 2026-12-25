@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Host-load-aware dispatch gate for parallel worker launches (D-232 / #386).
@@ -176,9 +176,53 @@ param(
     # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
     [string]$SessionID = '',
     [string]$OwnerStatePath = '',
-    [int]$OwnerTtlMinutes = 15
+    [int]$OwnerTtlMinutes = 15,
+    # T501 (#646): read-only default-model drift guard (non-blocking WARN).
+    [string]$ModelDriftGuardPath = '',
+    [string]$ModelDriftConfigPath = ''
 )
 $ErrorActionPreference = 'Stop'
+# T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
+# OpenCode default model. Non-blocking WARN only: the guard never writes, and
+# any guard/parse/host error fails OPEN so this check cannot turn dispatch-gate
+# into exit 2. Injectable paths keep hermetic tests independent of live config.
+$script:modelDriftWarn = ''
+$modelDriftGuardResolved = $ModelDriftGuardPath
+if ([string]::IsNullOrWhiteSpace($modelDriftGuardResolved)) {
+    $modelDriftGuardResolved = Join-Path $PSScriptRoot 'model-drift-guard.ps1'
+}
+$modelDriftConfigResolved = $ModelDriftConfigPath
+if ([string]::IsNullOrWhiteSpace($modelDriftConfigResolved)) {
+    $driftHome = $HOME
+    if ([string]::IsNullOrEmpty($driftHome)) { $driftHome = [Environment]::GetFolderPath('UserProfile') }
+    $modelDriftConfigResolved = Join-Path $driftHome '.config/opencode/opencode.json'
+}
+if (Test-Path -LiteralPath $modelDriftGuardResolved -PathType Leaf) {
+    try {
+        $guardExe = (Get-Process -Id $PID).Path
+        if ([string]::IsNullOrWhiteSpace($guardExe)) { throw 'powershell host executable unavailable' }
+        # PS5.1 + $ErrorActionPreference='Stop' turns native stderr into a
+        # terminating NativeCommandError; scope to Continue around the call.
+        $guardEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $guardOut = & $guardExe -NoProfile -ExecutionPolicy Bypass -File $modelDriftGuardResolved `
+                -ConfigPath $modelDriftConfigResolved -Json 2>$null | Out-String
+        }
+        finally { $ErrorActionPreference = $guardEap }
+        $guardResult = $guardOut | ConvertFrom-Json -ErrorAction Stop
+        if ($guardResult.verdict -eq 'FAIL') {
+            $script:modelDriftWarn = "MODEL-DRIFT-WARN: $($guardResult.reason) - recover with skills/local-remote-toggle/toggle-local-remote.ps1 -Mode Remote"
+        }
+    }
+    catch { $script:modelDriftWarn = '' }
+}
+function Write-ModelDriftWarn {
+    if (-not [string]::IsNullOrEmpty($script:modelDriftWarn)) {
+        if ($Json) { [Console]::Error.WriteLine("[WARN] $script:modelDriftWarn") }
+        else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
+    }
+}
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
 # circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
 # Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
@@ -235,10 +279,12 @@ if ($null -ne $ownerConflict) {
             cooldownRemainingSec = 0
             taskAgnostic        = $false
             ownerStatePath      = $ownerStateResolved
+            modelDriftWarn      = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
         "[OWNER-CONFLICT] $ownerReason"
     }
+    Write-ModelDriftWarn
     exit 2
 }
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
@@ -270,10 +316,12 @@ if ($DispatchExempt -or $exemptPolicyOn) {
             waveProcesses       = @()
             cooldownRemainingSec = 0
             taskAgnostic        = $true
+            modelDriftWarn      = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
     }
+    Write-ModelDriftWarn
     exit 0
 }
 
@@ -310,11 +358,13 @@ if ($turboPolicyOn) {
             waveProcesses       = @()
             cooldownRemainingSec = 0
             taskAgnostic        = $true
+            modelDriftWarn      = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
         Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
         "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
     }
+    Write-ModelDriftWarn
     exit 0
 }
 
@@ -607,6 +657,7 @@ $result = [ordered]@{
     stateCorrupt          = [bool]$decision.StateCorrupt
     stateWriteError       = $decision.StateWriteError
     reason                = $decision.Reason
+    modelDriftWarn        = $script:modelDriftWarn
     topWave               = @($topWave)
 }
 
@@ -746,6 +797,8 @@ elseif ($Enqueue) {
         }
     }
 }
+
+Write-ModelDriftWarn
 
 if ($Json) {
     $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
