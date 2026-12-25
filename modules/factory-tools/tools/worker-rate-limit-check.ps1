@@ -14,11 +14,12 @@
 
     worker-model-select.ps1 omits cooling models from selection/fallback_chain;
     the orchestrator retries the SAME brief with the next model priority from
-    the selector chain (depth 1: free opencode-go rotation -> basalt/qwen4-local
-    -> opencode-go/hy4-flash; depth 2: basalt/qwen4-local -> opencode-go/hy4-flash;
-    escalation: deepseek-v4.1-flash -> hy4-flash -> basalt/qwen4-local). A model
-    that was rate-limited or timed out is NEVER retried in the same rotation: it
-    stays cooled off here and is skipped by the selector until expiry.
+    the selector chain (the host profile defines the depth chains; free models
+    rotate first at depth 1). A model that was rate-limited or timed out is
+    NEVER retried in the same rotation: it stays cooled off here and is skipped
+    by the selector until expiry. The swap happens INSIDE the same subagent
+    session (D-224): resume the child with its recorded sessionID and the next
+    chain entry; spawn a fresh worker only when resumption is impossible.
 
     -MarkRateLimited <model...> marks models immediately (e.g. on a dispatch
     failure) for the same cool-off cap. -MarkTimeout <model...> marks dispatch
@@ -73,6 +74,7 @@ param(
     [int]$MarkTimeoutMinutes = 5,
     [string]$RegistryDir = $null,
     [string]$RotationStatePath = $null,
+    [string]$HostProfilePath = $null,      # forwarded to the selector preview (host chains/tiers)
     [string]$SelectScript = $null,
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,
@@ -466,6 +468,7 @@ if (-not $NoNextSelection) {
         if ($Now) { $selParams['Now'] = $Now }
         if ($RegistryDir) { $selParams['RegistryDir'] = $RegistryDir }
         if ($RotationStatePath) { $selParams['RotationStatePath'] = $RotationStatePath }
+        if ($HostProfilePath) { $selParams['HostProfilePath'] = $HostProfilePath }
         if ($ExcludeLocalModels) { $selParams['ExcludeLocalModels'] = $true }
         try {
             $selRaw = & $SelectScript @selParams 2>&1 | Out-String
