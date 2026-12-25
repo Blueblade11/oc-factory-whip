@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Reusable secret-redaction helpers (T063 / issue #106).
 

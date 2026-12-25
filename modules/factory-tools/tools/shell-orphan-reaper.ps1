@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Audit/reap orphaned shell processes left under opencode-pty (T495 / #626).

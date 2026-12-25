@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Conservative orphaned shell cleanup for the */15 cron (owner request 2026-12-24).

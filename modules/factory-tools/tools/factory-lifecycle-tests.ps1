@@ -1,4 +1,4 @@
-# factory-lifecycle-tests.ps1 - tests for Factory per-module lifecycle (T070, phase 5).
+﻿# factory-lifecycle-tests.ps1 - tests for Factory per-module lifecycle (T070, phase 5).
 #
 # Hermetic: every fixture lives under $env:TEMP and is removed at the end.
 # No network, no live config, no servers, no scheduled tasks.

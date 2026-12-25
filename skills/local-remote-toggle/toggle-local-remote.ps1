@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Local/remote orchestrator toggle: flips ONLY the top-level `model` and
     `agents.orchestrator.model` fields of an OpenCode config.

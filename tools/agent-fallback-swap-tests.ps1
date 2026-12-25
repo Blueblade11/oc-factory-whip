@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for the D-224 same-session 429 swap ledger (#513 / T409).
@@ -29,7 +29,7 @@ try {
     [System.IO.File]::WriteAllText($budget,'{"slots":[{"task_id":"T001","owner":"implementer"}]}',(New-Object System.Text.UTF8Encoding($false)))
 
     # S1: record creates canonical entry
-    $o1 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_orig'; Model='opencode-go/beam-contributor'; FallbackChain=@('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4-flash'); Now='2026-12-23T00:00:00Z' }
+    $o1 = Invoke-Swap @{ Action='record'; TaskId='T001'; SessionId='ses_orig'; Model='opencode-go/beam-contributor'; FallbackChain=@('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4.1-flash'); Now='2026-12-23T00:00:00Z' }
     $j1 = Get-Content $ledger -Raw | ConvertFrom-Json
     Assert 'S1 record canonical entry' ($o1 -match 'recorded T001 -> ses_orig' -and $j1.entries.T001.sessionId -eq 'ses_orig' -and $j1.entries.T001.status -eq 'active') $o1
     $raw = [System.IO.File]::ReadAllText($ledger)
@@ -53,7 +53,7 @@ try {
 
     # S4: repeated swap advances to third model, then exhaustion -> explicit escalation
     $o4 = Invoke-Swap @{ Action='swap'; TaskId='T001'; Reason='HTTP 429'; Now='2026-12-23T00:03:00Z' }
-    Assert 'S4 second swap to hy4-flash' ($o4 -match 'opencode-go/hy4-flash') $o4
+    Assert 'S4 second swap to hy4-flash' ($o4 -match 'opencode-go/hy4.1-flash') $o4
     $o5 = Invoke-Swap @{ Action='swap'; TaskId='T001'; Reason='HTTP 429'; Now='2026-12-23T00:04:00Z' }
     Assert 'S5 chain exhaustion -> escalation, no new spawn' ($o5 -match 'ESCALATION REQUIRED' -and $o5 -notmatch 'subagent\(') $o5
 

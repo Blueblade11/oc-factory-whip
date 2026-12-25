@@ -1,4 +1,4 @@
-# context-budget-compact-tests.ps1 - hermetic tests for context-budget-compact.ps1
+﻿# context-budget-compact-tests.ps1 - hermetic tests for context-budget-compact.ps1
 # (T312, issue #355). Temp fixtures only.
 #
 # Run with either edition:

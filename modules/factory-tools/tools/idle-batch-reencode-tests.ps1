@@ -1,4 +1,4 @@
-# idle-batch-reencode-tests.ps1 - hermetic tests for idle-batch-reencode.ps1
+﻿# idle-batch-reencode-tests.ps1 - hermetic tests for idle-batch-reencode.ps1
 # (T311, issue #353).
 #
 # No real media, no real encoding and no real R:/E: access: the fixture tree

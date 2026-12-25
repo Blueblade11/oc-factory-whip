@@ -1,4 +1,4 @@
-# Hermetic tests for tools/auto-dispatch.ps1 (T393 / issue #483).
+﻿# Hermetic tests for tools/auto-dispatch.ps1 (T393 / issue #483).
 # Run with either edition:
 #   pwsh -NoProfile -File tools/auto-dispatch-tests.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/auto-dispatch-tests.ps1
