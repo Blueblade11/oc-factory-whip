@@ -269,6 +269,20 @@ function Classify-Failure {
             if (Test-Worker429Response -Response $Err -Body $corpus) {
                 $m = [string](Get-AnyField $Err 'model')
                 Record-Worker429Event -TaskId '' -SessionId '' -Model $m -Worktree '' -Source 'worker-dispatch-retry' | Out-Null
+                # Sanctioned swap-model path (D-224): rotate away from the failing model.
+                try {
+                    $selectorPath = if ($env:WORKER_SWAP_SELECTOR) { $env:WORKER_SWAP_SELECTOR } else { Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+                    $selArgs = @('-ExcludeModel', $m)
+                    if ($env:WORKER_ROTATION_STATE_PATH) { $selArgs += @('-RotationStatePath', $env:WORKER_ROTATION_STATE_PATH) }
+                    $selOut = & $selectorPath @selArgs 2>&1
+                    $rotated = $null
+                    try {
+                        $parsed = ($selOut | Out-String) | ConvertFrom-Json
+                        if ($parsed.selected_model) { $rotated = [string]$parsed.selected_model }
+                    } catch { }
+                    if (-not $rotated) { $rotated = ($selOut | Out-String).Trim() }
+                    Record-Worker429Event -TaskId '' -SessionId '' -Model $rotated -Worktree '' -Source 'swap-model' | Out-Null
+                } catch { }
             }
         } catch { }
     } elseif ($corpus -match '(?i)aborterror|client.?abort|request.?aborted|\bcancelled\b|\bcanceled\b|econnaborted|err_canceled|promptaborted|operation was canceled') {
