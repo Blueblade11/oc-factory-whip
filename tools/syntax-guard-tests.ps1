@@ -370,6 +370,64 @@ try {
     Assert 'S9h Test-SyntaxGuardAscii returns empty for ASCII file' ($asciiRes.Count -eq 0) "count=$($asciiRes.Count)"
     $emdashRes = @(Test-SyntaxGuardAscii -File $emdash)
     Assert 'S9i Test-SyntaxGuardAscii returns S11 error for em dash' ($emdashRes.Count -ge 1 -and $emdashRes[0].Rule -eq 'S11') "count=$($emdashRes.Count)"
+
+    # ------------------------------------------------------------------------
+    Write-Host 'S10. S12 mojibake regression rule (T544/#714)'
+    $cleanMd = Join-Path $work 'clean.md'
+    $cleanMdText = "# Clean doc`n`nThis is ASCII only.`n"
+    $encNoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($cleanMd, $cleanMdText, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $cleanMd)
+    Assert 'S10a clean ASCII .md passes S12' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    $badMd = Join-Path $work 'mojibake.md'
+    $sig = [string][char]0x0393 + [string][char]0x00F6 + [string][char]0x00BC + [string][char]0x252C + [string][char]0x2551
+    $badMdText = "# Doc`n`n- dispatch -> HR " + $sig + "Model routing`n"
+    [System.IO.File]::WriteAllText($badMd, $badMdText, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $badMd)
+    Assert 'S10b .md with mojibake signature fails S12' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S10c S12 failure identifies rule and mojibake' ($r.Out -match 'S12' -and $r.Out -match 'mojibake') "out=$($r.Out)"
+    Assert 'S10d S12 failure includes file:line:col' ($r.Out -match ([regex]::Escape($badMd) + ':\d+:\d+:')) "out=$($r.Out)"
+
+    $badPs1 = Join-Path $work 'mojibake.ps1'
+    $badPs1Text = "# comment with mojibake " + $sig + "`nWrite-Output 'x'`n"
+    $encBomLocal = New-Object System.Text.UTF8Encoding($true)
+    [System.IO.File]::WriteAllText($badPs1, $badPs1Text, $encBomLocal)
+    $r = Invoke-GuardCli $hostExe @('-File', $badPs1)
+    Assert 'S10e .ps1 with mojibake signature fails (S12)' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S10f .ps1 mojibake failure identifies S12' ($r.Out -match 'S12') "out=$($r.Out)"
+
+    $badMd2 = Join-Path $work 'mojibake-cp1252.md'
+    $aeuro = [string][char]0x00E2 + [string][char]0x20AC
+    $badMd2Text = "# Bad`n`nText with " + $aeuro + " artifact`n"
+    [System.IO.File]::WriteAllText($badMd2, $badMd2Text, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $badMd2)
+    Assert 'S10g .md with CP1252 aeuro sequence fails S12' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+
+    $badMd3 = Join-Path $work 'mojibake-Atilde.md'
+    $atilde = [string][char]0x00C3
+    $badMd3Text = "# Bad`n`n" + $atilde + " artifact`n"
+    [System.IO.File]::WriteAllText($badMd3, $badMd3Text, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $badMd3)
+    Assert 'S10h .md with Atilde (U+00C3) artifact fails S12' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+
+    $badMd4 = Join-Path $work 'mojibake-Acirc.md'
+    $acirc = [string][char]0x00C2
+    $badMd4Text = "# Bad`n`n" + $acirc + " artifact`n"
+    [System.IO.File]::WriteAllText($badMd4, $badMd4Text, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $badMd4)
+    Assert 'S10i .md with Acirc (U+00C2) artifact fails S12' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+
+    $cleanPs1 = Join-Path $work 'clean-ascii.ps1'
+    Write-Fixture $cleanPs1 "Write-Output 'clean ascii'`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $cleanPs1)
+    Assert 'S10j clean ASCII .ps1 passes S12' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    . $guard
+    $mojiRes = @(Test-SyntaxGuardMojibake -File $badMd)
+    Assert 'S10k Test-SyntaxGuardMojibake returns S12 error for mojibake .md' ($mojiRes.Count -ge 1 -and $mojiRes[0].Rule -eq 'S12') "count=$($mojiRes.Count)"
+    $cleanRes = @(Test-SyntaxGuardMojibake -File $cleanMd)
+    Assert 'S10l Test-SyntaxGuardMojibake returns empty for clean .md' ($cleanRes.Count -eq 0) "count=$($cleanRes.Count)"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
