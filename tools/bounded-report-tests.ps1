@@ -1,0 +1,80 @@
+#Requires -Version 7.0
+# Hermetic fixture tests for bounded report rendering in the harness shim
+# (T511, issue #667; builds on T313 engine byte-cap rotation).
+. (Join-Path $PSScriptRoot 't511-test-helpers.ps1')
+
+$shim = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration/harness/harness.ps1'
+$module = Join-Path (Split-Path -Parent $PSScriptRoot) 'modules/factory-core/engine/harness.ps1'
+$tmp = New-T511TempDir 't511-report'
+$hDir = Join-Path $tmp '.harness'
+New-Item -ItemType Directory -Force -Path $hDir | Out-Null
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+# Fabricate a canonical journal (25 completed + 5 active), then let the engine's
+# own journal replay construct tasks.json. Deterministic, no gh/network.
+$now = (Get-Date).ToUniversalTime().ToString('o')
+$events = @([ordered]@{ at = $now; cmd = 'init'; task = ''; detail = 'initialized harness (maxParallel=20)' })
+for ($i = 1; $i -le 30; $i++) {
+    $id = 'T{0:D3}' -f $i
+    $addDetail = "title='Task $i bounded render check' deps=[] files=[src/$id.ps1] verify=[1] agent=implementer priority=1 desc='Description for $id' outcome='Bounded context' accept='1. Active tasks plus last N completed visible'"
+    $events += [ordered]@{ at = $now; cmd = 'add'; task = $id; detail = $addDetail }
+    if ($i -le 25) {
+        $events += [ordered]@{ at = $now; cmd = 'complete'; task = $id; detail = "deliverables=[docs/$id.md]" }
+    }
+    else {
+        $events += [ordered]@{ at = $now; cmd = 'start'; task = $id; detail = '' }
+    }
+}
+$journalText = (($events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 4 }) -join "`n") + "`n"
+[System.IO.File]::WriteAllText((Join-Path $hDir 'journal.jsonl'), $journalText, $utf8)
+# Trigger engine journal replay to produce canonical tasks.json.
+[System.IO.File]::WriteAllText((Join-Path $hDir 'tasks.json'), 'not-json{{{', $utf8)
+$null = Invoke-T511Script $shim @('list', '-Project', $tmp)
+$rebuilt = Get-Content (Join-Path $hDir 'tasks.json') -Raw | ConvertFrom-Json
+Assert-T511 'R0 journal replay seeded 30 canonical tasks (25 Completed, 5 active)' (@($rebuilt.tasks).Count -eq 30 -and @($rebuilt.tasks | Where-Object { $_.status -eq 'Completed' }).Count -eq 25)
+
+# 1. Forwarding parity (help) and default bounded render.
+$a = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shim help 2>&1 | Out-String
+$b = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $module help 2>&1 | Out-String
+Assert-T511 'R1 help output identical to module engine' ($a -eq $b -and $a -match 'task board engine') 'help parity'
+$r1 = Invoke-T511Script $shim @('report', '-Project', $tmp)
+Assert-T511 'R2 default report exits 0' ($r1.Exit -eq 0 -and $r1.Out -match 'Report rendered') $r1.Out
+$tasksDoc = [System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Text.Encoding]::UTF8)
+$delivDoc = [System.IO.File]::ReadAllText((Join-Path $hDir 'DELIVERABLES.md'), [System.Text.Encoding]::UTF8)
+$stateDoc = [System.IO.File]::ReadAllText((Join-Path $hDir 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+Assert-T511 'R3 TASKS.md keeps all active + last 20 completed' ($tasksDoc.Contains('## T030 ') -and $tasksDoc.Contains('## T006 ') -and -not $tasksDoc.Contains('## T001 ') -and -not $tasksDoc.Contains('## T005 '))
+Assert-T511 'R4 TASKS.md carries harness.ps1 list/next/report pointer' ($tasksDoc.Contains('harness.ps1 list/next/report'))
+Assert-T511 'R5 DELIVERABLES.md bounded to last 20 + Outstanding work' ($delivDoc.Contains('## T006 -') -and -not $delivDoc.Contains('## T001 -') -and $delivDoc.Contains('## Outstanding work'))
+Assert-T511 'R6 PROJECT_STATE.md caps milestones with count + pointer' ($stateDoc.Contains('older completed milestones omitted') -and $stateDoc.Contains('milestones-<year>.md') -and $stateDoc.Contains('harness.ps1 list/next/report'))
+
+# 2. Parameterized caps (-KeepCompleted 3 -KeepMilestones 4).
+$r2 = Invoke-T511Script $shim @('report', '-Project', $tmp, '-KeepCompleted', '3', '-KeepMilestones', '4')
+Assert-T511 'R7 parameterized report exits 0' ($r2.Exit -eq 0) $r2.Out
+$tasks2 = [System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Text.Encoding]::UTF8)
+$deliv2 = [System.IO.File]::ReadAllText((Join-Path $hDir 'DELIVERABLES.md'), [System.Text.Encoding]::UTF8)
+$state2 = [System.IO.File]::ReadAllText((Join-Path $hDir 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+Assert-T511 'R8 TASKS.md active + last 3 completed' ($tasks2.Contains('## T023 ') -and -not $tasks2.Contains('## T022 ') -and $tasks2.Contains('## T030 '))
+Assert-T511 'R9 DELIVERABLES.md last 3 verified blocks' ($deliv2.Contains('## T023 -') -and -not $deliv2.Contains('## T022 -'))
+Assert-T511 'R10 PROJECT_STATE.md last 4 milestones + count 21' (($state2 -split "`n" | Where-Object { $_ -match '^- \*\*T\d+\*\*.*deliverables:' }).Count -eq 4 -and $state2.Contains('21 older completed milestones omitted'))
+
+# 3. Repeat render is a no-op (no duplicate pointers, no extra archive events).
+$tasksHash1 = (Get-FileHash (Join-Path $hDir 'TASKS.md') -Algorithm SHA256).Hash
+$stateHash1 = (Get-FileHash (Join-Path $hDir 'PROJECT_STATE.md') -Algorithm SHA256).Hash
+$journalBefore = @(Get-Content (Join-Path $hDir 'journal.jsonl') | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+$r3 = Invoke-T511Script $shim @('report', '-Project', $tmp, '-KeepCompleted', '3', '-KeepMilestones', '4')
+$tasksHash2 = (Get-FileHash (Join-Path $hDir 'TASKS.md') -Algorithm SHA256).Hash
+$stateHash2 = (Get-FileHash (Join-Path $hDir 'PROJECT_STATE.md') -Algorithm SHA256).Hash
+$journalAfter = @(Get-Content (Join-Path $hDir 'journal.jsonl') | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+Assert-T511 'R11 repeat parameterized report is byte-stable' ($tasksHash1 -eq $tasksHash2 -and $stateHash1 -eq $stateHash2)
+Assert-T511 'R12 no duplicate pointer lines' ((@([System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Text.Encoding]::UTF8) -split "`n" | Where-Object { $_ -match 'Bounded view:' })).Count -eq 1)
+Assert-T511 'R13 repeat report adds no archive events' ($journalAfter -eq $journalBefore)
+
+# 4. -KeepCompleted:0 via colon form; list works through shim.
+$r4 = Invoke-T511Script $shim @('report', '-Project', $tmp, '-KeepCompleted:0', '-KeepMilestones:0')
+$tasks4 = [System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Text.Encoding]::UTF8)
+$state4 = [System.IO.File]::ReadAllText((Join-Path $hDir 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+Assert-T511 'R14 colon-form caps reach shim' ($r4.Exit -eq 0 -and -not $tasks4.Contains('## T023 ') -and $state4.Contains('25 older completed milestones omitted')) $r4.Out
+$r5 = Invoke-T511Script $shim @('list', '-Project', $tmp)
+Assert-T511 'R15 list command forwards through shim' ($r5.Exit -eq 0 -and $r5.Out -match 'T030') $r5.Out
+
+Finish-T511Suite
