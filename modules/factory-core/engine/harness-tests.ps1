@@ -458,11 +458,12 @@ try {
     Run-H $p @('init', '-HealthUrl', "http://localhost:$upPort/v1/models", '-HealthTtlSec', '1')
     Run-H $p @('add', '-Title', 'admitted work', '-Files', 'a.txt')
     # wait for the listener to actually answer before the first probe (short TTL
-    # keeps any early cached result from poisoning later admissions)
+    # keeps any early cached result from poisoning later admissions). #688: tight
+    # poll (100ms) keeps the same readiness handshake but cuts worst-case wait.
     $up = $false
-    for ($i = 0; $i -lt 20; $i++) {
+    for ($i = 0; $i -lt 30; $i++) {
         try { $null = Invoke-WebRequest "http://localhost:$upPort/v1/models" -TimeoutSec 2 -ErrorAction Stop; $up = $true; break }
-        catch { if ($_.Exception.Response) { $up = $true; break }; Start-Sleep -Milliseconds 500 }
+        catch { if ($_.Exception.Response) { $up = $true; break }; Start-Sleep -Milliseconds 100 }
     }
     if (-not $up) {
         Write-Host "      listener stdout: $(Get-Content $listenerOut -ErrorAction SilentlyContinue)"
@@ -470,10 +471,10 @@ try {
         throw 'test listener never came up'
     }
     $dispatched = $false
-    for ($i = 0; $i -lt 20; $i++) {
+    for ($i = 0; $i -lt 30; $i++) {
         $out = & $script:Harness next -Project $p 2>&1 | Out-String
         if ($out -like '*T001*' -and $out -notlike '*paused*') { $dispatched = $true; break }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 100
     }
     if ($dispatched) { $script:Pass++; Write-Host 'PASS  T-13d reachable service (even 401) -> admission granted' }
     else { $script:Fail++; $script:Failures += 'T-13d'; Write-Host "FAIL  T-13d - $out" }
@@ -2332,17 +2333,22 @@ $pT = New-TestProject 'proj-i85f'
 #     in a clear refusal, never an unbounded hang and never a silent second
 #     writer; the refusal must be side-effect free; the lock frees for the next
 #     command). A separate process holds state.lock exclusively past the
-#     engine's 10s bounded wait; the timed-out command must refuse and touch
+#     injected short bounded wait; the timed-out command must refuse and touch
 #     nothing. (T-17a proves the race serialises; this proves the timeout path.)
+# #687: timeout is injectable via HARNESS_STATE_LOCK_TIMEOUT_SEC (production
+# default 10s unchanged) so this test stays deterministic and fast.
 $lockHolder = @'
-param([string]$LockPath, [int]$HoldSec)
+param([string]$LockPath, [int]$HoldSec, [string]$ReadyPath)
 $ErrorActionPreference = 'Stop'
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+# Signal readiness AFTER acquiring the exclusive lock (flushed before sleep).
+if ($ReadyPath) { [System.IO.File]::WriteAllText($ReadyPath, 'ready') }
 Start-Sleep -Seconds $HoldSec
 $s.Dispose()
+if ($ReadyPath -and (Test-Path -LiteralPath $ReadyPath)) { Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue }
 '@
 $holderPs1 = Join-Path $script:TmpRoot 'lock-holder.ps1'
 Set-Content -LiteralPath $holderPs1 -Value $lockHolder -Encoding utf8
@@ -2350,25 +2356,54 @@ Run-H $pT @('init')
 Run-H $pT @('add', '-Title', 'lock timeout target', '-Files', 'a.txt')   # T001 Ready
 $jrnPathT1 = Join-Path $pT '.harness\journal.jsonl'
 $lockPathT1 = Join-Path $pT '.harness\state.lock'
+$readyPathT1 = Join-Path $script:TmpRoot 't85t1-holder.ready'
+Remove-Item -LiteralPath $readyPathT1 -Force -ErrorAction SilentlyContinue
 $jrnCountT1 = @(Get-Content $jrnPathT1).Count
-$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '16') -NoNewWindow -PassThru
+# Hold longer than the injected timeout (1s) but short overall; 5s gives margin.
+$holderArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '5', '-ReadyPath', $readyPathT1)
+# Quote for PS 5.1 ArgumentList joining (matches Invoke-HFile pattern).
+$holderArgList = @($holderArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList -NoNewWindow -PassThru
+$prevLockTimeout = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
 try {
-    Start-Sleep -Seconds 2   # let the holder acquire the exclusive lock
-    $hLock = Invoke-HFile $pT @('list')
-    if ($hLock.Exit -ne 0 -and $hLock.Err -like '*locked by another command*') {
-        $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
+    # #697: bounded poll for holder lock acquisition (cap ~15s) instead of fixed sleep.
+    $holderAcquired = $false
+    $acquireDeadline = (Get-Date).AddSeconds(15)
+    while (-not $holderAcquired -and (Get-Date) -lt $acquireDeadline) {
+        if ($holder.HasExited) { break }
+        if (Test-Path -LiteralPath $readyPathT1) { $holderAcquired = $true; break }
+        Start-Sleep -Milliseconds 100
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$($hLock.Exit) err=$($hLock.Err.Trim())" }
-    if ($hLock.Err -like '*state.lock*') {
-        $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
+    if (-not $holderAcquired -and (Test-Path -LiteralPath $readyPathT1)) { $holderAcquired = $true }
+    if (-not $holderAcquired) {
+        $script:Fail++; $script:Failures += 'T-85t1a'
+        Write-Host 'FAIL  T-85t1a - holder never acquired lock (timeout 15s); holder exited early or failed to start'
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLock.Err.Trim())" }
-    if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
-        $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
+    else {
+        $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
+        $hLock = Invoke-HFile $pT @('list')
+        $hLockExit = if ($null -ne $hLock) { $hLock.Exit } else { -1 }
+        $hLockErr = if ($null -ne $hLock) { [string]$hLock.Err } else { '' }
+        if ($hLockExit -ne 0 -and $hLockErr -like '*locked by another command*') {
+            $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$hLockExit err=$($hLockErr.Trim())" }
+        if ($hLockErr -like '*state.lock*') {
+            $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLockErr.Trim())" }
+        if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
+            $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
 }
-finally { $holder.WaitForExit() }
+finally {
+    $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = $prevLockTimeout
+    if (Test-Path -LiteralPath $readyPathT1) { Remove-Item -LiteralPath $readyPathT1 -Force -ErrorAction SilentlyContinue }
+    if ($holder -and -not $holder.HasExited) { $holder.Kill() | Out-Null }
+    $holder.WaitForExit()
+}
 Assert-Ok 'T-85t1d lock released: the next command proceeds' $pT @('list') 'T001'
 
 # t2: stage re-run REPLACEMENT on the LIVE path (lifecycle invariant: a stage
@@ -3669,9 +3704,21 @@ $env:AGENT_BUDGET_STATE_PATH = $budgetState
 # Scope: tools/decision-gate.ps1 (no harness dispatch-path changes; no network).
 $dg = Join-Path $PSScriptRoot '..\..\..\tools\decision-gate.ps1'
 if (-not (Test-Path -LiteralPath $dg)) { $dg = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'tools\decision-gate.ps1' }
+# #688: invoke decision-gate in-process (no pwsh process spawn per case). The real
+# script ends with `exit 0/2` which would terminate the host when invoked in-process,
+# so run a temp patched copy that `return`s instead. Logic/params/output unchanged;
+# the real tools/decision-gate.ps1 is NOT modified.
+$dgPatched = Join-Path $script:TmpRoot 'decision-gate.noprocexit.ps1'
+# Replace all exit statements (standalone or inline) so in-process invocation returns.
+(Get-Content -LiteralPath $dg -Raw) -replace '\bexit\s+[02]\b', 'return' | Set-Content -LiteralPath $dgPatched -Encoding UTF8
+function Invoke-DgJson {
+    param([hashtable]$Params)
+    $dgOutLocal = & $dgPatched @Params 2>&1 | Out-String
+    return $dgOutLocal
+}
 
 # T300a: default OFF => no-op, no network, stable typed result (no -Enabled, no env flag).
-$dgOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'Needs escalation?' -Kind yes_no -Json 2>&1 | Out-String
+$dgOut = Invoke-DgJson @{ Question = 'Needs escalation?'; Kind = 'yes_no'; Json = $true }
 $dgRes = $null; $dgParseOk = $false
 try { $dgRes = $dgOut | ConvertFrom-Json; $dgParseOk = $true } catch { }
 Assert-True 'T300a default-off returns JSON' $dgParseOk
@@ -3682,14 +3729,14 @@ Assert-True 'T300a no status code' ($null -ne $dgRes -and [int]$dgRes.status_cod
 
 # T300b: default OFF even with bogus endpoint/key would not matter (no call) - env flag absent.
 $env:HARNESS_DECISION_GATE = $null
-$dgOut2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -Endpoint 'http://example.invalid/nope' -Json 2>&1 | Out-String
+$dgOut2 = Invoke-DgJson @{ Question = 'q'; Kind = 'yes_no'; Endpoint = 'http://example.invalid/nope'; Json = $true }
 $dgRes2 = $null; try { $dgRes2 = $dgOut2 | ConvertFrom-Json } catch { }
 Assert-True 'T300b default-off ignores endpoint (no network)' ($null -ne $dgRes2 -and $dgRes2.gate_enabled -eq $false -and $dgRes2.fallback_reason -eq 'disabled')
 
 # T300c: enabled + fixture parses typed yes_no decision.
 $fxYes = Join-Path $script:TmpRoot 't300-yes.json'
 '{"id":"dec-1","decision":"yes","confidence":0.91,"usage":{"input_tokens":12,"output_tokens":0}}' | Set-Content -LiteralPath $fxYes -Encoding UTF8
-$dgOut3 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Hard engineering?' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -KeyEnv 'T300_NONEXISTENT_KEY' -Json 2>&1 | Out-String
+$dgOut3 = Invoke-DgJson @{ Enabled = $true; Question = 'Hard engineering?'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; KeyEnv = 'T300_NONEXISTENT_KEY'; Json = $true }
 $dgRes3 = $null; try { $dgRes3 = $dgOut3 | ConvertFrom-Json } catch { }
 Assert-True 'T300c parses yes_no true' ($null -ne $dgRes3 -and $dgRes3.gate_enabled -eq $true -and $dgRes3.decision -eq $true)
 Assert-True 'T300c confidence parsed' ($null -ne $dgRes3 -and [double]$dgRes3.confidence -eq 0.91)
@@ -3699,16 +3746,16 @@ Assert-True 'T300c raw id' ($null -ne $dgRes3 -and $dgRes3.raw_id -eq 'dec-1')
 # T300d: typed choice/score parsing.
 $fxChoice = Join-Path $script:TmpRoot 't300-choice.json'
 '{"result":{"answer":"depth-2","confidence":0.7}}' | Set-Content -LiteralPath $fxChoice -Encoding UTF8
-$dgRes4 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Route?' -Kind choice -Options 'depth-1','depth-2' -FixtureResponsePath $fxChoice -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgRes4 = (Invoke-DgJson @{ Enabled = $true; Question = 'Route?'; Kind = 'choice'; Options = @('depth-1','depth-2'); FixtureResponsePath = $fxChoice; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300d choice parsed' ($dgRes4.decision -eq 'depth-2' -and $dgRes4.kind -eq 'choice')
 $fxScore = Join-Path $script:TmpRoot 't300-score.json'
 '{"decision":"0.42","confidence":"0.8"}' | Set-Content -LiteralPath $fxScore -Encoding UTF8
-$dgRes5 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Score?' -Kind score -FixtureResponsePath $fxScore -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgRes5 = (Invoke-DgJson @{ Enabled = $true; Question = 'Score?'; Kind = 'score'; FixtureResponsePath = $fxScore; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300e score normalized to number' ([double]$dgRes5.decision -eq 0.42 -and [double]$dgRes5.confidence -eq 0.8)
 
 # T300f-h: 401/403/429 safe fallbacks.
 foreach ($code in @(401,403,429)) {
-    $r = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureStatusCode $code -FixtureResponsePath $fxYes -Json 2>&1 | Out-String) | ConvertFrom-Json
+    $r = (Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; FixtureStatusCode = $code; FixtureResponsePath = $fxYes; Json = $true }) | ConvertFrom-Json
     Assert-True "T300f http_$code fallback_used" ($r.fallback_used -eq $true -and $r.fallback_reason -eq "http_$code")
     Assert-True "T300f http_$code decision null" ($null -eq $r.decision)
     Assert-True "T300f http_$code status preserved" ([int]$r.status_code -eq $code)
@@ -3716,13 +3763,13 @@ foreach ($code in @(401,403,429)) {
 
 # T300i: missing key on enabled path => safe fallback (fail-open), no secret leak.
 $env:T300_NONEXISTENT_KEY = $null
-$dgResNoKey = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -KeyEnv 'T300_NONEXISTENT_KEY' -KeyFileEnv 'T300_NONEXISTENT_KEY_FILE' -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgResNoKey = (Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; KeyEnv = 'T300_NONEXISTENT_KEY'; KeyFileEnv = 'T300_NONEXISTENT_KEY_FILE'; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300i missing key fallback' ($dgResNoKey.fallback_used -eq $true -and $dgResNoKey.fallback_reason -like 'missing_api_key*')
 Assert-True 'T300i missing key no decision' ($null -eq $dgResNoKey.decision)
 
 # T300j: usage log records redacted/minimal fields (no key).
 $usageLog = Join-Path $script:TmpRoot 't300-usage.jsonl'
-$null = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -UsageLogPath $usageLog -Json 2>&1 | Out-String
+$null = Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; UsageLogPath = $usageLog; Json = $true }
 $usageLines = @(Get-Content -LiteralPath $usageLog)
 Assert-True 'T300j usage log written' ($usageLines.Count -ge 1)
 $usageRec = $usageLines[-1] | ConvertFrom-Json
@@ -3731,7 +3778,7 @@ Assert-True 'T300j usage has no key fields' (-not ($usageLines[-1] -match 'Beare
 
 # T300k: env flag enables (explicit opt-in path) with fixture - proves default-off is the only gate.
 $env:HARNESS_DECISION_GATE = '1'
-$dgResEnv = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgResEnv = (Invoke-DgJson @{ Question = 'q'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 $env:HARNESS_DECISION_GATE = $null
 Assert-True 'T300k env flag opt-in works' ($dgResEnv.gate_enabled -eq $true -and $dgResEnv.decision -eq $true)
 
