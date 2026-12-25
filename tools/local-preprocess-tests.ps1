@@ -196,15 +196,13 @@ try {
     Assert 'T5 telemetry JSONL exists' ($tele5 -and (Test-Path -LiteralPath $tele5)) $r5.Out
 
     # --- T6: timeout/error invoke => fallback -------------------------------------
-    # Use a HttpPostOverride that throws to simulate timeout/error.
+    # Use a HttpPostOverride that throws to simulate timeout/error (passed as scriptblock via harness).
     $outDir6 = Join-Path $tmp 'out6'
-    $r6 = Invoke-Script $tool @('-Operation','summarize','-InFile',$srcFile,'-Id','T512T','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-OutDir',$outDir6,'-Json','-HttpPostOverride','{ throw "timeout" }')
-    # The override is passed as string param; but our script expects scriptblock. This won't bind as scriptblock via CLI.
-    # So test via a wrapper invocation using -ChatResponsePath missing + no real endpoint is bad; instead test via a small harness script.
+    $budget6 = Join-Path $tmp 'budget6.json'
     $h6 = Join-Path $tmp 'h6.ps1'
     $h6c = @"
 `$ErrorActionPreference = 'Stop'
-`$r = & '$tool' -Operation summarize -InFile '$srcFile' -Id T512T -Project '$tmp' -Enabled -MinPromptBytes 1 -NeverCompressPath '$never' -StatusJsonPath '$statusYes' -OutDir '$outDir6' -Json -HttpPostOverride { param(`$u,`$b) throw 'simulated-timeout' }
+`$r = & '$tool' -Operation summarize -InFile '$srcFile' -Id T512T -Project '$tmp' -Enabled -MinPromptBytes 1 -NeverCompressPath '$never' -StatusJsonPath '$statusYes' -OutDir '$outDir6' -BudgetFile '$budget6' -Json -HttpPostOverride { param(`$u,`$b) throw 'simulated-timeout' }
 `$r
 "@
     [System.IO.File]::WriteAllText($h6, $h6c, (New-Object System.Text.UTF8Encoding($false)))
@@ -212,10 +210,13 @@ try {
     $j6 = $null; try { $j6 = $r6b.Out | ConvertFrom-Json } catch {}
     Assert 'T6 timeout fallback exits 0' ($r6b.Exit -eq 0) $r6b.Out
     Assert 'T6 decision=fallback on invoke error' ($j6 -and $j6.Status -eq 'fallback' -and $j6.Reason -match 'invoke-error') $r6b.Out
+    $b6 = if (Test-Path $budget6) { Get-Content $budget6 -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T6 budget call charged on timeout/error' ($b6 -and [int]$b6.calls -eq 1) "calls=$($b6.calls)"
 
     # --- T7: fidelity zero-loss (marker-style) ------------------------------------
     $markerText = @(
         'Issue #668 board T512 maps to epic #658.',
+        'Scope statement: must not expand scope beyond tools/local-preprocess.ps1 and docs/local-preprocessing-interface.md.',
         'Acceptance criteria: 1) Interface spec + wrapper implemented.',
         'Hard rule: never trigger load/unload; never edit C:\Users\Blu\.config\opencode\**.',
         '## D-240 - 2026-12-25 - T512 gate default OFF (owner-approved).',
@@ -233,6 +234,7 @@ try {
     $block7 = if ($j7) { [System.IO.File]::ReadAllText((Join-Path $tmp $j7.BlockPath), [System.Text.Encoding]::UTF8) } else { '' }
     $markers = @(
         'Issue #668 board T512 maps to epic #658.',
+        'Scope statement: must not expand scope beyond tools/local-preprocess.ps1 and docs/local-preprocessing-interface.md.',
         'Acceptance criteria: 1) Interface spec + wrapper implemented.',
         'Hard rule: never trigger load/unload; never edit C:\Users\Blu\.config\opencode\**.',
         '## D-240 - 2026-12-25 - T512 gate default OFF (owner-approved).',
@@ -313,6 +315,81 @@ try {
     $j14obj = if ($j14) { Get-Content (Join-Path $tmp $j14.JsonPath) -Raw | ConvertFrom-Json } else { $null }
     Assert 'T14 classify exits 0' ($r14.Exit -eq 0) $r14.Out
     Assert 'T14 schema is t512.classify.v1' ($j14obj -and $j14obj.result.schema -eq 't512.classify.v1') $r14.Out
+
+    # --- T15: status loaded string "false" => fail-closed fallback ----------------
+    $statusFalseStr = Join-Path $tmp 'status-false-str.json'
+    [System.IO.File]::WriteAllText($statusFalseStr, '{"loaded":"false","model":"qwen4-local"}', (New-Object System.Text.UTF8Encoding($false)))
+    $r15 = Invoke-Script $tool @('-Operation','summarize','-InFile',$srcFile,'-Id','T512SF','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusFalseStr,'-ChatResponsePath',$chatOk,'-OutDir',(Join-Path $tmp 'out15'),'-Json')
+    $j15 = $null; try { $j15 = $r15.Out | ConvertFrom-Json } catch {}
+    Assert 'T15 string false status exits 0' ($r15.Exit -eq 0) $r15.Out
+    Assert 'T15 string false => fallback (fail closed)' ($j15 -and $j15.Status -eq 'fallback' -and $j15.Reason -match 'local-model-unavailable.*loaded-false') $r15.Out
+    Assert 'T15 string false not invoked' ($j15 -and $j15.Invoked -eq $false) $r15.Out
+
+    # --- T16: invoked extract-constraints valid => normalized t512.constraints.v1 -
+    $chatExtract = Join-Path $tmp 'chat-extract.json'
+    $chatExtractPayload = @{
+        choices = @(@{ message = @{ role = 'assistant'; content = '{"acceptance_criteria":["AC1"],"hard_rules":["HR1"],"issue_board_mapping":["#668 T512"],"constraints":["C1"]}' } })
+        usage   = @{ prompt_tokens = 50; completion_tokens = 20; total_tokens = 70 }
+    } | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($chatExtract, $chatExtractPayload, (New-Object System.Text.UTF8Encoding($false)))
+    $r16 = Invoke-Script $tool @('-Operation','extract-constraints','-InFile',$srcFile,'-Id','T512E2','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatExtract,'-OutDir',(Join-Path $tmp 'out16'),'-Json')
+    $j16 = $null; try { $j16 = $r16.Out | ConvertFrom-Json } catch {}
+    $j16obj = if ($j16) { Get-Content (Join-Path $tmp $j16.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T16 invoked extract exits 0' ($r16.Exit -eq 0) $r16.Out
+    Assert 'T16 decision=invoke' ($j16 -and $j16.Status -eq 'invoke' -and $j16.Invoked -eq $true) $r16.Out
+    Assert 'T16 schema is t512.constraints.v1' ($j16obj -and $j16obj.result.schema -eq 't512.constraints.v1') $r16.Out
+    Assert 'T16 has acceptance_criteria array' ($j16obj -and $j16obj.result.acceptance_criteria.Count -ge 1) $r16.Out
+    Assert 'T16 has hard_rules array' ($j16obj -and $j16obj.result.hard_rules.Count -ge 1) $r16.Out
+    Assert 'T16 has issue_board_mapping array' ($j16obj -and $j16obj.result.issue_board_mapping.Count -ge 1) $r16.Out
+    Assert 'T16 has constraints array' ($j16obj -and $j16obj.result.constraints.Count -ge 1) $r16.Out
+    $e16 = $j16obj.result.acceptance_criteria[0]
+    Assert 'T16 entry has text/source/sha256/categories' ($e16 -and $e16.text -eq 'AC1' -and $e16.source -and $e16.sha256 -and $e16.categories.Count -ge 1) ($e16 | ConvertTo-Json -Compress)
+
+    # --- T17: invoked extract-constraints with mismatched (summarize-shaped) => fallback
+    $r17 = Invoke-Script $tool @('-Operation','extract-constraints','-InFile',$srcFile,'-Id','T512MM','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatOk,'-OutDir',(Join-Path $tmp 'out17'),'-Json')
+    $j17 = $null; try { $j17 = $r17.Out | ConvertFrom-Json } catch {}
+    $j17obj = if ($j17) { Get-Content (Join-Path $tmp $j17.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T17 mismatched schema => fallback' ($j17 -and $j17.Status -eq 'fallback' -and $j17.Reason -eq 'model-response-invalid-schema') $r17.Out
+    Assert 'T17 fallback result is deterministic constraints schema' ($j17obj -and $j17obj.result.schema -eq 't512.constraints.v1' -and $j17obj.result.acceptance_criteria.Count -ge 0) $r17.Out
+    Assert 'T17 no raw model_output leaked as top-level result' (-not ($j17obj.result.PSObject.Properties['model_output'])) $r17.Out
+
+    # --- T18: invoked classify valid/invalid --------------------------------------
+    $chatClass = Join-Path $tmp 'chat-class.json'
+    $chatClassPayload = @{ choices = @(@{ message = @{ role='assistant'; content='{"kind":"tool-output","rationale":"log lines"}' } }); usage=@{prompt_tokens=10;completion_tokens=5;total_tokens=15} } | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($chatClass, $chatClassPayload, (New-Object System.Text.UTF8Encoding($false)))
+    $r18 = Invoke-Script $tool @('-Operation','classify','-InFile',$srcFile,'-Id','T512CL','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatClass,'-OutDir',(Join-Path $tmp 'out18'),'-Json')
+    $j18 = $null; try { $j18 = $r18.Out | ConvertFrom-Json } catch {}
+    $j18obj = if ($j18) { Get-Content (Join-Path $tmp $j18.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T18 invoked classify valid => invoke' ($j18 -and $j18.Status -eq 'invoke') $r18.Out
+    Assert 'T18 schema is t512.classify.v1' ($j18obj -and $j18obj.result.schema -eq 't512.classify.v1' -and $j18obj.result.kind -eq 'tool-output') $r18.Out
+    $chatClassBad = Join-Path $tmp 'chat-class-bad.json'
+    $chatClassBadPayload = @{ choices = @(@{ message = @{ role='assistant'; content='{"kind":"not-a-real-kind"}' } }); usage=@{prompt_tokens=1;completion_tokens=1;total_tokens=2} } | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($chatClassBad, $chatClassBadPayload, (New-Object System.Text.UTF8Encoding($false)))
+    $r18b = Invoke-Script $tool @('-Operation','classify','-InFile',$srcFile,'-Id','T512CLB','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatClassBad,'-OutDir',(Join-Path $tmp 'out18b'),'-Json')
+    $j18b = $null; try { $j18b = $r18b.Out | ConvertFrom-Json } catch {}
+    Assert 'T18b invalid classify kind => fallback' ($j18b -and $j18b.Status -eq 'fallback' -and $j18b.Reason -eq 'model-response-invalid-schema') $r18b.Out
+
+    # --- T19: invoked summarize valid => normalized t512.summary.v1 ---------------
+    $r19 = Invoke-Script $tool @('-Operation','summarize','-InFile',$srcFile,'-Id','T512S','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatOk,'-OutDir',(Join-Path $tmp 'out19'),'-Json')
+    $j19 = $null; try { $j19 = $r19.Out | ConvertFrom-Json } catch {}
+    $j19obj = if ($j19) { Get-Content (Join-Path $tmp $j19.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T19 invoked summarize valid => invoke' ($j19 -and $j19.Status -eq 'invoke') $r19.Out
+    Assert 'T19 schema is t512.summary.v1' ($j19obj -and $j19obj.result.schema -eq 't512.summary.v1') $r19.Out
+    Assert 'T19 has model_summary and head/tail' ($j19obj -and $j19obj.result.model_summary -eq 'Short summary.' -and $j19obj.result.PSObject.Properties['head']) $r19.Out
+
+    # --- T20: FallbackPath used by extract-constraints/classify fallback ----------
+    $fb = Join-Path $tmp 'fallback.txt'
+    $fbText = @(
+        'Acceptance criteria: fallback basis AC line.',
+        'Hard rule: never trigger load/unload.',
+        'Issue #668 board T512 mapping.'
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($fb, $fbText, (New-Object System.Text.UTF8Encoding($false)))
+    $r20 = Invoke-Script $tool @('-Operation','extract-constraints','-InFile',$srcFile,'-Id','T512FB','-Project',$tmp,'-NeverCompressPath',$never,'-StatusJsonPath',$statusNo,'-FallbackPath',$fb,'-OutDir',(Join-Path $tmp 'out20'),'-Json')
+    $j20 = $null; try { $j20 = $r20.Out | ConvertFrom-Json } catch {}
+    $j20obj = if ($j20) { Get-Content (Join-Path $tmp $j20.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    $acTexts = @($j20obj.result.acceptance_criteria | ForEach-Object { $_.text })
+    Assert 'T20 fallback extract used FallbackPath basis' ($acTexts -contains 'Acceptance criteria: fallback basis AC line.') ("ac=$($acTexts -join '|')")
 
 }
 finally {

@@ -29,7 +29,7 @@
 
 .NOTES
     Compatibility: PowerShell 7 (pwsh) only (T397/#489).
-    Exit codes: 0 = ok (including deterministic fallback/skip), 1 = IO error, 2 = usage error.
+    Exit codes: 0 = ok (including deterministic fallback/skip), 2 = usage/input error. Unexpected runtime errors surface as non-zero PowerShell errors.
 #>
 [CmdletBinding()]
 param(
@@ -135,6 +135,15 @@ end {
         }
         return $out
     }
+    function ConvertTo-BoolExplicit([object]$Value) {
+        if ($null -eq $Value) { return $false }
+        if ($Value -is [bool]) { return [bool]$Value }
+        $s = ([string]$Value).Trim().ToLowerInvariant()
+        if ($s -eq 'true' -or $s -eq '1' -or $s -eq 'yes') { return $true }
+        if ($s -eq 'false' -or $s -eq '0' -or $s -eq 'no' -or $s -eq '') { return $false }
+        # Unknown string: fail closed.
+        return $false
+    }
     function Get-StatusLoaded([string]$Url, [string]$Fixture, [scriptblock]$Override) {
         try {
             $raw = $null
@@ -146,14 +155,21 @@ end {
             if (-not $raw) { return @{ loaded = $false; reason = 'status-empty' } }
             $obj = $raw | ConvertFrom-Json
             # Tolerant detection: top-level loaded/model_loaded, or models[]/data[] entries.
-            if ($null -ne $obj.loaded) { return @{ loaded = [bool]$obj.loaded; reason = 'status-loaded-field'; model = $obj.model } }
-            if ($null -ne $obj.model_loaded) { return @{ loaded = [bool]$obj.model_loaded; reason = 'status-model_loaded-field'; model = $obj.model } }
+            # Fail closed: only explicit true/1/yes means loaded; string "false" is NOT loaded.
+            if ($null -ne $obj.loaded) {
+                $isLoaded = ConvertTo-BoolExplicit $obj.loaded
+                return @{ loaded = $isLoaded; reason = $(if ($isLoaded) { 'status-loaded-true' } else { 'status-loaded-false' }); model = $obj.model }
+            }
+            if ($null -ne $obj.model_loaded) {
+                $isLoaded = ConvertTo-BoolExplicit $obj.model_loaded
+                return @{ loaded = $isLoaded; reason = $(if ($isLoaded) { 'status-model_loaded-true' } else { 'status-model_loaded-false' }); model = $obj.model }
+            }
             foreach ($arrName in @('models', 'data')) {
                 $arr = $obj.$arrName
                 if ($null -ne $arr) {
                     foreach ($m in @($arr)) {
                         $isLoaded = $false
-                        if ($null -ne $m.loaded) { $isLoaded = [bool]$m.loaded }
+                        if ($null -ne $m.loaded) { $isLoaded = ConvertTo-BoolExplicit $m.loaded }
                         elseif ($null -ne $m.status -and "$($m.status)" -match '(?i)^(loaded|ready|active)$') { $isLoaded = $true }
                         if ($isLoaded) { return @{ loaded = $true; reason = 'status-model-entry'; model = $m.id } }
                     }
@@ -196,10 +212,13 @@ end {
         $dir = Split-Path -Parent $Path
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         $obj = [ordered]@{ calls = $Calls; tokens = $Tokens; updatedAt = (Get-Date).ToUniversalTime().ToString('o') }
-        [System.IO.File]::WriteAllText($Path, (($obj | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        $tmp = "$Path.tmp.$PID"
+        [System.IO.File]::WriteAllText($tmp, (($obj | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
     }
-    function New-DeterministicExtract([string]$SourceText, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns) {
-        $lines = @($SourceText -replace "`r`n", "`n" -split "`n")
+    function New-DeterministicExtract([string]$SourceText, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns, [string]$FallbackText) {
+        $basis = if ($FallbackText) { $FallbackText } else { $SourceText }
+        $lines = @($basis -replace "`r`n", "`n" -split "`n")
         $accept = @()
         $constraints = @()
         $issueRefs = @()
@@ -236,8 +255,9 @@ end {
             note      = 'deterministic extraction (never-compress pattern match); no local model invoked'
         }
     }
-    function New-DeterministicClassify([string]$SourceText, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns) {
-        $lines = @($SourceText -replace "`r`n", "`n" -split "`n")
+    function New-DeterministicClassify([string]$SourceText, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns, [string]$FallbackText) {
+        $basis = if ($FallbackText) { $FallbackText } else { $SourceText }
+        $lines = @($basis -replace "`r`n", "`n" -split "`n")
         $counts = @{}
         $protected = @(Match-Protected -Lines $lines -Patterns $Patterns)
         foreach ($p in $protected) { $counts[$p.Category] = [int]$counts[$p.Category] + 1 }
@@ -378,17 +398,118 @@ end {
     $fallbackUsed = $false
     $fallbackReason = $null
 
+    function Normalize-ConstraintEntries([object]$Value, [string]$SourceRef, [string]$SourceHash, [string]$Category) {
+        $out = @()
+        foreach ($item in @($Value)) {
+            if ($null -eq $item) { continue }
+            $text = $null
+            $cats = @($Category)
+            if ($item -is [string]) { $text = [string]$item }
+            elseif ($item.PSObject) {
+                if ($item.PSObject.Properties['text']) { $text = [string]$item.text }
+                elseif ($item.PSObject.Properties['value']) { $text = [string]$item.value }
+                elseif ($item.PSObject.Properties['criterion']) { $text = [string]$item.criterion }
+                if ($item.PSObject.Properties['categories'] -and $item.categories) { $cats = @($item.categories | ForEach-Object { [string]$_ }) }
+            }
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            $out += [ordered]@{
+                text       = $text.Trim()
+                source     = $SourceRef
+                sha256     = $SourceHash
+                categories = @($cats | Where-Object { $_ } | Sort-Object -Unique)
+            }
+        }
+        return @($out)
+    }
+    function ConvertTo-NormalizedExtract([object]$Parsed, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns) {
+        # Require the documented keys (arrays). Fail closed if missing/wrong shape.
+        $required = @('acceptance_criteria','hard_rules','issue_board_mapping','constraints')
+        foreach ($k in $required) {
+            if (-not $Parsed.PSObject.Properties[$k]) { return $null }
+            $v = $Parsed.PSObject.Properties[$k].Value
+            if ($null -eq $v -or -not ($v -is [System.Collections.IEnumerable]) -or ($v -is [string])) { return $null }
+        }
+        $accept = @(Normalize-ConstraintEntries -Value $Parsed.acceptance_criteria -SourceRef $SourceRef -SourceHash $SourceHash -Category 'acceptance-criteria')
+        $hard = @(Normalize-ConstraintEntries -Value $Parsed.hard_rules -SourceRef $SourceRef -SourceHash $SourceHash -Category 'hard-rules')
+        $issues = @(Normalize-ConstraintEntries -Value $Parsed.issue_board_mapping -SourceRef $SourceRef -SourceHash $SourceHash -Category 'issue-board-mapping')
+        $constraints = @(Normalize-ConstraintEntries -Value $Parsed.constraints -SourceRef $SourceRef -SourceHash $SourceHash -Category 'constraint')
+        return [ordered]@{
+            schema              = 't512.constraints.v1'
+            operation           = 'extract-constraints'
+            source              = [ordered]@{ ref = $SourceRef; sha256 = $SourceHash }
+            acceptance_criteria = $accept
+            hard_rules          = $hard
+            issue_board_mapping = $issues
+            constraints         = $constraints
+            note                = 'local model output normalized to fixed schema; never-compress lines preserved verbatim'
+        }
+    }
+    function ConvertTo-NormalizedClassify([object]$Parsed, [string]$SourceRef, [string]$SourceHash, [string]$SourceText, [object[]]$Patterns) {
+        $allowed = @('issue-or-task-spec','tool-output','policy-or-rule','mixed-protected','unclassified')
+        if (-not $Parsed.PSObject.Properties['kind']) { return $null }
+        $kind = [string]$Parsed.kind
+        if ($allowed -notcontains $kind) { return $null }
+        $lines = @($SourceText -replace "`r`n", "`n" -split "`n")
+        $counts = @{}
+        $protected = @(Match-Protected -Lines $lines -Patterns $Patterns)
+        foreach ($p in $protected) { $counts[$p.Category] = [int]$counts[$p.Category] + 1 }
+        $rationale = if ($Parsed.PSObject.Properties['rationale']) { [string]$Parsed.rationale } else { '' }
+        return [ordered]@{
+            schema                    = 't512.classify.v1'
+            operation                 = 'classify'
+            source                    = [ordered]@{ ref = $SourceRef; sha256 = $SourceHash }
+            kind                      = $kind
+            protected_category_counts = $counts
+            protected_line_count      = $protected.Count
+            total_lines               = $lines.Count
+            rationale                 = $rationale
+            note                      = 'local model output validated/normalized to fixed schema'
+        }
+    }
+    function ConvertTo-NormalizedSummary([object]$Parsed, [string]$SourceRef, [string]$SourceHash, [string]$SourceText, [string]$FallbackText) {
+        # Accept a model summary but normalize to t512.summary.v1 shape. Require summary string.
+        if (-not $Parsed.PSObject.Properties['summary']) { return $null }
+        $summaryText = [string]$Parsed.summary
+        if ([string]::IsNullOrWhiteSpace($summaryText)) { return $null }
+        $basis = if ($FallbackText) { $FallbackText } else { $SourceText }
+        $lines = @($basis -replace "`r`n", "`n" -split "`n")
+        $headN = [Math]::Min(20, $lines.Count)
+        $tailStart = [Math]::Max($headN, $lines.Count - 20)
+        $head = @($lines[0..([Math]::Max(0,$headN-1))])
+        $tail = @(); if ($tailStart -lt $lines.Count) { $tail = @($lines[$tailStart..($lines.Count-1)]) }
+        $protectedList = @()
+        if ($Parsed.PSObject.Properties['protected'] -and $Parsed.protected) {
+            foreach ($p in @($Parsed.protected)) { if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) { $protectedList += [string]$p } }
+        }
+        return [ordered]@{
+            schema        = 't512.summary.v1'
+            operation     = 'summarize'
+            source        = [ordered]@{ ref = $SourceRef; sha256 = $SourceHash; bytes = $Utf8NoBom.GetByteCount($SourceText) }
+            bytes         = $Utf8NoBom.GetByteCount($SourceText)
+            lines         = $lines.Count
+            model_summary = $summaryText
+            model_protected = $protectedList
+            head          = $head
+            tail          = $tail
+            omitted_lines = [Math]::Max(0, $tailStart - $headN)
+            note          = 'local model output validated/normalized to fixed schema; deterministic head/tail retained'
+        }
+    }
     function Build-Fallback([string]$Reason) {
         $script:fallbackUsed = $true
         $script:fallbackReason = $Reason
         switch ($Operation) {
-            'extract-constraints' { return (New-DeterministicExtract -SourceText $normalized -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns) }
-            'classify'            { return (New-DeterministicClassify -SourceText $normalized -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns) }
+            'extract-constraints' { return (New-DeterministicExtract -SourceText $normalized -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns -FallbackText $fallbackText) }
+            'classify'            { return (New-DeterministicClassify -SourceText $normalized -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns -FallbackText $fallbackText) }
             default               { return (New-DeterministicSummary -SourceText $normalized -SourceRef $sourceRef -SourceHash $sourceHash -FallbackText $fallbackText) }
         }
     }
 
     if ($gate.decision -eq 'invoke') {
+        # Charge the budget call up-front (attempted invoke counts, including timeout/error).
+        $budget.calls = [int]$budget.calls + 1
+        Write-Budget -Path $BudgetFileFull -Calls $budget.calls -Tokens ([int]$budget.tokens)
+        $invokeAttempted = $false
         try {
             $prompt = switch ($Operation) {
                 'extract-constraints' {
@@ -417,6 +538,7 @@ end {
                 }
             }
             $resp = Invoke-Chat -Url $ChatUrl -ModelName $Model -Prompt $prompt -MaxTok $MaxTokens -Fixture $ChatResponsePath -Override $HttpPostOverride
+            $invokeAttempted = $true
             $invoked = $true
             # Parse token usage (OpenAI-compatible shape).
             if ($resp.usage) {
@@ -437,29 +559,40 @@ end {
                 $resultObj = Build-Fallback 'model-response-not-json'
             }
             else {
-                # Build enriched result but ALWAYS carry never-compress protected lines verbatim.
+                # Validate + normalize to the documented fixed schema per operation.
+                # Invalid/mismatched model output fails closed to deterministic fallback.
                 $protectedVerbatim = @($protectedSource | ForEach-Object { [ordered]@{ category = $_.Category; text = $_.Line; source = $sourceRef; sha256 = $sourceHash } })
-                $resultObj = [ordered]@{
-                    schema    = "t512.$Operation.v1"
-                    operation = $Operation
-                    source    = [ordered]@{ ref = $sourceRef; sha256 = $sourceHash; bytes = $sourceBytes }
-                    model     = $Model
-                    invoked   = $true
-                    model_output = $parsed
-                    protected_verbatim = $protectedVerbatim
-                    note      = 'local model output; never-compress lines appended verbatim below'
+                $normalizedResult = $null
+                switch ($Operation) {
+                    'extract-constraints' { $normalizedResult = ConvertTo-NormalizedExtract -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns }
+                    'classify'            { $normalizedResult = ConvertTo-NormalizedClassify -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -SourceText $normalized -Patterns $patterns }
+                    default               { $normalizedResult = ConvertTo-NormalizedSummary -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -SourceText $normalized -FallbackText $fallbackText }
+                }
+                if ($null -eq $normalizedResult) {
+                    $gate.decision = 'fallback'
+                    $gate.reason = 'model-response-invalid-schema'
+                    $resultObj = Build-Fallback 'model-response-invalid-schema'
+                }
+                else {
+                    # Keep the normalized fixed-schema result and always carry never-compress lines verbatim.
+                    $normalizedResult['invoked'] = $true
+                    $normalizedResult['model'] = $Model
+                    $normalizedResult['protected_verbatim'] = $protectedVerbatim
+                    $resultObj = $normalizedResult
                 }
             }
-            # Budget accounting (count the call even if response parse fell back).
-            $budget.calls = [int]$budget.calls + 1
+            # Persist token accounting (call was already counted up-front).
             $budget.tokens = [int]$budget.tokens + $localTokensTotal
             Write-Budget -Path $BudgetFileFull -Calls $budget.calls -Tokens $budget.tokens
         }
         catch {
-            $invoked = $false
+            # Call was attempted/charged; record fallback deterministically.
+            $invoked = $invokeAttempted
             $gate.decision = 'fallback'
             $gate.reason = "invoke-error:$($_.Exception.Message)"
             $resultObj = Build-Fallback $gate.reason
+            # Persist budget (call already counted). Tokens remain as recorded.
+            Write-Budget -Path $BudgetFileFull -Calls $budget.calls -Tokens ([int]$budget.tokens)
         }
     }
     else {

@@ -17,7 +17,7 @@ pwsh tools/local-preprocess.ps1 -Operation summarize -InFile .harness/evidence/t
 ## Rules
 
 - Never triggers model load/unload; status probe is read-only GET.
-- Fails closed: unavailable/timeout/non-JSON => deterministic fallback to T511 compiler/bounded summary.
+- Fails closed: unavailable/timeout/non-JSON/invalid-schema model output => deterministic fallback to T511 compiler/bounded summary (invalid invoked output never surfaces as fixed-schema result).
 - Originals never replaced; appended block carries source path + SHA-256; never-compress lines preserved verbatim.
 - Do not call a live Basalt endpoint in CI; use `-StatusJsonPath` / `-ChatResponsePath` fixtures for tests.
 - Revisit default only after a real T513 A/B run meets thresholds (>=15% paid input down, <=+10% wall time, zero acceptance-criteria loss).

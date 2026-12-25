@@ -15,9 +15,9 @@ Deterministic fallback input is the T511 compiler output (`tools/context-compile
 
 | Operation | Purpose | Input | Output (fixed schema) |
 | --- | --- | --- | --- |
-| `summarize` | Summarize a bounded artifact for downstream context | bounded text/file | `t512.summary.v1` (`source{ref,sha256,bytes}`, `head`, `tail`, `omitted_lines`, `note`) plus never-compress protected lines verbatim |
+| `summarize` | Summarize a bounded artifact for downstream context | bounded text/file | `t512.summary.v1` (`source{ref,sha256,bytes}`, `head`, `tail`, `omitted_lines`, `note`, plus `model_summary`/`model_protected` when a valid model response is normalized) plus never-compress protected lines verbatim |
 | `extract-constraints` | Extract acceptance criteria / constraints into fixed schema with source pointers | issue/task/artifact text | `t512.constraints.v1` (`acceptance_criteria[]`, `hard_rules[]`, `issue_board_mapping[]`, `constraints[]`; each entry carries `text`, `source`, `sha256`, `categories[]`) |
-| `classify` | Semantic classification of tool output | tool output text | `t512.classify.v1` (`kind`, `protected_category_counts`, `protected_line_count`, `total_lines`, `source`) |
+| `classify` | Semantic classification of tool output | tool output text | `t512.classify.v1` (`kind` enum: `issue-or-task-spec`, `tool-output`, `policy-or-rule`, `mixed-protected`, `unclassified`, plus `protected_category_counts`, `protected_line_count`, `total_lines`, `source`) |
 
 All outputs include source provenance (`ref` + `sha256`) and a `never_compress.protected_verbatim` block. Never-compress categories (`tools/context-never-compress.json`) pass through untouched.
 
@@ -28,7 +28,7 @@ All outputs include source provenance (`ref` + `sha256`) and a `never_compress.p
 - `-Text` / `-InFile` / pipeline: bounded artifact text (caller is responsible for bounding; use `tools/tool-output-artifact.ps1` for large tool output).
 - `-Id`: task id (accounting / evidence path).
 - `-Project`: repo root.
-- `-FallbackPath` (optional): deterministic T511 compiler/summary output to use as fallback basis.
+- `-FallbackPath` (optional): deterministic T511 compiler/summary output to use as fallback basis for all operations (summarize head/tail basis; extract-constraints/classify deterministic parse basis). Source provenance still points at the original artifact.
 - `-NeverCompressPath` (default `tools/context-never-compress.json`).
 
 ### Output (appended block, never replaces originals)
@@ -47,11 +47,11 @@ Invoke a local model only when **all** are true:
 3. **Benefit gate:** estimated downstream prompt bytes (`UTF-8 byte count` of the bounded artifact) exceed `-MinPromptBytes` (default `20000`, aligned with the 20KB tool-output cap and the T513 finding that prompt mass/cache-miss concentration makes large injected artifacts the reduction target; tokens estimated as `bytes/4` for accounting). Below threshold => `skip`.
 4. **Per-task budget:** `budget.calls < -MaxCallsPerTask` (default 3) and `budget.tokens < -MaxTokens * -MaxCallsPerTask` (default 1024 * 3). Budget is tracked in a per-task JSON file (`.harness/evidence/preprocess/<id>/budget.json`). Exceeded => `skip`.
 
-On any failure / timeout / unavailability / non-JSON model response: **deterministic fallback** (T511 compiler output when `-FallbackPath` is supplied, otherwise deterministic local extraction/summary), record `decision=fallback` with reason. Impossible/hung local calls are bounded by `-TimeoutSec` (default 15s); the wrapper returns (no block).
+On any failure / timeout / unavailability / non-JSON model response / schema-invalid model response: **deterministic fallback** (T511 compiler output when `-FallbackPath` is supplied, otherwise deterministic local extraction/summary), record `decision=fallback` with reason (`model-response-not-json`, `model-response-invalid-schema`, `invoke-error:*`, or availability reason). Invalid invoked model output is fail-closed: it is never surfaced as the fixed-schema result. Impossible/hung local calls are bounded by `-TimeoutSec` (default 15s); the wrapper returns (no block). Budget `calls` is charged on invoke attempt (including timeout/error).
 
 ## Backend independence
 
-- Status probe: HTTP GET JSON (Basalt/llama-swap style). Configurable `-StatusUrl`.
+- Status probe: HTTP GET JSON (Basalt/llama-swap style). Configurable `-StatusUrl`. `loaded` is interpreted explicitly (bool true or string `true`/`1`/`yes` => loaded; `false`/`0`/`no`/absent/unknown => not loaded, fail closed).
 - Invocation: OpenAI-compatible `POST /v1/chat/completions` (`-ChatUrl`, `-Model`). Configurable.
 - Hermetic seams for tests/CI: `-StatusJsonPath`, `-ChatResponsePath`, `-HttpGetOverride`, `-HttpPostOverride`. No real network required.
 
@@ -81,6 +81,6 @@ This maps to T513 metrics as follows: local preprocessing cost = `local_tokens_*
 
 ## Hermetic testing
 
-`tools/local-preprocess-tests.ps1` (pwsh 7 only) covers: disabled-default-off skip; loaded=false fallback; loaded=true below-threshold skip; budget-exceeded skip; loaded=true invoke success (stubbed); timeout/error invoke fallback; model non-JSON fallback; fidelity zero-loss (marker set: acceptance criteria, hard rule, issue<->board mapping, decision entry, verify-stage declaration, exact path, command, error string, git identity) preserved verbatim in appended block with original unchanged; appended-block invariant (markers + source sha256 + never-compress config sha); cache-prefix unchanged (stable prefix hash equal before/after); deterministic extract/classify schemas.
+`tools/local-preprocess-tests.ps1` (pwsh 7 only) covers: disabled-default-off skip; loaded=false fallback (including string `"false"` fail-closed); loaded=true below-threshold skip; budget-exceeded skip; loaded=true invoke success (stubbed) with schema-valid normalized output; invoked-path fixed-schema normalization for extract-constraints (`t512.constraints.v1` top-level arrays + per-entry `text/source/sha256/categories`) and classify (`t512.classify.v1` enum kind); invalid/mismatched invoked model JSON => deterministic fallback (`model-response-invalid-schema`); timeout/error invoke fallback with budget call charged; model non-JSON fallback; fidelity zero-loss (marker set: acceptance criteria, hard rule, scope statement, issue<->board mapping, decision entry, verify-stage declaration, exact path, command, error string, git identity) preserved verbatim in appended block with original unchanged; appended-block invariant (markers + source sha256 + never-compress config sha); cache-prefix unchanged (stable prefix hash equal before/after); deterministic extract/classify/summarize schemas; FallbackPath basis for extract/classify fallbacks.
 
 No real Basalt endpoint is called. No network.

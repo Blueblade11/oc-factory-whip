@@ -48,6 +48,14 @@ Downstream savings estimate (chars/4): not claimed as a real reduction. The herm
 - Never-compress protected lines (acceptance criteria, hard rules, issue<->board mappings, decision entries, verify-stage declarations, exact paths/commands/errors, git identity) preserved verbatim in appended block; originals never rewritten (hermetic fidelity test).
 - Unavailable/hung local path falls back deterministically and is bounded by timeout (hermetic test).
 
+## Corrective fix (2026-12-25, round 2)
+
+- Invoked model responses are now validated/normalized to the documented fixed schemas per operation (`t512.constraints.v1` / `t512.summary.v1` / `t512.classify.v1`). Missing/mismatched/invalid model JSON fails closed to deterministic fallback with reason `model-response-invalid-schema` (never surfaces raw mismatched `model_output` as the fixed-schema result).
+- Status probe treats `loaded` explicitly (bool true or string `true`/`1`/`yes` = loaded; `false`/`0`/`no`/absent/unknown = not loaded, fail closed).
+- Budget call is charged on invoke attempt (including timeout/error); budget JSON write is atomic (temp + move).
+- `-FallbackPath` is used as deterministic fallback basis for all operations (source provenance remains the original artifact).
+- Hermetic tests extended for invoked-path schema normalization, invalid-schema fallback, string-`"false"` status, budget charge on timeout, and FallbackPath extract/classify basis.
+
 ## Evidence
 
 - Spec: `docs/local-preprocessing-interface.md`
