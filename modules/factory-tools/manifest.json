@@ -14,12 +14,12 @@
     {
       "src": "tools/agent-budget-tests.ps1",
       "dest": "tools/agent-budget-tests.ps1",
-      "sha256": "5B5C59458F1D40EB545372756D8289323590A11A512C1F6912307D932797EEE9"
+      "sha256": "AC0BF49B2492C8B162AB044C1A663850CE667A8909ECBA143F70C738FFB4B5FE"
     },
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "F4D4A4FE752EA1479418D468E95EA92D3AB55883C7E1D321313BE61E10756C65"
+      "sha256": "3E034BEBB83C5277A984833856AB17F6B666A3894EB829F40A6E87202C5D7D11"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
+      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -85,6 +85,16 @@
       "src": "tools/demo-central-engine.ps1",
       "dest": "tools/demo-central-engine.ps1",
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check-tests.ps1",
+      "dest": "tools/deployed-tools-drift-check-tests.ps1",
+      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check.ps1",
+      "dest": "tools/deployed-tools-drift-check.ps1",
+      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
     },
     {
       "src": "tools/docs-linter-tests.ps1",
@@ -207,6 +217,16 @@
       "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
     },
     {
+      "src": "tools/model-drift-guard-tests.ps1",
+      "dest": "tools/model-drift-guard-tests.ps1",
+      "sha256": "700DACFE495EC17D45AFD53C99AA9DEE3E0DA006E17C2CFEA8AE2D0DD5BA0AA5"
+    },
+    {
+      "src": "tools/model-drift-guard.ps1",
+      "dest": "tools/model-drift-guard.ps1",
+      "sha256": "BFB5AA97437A7EC314D6A6BB888CAEB040460BD6D3816817618DC791472B9B75"
+    },
+    {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
@@ -269,7 +289,7 @@
     {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
-      "sha256": "256028BA235D92A0A55290F585450DF829EE98422FBB3546725D51652412B2C1"
+      "sha256": "1423BBF2216DF90E069AEF93F1D4EFFA0EA45BFBE14932C9C1E289D130E47C77"
     },
     {
       "src": "tools/project-issue-intake-tests.ps1",

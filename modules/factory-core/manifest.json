@@ -9,24 +9,24 @@
   "requires": [],
   "files": [
     {
+      "src": "engine/templates/TEST_RESULTS.md",
+      "dest": "orchestration/harness/templates/TEST_RESULTS.md",
+      "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
+    },
+    {
+      "src": "engine/templates/PROJECT.md",
+      "dest": "orchestration/harness/templates/PROJECT.md",
+      "sha256": "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
+    },
+    {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "8F9E9902D4E9463A843A9A4F39DF3B1DBB1B7B4B2251E769FD45A8BEBD982150"
+      "sha256": "421D7C31BDDF597696770A3DB451F9B9BDB6254D5CD826DA7C34247963B1B413"
     },
     {
-      "src": "engine/harness.ps1",
-      "dest": "orchestration/harness/harness.ps1",
-      "sha256": "0AD9443632CDDA866106EC2D73C19B0C36FA171F41F70682914E51789725BC8B"
-    },
-    {
-      "src": "engine/README.md",
-      "dest": "orchestration/harness/README.md",
-      "sha256": "0400BD161ADFEB6E4F542BDFEF466C28B27461410A05F0D6C7E0ABC4927A6882"
-    },
-    {
-      "src": "engine/SKILLS.md",
-      "dest": "orchestration/harness/SKILLS.md",
-      "sha256": "F6CAF5239524F280BD28177EBDC99635A6108ABD4862F2AAF8E49A4C003B06E8"
+      "src": "engine/templates/context.md",
+      "dest": "orchestration/harness/templates/context.md",
+      "sha256": "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
     },
     {
       "src": "engine/templates/CHANGELOG.md",
@@ -39,14 +39,14 @@
       "sha256": "BC098153F48E9801F79E2F9F5FC152196BACCA7D748A688640A478B1D7D50029"
     },
     {
-      "src": "engine/templates/context.md",
-      "dest": "orchestration/harness/templates/context.md",
-      "sha256": "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
+      "src": "engine/harness.ps1",
+      "dest": "orchestration/harness/harness.ps1",
+      "sha256": "0AD9443632CDDA866106EC2D73C19B0C36FA171F41F70682914E51789725BC8B"
     },
     {
-      "src": "engine/templates/decision-question.md",
-      "dest": "orchestration/harness/templates/decision-question.md",
-      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
+      "src": "engine/README.md",
+      "dest": "orchestration/harness/README.md",
+      "sha256": "0400BD161ADFEB6E4F542BDFEF466C28B27461410A05F0D6C7E0ABC4927A6882"
     },
     {
       "src": "engine/templates/DECISIONS.md",
@@ -54,25 +54,24 @@
       "sha256": "7F0F5F2BF5DCA198EEE21294C8CDB7F123BAA77385E8F344DB48EAAF1550C686"
     },
     {
-      "src": "engine/templates/PROJECT.md",
-      "dest": "orchestration/harness/templates/PROJECT.md",
-      "sha256": "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
-    },
-    {
       "src": "engine/templates/task-brief.md",
       "dest": "orchestration/harness/templates/task-brief.md",
       "sha256": "67495FC0D8D9020927AA1D5CE562C11C1562C64CC0BEA8A1550AC096A15C92A8"
     },
     {
-      "src": "engine/templates/TEST_RESULTS.md",
-      "dest": "orchestration/harness/templates/TEST_RESULTS.md",
-      "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
-    },
-    {
       "src": "engine/state_index.py",
       "dest": "orchestration/harness/state_index.py",
       "sha256": "286C1D3B8C972E622EDD62BD6DA508EBBA83D3ED4CB04346921BA60BD3D3AAE7"
+    },
+    {
+      "src": "engine/SKILLS.md",
+      "dest": "orchestration/harness/SKILLS.md",
+      "sha256": "F6CAF5239524F280BD28177EBDC99635A6108ABD4862F2AAF8E49A4C003B06E8"
+    },
+    {
+      "src": "engine/templates/decision-question.md",
+      "dest": "orchestration/harness/templates/decision-question.md",
+      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
     }
   ]
 }
-
