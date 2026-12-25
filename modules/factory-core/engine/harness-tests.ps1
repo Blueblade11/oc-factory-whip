@@ -3949,6 +3949,62 @@ function New-T313Board {
     return $p
 }
 
+# T313a3 / T313b13 / #696: compare report output using the engine's own
+# normalization contract. Mirror of $script:ReportStampPattern and
+# $script:DigestStampPattern in harness.ps1 (Write-RenderedMemoryFile): the
+# engine re-stamps volatile timestamps on every render and skips the write when
+# normalized content is identical, so raw byte identity is stronger than the
+# engine guarantees and flakes on a stamp-tick boundary.
+$script:T313ReportStampPattern = '_Generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC_'
+$script:T313DigestStampPattern = ' \| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?Z?'
+
+function Get-NormalizedReportContent {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if ($null -eq $raw) { $raw = '' }
+    $n = [regex]::Replace($raw, $script:T313ReportStampPattern, '_Generated: <stamp>_')
+    $n = [regex]::Replace($n, $script:T313DigestStampPattern, ' | at <stamp>')
+    return $n
+}
+
+function Assert-ReportNoOp {
+    # Proves the engine's repeat-report no-op contract (#696): normalized content
+    # (volatile stamps stripped via the engine's ReportStampPattern/DigestStampPattern)
+    # is identical across a repeat report, no new archive events were journalled, and
+    # every live+archive *.md file stays within the T313 size bounds.
+    param(
+        [string]$Name,
+        [string]$ProjectPath,
+        [string[]]$Files
+    )
+    $before = @{}
+    foreach ($f in $Files) { $before[$f] = Get-NormalizedReportContent $f }
+    $archBefore = @(Get-Content (Join-Path $ProjectPath '.harness\journal.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+    Run-H $ProjectPath @('report')
+    $same = $true
+    foreach ($f in $Files) {
+        if ((Get-NormalizedReportContent $f) -ne $before[$f]) { $same = $false; break }
+    }
+    Assert-True $Name $same
+
+    $archAfter = @(Get-Content (Join-Path $ProjectPath '.harness\journal.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+    Assert-True "$Name (no new archive events)" ($archAfter -eq $archBefore)
+
+    # Boundedness: every live *.md must stay under 40 KB (T313 cap). Archive
+    # chunk files use the engine's 1 MB chunk cap (ArchiveChunkCapBytes).
+    $bounded = $true
+    $liveMd = @(Get-ChildItem (Join-Path $ProjectPath '.harness') -Filter '*.md' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $liveMd) { if ($f.Length -ge 40960) { $bounded = $false } }
+    $archDir = Join-Path $ProjectPath '.harness\archive'
+    if (Test-Path -LiteralPath $archDir) {
+        foreach ($f in @(Get-ChildItem $archDir -Filter '*.md' -File -ErrorAction SilentlyContinue)) {
+            if ($f.Length -ge 1048576) { $bounded = $false }
+        }
+    }
+    Assert-True "$Name (live+archive files bounded)" $bounded
+}
+
 function Get-T313ArchiveText {
     param([string]$Proj, [string]$Base)
     $txt = ''
@@ -3966,12 +4022,8 @@ Assert-Ok 'T313a report renders on an under-cap board' $pT313a @('report') 'Repo
 Assert-True 'T313a1 under-cap report creates no archive' (-not (Test-Path (Join-Path $pT313a '.harness\archive')))
 $smallTasks = Get-Content (Join-Path $pT313a '.harness\TASKS.md') -Raw
 Assert-True 'T313a2 under-cap TASKS.md still carries the entry' ($smallTasks.Contains('## T001 ') -and $smallTasks.Contains('small task'))
-$fpSmall = @{}
-foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { $fpSmall[$n] = Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md") }
-Run-H $pT313a @('report')
-$smallNoop = $true
-foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if ((Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md")) -ne $fpSmall[$n]) { $smallNoop = $false } }
-Assert-True 'T313a3 under-cap repeat report is a no-op (same live bytes)' $smallNoop
+$smallFiles = @('TASKS', 'DELIVERABLES', 'PROJECT_STATE') | ForEach-Object { Join-Path $pT313a ".harness\$_.md" }
+Assert-ReportNoOp -Name 'T313a3 under-cap repeat report is a no-op (normalized content unchanged)' -ProjectPath $pT313a -Files $smallFiles
 
 # (b) over-cap board: oldest entries rotate verbatim into .harness/archive/,
 # the live files stay bounded with a pointer, and a repeat run is a no-op.
@@ -4006,12 +4058,11 @@ $archEvents = @($journalB | Where-Object { $_ -like '*"cmd":"archive"*' })
 $perFile = $true
 foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if (@($archEvents | Where-Object { $_ -match "file=$n " }).Count -lt 1) { $perFile = $false } }
 Assert-True 'T313b12 archive event journalled per rotated file' ($archEvents.Count -ge 3 -and $perFile)
-$snapB = @{}
-foreach ($f in @(Get-ChildItem (Join-Path $pT313b '.harness') -Filter '*.md' -File) + @(Get-ChildItem (Join-Path $pT313b '.harness\archive') -File)) { $snapB[$f.FullName] = Get-FileFingerprint $f.FullName }
-Run-H $pT313b @('report')
-$sameB = $true
-foreach ($k in $snapB.Keys) { if ((Get-FileFingerprint $k) -ne $snapB[$k]) { $sameB = $false } }
-Assert-True 'T313b13 repeat report is a no-op (live + archive bytes unchanged)' $sameB
+$bFiles = @(
+    @(Get-ChildItem (Join-Path $pT313b '.harness') -Filter '*.md' -File) +
+    @(Get-ChildItem (Join-Path $pT313b '.harness\archive') -File -ErrorAction SilentlyContinue)
+) | ForEach-Object { $_.FullName }
+Assert-ReportNoOp -Name 'T313b13 repeat report is a no-op (normalized content unchanged, live + archive)' -ProjectPath $pT313b -Files $bFiles
 $archEventsAfter = @(Get-Content (Join-Path $pT313b '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"archive"*' })
 Assert-True 'T313b14 repeat report journals no further archive event' ($archEventsAfter.Count -eq $archEvents.Count)
 
