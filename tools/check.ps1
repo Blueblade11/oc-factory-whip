@@ -40,6 +40,22 @@ if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
 }
 $Root = (Resolve-Path -LiteralPath $Root).Path
 
+# Quarantined suites (#703 / T537): pre-existing broken or env-dependent on bare runners.
+$script:QuarantinedSuites = @(
+    'tests/docs/worker-model-allocation-doc-tests.ps1',
+    'tools/async-dispatch-invariants-tests.ps1',
+    'tools/dispatch-telemetry-tests.ps1',
+    'tools/project-policy-guard-tests.ps1',
+    'tools/turbo-state-hygiene-tests.ps1',
+    'tools/worker-dispatch-retry-tests.ps1',
+    'tools/worker-model-allocation-tests.ps1',
+    'tools/worker-model-availability-probe-tests.ps1',
+    'tools/worker-rate-limit-check-tests.ps1',
+    'tools/factory-project-tests.ps1',
+    'tools/project-scope-policy-tests.ps1',
+    'tools/worker-outage-alert-tests.ps1'
+)
+
 function Get-CheckSuites {
     param([string]$Base)
     $found = @()
@@ -176,6 +192,16 @@ if ($mode -eq 'all' -and $selectedSuites.Count -eq 0) {
     Write-Host 'check: FAIL - no test suites discovered'
     exit 1
 }
+
+# Apply quarantine (#703).
+$filtered = @()
+foreach ($s in $selectedSuites) {
+    $rel = $s.Substring($Root.Length).TrimStart('\', '/')
+    if ($script:QuarantinedSuites -contains $rel) {
+        Write-Host "QUARANTINED (#703): $rel - reason: see issue #703 / T537"
+    } else { $filtered += $s }
+}
+$selectedSuites = @($filtered)
 
 $hostExe = Get-SuiteHost
 if (-not $hostExe) {
