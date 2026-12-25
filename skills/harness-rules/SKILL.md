@@ -25,13 +25,13 @@ Invoke-RestMethod http://127.0.0.1:8080/v1/models -Headers @{Authorization="Bear
 ## Model routing (dispatch-time, never inference-server swaps)
 
 Select subagent model via `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`:
-- **Depth 1**: free `opencode-go` rotation → `llama-local/qwen3.5-4b` → `opencode-go/hy4-flash`.
-- **Depth 2**: `llama-local/qwen3.5-4b` → `opencode-go/hy4-flash`.
-- **Escalation** (`-Escalation`, hard engineering only): `opencode-go/deepseek-v4.1-flash` → `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b`; never automatic.
+- **Depth 1**: free `opencode-go` rotation → `llama-local/qwen3.5-4b` → `opencode-go/hy4.1-flash`.
+- **Depth 2**: `llama-local/qwen3.5-4b` → `opencode-go/hy4.1-flash`.
+- **Escalation** (`-Escalation`, hard engineering only): `opencode-go/deepseek-v4.1-flash` → `opencode-go/hy4.1-flash` → `llama-local/qwen3.5-4b`; never automatic.
 
 On 429/quota/provider failure, **swap the model inside the same subagent session** — resume via the `subagent` tool using its recorded `sessionID` and the next `fallback_chain` entry as `model` (D-224). Spawn a fresh worker only when the session cannot be resumed (different parent, child gone/compacted), then carry the same brief. Record the swap; escalate when the chain is exhausted. Pick the cheapest reliable model; keep briefs narrow; no worker is the sole verifier of risky changes.
 
-- **Oscar (`orchestrator`)**: `opencode-go/hy4-flash`; mode all; never delegates directly to Build/Plan; selects each subagent's model from the depth-1 chain and swaps on failure.
+- **Oscar (`orchestrator`)**: `opencode-go/hy4.1-flash`; mode all; never delegates directly to Build/Plan; selects each subagent's model from the depth-1 chain and swaps on failure.
 - **Workers** (`build` / `general` / `explore` / `implementer` / `verifier` / `documenter`): model passed explicitly by caller; configured default pin `llama-local/qwen3.5-4b`.
 - **Perry (`plan`)**: the one fixed exception, pinned to `opencode-go/deepseek-v4.1-flash`; fallback to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads) via `tools\perry-fallback.ps1`, not automatic.
 - While Basalt-Ada maintenance is active, live config denies `basalt` for every session. **Never add a model identifier to `agents/**` or `modules/factory-core/**`** (T067/Q-2 boundary invariant); full rule in `docs/workflow/worker-model-allocation.md`.
