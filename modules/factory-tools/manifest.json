@@ -199,7 +199,7 @@
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "sha256": "3C6CC93449825CEC91A1112A311489A83EB534F05EE593A13811048C2B7EDBF4"
+      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate.ps1",

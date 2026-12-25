@@ -234,11 +234,11 @@ try {
     Assert 'C DeepSeek pin at peak => exit 3, blocked' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false) -and ($r.Json.reason_code -eq 'peak_window')) "exit=$($r.Exit)"
     $r = Invoke-Gate -When '2026-12-16T12:00:00Z' -Models @('opencode-go/deepseek-v4.1-flash')
     Assert 'C DeepSeek pin off-peak => exit 0, allowed' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true)) "exit=$($r.Exit)"
-    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('opencode-go/hy4.1-flash')
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('opencode-go/hy4-flash')
     Assert 'C non-DeepSeek model at peak => exit 0 (gate governs DeepSeek only)' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true)) "exit=$($r.Exit)"
     $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('deepseek/deepseek-chat')
     Assert 'C provider-qualified deepseek/deepseek-chat at peak => blocked' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false)) "exit=$($r.Exit)"
-    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('opencode-go/deepseek-v4.1-flash', 'opencode-go/hy4.1-flash')
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('opencode-go/deepseek-v4.1-flash', 'opencode-go/hy4-flash')
     Assert 'C mixed pin list containing DeepSeek at peak => blocked' (($r.Exit -eq 3) -and (@($r.Json.deepseek_models) -contains 'opencode-go/deepseek-v4.1-flash')) "exit=$($r.Exit)"
 
     # ========================================================================
@@ -257,7 +257,7 @@ try {
     Assert 'D unparseable instant => exit 3 gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit)"
     $r = Invoke-Gate -ConfigPath $gateCorrupt -When '2026-12-16T02:30:00Z' -Models @('opencode-go/deepseek-v4.1-flash')
     Assert 'D corrupt config + DeepSeek pin => blocked (fail closed)' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false)) "exit=$($r.Exit)"
-    $r = Invoke-Gate -ConfigPath $gateCorrupt -When '2026-12-16T02:30:00Z' -Models @('opencode-go/hy4.1-flash')
+    $r = Invoke-Gate -ConfigPath $gateCorrupt -When '2026-12-16T02:30:00Z' -Models @('opencode-go/hy4-flash')
     Assert 'D corrupt config + non-DeepSeek pin => allowed (only DeepSeek is governed)' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true)) "exit=$($r.Exit)"
 
     # ========================================================================
@@ -279,26 +279,26 @@ try {
 
     $s = Invoke-Selector -Extra @{ Escalation = $true; Now = $peak }
     Assert 'F escalation at peak: no DeepSeek in chain' (-not ((Get-Chain $s) -match 'deepseek')) "chain=$(Get-Chain $s)"
-    Assert 'F escalation at peak: hy4 leads, basalt fallback' ((Get-Chain $s) -eq 'opencode-go/hy4.1-flash,basalt/qwen4-local') "chain=$(Get-Chain $s)"
+    Assert 'F escalation at peak: hy4 leads, basalt fallback' ((Get-Chain $s) -eq 'opencode-go/hy4-flash,basalt/qwen4-local') "chain=$(Get-Chain $s)"
     Assert 'F escalation at peak: deepseek_gate blocked reported' (($s.Json.deepseek_gate.allowed -eq $false) -and ($s.Json.deepseek_gate.reason_code -eq 'peak_window')) "gate=$($s.Json.deepseek_gate.reason_code)"
     Assert 'F escalation at peak: reason records the omission' ((@($s.Json.reasons) -join ' ') -match 'DeepSeek peak-price gate') ''
 
     $s = Invoke-Selector -Extra @{ Escalation = $true; Now = $offPeak }
-    Assert 'F escalation off-peak: DeepSeek allowed and preferred' ((Get-Chain $s) -eq 'opencode-go/deepseek-v4.1-flash,opencode-go/hy4.1-flash,basalt/qwen4-local') "chain=$(Get-Chain $s)"
+    Assert 'F escalation off-peak: DeepSeek allowed and preferred' ((Get-Chain $s) -eq 'opencode-go/deepseek-v4.1-flash,opencode-go/hy4-flash,basalt/qwen4-local') "chain=$(Get-Chain $s)"
     Assert 'F escalation off-peak: deepseek_gate allowed reported' ($s.Json.deepseek_gate.allowed -eq $true) "gate=$($s.Json.deepseek_gate.reason_code)"
 
     $s = Invoke-Selector -Extra @{ Escalation = $true; Now = '2026-02-16T02:30:00Z' }
     Assert 'F escalation on CN holiday: DeepSeek allowed' ((Get-Chain $s) -like 'opencode-go/deepseek-v4.1-flash*') "chain=$(Get-Chain $s)"
 
     $s = Invoke-Selector -Extra @{ Depth = 1; Now = $peak }
-    Assert 'F depth 1 at peak: chain free-a,basalt,hy4 (no DeepSeek)' ((Get-Chain $s) -eq 'opencode-go/free-a,basalt/qwen4-local,opencode-go/hy4.1-flash') "chain=$(Get-Chain $s)"
+    Assert 'F depth 1 at peak: chain free-a,basalt,hy4 (no DeepSeek)' ((Get-Chain $s) -eq 'opencode-go/free-a,basalt/qwen4-local,opencode-go/hy4-flash') "chain=$(Get-Chain $s)"
     Assert 'F depth 1 at peak: gate reported blocked' ($s.Json.deepseek_gate.allowed -eq $false) ''
 
     $s = Invoke-Selector -Extra @{ Depth = 2; Now = $peak }
-    Assert 'F depth 2 at peak: chain basalt,hy4' ((Get-Chain $s) -eq 'basalt/qwen4-local,opencode-go/hy4.1-flash') "chain=$(Get-Chain $s)"
+    Assert 'F depth 2 at peak: chain basalt,hy4' ((Get-Chain $s) -eq 'basalt/qwen4-local,opencode-go/hy4-flash') "chain=$(Get-Chain $s)"
 
     $s = Invoke-Selector -Extra @{ Escalation = $true; Now = $peak; ExcludeLocalModels = $true }
-    Assert 'F escalation at peak + local excluded: hy4 only' ((Get-Chain $s) -eq 'opencode-go/hy4.1-flash') "chain=$(Get-Chain $s)"
+    Assert 'F escalation at peak + local excluded: hy4 only' ((Get-Chain $s) -eq 'opencode-go/hy4-flash') "chain=$(Get-Chain $s)"
 
     $s = Invoke-Selector -Extra @{ Now = $peak } -Registry $regDeepseek
     Assert 'F free rotation at peak: DeepSeek free entry omitted' (-not ((Get-Chain $s) -match 'deepseek')) "chain=$(Get-Chain $s)"
@@ -311,7 +311,7 @@ try {
 
     # ========================================================================
     Write-Host 'G. drift guard: gate and set-time-routed-model.ps1 agree on every instant'
-    $trConfig = New-GateFixture 'time-routed-config.json' '{ "agents": { "time-routed": { "model": "opencode-go/hy4.1-flash" } } }'
+    $trConfig = New-GateFixture 'time-routed-config.json' '{ "agents": { "time-routed": { "model": "opencode-go/hy4-flash" } } }'
     $matrix = @(
         '2026-12-16T00:59:00Z', '2026-12-16T01:00:00Z', '2026-12-16T02:30:00Z', '2026-12-16T03:59:59Z', '2026-12-16T04:00:00Z',
         '2026-12-16T06:00:00Z', '2026-12-16T09:59:00Z', '2026-12-16T10:00:00Z', '2026-12-16T12:00:00Z',
