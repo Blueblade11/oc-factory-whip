@@ -315,3 +315,14 @@ is unchanged; this entry only records forward.
 4. Coordination: `tools/worker-model-select.ps1`, `worker-rate-limit-check.ps1`, `infinite-quota-registry.json` and their coupled tests are left to parallel PR #664 (#429/#659/#669); `config/AGENTS.md` content redesign is left to parallel T522/PR #680.
 
 **Consequences:** new dispatches inherit the updated config and role pool; running subagent sessions retain their dispatch-time model until they end or are resumed with an allowed fallback. No sessions or processes were interrupted or terminated; no PR merged by this task. G7 review still applies to any touched G7 paths (none touched here).
+## D-247 - 2026-12-25 - Hy4-Flash provider-reported ID revert (T539 / #669)
+
+**Context:** T532 (#683, D-244) migrated active sources from `opencode-go/hy4-flash` to the mistaken dotted ID (`hy4` + `.1-flash`) based on the owner-confirmed active session model. Subsequent owner correction (2026-12-25, T539): OpenCode still reports the owner's free Hy4.1-Flash model under the legacy provider ID `hy4-flash` (provider/catalog oversight). The canonical repo pins must match the provider-reported ID so dispatch/config resolution works.
+
+**Decision:**
+1. Assume `opencode-go/hy4-flash` as the provider-reported free-model ID for now across active repo sources (config profiles, golden baseline, role-model pool, worker-model registry, selectors/tools, tests, and active docs). Do not rewrite historical decisions before D-247.
+2. `verifier` and `explorer` remain restricted to free rotation (`opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`, `opencode-go/hy4-flash`) plus `basalt/qwen4-local` only; no paid-model pin (#683). The `hy4-flash` forbidden entry is removed from the role pool because `hy4-flash` is the provider-reported ID of the free model (D-244's forbidden entry targeted the same ID as a legacy paid pin; D-247 clarifies the ID is now the free-model catalog ID).
+3. Live config and deployed mirrors were already reverted by the orchestrator; this task updates repo-side canonical sources and module manifests only.
+
+**Consequences:** New dispatches and config renders resolve the provider-reported `hy4-flash` ID. If/when the provider catalog renames the model, a follow-up decision will record the new ID and migrate active sources again.
+

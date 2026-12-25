@@ -40,6 +40,7 @@ Set-StrictMode -Version 2.0
 
 $script:SyntaxGuardDefaultExclude = @('.git', '.harness', 'node_modules', 'worktrees')
 $script:SyntaxGuardExtensions = @('.ps1', '.psm1', '.psd1')
+$script:SyntaxGuardContentExtensions = @('.ps1', '.psm1', '.psd1', '.md')
 # G7 files are owner-controlled; this tool must not modify them (T517 constraint).
 # Exempt the exact root-level G7 compat copies and their module-side mirrors,
 # because module-layout parity requires the mirror to match the untouchable root.
@@ -164,7 +165,7 @@ function Get-SyntaxGuardFiles {
     $items = @(Get-ChildItem @gci | Where-Object {
         $ext = [System.IO.Path]::GetExtension($_.Name)
         $extMatch = $false
-        foreach ($allowed in $script:SyntaxGuardExtensions) {
+        foreach ($allowed in $script:SyntaxGuardContentExtensions) {
             if ([string]::Equals($ext, $allowed, [System.StringComparison]::OrdinalIgnoreCase)) {
                 $extMatch = $true
                 break
@@ -307,10 +308,85 @@ function Test-SyntaxGuardAscii {
     return @($errs)
 }
 
+function Test-SyntaxGuardMojibake {
+    <#
+    .SYNOPSIS
+        S12: mojibake regression guard for shipped .md and .ps1 files.
+    .DESCRIPTION
+        Flags the known section-sign mojibake signature and common CP437/850/CP1252
+        artifact sequences (UTF-8 bytes mis-decoded as 8-bit code pages).
+        Applied to .md and .ps1 files only.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File
+    )
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $ext = [System.IO.Path]::GetExtension($resolved)
+    $isMd = [string]::Equals($ext, '.md', [System.StringComparison]::OrdinalIgnoreCase)
+    $isPs1 = [string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $isMd -and -not $isPs1) { return @() }
+
+    $text = [System.IO.File]::ReadAllText($resolved)
+    $errs = @()
+
+    # Known mojibake signatures (built from codepoints so this script stays ASCII-only).
+    $sigGamma = [string][char]0x0393 + [string][char]0x00F6 + [string][char]0x00BC + [string][char]0x252C + [string][char]0x2551
+    $sigAElig = [string][char]0x00E2 + [string][char]0x20AC
+    $sigAtilde = [string][char]0x00C3
+    $sigAcirc = [string][char]0x00C2
+
+    $patterns = @(
+        @{ Name = 'mojibake-signature-Gamma-odieresis-frac14-box'; Value = $sigGamma },
+        @{ Name = 'mojibake-cp1252-aeuro'; Value = $sigAElig },
+        @{ Name = 'mojibake-cp1252-Atilde'; Value = $sigAtilde },
+        @{ Name = 'mojibake-latin1-Acirc'; Value = $sigAcirc }
+    )
+
+    $lineStarts = New-Object System.Collections.Generic.List[int]
+    $lineStarts.Add(0) | Out-Null
+    $chars = $text.ToCharArray()
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        if ($chars[$i] -eq "`n") { $lineStarts.Add($i + 1) | Out-Null }
+    }
+
+    foreach ($pat in $patterns) {
+        $needle = [string]$pat.Value
+        if ([string]::IsNullOrEmpty($needle)) { continue }
+        $startIndex = 0
+        while ($startIndex -le ($text.Length - $needle.Length)) {
+            $idx = $text.IndexOf($needle, $startIndex, [System.StringComparison]::Ordinal)
+            if ($idx -lt 0) { break }
+
+            $line = 1
+            $lo = 0
+            $hi = $lineStarts.Count - 1
+            while ($lo -le $hi) {
+                $mid = [int][Math]::Floor(($lo + $hi) / 2)
+                if ($lineStarts[$mid] -le $idx) { $line = $mid + 1; $lo = $mid + 1 } else { $hi = $mid - 1 }
+            }
+            $col = ($idx - $lineStarts[$line - 1]) + 1
+
+            $errs += [PSCustomObject]@{
+                Line    = $line
+                Column  = $col
+                Message = ("S12: mojibake sequence detected ({0}); file must be clean UTF-8/ASCII text (no CP437/850/CP1252 decode artifacts)" -f $pat.Name)
+                Text    = $pat.Name
+                Rule    = 'S12'
+            }
+            $startIndex = $idx + $needle.Length
+        }
+    }
+
+    return @($errs)
+}
+
 function Test-SyntaxGuardRules {
     <#
     .SYNOPSIS
-        Run S10/S11 content rules for a file. Returns error objects (same shape as parse errors).
+        Run S10/S11/S12 content rules for a file. Returns error objects (same shape as parse errors).
     #>
     [CmdletBinding()]
     param(
@@ -337,6 +413,11 @@ function Test-SyntaxGuardRules {
     # S11: ASCII-only for PS5.1-run scripts (all scanned script extensions).
     if ($isPsScript) {
         $errs += @(Test-SyntaxGuardAscii -File $resolved)
+    }
+    # S12: mojibake regression guard for shipped .md and .ps1 files.
+    $isMd = [string]::Equals($ext, '.md', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($isPs1 -or $isMd) {
+        $errs += @(Test-SyntaxGuardMojibake -File $resolved)
     }
     return @($errs)
 }
@@ -396,22 +477,29 @@ function Invoke-SyntaxGuard {
         $total++
         $fileFailed = $false
 
-        $result = $null
-        try {
-            $result = Test-PsParse -File $path
-        }
-        catch {
-            $failed++
-            $errorCount++
-            [Console]::Out.WriteLine(("{0}:1:1: parse invocation error: {1}" -f $path, $_.Exception.Message))
-            continue
-        }
+        $ext = [System.IO.Path]::GetExtension($path)
+        $isPsScript = [string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($ext, '.psm1', [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($ext, '.psd1', [System.StringComparison]::OrdinalIgnoreCase)
 
-        if (-not $result.Ok) {
-            $fileFailed = $true
-            foreach ($e in @($result.Errors)) {
+        if ($isPsScript) {
+            $result = $null
+            try {
+                $result = Test-PsParse -File $path
+            }
+            catch {
+                $failed++
                 $errorCount++
-                [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $result.File, $e.Line, $e.Column, $e.Message))
+                [Console]::Out.WriteLine(("{0}:1:1: parse invocation error: {1}" -f $path, $_.Exception.Message))
+                continue
+            }
+
+            if (-not $result.Ok) {
+                $fileFailed = $true
+                foreach ($e in @($result.Errors)) {
+                    $errorCount++
+                    [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $result.File, $e.Line, $e.Column, $e.Message))
+                }
             }
         }
 

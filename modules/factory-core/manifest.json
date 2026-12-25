@@ -21,7 +21,7 @@
     {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "FE4B133AF695B7581EDD94F182BA725D85CDA79435D87DBB348DD9E86DF24660"
+      "sha256": "4EF6029B5AA51D62D2EDB0272A6201B134C5EBC779D69BB06BE336783AFBBB88"
     },
     {
       "src": "engine/templates/context.md",
@@ -41,7 +41,7 @@
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "59319D5B47B58773965ECF7C4BB3C119644AE144C839693F8165A39E02991C27"
+      "sha256": "AA9EB18D52429856EC92D3A1B8EF8423B63F59BADADC93364DD398D379FB7E98"
     },
     {
       "src": "engine/README.md",

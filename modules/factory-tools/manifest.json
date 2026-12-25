@@ -239,12 +239,12 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "77E9070458B2F085A879D7102B01A3493C3F61565F976558BB20155D736E7F99"
+      "sha256": "31F6E956D3E49D43200BB6166473A0471E4DB79E110F007620741B191365B7D6"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
       "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "F11C53BBBB77117ADC564727ACF2BFE071B2880729C0444450092F7F43F22695"
+      "sha256": "16DFDF65EA52EFA1E0BD0189929C26A5259479439CC2893683FBE488D6583732"
     },
     {
       "src": "tools/module-layout-tests.ps1",
@@ -354,7 +354,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "5D2191A9CECC8F898AB6B0F3C10763C523A4F4366AED54EA481E9276BFD1613A"
+      "sha256": "D91BE393B86E01B597B6D17772039BF16C5CA3E83D550ACA6C7DAB3BDE5C0209"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -369,7 +369,7 @@
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "48E48791A4083FF6DC58BC25556008B8C3716CE297B97C6A458645DD90D37231"
+      "sha256": "D963E6F57B78AA9BF7806286295A42D8F0B94466789FD6232F133DF79503D740"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
