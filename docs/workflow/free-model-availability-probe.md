@@ -10,7 +10,7 @@ eligible entries of `docs/registries/worker-models/infinite-quota-registry.json`
 and treats entries older than `max_age_days` (default 7) as stale/ineligible.
 Nothing re-verified eligibility on a schedule, so after a week every free entry
 went stale and depth 1 fell through to `basalt/qwen4-local` /
-`opencode-go/hy4-flash`. The availability probe closes that gap: it probes each
+`opencode-go/hy4.1-flash`. The availability probe closes that gap: it probes each
 eligible free model and refreshes `last_verified_at` on success, or records the
 model as rate-limited (cooldown) / unavailable (ineligible).
 
