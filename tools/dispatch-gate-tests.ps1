@@ -38,8 +38,10 @@ function Assert {
 
 $work = Join-Path $env:TEMP ('dispatch-gate-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
-$turboPolicy = Join-Path $work 'dispatch-turbo.json'
-Set-Content -LiteralPath $turboPolicy -Value '{"turbo_enabled":false,"reason":"test"}' -Encoding ASCII
+# Hermetic turbo-OFF fixture: CLI invocations must never inherit the repo-committed
+# or host-runtime tools/dispatch-turbo.json (T499 / #642).
+$turboOff = Join-Path $work 'dispatch-turbo-off.json'
+[System.IO.File]::WriteAllText($turboOff, "{`n  `"turbo_enabled`": false,`n  `"reason`": `"hermetic gate test fixture`",`n  `"set_at`": null`n}`n", (New-Object System.Text.UTF8Encoding($false)))
 $now = '2026-12-22T10:00:00Z'
 $nowT = ConvertTo-DispatchTime $now
 $seq = 0
@@ -178,20 +180,20 @@ try {
     $r = Get-DispatchBaselineRefresh -Path $bp -WaveProcs 0 -Now $now
     Assert 'E7 corrupt baseline -> needed' ($r.Needed -and $r.Reason -match 'corrupt')
     $bp2 = Join-Path $work 'baseline-cli.json'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CaptureBaseline -BaselinePath $bp2 -Now $now 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CaptureBaseline -BaselinePath $bp2 -Now $now 2>&1 | Out-String
     $code = $LASTEXITCODE
     Assert 'E8 CLI -CaptureBaseline exits 0 and reports' ($code -eq 0 -and $out -match 'Captured \d+ baseline PIDs') "exit=$code out=$out"
     $b = Read-DispatchBaseline -Path $bp2
     Assert 'E9 CLI baseline file contains PIDs' (@($b.Pids).Count -gt 0)
     $ctl = New-StatePath 'baseline-cli'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'E10 CLI fresh baseline -> not refreshed' ((-not $j.baselineRefreshed) -and $j.baselineRefreshReason -eq 'fresh') "reason=$($j.baselineRefreshReason)"
     Write-DispatchBaseline -Path $bp2 -Pids @(1, 2) -Now $nowT.AddHours(-48) | Out-Null
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 2 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 2 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'E11 CLI stale baseline + wave -> deferred' ((-not $j.baselineRefreshed) -and $j.baselineRefreshReason -match 'wave active') "reason=$($j.baselineRefreshReason)"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -RefreshBaseline -BaselinePath $bp2 -StatePath $ctl -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'E12 CLI stale baseline + idle -> refreshed' ($j.baselineRefreshed -and $j.baselineRefreshReason -eq 'refreshed') "reason=$($j.baselineRefreshReason)"
 
@@ -236,34 +238,34 @@ try {
     # ========================================================================
     Write-Host 'G. CLI integration (injected samples, temp state)'
     $sp = New-StatePath 'cli-go'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'G1 low load -> exit 0 GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code"
     Assert 'G2 JSON delay 4s, standard child' ($j.recommendedDelaySec -eq 4 -and $j.costClass -eq 'standard' -and (@($j.childKinds) -join ',') -eq 'standard')
     Assert 'G3 GO records the state file' (Test-Path -LiteralPath $sp)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'G4 CPU saturation -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD') "exit=$code"
     $sp = New-StatePath 'cli-heavy'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind godot -StatePath $sp -Now $now
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind godot -StatePath $sp -Now $now
     $code = $LASTEXITCODE
     Assert 'G5 godot dispatch -> exit 0' ($code -eq 0) "exit=$code"
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind standard -StatePath $sp -Now (Get-ClockSec 5)
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind standard -StatePath $sp -Now (Get-ClockSec 5)
     $code = $LASTEXITCODE
     Assert 'G6 next dispatch inside heavy cooldown -> exit 2' ($code -eq 2) "exit=$code"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind standard -StatePath $sp -Now (Get-ClockSec 80) -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -ChildKind standard -StatePath $sp -Now (Get-ClockSec 80) -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'G7 cooldown drained -> exit 0 with 10s delay' ($code -eq 0 -and $j.recommendedDelaySec -eq 10) "exit=$code delay=$($j.recommendedDelaySec)"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord 2>&1 | Out-String
     Assert 'G8 human line format' ($out -match '\[GO\] cpu=10% cores=16 waveTrees=1 waveThreads=10 .*child=standard delay=4s cooldown=0s - ') "out=$out"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -EstimateChildCost godot -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -EstimateChildCost godot -Now $now -NoRecord -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'G9 -EstimateChildCost alias classifies godot' ($j.costClass -eq 'heavy' -and $j.childThreads -eq 38) "class=$($j.costClass) threads=$($j.childThreads)"
     $sp = New-StatePath 'cli-norecord'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -NoRecord
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -Now $now -NoRecord
     Assert 'G10 CLI -NoRecord writes no state' (-not (Test-Path -LiteralPath $sp))
 
     # ========================================================================
@@ -284,7 +286,7 @@ try {
         if ($c) { $otherHost = $c.Source }
     }
     if ($otherHost) {
-        $out = & $otherHost -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord -Json 2>&1 | Out-String
+        $out = & $otherHost -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord -Json 2>&1 | Out-String
         $code = $LASTEXITCODE
         $j = $out | ConvertFrom-Json
         Assert 'H4 other PowerShell edition agrees (GO/delay 4)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.recommendedDelaySec -eq 4) "exit=$code"
@@ -371,7 +373,7 @@ try {
     $snapJson = ConvertTo-DispatchCanonicalJson -Object $snapObj -Depth 6
     Write-DispatchCanonicalText -Path $snap -Text $snapJson
     $stateFixed = New-StatePath 'idem-fixed'
-    $baseArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-TurboPolicyPath',$turboPolicy,'-SnapshotPath',$snap,'-StatePath',$stateFixed,'-Now',$now,'-NoRecord','-Json','-ChildKind','harness')
+    $baseArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-TurboPolicyPath',$turboOff,'-SnapshotPath',$snap,'-StatePath',$stateFixed,'-Now',$now,'-NoRecord','-Json','-ChildKind','harness')
     $r1 = Invoke-GateRaw -Exe $hostExe -ArgList $baseArgs
     $r2 = Invoke-GateRaw -Exe $hostExe -ArgList $baseArgs
     Assert 'I5 identical snapshot+clock -> byte-identical JSON stdout' ($r1.ExitCode -eq $r2.ExitCode -and $r1.Stdout -eq $r2.Stdout -and $r1.Stdout.Length -gt 0) "exit1=$($r1.ExitCode) exit2=$($r2.ExitCode) len1=$($r1.Stdout.Length) len2=$($r2.Stdout.Length)"
@@ -387,8 +389,8 @@ try {
     # I7 snapshot replay with explicit clock produces same verdict/delay as overrides
     $spOver = New-StatePath 'override-ref'
     $spSnap = New-StatePath 'snapshot-ref'
-    $outOver = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 58 -WaveProcs 3 -LogicalCpus 16 -ChildKind harness -StatePath $spOver -Now $now -NoRecord -Json 2>&1 | Out-String
-    $outSnap = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -SnapshotPath $snap -ChildKind harness -StatePath $spSnap -Now $now -NoRecord -Json 2>&1 | Out-String
+    $outOver = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 58 -WaveProcs 3 -LogicalCpus 16 -ChildKind harness -StatePath $spOver -Now $now -NoRecord -Json 2>&1 | Out-String
+    $outSnap = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -SnapshotPath $snap -ChildKind harness -StatePath $spSnap -Now $now -NoRecord -Json 2>&1 | Out-String
     $jOver = $outOver | ConvertFrom-Json
     $jSnap = $outSnap | ConvertFrom-Json
     Assert 'I7 snapshot replay matches override decision' ($jOver.verdict -eq $jSnap.verdict -and $jOver.recommendedDelaySec -eq $jSnap.recommendedDelaySec -and $jOver.costClass -eq $jSnap.costClass -and $jOver.waveProcessTrees -eq $jSnap.waveProcessTrees -and $jOver.waveThreads -eq $jSnap.waveThreads) "over=$($jOver.verdict)/$($jOver.recommendedDelaySec) snap=$($jSnap.verdict)/$($jSnap.recommendedDelaySec)"
@@ -417,14 +419,14 @@ try {
     $bpNr = Join-Path $work 'baseline-norecord.json'
     Write-DispatchBaseline -Path $bpNr -Pids @(9, 8) -Now $nowT.AddHours(-48) | Out-Null
     $before = Get-FileBytesHex $bpNr
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -RefreshBaseline -BaselinePath $bpNr -StatePath (New-StatePath 'nr-refresh') -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -RefreshBaseline -BaselinePath $bpNr -StatePath (New-StatePath 'nr-refresh') -NoRecord -CpuPercent 10 -WaveThreads 10 -WaveProcs 0 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     $after = Get-FileBytesHex $bpNr
     Assert 'I10 -NoRecord refresh does not write baseline file' ((-not $j.baselineRefreshed) -and $j.baselineRefreshReason -match 'norecord' -and $before -eq $after) "reason=$($j.baselineRefreshReason)"
 
     # I11 -IdleOnly capture refuses when wave active
     $bpBusy = Join-Path $work 'baseline-busy.json'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CaptureBaseline -IdleOnly -BaselinePath $bpBusy -SnapshotPath $snap -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CaptureBaseline -IdleOnly -BaselinePath $bpBusy -SnapshotPath $snap -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'I11 -IdleOnly capture refuses when wave active' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and (-not (Test-Path -LiteralPath $bpBusy))) "exit=$code verdict=$($j.verdict) exists=$(Test-Path -LiteralPath $bpBusy)"
@@ -434,14 +436,14 @@ try {
     $snapIdle = Join-Path $work 'snapshot-idle.json'
     $idleObj = [ordered]@{ cpuPercent = 5; logicalCpus = 16; waveProcs = 0; waveThreads = 0; baselinePids = @(30, 10, 20); waveProcesses = @() }
     Write-DispatchCanonicalText -Path $snapIdle -Text (ConvertTo-DispatchCanonicalJson -Object $idleObj -Depth 6)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CaptureBaseline -IdleOnly -BaselinePath $bpIdle -SnapshotPath $snapIdle -Now $now 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CaptureBaseline -IdleOnly -BaselinePath $bpIdle -SnapshotPath $snapIdle -Now $now 2>&1 | Out-String
     $code = $LASTEXITCODE
     $b = Read-DispatchBaseline -Path $bpIdle
     Assert 'I12 -IdleOnly capture succeeds when idle with sorted PIDs' ($code -eq 0 -and ((@($b.Pids) -join ',') -eq '10,20,30')) "exit=$code pids=$(@($b.Pids) -join ',')"
 
     # I13 -NoRecord capture does not write baseline
     $bpNr2 = Join-Path $work 'baseline-norecord-cap.json'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CaptureBaseline -BaselinePath $bpNr2 -SnapshotPath $snapIdle -Now $now -NoRecord 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CaptureBaseline -BaselinePath $bpNr2 -SnapshotPath $snapIdle -Now $now -NoRecord 2>&1 | Out-String
     $code = $LASTEXITCODE
     Assert 'I13 -NoRecord capture does not write baseline' ($code -eq 0 -and (-not (Test-Path -LiteralPath $bpNr2)) -and $out -match 'skipped') "exit=$code exists=$(Test-Path -LiteralPath $bpNr2) out=$out"
 
@@ -583,7 +585,7 @@ try {
         )
     }
     Write-DispatchCanonicalText -Path $evidenceThrash -Text (ConvertTo-DispatchCanonicalJson -Object $evidenceObj -Depth 6)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -SnapshotPath $evidenceThrash -StatePath (New-StatePath 'replay-thrash') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -SnapshotPath $evidenceThrash -StatePath (New-StatePath 'replay-thrash') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'L1 evidence replay (thrash) -> HOLD exit 2 with memory fields' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.memoryThrash -and $j.pagesInputPerSec -eq 2283 -and $j.availableMB -eq 6144 -and $j.totalMB -eq 32768 -and $j.memoryCompressionMB -eq 1400 -and $j.reason -match 'memory pressure thrash') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
@@ -602,17 +604,17 @@ try {
         waveProcesses       = @()
     }
     Write-DispatchCanonicalText -Path $evidenceIdle -Text (ConvertTo-DispatchCanonicalJson -Object $idleEvidenceObj -Depth 6)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -SnapshotPath $evidenceIdle -StatePath (New-StatePath 'replay-idle') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -SnapshotPath $evidenceIdle -StatePath (New-StatePath 'replay-idle') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'L2 evidence replay (idle) -> GO exit 0 without memory fields' ($code -eq 0 -and $j.verdict -eq 'GO' -and (-not $j.memoryThrash) -and $j.pagesInputPerSec -eq 20 -and $j.availableMB -eq 24000) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 71 -WaveThreads 102 -WaveProcs 3 -LogicalCpus 28 -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400 -StatePath (New-StatePath 'replay-overrides') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 71 -WaveThreads 102 -WaveProcs 3 -LogicalCpus 28 -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400 -StatePath (New-StatePath 'replay-overrides') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'L3 same evidence via CLI overrides -> HOLD exit 2' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.memoryThrash) "exit=$code verdict=$($j.verdict)"
     $oldSnapCli = Join-Path $work 'snapshot-old-cli.json'
     Write-DispatchCanonicalText -Path $oldSnapCli -Text (ConvertTo-DispatchCanonicalJson -Object ([ordered]@{ cpuPercent = 5; waveThreads = 4; waveProcs = 0; logicalCpus = 28 }) -Depth 4)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -SnapshotPath $oldSnapCli -StatePath (New-StatePath 'replay-old') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -SnapshotPath $oldSnapCli -StatePath (New-StatePath 'replay-old') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'L4 old snapshot without memory fields still works -> GO' ($code -eq 0 -and $j.verdict -eq 'GO' -and (-not $j.memoryThrash) -and $j.pagesInputPerSec -eq -1) "exit=$code verdict=$($j.verdict)"
@@ -625,7 +627,7 @@ try {
     Assert 'M1 new snapshot memory fields roundtrip' ($s.PagesInputPerSec -eq 123 -and $s.AvailableMB -eq 8000 -and $s.TotalMB -eq 16000 -and $s.MemoryCompressionMB -eq 300)
     $s = Read-DispatchSnapshot -Path $oldSnapCli
     Assert 'M2 old snapshot -> memory fields not measured (-1)' ($s.PagesInputPerSec -eq -1 -and $s.AvailableMB -eq -1 -and $s.TotalMB -eq -1 -and $s.MemoryCompressionMB -eq -1)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'additive') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'additive') -Now $now -NoRecord -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     $names = @($j.PSObject.Properties.Name)
     $expected = @('at','verdict','cpuPercent','logicalCpus','baselinePids','waveProcessTrees','waveThreads','childKinds','childThreads','costClass','recommendedDelaySec','cooldownRemainingSec','rampUp','rampDeltaThreads','rampDeltaCpu','pagesInputPerSec','availableMB','totalMB','freeMemoryPercent','memoryCompressionMB','memoryThrash','threadsPerCpu','consecutiveHighSamples','sustainedHold','ratioHold','statePath','reason','topWave')
