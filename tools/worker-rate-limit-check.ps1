@@ -27,6 +27,7 @@ param(
     [int]$MarkTimeoutMinutes = 5,
     [string]$RegistryDir = $null,
     [string]$RotationStatePath = $null,
+    [string]$HostProfilePath = $null,
     [string]$SelectScript = $null,
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,

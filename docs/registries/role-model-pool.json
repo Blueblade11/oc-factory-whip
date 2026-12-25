@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "captured_at": "2026-12-25T00:00:00Z",
+  "owner_directive": "2026-12-25 (T532 / #683)",
+  "source_decisions": [
+    "#669",
+    "D-243"
+  ],
+  "policy": "Independent verifier and read-only explorer roles are restricted to free rotation plus basalt/qwen4-local only; no opencode-go/hy4-flash pin for either role.",
+  "cooldown_policy": {
+    "consult_cooldown_state": true,
+    "selection_order": [
+      "free_rotation",
+      "local_fallback"
+    ],
+    "on_exhaustion": "escalate"
+  },
+  "roles": {
+    "verifier": {
+      "free_rotation": [
+        "opencode-go/iceman-contributor-free",
+        "opencode-go/beam-contributor",
+        "opencode-go/hy4.1-flash"
+      ],
+      "local_fallback": [
+        "basalt/qwen4-local"
+      ],
+      "forbidden": [
+        "opencode-go/hy4-flash"
+      ]
+    },
+    "explorer": {
+      "free_rotation": [
+        "opencode-go/iceman-contributor-free",
+        "opencode-go/beam-contributor",
+        "opencode-go/hy4.1-flash"
+      ],
+      "local_fallback": [
+        "basalt/qwen4-local"
+      ],
+      "forbidden": [
+        "opencode-go/hy4-flash"
+      ]
+    }
+  }
+}

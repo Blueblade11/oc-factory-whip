@@ -137,6 +137,10 @@ $regDir = Join-Path $work 'reg'
 New-Item -ItemType Directory -Force -Path $regDir | Out-Null
 Write-JsonFile (Join-Path $regDir 'infinite-quota-registry.json') '{ "schema_version":"1.0","generated_at":"2026-12-22T13:00:00Z","retrieved_at":"2026-12-22T13:00:00Z","max_age_days":7,"entries":[ { "model_id":"free-a","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"2026-12-22T13:00:00Z" } ] }'
 Write-JsonFile (Join-Path $regDir 'cheaper-models-audit.json') '{ "schema_version":"1.0","audit_at":"2026-12-22T13:00:00Z","max_age_days":7,"top_three":[] }'
+# host profile fixture: the selector ships with no host identity, so a host
+# fallback slot is supplied here (the outage alert is a host tool).
+$hostProfile = Join-Path $work 'host-profile.json'
+Write-JsonFile $hostProfile '{ "schema_version":"1.0","name":"test-host","free_rotation":{ "providers":["opencode-go"] },"chains":{ "depth1":["managed-provider/fallback-model"],"depth2":["managed-provider/fallback-model"] },"tiers":{ "managed-provider/fallback-model":"managed-fallback" } }'
 $sessionsFixture = Join-Path $work 'sessions.json'
 $activeFixture = Join-Path $work 'active.json'
 $msgDir = Join-Path $work 'messages'
@@ -159,7 +163,7 @@ Assert 'T07 -NoOutageAlert keeps pure checker output' ($null -eq $shimNoAlert.wo
 Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
 Write-JsonFile (Join-Path $msgDir 'ses_t1.json') '{"data":[{"id":"m1","type":"assistant","model":{"id":"free-a","providerID":"opencode-go"},"time":{"created":1797945600000},"retry":{"at":1797945600000,"error":{"type":"provider.rate-limit","status":429,"message":"Rate limit exceeded","retryAfterMs":60000}}}]}'
 Write-JsonFile (Join-Path $msgDir 'ses_t2.json') '{"data":[{"id":"m2","type":"assistant","model":{"id":"free-a","providerID":"opencode-go"},"time":{"created":1797945600000},"retry":{"at":1797945600000,"error":{"type":"provider.rate-limit","status":429,"message":"Rate limit exceeded","retryAfterMs":60000}}}]}'
-$shim429 = (& $checkShim -Now $now -CooldownStatePath (Join-Path $work 'state\cooldown3.json') -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'state\rot3.json') -LookbackMinutes 60 -AlertStatePath $statePath -AlertEvidenceDir $evidenceDir -OutageAlertDryRun 2>&1 | Out-String).Trim() | ConvertFrom-Json
+$shim429 = (& $checkShim -Now $now -CooldownStatePath (Join-Path $work 'state\cooldown3.json') -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'state\rot3.json') -HostProfilePath $hostProfile -LookbackMinutes 60 -AlertStatePath $statePath -AlertEvidenceDir $evidenceDir -OutageAlertDryRun 2>&1 | Out-String).Trim() | ConvertFrom-Json
 Assert 'T08 shim 429 fixtures: rate_limits_detected > 0' ([int]$shim429.rate_limits_detected -eq 2)
 Assert 'T08 shim 429 fixtures: no outage alert' ($shim429.worker_outage_alert.triggered -eq $false -and $shim429.worker_outage_alert.status -eq 'idle')
 Assert 'T08 zero live gh calls' (-not (Test-Path -LiteralPath $sentinel))

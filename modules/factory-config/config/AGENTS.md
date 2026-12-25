@@ -1,20 +1,26 @@
 # OpenCode - project AGENTS guide (shipped default)
 
-Persona: `orchestrator` -> **Oscar** (agent ID unchanged). Persona only - agent IDs, modes, models, permissions and configuration stay unchanged. Host inference identity (provider, model, endpoint, port, key path, user path) and host operational rules (server lifecycle, residency, profile swaps, maintenance) enter only through the host profile, live user config or an installed adapter; never add host pins to this shipped default (see `docs/host-profiles/` when present and `docs/workflow/worker-model-allocation.md`).
+Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operational rules come from the installed profile or live config, never this portable default.
 
 **Hard invariants (never break):**
-1. Never terminate inference-server processes; switch profiles only via the host inference API (`/v1/load`, `/v1/unload`). One model resident at a time; never run two concurrently. Config/profile edits need owner-coordinated restart (back up the host config first). Stay on the requested model.
-2. Task state lives in files (`.harness/`), not inference history. Failed work is recorded, never dropped.
-3. **Stop-all** (`stop`/`halt`/`abort` standalone, or `stop agents|subagents|everything`): interrupt EVERY child `sessionID` via `tools.opencode.session.interrupt`, stop background loops, dispatch nothing new, then report stopped sessions and re-read `.harness/tasks.json`. Task-scoped "stop" is NOT a stop-all.
+1. Never terminate inference-server processes; switch profiles only via host API (`/v1/load`/`/v1/unload`); one resident model, never two concurrently. Owner-coordinated restart + host-config backup for edits. Stay on the requested model.
+2. Task state lives in files (`.harness/`), not inference history; failed work is recorded, never dropped.
+3. **Stop-all** (bare `stop`/`halt`/`abort`, `stop agents|subagents|everything`): interrupt EVERY child `sessionID`, stop background loops, dispatch nothing new, report, re-read `.harness/tasks.json`; task-scoped "stop" is NOT a stop-all.
 4. Shift-left: every adopt/adapt recommendation from an investigation becomes an issue + board task in the SAME completion batch.
-5. New project: register in `projects.json` AND `tools.opencode.session.move` into it. Windows Defender: never stop/disable services; load `docs\workflow\windows-defender-guidance.md` first.
+5. New project: register in `projects.json` AND `session.move` into it. Never stop/disable Defender services; load `windows-defender-guidance.md` first.
+6. Host safety overlays (headless-only GUI tooling, deploy/restore gating) arrive via profile/live config; never delete or weaken an active overlay - load its skill before acting.
 
-**Loop:** read `<project>\.harness\tasks.json` after any interruption/compaction (single source of truth). Issue FIRST, cross-link issue <-> board; dispatch-time model via `tools\worker-model-select.ps1 -Depth 1` (429 -> swap model INSIDE same subagent session); before EVERY subagent dispatch run `tools\dispatch-gate.ps1`. D-238 deterministic-task exception: `tools/dispatch-gate-exempt.ps1` (`-DispatchExempt`, task-agnostic, cap 20 via agent-budget). On ambiguous work dispatch an investigation by default (D-226). Independent `verifier` records stages via `harness.ps1 verify` before `complete`/merge (D-228); no self-verify, no bypass. Integrate in dependency order, re-verify after integration, render `harness.ps1 report`.
+**Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate; independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
 
-**Merges:** G1-G8 + `merge-admission`/`merge-readiness` PASS via PR merge API only. D-220 waives the per-merge `human-auth` ledger for owned repos (auto-approve when all gates pass) but G6/G7 remain binding; G7 paths (`.github/**`, bootstrap/backup/restore/doctor, `config/opencode.json.template`, `agents/**`) and owner decisions need explicit human review (`question` tool). Any unverifiable gate fails closed. File issues/PRs only in `OscarOcHarness`/`Blueblade11`-owned repos (dev git ops as `OscarOcHarness`; never log tokens/credentials).
+**Triggers (when X -> load Y; HR = `harness-rules` skill):**
+- dispatch/429 -> HR Γö¼┬║Model routing; worker-model-allocation.md
+- stop-all -> HR Γö¼┬║Stop-all
+- merge/G1-G8 -> HR Γö¼┬║Merge & GitHub; autonomous-merge-policy.md; human-auth
+- G7/owner -> HR Γö¼┬║G7; owner-decisions.md (`question` tool)
+- issue/PR -> HR Γö¼┬║Issue targets; upstream-pr-identity
+- deploy/restore -> environment-reference; harness-token-hygiene.md
+- Godot/GUI -> active host overlay skill (`headless-godot-policy`)
+- token audit -> harness-token-hygiene.md; context-budget.md
+- credentials -> credential-safe-diagnostics.md
 
-**Model routing:** subagent models are chosen at dispatch time from the host depth chain (never a fixed per-agent pin) via the host worker model selector (`tools/worker-model-select.ps1 -Depth <1|2>`); on 429/quota/provider failure swap the model INSIDE the same subagent session (resume its `sessionID` with the next fallback entry, D-224), spawn fresh only when it cannot be resumed. The orchestrator selects depth-1 models for everything it dispatches and never delegates directly to Build/Plan; workers receive the `model` explicitly; the planner is the only approved pinned exception (host-approved external model, one-line fallback to the local profile). During host maintenance use the selector's exclude-local option (read-only probe - it never loads, unloads, restarts or stops any server). Full policy: `docs/workflow/worker-model-allocation.md`.
-
-**Credential-safe diagnostics:** never emit credential values (API keys, passwords, tokens, cookies, private keys, connection strings) in responses, terminal output, logs, issues, commits or evidence; no unrestricted credential-bearing dumps or raw env/command lines with inline secrets. Use `tools/secret-redaction.ps1` and policy `docs/workflow/credential-safe-diagnostics.md`; verify credentials by authenticated request success/failure, never by printing them (redaction failure = verification failure).
-
-**Load on demand:** `harness-rules` skill (full chains, stop-all detail, swarm loop, G1-G8, issue-target rules); `environment-reference` (profiles, keys, storage); docs in `orchestration\harness\README.md`, `docs\workflow\*`, `.harness\{PROJECT,DECISIONS}.md`; skills `task-decomposition`, `verify-work`, `worktree-isolation`, `upstream-pr-identity`, `human-auth`.
+Full chains: HR, orchestration\harness\README.md, docs\workflow\*, .harness\{PROJECT,DECISIONS}.md.

@@ -37,28 +37,123 @@ param(
     [string]$StatePath,
     [int]$MaxTotal = 20,
     [int]$MaxChildrenPerParent = 2,
-    [int]$LeaseSeconds = 3600
+    [int]$LeaseSeconds = 3600,
+    [switch]$DispatchExempt,
+    [string]$GateScriptPath,
+    [string]$GateVerdictFixture
 )
 
 $ErrorActionPreference = 'Stop'
 
+# Resolve install/repo root (same dual-layout heuristic as sibling tools):
+#   live install  : <root>\tools                        -> <root>
+#   module source : <repo>\modules\factory-tools\tools  -> <repo>
+# The orchestration/ marker decides which parent is the root.
+# IMPORTANT: compute unconditionally (engine passes -StatePath; gate default
+# path also depends on repoRoot) - see T446/#540 corrective fix.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
+}
+if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
+
 if (-not $StatePath) {
-    # Default relative to the install root (same dual-layout heuristic as the
-    # sibling tools, e.g. global-pause.ps1 / worker-model-select.ps1):
-    #   live install  : <root>\tools                        -> <root>
-    #   module source : <repo>\modules\factory-tools\tools  -> <repo>
-    # The orchestration/ marker decides which parent is the root, so the
-    # default is always <root>\orchestration\state\agent-budget.json - the
-    # documented location (docs/workflow/agent-orchestration-policy.md).
-    $repoRoot = Split-Path -Parent $PSScriptRoot
-    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
-        $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
-    }
-    if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
     $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
 }
 
 $lockPath = "$StatePath.lock"
+
+# Hermetic test hooks (T503 / #650): env fallbacks let harness selftests and
+# CI fixtures override the gate without plumbing params through harness.ps1.
+# Explicit params win over env; env wins over the default gate script path.
+if (-not $GateVerdictFixture -and $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $GateVerdictFixture = $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
+if (-not $GateScriptPath -and $env:AGENT_BUDGET_GATE_SCRIPT_PATH) {
+    $GateScriptPath = $env:AGENT_BUDGET_GATE_SCRIPT_PATH
+}
+if (-not $GateScriptPath) {
+    # dispatch-gate.ps1 lives in <repoRoot>/tools/ (not the module tools dir).
+    $GateScriptPath = Join-Path $repoRoot 'tools\dispatch-gate.ps1'
+}
+
+function Invoke-DispatchGateCheck {
+    param(
+        [string]$Action
+    )
+    # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
+    # Honored locally so missing gate script cannot block an exempt caller.
+    if ($DispatchExempt) { return }
+
+    # Hermetic test hook (T503 / #650): a verdict fixture JSON file stands in for
+    # the live gate probe. Format: {"verdict":"GO","reason":"..."} (or HOLD).
+    # Production behavior unchanged when the param/env is not set.
+    if ($GateVerdictFixture) {
+        if (-not (Test-Path -LiteralPath $GateVerdictFixture)) {
+            [Console]::Error.WriteLine("dispatch gate HOLD: gate verdict fixture not found: $GateVerdictFixture (fail-closed)")
+            exit 2
+        }
+        $fixtureRaw = Get-Content -LiteralPath $GateVerdictFixture -Raw -ErrorAction SilentlyContinue
+        $verdict = $null
+        $reason = $null
+        if ($fixtureRaw) {
+            try {
+                $fixtureObj = $fixtureRaw | ConvertFrom-Json
+                if ($null -ne $fixtureObj) {
+                    if ($fixtureObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$fixtureObj.verdict }
+                    if ($fixtureObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$fixtureObj.reason }
+                }
+            } catch {
+                # fail closed below
+            }
+        }
+        if ($verdict -eq 'GO') { return }
+        if (-not $reason) { $reason = "dispatch gate denied $Action (invalid verdict fixture)" }
+        [Console]::Error.WriteLine("dispatch gate HOLD: $reason")
+        exit 2
+    }
+
+    if (-not (Test-Path -LiteralPath $GateScriptPath)) {
+        [Console]::Error.WriteLine("dispatch gate HOLD: dispatch gate script not found: $GateScriptPath (fail-closed)")
+        exit 2
+    }
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-Json', '-NoRecord')
+    if ($DispatchExempt) { $gateArgs += '-DispatchExempt' }
+    $o = [System.IO.Path]::GetTempFileName()
+    $e = [System.IO.Path]::GetTempFileName()
+    try {
+        $proc = Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        $outRaw = Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue
+        $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue
+    }
+    $verdict = $null
+    $reason = $null
+    if ($outRaw) {
+        try {
+            $gateObj = $outRaw | ConvertFrom-Json
+            if ($null -ne $gateObj) {
+                if ($gateObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$gateObj.verdict }
+                if ($gateObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$gateObj.reason }
+            }
+        } catch {
+            # fail closed below
+        }
+    }
+    if ($proc.ExitCode -eq 0 -and $verdict -eq 'GO') {
+        return
+    }
+    if (-not $reason) {
+        $reason = "dispatch gate denied $Action (exit $($proc.ExitCode))"
+        $errText = ''
+        if ($errRaw) { $errText = ([string]$errRaw).Trim() }
+        if ($errText) { $reason = "$reason; $errText" }
+    }
+    [Console]::Error.WriteLine("dispatch gate HOLD: $reason")
+    exit 2
+}
 
 function Acquire-Lock {
     param([string]$Path, [int]$TimeoutSec = 30)
@@ -185,6 +280,8 @@ try {
 
     if ($Renew) {
         if (-not $Slot) { throw "Missing -Slot" }
+        # Re-check the gate on renew: a long lease must not outlive a saturated host.
+        Invoke-DispatchGateCheck -Action 'renew'
         $found = $false
         $newExpiry = (Get-Date).ToUniversalTime().AddSeconds($LeaseSeconds).ToString('o')
         foreach ($s in @($state.slots)) {
@@ -205,6 +302,11 @@ try {
         if (-not $TaskId) { throw "Missing -TaskId" }
         # reap expired first
         $state = Reap-Expired $state
+
+        # Fail-closed dispatch gate precondition (T446 / #540): refuse new
+        # acquisition on HOLD. Exemptions: -DispatchExempt passthrough and the
+        # gate's own dispatch-exempt.json policy (D-236/D-238).
+        Invoke-DispatchGateCheck -Action 'acquire'
 
         # idempotency: existing active slot same owner/task/kind/parent
         foreach ($s in @($state.slots)) {

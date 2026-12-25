@@ -57,7 +57,7 @@ function Assert {
 
 # ---- constants (must match the script defaults) ----------------------------
 $offModel = 'opencode-go/deepseek-v4.1-flash'
-$peakModel = 'opencode-go/hy4-flash'
+$peakModel = 'opencode-go/hy4.1-flash'
 
 # ---- fixture (tab-indented, mirrors the live config shape) ------------------
 $fixtureTemplate = @"
