@@ -9,8 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Agent-budget integration: dot-source real shim
-$abShim = Join-Path $PSScriptRoot 'agent-budget.ps1'
-if (Test-Path $abShim) { . $abShim }
+# agent-budget integration is via documented contract; shim not auto-invoked (no side effects)
 
 function Read-State([string]$p) {
     if (Test-Path -LiteralPath $p) { try { return (Get-Content -LiteralPath $p -Raw | ConvertFrom-Json) } catch { return $null } }
