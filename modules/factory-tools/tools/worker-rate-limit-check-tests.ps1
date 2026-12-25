@@ -319,6 +319,18 @@ Assert 'read-only: session/message/ledger inputs unchanged' $roSame
 $roFilesAfter = @(Get-ChildItem -LiteralPath $dirWork -Recurse -File | ForEach-Object { $_.FullName } | Sort-Object)
 Assert 'read-only: no new files next to fixtures (only cooldown state written)' ((Compare-Object $roFilesBefore $roFilesAfter).Count -eq 0)
 
+# --- T510 (#669): hy4.1-flash cooldown fallback via checker next_selection -----
+$regT510 = Join-Path $work 'reg-t510'
+New-Item -ItemType Directory -Force -Path $regT510 | Out-Null
+$infT510 = '{ "schema_version":"1.0","generated_at":"' + $now + '","retrieved_at":"' + $now + '","max_age_days":7,"entries":[ { "model_id":"free-a","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now + '" }, { "model_id":"free-b","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now + '" }, { "model_id":"hy4.1-flash","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now + '" } ] }'
+[System.IO.File]::WriteAllText((Join-Path $regT510 'infinite-quota-registry.json'), $infT510)
+Copy-Item (Join-Path $regDir 'cheaper-models-audit.json') (Join-Path $regT510 'cheaper-models-audit.json')
+$cdT510 = Join-Path $stateDir 'cooldown-t510.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdT510 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b' -SkipDetection -RegistryDir $regT510 -RotationStatePath (Join-Path $work 'rot-t510.json') -HostProfilePath $hostProfile 2>&1
+$rT510 = $out | ConvertFrom-Json
+Assert 'T510 checker next_selection falls back to opencode-go/hy4.1-flash' ($rT510.next_selection.selected_model -eq 'opencode-go/hy4.1-flash' -and $rT510.next_selection.tier -eq 'free-rotation') "got=$($rT510.next_selection.selected_model)"
+Assert 'T510 checker chain excludes cooled earlier rotation entries' ((@($rT510.next_selection.fallback_chain) -join ',') -eq 'opencode-go/hy4.1-flash,basalt/qwen4-local,opencode-go/hy4-flash')
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

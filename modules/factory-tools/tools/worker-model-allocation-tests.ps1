@@ -555,6 +555,24 @@ $cdFreeOnly = Join-Path $work 'cooldown-free-only.json'
 $selBackupUnavail = (& $selectScript -HostProfilePath $hostProfileBackup -RegistryDir $regDir -Now $now2 -CooldownStatePath $cdFreeOnly -ProviderHealthFixturePath $fxBadLocal -ProviderHealthStatePath (Join-Path $work 'state\backup-unavail.json') -RotationStatePath (Join-Path $work 'rot-backup-unavail.json') -Depth 1 | ConvertFrom-Json)
 Assert 'T508 depth1 llama unhealthy + free cooled -> qwen4-local backup selected' ($selBackupUnavail.selected_model -eq 'basalt/qwen4-local' -and $selBackupUnavail.tier -eq 'qwen4-local-backup')
 
+# --- T510 (#669): hy4.1-flash in shipped free-rotation registry content --------
+# Owner-confirmed 2026-12-25 free opencode API model enters via registry CONTENT
+# (provider-qualified ID opencode-go/hy4.1-flash), never a shipped code default.
+$shippedRegDir = Join-Path $repoRoot 'docs\registries\worker-models'
+$shippedInf = Get-Content -LiteralPath (Join-Path $shippedRegDir 'infinite-quota-registry.json') -Raw | ConvertFrom-Json
+$shippedEligible = @($shippedInf.entries | Where-Object { $_.eligibility_status -eq 'eligible' } | ForEach-Object { "$($_.provider)/$($_.model_id)" })
+Assert 'T510 shipped registry eligible pool contains hy4.1-flash' ($shippedEligible -contains 'opencode-go/hy4.1-flash')
+Assert 'T510 shipped registry preserves iceman-contributor-free and beam-contributor' ($shippedEligible -contains 'opencode-go/iceman-contributor-free' -and $shippedEligible -contains 'opencode-go/beam-contributor')
+$nowT510 = '2026-12-24T12:00:00Z'   # 2026-12-18 audited entries fresh; hy4.1-flash confirmed 2026-12-25
+$selT510 = (& $selectScript -HostProfilePath $hostProfileBackup -RegistryDir $shippedRegDir -Now $nowT510 -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-t510.json') -SkipLocalProbe -NoRotationAdvance | ConvertFrom-Json)
+Assert 'T510 rotation pool has 3 free models including hy4.1-flash' ($selT510.rotation_count -eq 3 -and (@($selT510.fallback_chain) -contains 'opencode-go/hy4.1-flash')) "count=$($selT510.rotation_count)"
+Assert 'T510 depth1 chain: free rotation -> llama -> qwen4-local backup -> hy4-flash' ((@($selT510.fallback_chain) -join ',') -eq 'opencode-go/iceman-contributor-free,opencode-go/beam-contributor,opencode-go/hy4.1-flash,llama-local/qwen3.5-4b,basalt/qwen4-local,opencode-go/hy4-flash')
+$cdT510 = Join-Path $work 'cooldown-t510.json'
+[System.IO.File]::WriteAllText($cdT510, '{ "schema_version":"1.0","models": { "opencode-go/iceman-contributor-free": { "cool_off_until":"2026-12-24T13:00:00Z","source":"test" }, "opencode-go/beam-contributor": { "cool_off_until":"2026-12-24T13:00:00Z","source":"test" } } }')
+$selT510Cd = (& $selectScript -HostProfilePath $hostProfileBackup -RegistryDir $shippedRegDir -Now $nowT510 -CooldownStatePath $cdT510 -RotationStatePath (Join-Path $work 'rot-t510-cd.json') -SkipLocalProbe -NoRotationAdvance | ConvertFrom-Json)
+Assert 'T510 cooldown fallback selects opencode-go/hy4.1-flash' ($selT510Cd.selected_model -eq 'opencode-go/hy4.1-flash' -and $selT510Cd.tier -eq 'free-rotation') "got=$($selT510Cd.selected_model)"
+Assert 'T510 cooled earlier rotation entries absent from chain' ((@($selT510Cd.fallback_chain) -join ',') -eq 'opencode-go/hy4.1-flash,llama-local/qwen3.5-4b,basalt/qwen4-local,opencode-go/hy4-flash')
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
