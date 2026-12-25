@@ -71,8 +71,8 @@ try {
     $cfgPath = Join-Path $tmp 'opencode.json'
     $statePath = Join-Path $tmp 'overnight-oscar.json'
     $fixture = [ordered]@{
-        model = 'opencode-go/hy4-flash'
-        agents = [ordered]@{ orchestrator = [ordered]@{ model = 'opencode-go/hy4-flash' } }
+        model = 'opencode-go/hy4.1-flash'
+        agents = [ordered]@{ orchestrator = [ordered]@{ model = 'opencode-go/hy4.1-flash' } }
         providers = [ordered]@{ 'llama-local' = [ordered]@{ models = [ordered]@{ 'qwen3.5-9b' = [ordered]@{ name = 'Qwen3.5 9B' } } } }
     }
     [System.IO.File]::WriteAllText($cfgPath, ($fixture | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
@@ -86,7 +86,7 @@ try {
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-ConfigPath', $cfgPath, '-StatePath', $statePath, '-HealthUrl', 'http://127.0.0.1:1/v1/models')
     Assert-True 'overnight enable fails closed on unreachable llama-swap' ($r.exit -ne 0)
     $still = Read-JsonStrictSafe $cfgPath
-    Assert-True 'config unchanged after failed enable' ($still.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'config unchanged after failed enable' ($still.model -eq 'opencode-go/hy4.1-flash')
 
     # Enable with -SkipHealthCheck (simulates healthy llama-swap)
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
@@ -99,7 +99,7 @@ try {
     # Restore
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Restore', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     $restored = Read-JsonStrictSafe $cfgPath
-    Assert-True 'restore returns exact daytime models' ($r.exit -eq 0 -and $restored.model -eq 'opencode-go/hy4-flash' -and $restored.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'restore returns exact daytime models' ($r.exit -eq 0 -and $restored.model -eq 'opencode-go/hy4.1-flash' -and $restored.agents.orchestrator.model -eq 'opencode-go/hy4.1-flash')
 
     # Undeclared target model refused
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', 'llama-local/no-such-model', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
@@ -123,7 +123,7 @@ try {
     Assert-True 'failure 1 of 2 does not escalate' ($r.out -match 'recorded failure 1/2')
     $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $escCfg = Read-JsonStrictSafe $cfgPath
-    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'opencode-go/hy4.1-flash')
     $r = Run-Script $esc @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $restored2 = Read-JsonStrictSafe $cfgPath
     Assert-True 'escalate restore returns to 9b' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
