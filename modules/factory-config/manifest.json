@@ -9,9 +9,9 @@
   "requires": [],
   "files": [
     {
-      "src": "config/AGENTS.md",
-      "dest": "AGENTS.md",
-      "sha256": "3C755D8AAEA2BF6BC0F6FC5C407891FE89CD01408435E399385A3C4985C3987D"
+      "src": "template/opencode.json.template",
+      "dest": "orchestration/factory/template/opencode.json.template",
+      "sha256": "7F07F558AB3C3F52F130464A83028FBCCC9A811515A4657B77650AC64F9E017B"
     },
     {
       "src": "profiles/legacy-basalt.json",
@@ -24,9 +24,9 @@
       "sha256": "5836F5D1B4ECF790D9FE740CF18E876741CF83EAF3F2D57DD662D1F0314306BA"
     },
     {
-      "src": "template/opencode.json.template",
-      "dest": "orchestration/factory/template/opencode.json.template",
-      "sha256": "7F07F558AB3C3F52F130464A83028FBCCC9A811515A4657B77650AC64F9E017B"
+      "src": "config/AGENTS.md",
+      "dest": "AGENTS.md",
+      "sha256": "BD5012BCF98CFD101D31053E36A0B8DAB4FBA28A10443FC09972C4A7027B29A7"
     }
   ]
 }
