@@ -1,4 +1,4 @@
-﻿# bootstrap.ps1 — deploy the portable opencode-harness source onto a NEW machine.
+﻿# bootstrap.ps1 - deploy the portable opencode-harness source onto a NEW machine.
 #
 # Shipped defaults are provider-neutral: NO provider, model, endpoint, port, key
 # path or user path is baked into this script or the portable config template
@@ -36,7 +36,7 @@
 #          opencode.json already declares model/providers and no -Profile is given.
 #      An existing opencode.json is NEVER clobbered without -Force; a diff summary is
 #      printed instead.
-#   4. -DryRun prints the planned file actions only (dependency checks still run — they
+#   4. -DryRun prints the planned file actions only (dependency checks still run - they
 #      are read-only).
 #
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??, no pwsh-only cmdlets).
@@ -183,10 +183,10 @@ $okGit = Test-Dependency 'git' 'Install Git for Windows (https://git-scm.com/dow
 $psHost = Get-Command pwsh -ErrorAction SilentlyContinue
 if (-not $psHost) { $psHost = Get-Command powershell -ErrorAction SilentlyContinue }
 if ($psHost) { Write-Info ("dep OK: PowerShell host -> {0}" -f $psHost.Source) }
-else { Write-Fail 'No PowerShell host (pwsh/powershell) found — this should be impossible; aborting.' }
+else { Write-Fail 'No PowerShell host (pwsh/powershell) found - this should be impossible; aborting.' }
 $okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
 
-# Inference server: external dependency — probed only when an endpoint was
+# Inference server: external dependency - probed only when an endpoint was
 # explicitly supplied (no shipped endpoint/port is assumed). Warn only, never fatal.
 # Auth-aware probe: send the caller-supplied key when the key file exists.
 $serverOk = $false
@@ -234,7 +234,7 @@ function Sync-File {
     $dstHash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
     if ($srcHash -eq $dstHash) { Write-Info ("skip (identical): {0}" -f $Dest); return }
     if (-not $Force) {
-        Write-Warn2 ("exists and DIFFERS: {0} — re-run with -Force to overwrite (the first-seen original is kept as *.pre-bootstrap.bak)." -f $Dest)
+        Write-Warn2 ("exists and DIFFERS: {0} - re-run with -Force to overwrite (the first-seen original is kept as *.pre-bootstrap.bak)." -f $Dest)
         return
     }
     Invoke-Action ("overwrite {0} (keeping *.pre-bootstrap.bak backup)" -f $Dest) {
@@ -365,7 +365,7 @@ if ($null -ne $rendered) {
         else {
             Show-DiffSummary -Existing $existing -Rendered $rendered
             if (-not $Force) {
-                Write-Warn2 ("existing opencode.json differs and will NOT be clobbered — re-run with -Force to overwrite (backup kept as opencode.json.pre-bootstrap.bak).")
+                Write-Warn2 ("existing opencode.json differs and will NOT be clobbered - re-run with -Force to overwrite (backup kept as opencode.json.pre-bootstrap.bak).")
             }
             else {
                 Invoke-Action ("overwrite {0} (keeping opencode.json.pre-bootstrap.bak backup)" -f $destCfg) {
@@ -386,6 +386,6 @@ if ($script:Failures.Count -gt 0) {
     $script:Failures | ForEach-Object { Write-Host "  - $_" }
     exit 1
 }
-if ($DryRun) { Write-Info 'DRY RUN complete — no files were changed.' }
+if ($DryRun) { Write-Info 'DRY RUN complete - no files were changed.' }
 else { Write-Info 'bootstrap complete. Run doctor.ps1 to verify the install.' }
 exit 0

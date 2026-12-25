@@ -144,9 +144,22 @@ function Get-FactoryFileSha256 {
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     $ms = New-Object System.IO.MemoryStream
     try {
-        for ($i = 0; $i -lt $bytes.Length; $i++) {
-            if ($bytes[$i] -eq 13 -and ($i + 1) -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
-            $ms.WriteByte($bytes[$i])
+        $i = 0
+        while ($i -lt $bytes.Length) {
+            $cr = [Array]::IndexOf($bytes, [byte]13, $i)
+            if ($cr -lt 0) { $cr = $bytes.Length }
+            if ($cr -gt $i) { $ms.Write($bytes, $i, $cr - $i) }
+            if ($cr -lt $bytes.Length -and ($cr + 1) -lt $bytes.Length -and $bytes[$cr + 1] -eq 10) {
+                # Skip CR before LF (LF-normalized).
+                $i = $cr + 1
+            }
+            elseif ($cr -lt $bytes.Length) {
+                $ms.WriteByte($bytes[$cr])
+                $i = $cr + 1
+            }
+            else {
+                $i = $bytes.Length
+            }
         }
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $digest = $sha.ComputeHash($ms.ToArray()) } finally { $sha.Dispose() }

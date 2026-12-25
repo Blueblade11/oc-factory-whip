@@ -78,6 +78,48 @@ try {
     # 6. Bad root fails closed.
     $bad = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root (Join-Path $tmp 'does-not-exist') -Quiet 2>&1
     Assert 'T099-g missing root fails closed' (($LASTEXITCODE -ne 0) -and ("$bad" -match 'root not found'))
+
+    # 7. -ChangedFiles maps a tool source to its suite.
+    $cf = Join-Path $tmp 'changed.txt'
+    "tools/a.ps1" | Set-Content -LiteralPath $cf -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $tmp 'tools\a.ps1') -Value "x" -Encoding UTF8
+    $mapped = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf -List 2>&1
+    Assert 'T099-h ChangedFiles maps source to suite' (
+        ("$mapped" -match 'a-tests\.ps1') -and ("$mapped" -notmatch 'b-tests\.ps1')
+    )
+
+    # 8. Unknown .ps1 falls back to all suites.
+    "tools/nope.ps1" | Set-Content -LiteralPath $cf -Encoding UTF8
+    $fallback = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf -List 2>&1
+    Assert 'T099-i unknown .ps1 falls back to all suites' (
+        ("$fallback" -match 'a-tests\.ps1') -and ("$fallback" -match 'b-tests\.ps1')
+    )
+
+    # 9. -Suites runs only named suite.
+    $named = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -Suites 'b-tests.ps1' -List 2>&1
+    Assert 'T099-j Suites filters to named suite' (
+        ("$named" -match 'b-tests\.ps1') -and ("$named" -notmatch 'a-tests\.ps1')
+    )
+
+    # 10. Docs-only changed set selects no suites and exits 0.
+    "README.md" | Set-Content -LiteralPath $cf -Encoding UTF8
+    $docs = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf -Quiet 2>&1
+    Assert 'T099-k docs-only changed set exits 0' ($LASTEXITCODE -eq 0)
+
+    # 11. Repo-relative changed path is NOT read as a pathfile (F3 regression).
+    Set-Content -LiteralPath (Join-Path $tmp 'tools\a.ps1') -Value "x" -Encoding UTF8
+    $direct = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles 'tools/a.ps1' -List 2>&1
+    Assert 'T099-l repo-relative path maps to suite (not 0)' (
+        ("$direct" -match 'a-tests\.ps1') -and ("$direct" -notmatch '51 suite')
+    )
+
+    # 12. Multiple repo-relative paths do not full-fallback unless unknown.
+    $cf2 = Join-Path $tmp 'changed2.txt'
+    "tools/a.ps1`ntools/b.ps1" | Set-Content -LiteralPath $cf2 -Encoding UTF8
+    $multi = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf2 -List 2>&1
+    Assert 'T099-m multiple repo-relative paths map (not full fallback)' (
+        ("$multi" -match 'a-tests\.ps1') -and ("$multi" -match 'b-tests\.ps1')
+    )
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

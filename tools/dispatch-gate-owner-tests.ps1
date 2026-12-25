@@ -11,6 +11,14 @@
 param()
 $ErrorActionPreference = 'Stop'
 
+# T076/T503 hermetic isolation (proven pattern from harness-tests.ps1).
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
+if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $env:TEMP "harness-agent-budget-gate-go-$PID.json"
+    @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
+
 $harness = Join-Path $PSScriptRoot '..\orchestration\harness\harness.ps1'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
 $gateExempt = Join-Path $PSScriptRoot 'dispatch-gate-exempt.ps1'
@@ -134,7 +142,7 @@ try {
     Write-Host 'F. dispatch-gate OWNER-CONFLICT (including exempt path)'
     $p = New-TestProject 'gate'
     # no owner => gate behaves normally (GO in exempt path)
-    $go = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') 2>&1 | ForEach-Object { $_.ToString() }
+    $go = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $goCode = $LASTEXITCODE
     $goObj = $null; try { $goObj = ($go -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F1 no owner => exempt gate GO' ($goCode -eq 0 -and $null -ne $goObj -and $goObj.verdict -eq 'GO')
@@ -144,20 +152,20 @@ try {
     $ownerObj = [ordered]@{ sessionID='ses-owner'; host='host-a'; pid=$PID; acquiredAt=$now; heartbeatAt=$now }
     $ownerPath = Join-Path $p '.harness\owner.json'
     $ownerObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownerPath -Encoding UTF8
-    $conf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' 2>&1 | ForEach-Object { $_.ToString() }
+    $conf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $confCode = $LASTEXITCODE
     $confObj = $null; try { $confObj = ($conf -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F2 different session => OWNER-CONFLICT verdict' ($confCode -eq 2 -and $null -ne $confObj -and $confObj.verdict -eq 'OWNER-CONFLICT')
     Assert 'F3 conflict reason names owner session/host' (($confObj.reason -match 'ses-owner') -and ($confObj.reason -match 'host-a'))
 
     # same session => GO
-    $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' 2>&1 | ForEach-Object { $_.ToString() }
+    $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $sameCode = $LASTEXITCODE
     $sameObj = $null; try { $sameObj = ($same -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F4 same session => GO' ($sameCode -eq 0 -and $null -ne $sameObj -and $sameObj.verdict -eq 'GO')
 
     # exempt wrapper also honours OWNER-CONFLICT
-    $conf2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' 2>&1 | ForEach-Object { $_.ToString() }
+    $conf2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $conf2Code = $LASTEXITCODE
     $conf2Obj = $null; try { $conf2Obj = ($conf2 -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F5 dispatch-gate-exempt honours OWNER-CONFLICT' ($conf2Code -eq 2 -and $null -ne $conf2Obj -and $conf2Obj.verdict -eq 'OWNER-CONFLICT')
@@ -166,7 +174,7 @@ try {
     $staleOwner = [ordered]@{ sessionID='ses-dead'; host='host-a'; pid=999999; acquiredAt='2000-01-01T00:00:00.0000000+00:00'; heartbeatAt='2000-01-01T00:00:00.0000000+00:00' }
     $stalePath = Join-Path $work 'stale-owner.json'
     $staleOwner | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $stalePath -Encoding UTF8
-    $stale = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' 2>&1 | ForEach-Object { $_.ToString() }
+    $stale = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $staleCode = $LASTEXITCODE
     $staleObj = $null; try { $staleObj = ($stale -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F6 stale owner does not block gate' ($staleCode -eq 0 -and $null -ne $staleObj -and $staleObj.verdict -eq 'GO')
