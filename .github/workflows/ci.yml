@@ -293,6 +293,42 @@ jobs:
             dispatch-gate-owner-pwsh7.log
           if-no-files-found: warn
 
+  targeted_tool_tests:
+    name: Targeted tool suites
+    runs-on: windows-latest
+    needs: [changes, preflight]
+    if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute changed paths
+        id: changed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
+            else { $changed = @(git diff --name-only "$before..${{ github.sha }}") }
+          }
+          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+      - name: Selected tool suites (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet
+          if ($LASTEXITCODE -ne 0) { Write-Host 'targeted tool suites (PS 7) FAILED'; exit 1 }
+      - name: Selected tool suites (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet
+          if ($LASTEXITCODE -ne 0) { Write-Host 'targeted tool suites (PS 5.1) FAILED'; exit 1 }
+
   # Required status check: branch protection and the autonomous-merge policy
   # match the check name `selftest` exactly. Runs even when a parallel job
   # fails (`if: always()`) and fails unless every needed job succeeded or
@@ -300,7 +336,7 @@ jobs:
   selftest:
     name: selftest
     if: always()
-    needs: [changes, preflight, selftest_ps51, selftest_ps7, factory_modules_verify, dispatch_ps51, dispatch_ps7]
+    needs: [changes, preflight, selftest_ps51, selftest_ps7, factory_modules_verify, dispatch_ps51, dispatch_ps7, targeted_tool_tests]
     runs-on: windows-latest
     steps:
       - name: Aggregate parallel job results
@@ -314,6 +350,7 @@ jobs:
             'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
             'Dispatch suites (Windows PowerShell 5.1)' = '${{ needs.dispatch_ps51.result }}'
             'Dispatch suites (PowerShell 7)'           = '${{ needs.dispatch_ps7.result }}'
+            'Targeted tool suites'                   = '${{ needs.targeted_tool_tests.result }}'
           }
           $failed = $false
           if ('${{ needs.preflight.result }}' -ne 'success') { $failed = $true }
