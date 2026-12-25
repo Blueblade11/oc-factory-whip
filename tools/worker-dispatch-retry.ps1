@@ -123,7 +123,7 @@ function Sanitize-Text {
     $s = [regex]::Replace($s, '(?i)([a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@', '$1[REDACTED]@')
     $s = [regex]::Replace($s, '(?i)((?:api[_-]?key|token|authorization|password)\s*[=:]\s*)\S+', '$1[REDACTED]')
     $s = $s -replace "`r?`n", ' '
-    if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '…' }
+    if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '...' }
     return $s
 }
 function Sha-Short {
@@ -266,7 +266,7 @@ function Classify-Failure {
         $reason = 'HTTP 429 / quota signal (existing cooldown path; no provider circuit)'
     } elseif ($corpus -match '(?i)aborterror|client.?abort|request.?aborted|\bcancelled\b|\bcanceled\b|econnaborted|err_canceled|promptaborted|operation was canceled') {
         $classification = 'client.abort'
-        $reason = 'client/用户 cancellation or abort'
+        $reason = 'client/user cancellation or abort'
     } elseif ($corpus -match '(?i)econnrefused|enotfound|eai_again|econnreset|epipe|ehostunreach|enetunreach|provider\.transport|fetch failed|socket hang up|getaddrinfo|connection refused|bad gateway|service unavailable|gateway timeout|internal server error|upstream connect error|\b5\d{2}\b') {
         $classification = 'provider.transport'
         $reason = 'connection-level / 5xx transport failure'

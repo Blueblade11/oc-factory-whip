@@ -654,7 +654,7 @@ if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
 $cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object) }
 
 if ($ordered.Count -eq 0) {
-    $reasons.Add('no eligible worker model — escalate to Oscar/owner')
+    $reasons.Add('no eligible worker model - escalate to Oscar/owner')
     $result = [ordered]@{
         depth = $Depth
         escalation = [bool]$Escalation

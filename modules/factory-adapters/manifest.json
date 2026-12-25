@@ -84,12 +84,12 @@
     {
       "src": "adapters/llama-swap/basalt-hold.ps1",
       "dest": "factory/adapters/llama-swap/basalt-hold.ps1",
-      "sha256": "D6C0D34F9043096C926764061A2AC2AB31BCC5EAF6F9172612F3D8425DA61956"
+      "sha256": "307EDDD2F5BA1D7DC75D9D67C454B340A5EFECE4D70A6C31FD668041C3F167DC"
     },
     {
       "src": "adapters/llama-swap/conn-sampler.ps1",
       "dest": "factory/adapters/llama-swap/conn-sampler.ps1",
-      "sha256": "E2461E062D917E052F67F71DDA34989121F50EDCCF2C617F16DB229B0444F293"
+      "sha256": "6E61A329A6FA9A33ACA8D2B6C7510E1E9DC39C1AC9F5824FF6539F559404E0A8"
     },
     {
       "src": "adapters/llama-swap/local-README.md",
@@ -104,17 +104,17 @@
     {
       "src": "adapters/llama-swap/sampler.ps1",
       "dest": "factory/adapters/llama-swap/sampler.ps1",
-      "sha256": "EAAEB7E92FEFA29DE3CCE9C9756B8FB27F3A79FDB7BC6F5A982C109D0329A960"
+      "sha256": "796E4FCD2D5D1FCE5DE5A91DB91CE9CC647003240B6E3B43739F9FDEF6FC4220"
     },
     {
       "src": "adapters/llama-swap/start-llama-swap.ps1",
       "dest": "factory/adapters/llama-swap/start-llama-swap.ps1",
-      "sha256": "04E3E35F9900604C0C624B62599EF768767F9C910F17CFEBF5C37EC91B237B49"
+      "sha256": "847B8CB7F466A44A55491ADAAD57A7085230FD4A0F16B3A74B33CD00CE08EDF6"
     },
     {
       "src": "adapters/llama-swap/stop-llama-swap.ps1",
       "dest": "factory/adapters/llama-swap/stop-llama-swap.ps1",
-      "sha256": "226DEEBDD101D9A7328384DF0D315C24924DBD245B45CD8307914965122D3C1C"
+      "sha256": "9C63DD709CA5299D4FCE674F9540AA8CD4DBA6356B1DF5103D5A164137F2A068"
     },
     {
       "src": "adapters/llama-swap/swap.yaml",
@@ -196,12 +196,12 @@
       "dest": "factory/adapters/reasoning-language/benchmark/summarize.py",
       "sha256": "71DF7E592867A6CD3E2C6877CF92EB8AAD75CA2049BEB912F15135BAFC3ADE8A"
     },
-        {
+    {
       "src": "adapters/reasoning-language/benchmark/tasks-edge.json",
       "dest": "factory/adapters/reasoning-language/benchmark/tasks-edge.json",
       "sha256": "E8B63AE12A0FC2109477F4D8B77E22678877AF361A91DF96CDD436DECFC400A6"
     },
-{
+    {
       "src": "adapters/reasoning-language/benchmark/tasks.json",
       "dest": "factory/adapters/reasoning-language/benchmark/tasks.json",
       "sha256": "74562B1B8B87A5208EAF8DB01884B7E5D7C9CA606735C94B48F21BF285EEB0F4"

@@ -21,12 +21,12 @@
     {
       "src": "skills/human-auth/human-auth-tests.ps1",
       "dest": "skills/human-auth/human-auth-tests.ps1",
-      "sha256": "508F4CC7F2580A712DA609B6D5A832AC7D1144C521CC7B0CC066871E91AF342A"
+      "sha256": "2762744E97804816B34CCBD490521907D03F893E13FA5DF1261F17932A938683"
     },
     {
       "src": "skills/human-auth/human-auth.ps1",
       "dest": "skills/human-auth/human-auth.ps1",
-      "sha256": "B3AFFD12EA577C545E5AF245B0F8FC68B57DA093103F474441759ED379ADB546"
+      "sha256": "70693B285F96FD83848BA308357037A2CE8F8DD91585D1662E7A268170FF13BD"
     },
     {
       "src": "skills/human-auth/references/github-merge-example.md",
@@ -56,12 +56,12 @@
     {
       "src": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
-      "sha256": "77F600708C5997783048B2DB600374BAA64D807AE933122ABB5CF1B7694896FB"
+      "sha256": "2CFC4EB14A7A2EE58D8F3D6174BEB409B2FCE6B4756273E79D89095C50718DF8"
     },
     {
       "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
-      "sha256": "0D95828D5B2F6825F9005EEF3AB66F7D20FEA9E906CE074FDF70D526CB070E79"
+      "sha256": "B64E11DBE872970C8BD01B85EB190E58DFD2B4DE7733E64583F5982A84053B69"
     },
     {
       "src": "skills/project-intake-triage/SKILL.md",

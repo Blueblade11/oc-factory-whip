@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Enforces the component-boundary rule from
-    docs/investigation/oc-factory-restructure-investigation/02-component-boundaries.md (§4)
-    and A4-coupling-checklist.md (§3, §9):
+    docs/investigation/oc-factory-restructure-investigation/02-component-boundaries.md (section4)
+    and A4-coupling-checklist.md (section3, section9):
 
       * no `model:` frontmatter key in agent definitions;
       * no inference-identity identifier in agent or core text.

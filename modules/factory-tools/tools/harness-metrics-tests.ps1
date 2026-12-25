@@ -1,5 +1,5 @@
 ﻿# harness-metrics-tests.ps1 - hermetic tests for harness-metrics.ps1
-# (T320 / #376, T306 §5.2 step 2). Temp fixtures only; no real project state.
+# (T320 / #376, T306 section5.2 step 2). Temp fixtures only; no real project state.
 #
 # Run with either edition:
 #   pwsh modules/factory-tools/tools/harness-metrics-tests.ps1

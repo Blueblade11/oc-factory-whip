@@ -343,7 +343,7 @@ try {
     Assert 'T15 boundary+60s+jitter (10:01:37Z, 97s after 10:00 end) accepted -> off-peak applied' (
         $code -eq 2 -and (Get-ModelOf $cfgPath) -eq $offModel) "exit=$code model='$(Get-ModelOf $cfgPath)'"
 
-    # Observed real-world instant: 2026-12-18 10:01:00 UTC (Thu) — the reported failure.
+    # Observed real-world instant: 2026-12-18 10:01:00 UTC (Thu) - the reported failure.
     $cfgPath = New-TestConfig 't15-observed.json' -Model $peakModel
     $code = Invoke-Sched @{ Now = '2026-12-18T10:01:00Z'; AtBoundary = $true; BackupDir = (Join-Path $work 'bk-t15') }
     Assert 'T15 observed failure instant (2026-12-18T10:01:00Z Thu) accepted -> off-peak applied' (
@@ -383,7 +383,7 @@ try {
     Assert 'T15 negative BoundaryToleranceSec fails closed (exit 1, no write)' (
         $code -eq 1 -and (Get-FileHashText $cfgPath) -eq $h0) "exit=$code"
 
-    # Without -AtBoundary, same instant is unaffected (normal path) — proves we did
+    # Without -AtBoundary, same instant is unaffected (normal path) - proves we did
     # not weaken the non-boundary behaviour.
     $cfgPath = New-TestConfig 't15-noboundary.json' -Model $offModel
     $code = Invoke-Sched @{ Now = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t15') }
