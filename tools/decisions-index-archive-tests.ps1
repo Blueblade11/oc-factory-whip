@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Hermetic fixture tests for tools/decisions-index-archive.ps1 (T511, issue #667).
 . (Join-Path $PSScriptRoot 't511-test-helpers.ps1')
 

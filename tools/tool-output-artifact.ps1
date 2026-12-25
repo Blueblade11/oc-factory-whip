@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     External tool-output artifact wrapper for brief injection (T511, issue #667).

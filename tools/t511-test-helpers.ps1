@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Shared hermetic test helpers for the T511 phase-1 context-reduction tools.
 # Dot-source from tools/*-tests.ps1; no network, no live .harness state.
 

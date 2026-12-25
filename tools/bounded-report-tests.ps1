@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Hermetic fixture tests for bounded report rendering in the harness shim
 # (T511, issue #667; builds on T313 engine byte-cap rotation).
 . (Join-Path $PSScriptRoot 't511-test-helpers.ps1')

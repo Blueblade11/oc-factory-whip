@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Index + verbatim archive compaction for .harness/DECISIONS.md (T511, #667).

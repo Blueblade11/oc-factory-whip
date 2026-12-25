@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Aggregator: hermetic phase-1 deterministic context reduction tests (T511/#667).
 # Every suite is fixture-only: no network, no live .harness state, no config edits.
 . (Join-Path $PSScriptRoot 't511-test-helpers.ps1')

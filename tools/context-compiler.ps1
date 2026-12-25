@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Deterministic Task Context Compiler (T511, issue #667 / epic #658).
