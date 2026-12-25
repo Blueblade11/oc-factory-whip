@@ -40,6 +40,7 @@ $hostExe = (Get-Process -Id $PID).Path
 $pass = 0
 $fail = 0
 $failures = @()
+$failDetails = New-Object System.Collections.Generic.List[object]
 function Assert {
     param([string]$Name, [bool]$Cond, [string]$Detail = '')
     if ($Cond) { $script:pass++; Write-Host "  PASS  $Name" }
@@ -380,6 +381,7 @@ Write-Host ''
 Write-Host ("Results: {0} passed, {1} failed" -f $pass, $fail)
 if ($fail -gt 0) {
     Write-Host ("Failed: " + ($failures -join ', '))
+    foreach ($d in $failDetails) { Write-Host ("DIAG {0}: {1}" -f $d.Name, $d.Detail) }
     exit 1
 }
 exit 0
