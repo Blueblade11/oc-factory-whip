@@ -130,6 +130,71 @@ function Get-DispatchSortedWave {
     return @(@($Wave) | Where-Object { $_ } | Sort-Object -Property @{ Expression = { [int]$_.ThreadCount }; Descending = $true }, @{ Expression = { [int]$_.ProcessId }; Descending = $false })
 }
 
+function Get-DispatchEnvIgnorePids {
+    # T541 / #695 item 2: parse the DISPATCH_GATE_IGNORE_PIDS environment
+    # variable (comma/semicolon/whitespace-separated integer PIDs). Lets
+    # callers that cannot pass -IgnorePids (e.g. the zero-token watcher, which
+    # must also work against pre-T541 gate copies) exclude themselves from the
+    # counted wave. Returns a sorted, unique PID list; empty when unset/invalid.
+    $raw = $env:DISPATCH_GATE_IGNORE_PIDS
+    if (-not $raw) { return @() }
+    $out = @()
+    foreach ($p in ($raw -split '[,;\s]+')) {
+        if (-not $p) { continue }
+        $n = 0
+        if ([int]::TryParse($p, [ref]$n)) { $out += $n }
+    }
+    return @(Get-DispatchSortedPids $out)
+}
+
+function Split-DispatchWaveActivity {
+    # T541 / #695 item 1+2: split a wave into ACTIVE vs IDLE process trees and
+    # apply waiter/self exclusion. Fan-out risk is *active* threads, not idle
+    # windows: a tree whose measured CPU delta over the sampling window is below
+    # $IdleCpuFloorPercent of one core is idle (e.g. an idle Godot editor window
+    # that accumulated 0.2-0.6s CPU over hours) and must not pin the gate HOLD.
+    #
+    # Classification contract (pure, hermetic - no CIM/wall-clock reads):
+    #   * Entries WITHOUT a CpuDeltaMs annotation (snapshot/injected replays,
+    #     -NoIdleFilter callers) stay ACTIVE: injected samples are complete and
+    #     stay deterministic (back-compat with every existing test/snapshot).
+    #   * Entries WITH CpuDeltaMs are ACTIVE when
+    #         CpuDeltaMs >= (IdleCpuFloorPercent / 100) * 1000 * IdleSampleSec
+    #       i.e. the tree consumed at least the floor fraction of one core over
+    #       the sampling window; otherwise IDLE.
+    #   * IdleSampleSec <= 0 disables the CPU filter (everything annotated or
+    #     not stays ACTIVE) so callers/tests can opt out deterministically.
+    #   * PIDs in $IgnorePids and the gate's own $GatePid (> 0) are excluded
+    #     from BOTH buckets: the drain-waiter/poller must never pin the
+    #     threshold it waits on (#695 item 2, self-referential deadlock).
+    param(
+        $Wave,
+        [int]$IdleSampleSec = 1,
+        [int]$IdleCpuFloorPercent = 1,
+        [int[]]$IgnorePids = @(),
+        [int]$GatePid = 0
+    )
+    $active = @()
+    $idle = @()
+    $thresholdMs = ([double]$IdleCpuFloorPercent / 100.0) * 1000.0 * [double]$IdleSampleSec
+    foreach ($w in @($Wave)) {
+        if (-not $w) { continue }
+        $wPid = 0
+        try { $wPid = [int]$w.ProcessId } catch { continue }
+        if (($IgnorePids -contains $wPid) -or ($GatePid -gt 0 -and $wPid -eq $GatePid)) { continue }
+        $hasDelta = $false
+        $deltaMs = 0.0
+        if ($w -is [System.Collections.IDictionary] -and $w.Contains('CpuDeltaMs')) { $hasDelta = $true; $deltaMs = [double]$w['CpuDeltaMs'] }
+        elseif ($w.PSObject.Properties['CpuDeltaMs']) { $hasDelta = $true; $deltaMs = [double]$w.CpuDeltaMs }
+        if (-not $hasDelta -or $IdleSampleSec -le 0 -or $deltaMs -ge $thresholdMs) { $active += $w }
+        else { $idle += $w }
+    }
+    return [pscustomobject]@{
+        Active = @(Get-DispatchSortedWave $active)
+        Idle   = @(Get-DispatchSortedWave $idle)
+    }
+}
+
 function ConvertTo-DispatchJsonValue {
     # Minimal canonical JSON serializer for deterministic cross-edition output.
     # Supports: null, bool, int/long/double/decimal, string, arrays, ordered dicts,
@@ -423,9 +488,25 @@ function Write-DispatchBaseline {
 
 function Get-DispatchBaselineRefresh {
     # Decide whether the baseline needs a refresh and whether it is safe now:
-    # refreshing while a wave is running would bake the wave into "idle" and
-    # permanently hide it from the gate, so it is deferred until the wave drains.
-    param([string]$Path, [int]$WaveProcs = 0, [int]$MaxAgeMin = 1440, $Now)
+    # refreshing while an ACTIVE wave is running would bake the wave into "idle"
+    # and permanently hide it from the gate, so it is deferred until the wave
+    # drains.
+    #
+    # T541 / #695 item 3 breaks the circularity: an idle-but-open window set
+    # (e.g. an owner's Godot editor left open overnight) is exactly what a
+    # refresh must clear, but those trees ARE the counted wave. When the caller
+    # reports the wave as idle-dominated ($WaveIdleDominant: every counted tree
+    # below the CPU-activity floor, measured via Split-DispatchWaveActivity),
+    # refreshing is safe - there is no active fan-out to bake in. $Force is the
+    # owner-authorized override for the residual cases (skips the safety check).
+    param(
+        [string]$Path,
+        [int]$WaveProcs = 0,
+        [int]$MaxAgeMin = 1440,
+        $Now,
+        [bool]$WaveIdleDominant = $false,
+        [switch]$Force
+    )
     $nowT = ConvertTo-DispatchTime $Now
     if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
     $b = Read-DispatchBaseline -Path $Path
@@ -438,14 +519,22 @@ function Get-DispatchBaselineRefresh {
         else { $reason = "stale (${ageMin}m > ${MaxAgeMin}m)" }
     }
     elseif ($b.Corrupt) { $reason = 'corrupt' }
-    $safe = ($WaveProcs -le 0)
+    $safe = ($WaveProcs -le 0) -or $WaveIdleDominant -or $Force.IsPresent
     if ($needed -and -not $safe) { $reason = "$reason; wave active ($WaveProcs process trees) - refresh deferred" }
+    elseif ($needed -and $WaveIdleDominant -and $WaveProcs -gt 0) {
+        $reason = "$reason; wave idle-dominated ($WaveProcs idle trees, 0 active) - refresh allowed (#695)"
+    }
+    elseif ($needed -and $Force.IsPresent -and $WaveProcs -gt 0) {
+        $reason = "$reason; forced refresh (owner-authorized, #695)"
+    }
     return [pscustomobject]@{
         Needed        = $needed
         Safe          = $safe
         ShouldRefresh = ($needed -and $safe)
         AgeMinutes    = $ageMin
         Reason        = $reason
+        IdleDominant  = [bool]$WaveIdleDominant
+        Forced         = [bool]$Force.IsPresent
     }
 }
 

@@ -633,6 +633,75 @@ try {
     $expected = @('at','verdict','cpuPercent','logicalCpus','baselinePids','waveProcessTrees','waveThreads','childKinds','childThreads','costClass','recommendedDelaySec','cooldownRemainingSec','rampUp','rampDeltaThreads','rampDeltaCpu','pagesInputPerSec','availableMB','totalMB','freeMemoryPercent','memoryCompressionMB','memoryThrash','threadsPerCpu','consecutiveHighSamples','sustainedHold','ratioHold','statePath','reason','topWave')
     $missing = @($expected | Where-Object { $names -notcontains $_ })
     Assert 'M3 JSON keeps legacy fields and adds memory/sustained fields additively' ($missing.Count -eq 0) "missing=$($missing -join ',')"
+
+    # ========================================================================
+    Write-Host 'N. T541 / #695 sustained-HOLD fixes (idle filter, waiter exclusion, refresh unlock)'
+    # N1: idle trees (CPU delta below the floor) are excluded from the counted wave
+    $w1 = @(
+        [ordered]@{ ProcessId = 100; Name = 'Godot_v4.8-stable_win64'; ThreadCount = 40; MB = 100; CpuDeltaMs = 2 },
+        [ordered]@{ ProcessId = 101; Name = 'pwsh'; ThreadCount = 18; MB = 300; CpuDeltaMs = 400 }
+    )
+    $a = Split-DispatchWaveActivity -Wave $w1 -IdleSampleSec 1 -IdleCpuFloorPercent 1
+    Assert 'N1 idle tree (2ms < 10ms floor) excluded, active tree kept' (@($a.Active).Count -eq 1 -and [int]$a.Active[0].ProcessId -eq 101 -and @($a.Idle).Count -eq 1 -and [int]$a.Idle[0].ProcessId -eq 100) "active=$(@($a.Active).Count) idle=$(@($a.Idle).Count)"
+    # N2: CPU delta exactly at the floor counts as active (>= comparison)
+    $w2 = @([ordered]@{ ProcessId = 200; Name = 'python'; ThreadCount = 12; MB = 50; CpuDeltaMs = 10 })
+    $a = Split-DispatchWaveActivity -Wave $w2 -IdleSampleSec 1 -IdleCpuFloorPercent 1
+    Assert 'N2 delta at floor (10ms/1s/1%) is active' (@($a.Active).Count -eq 1 -and @($a.Idle).Count -eq 0)
+    # N3: waiter/self exclusion: IgnorePids + GatePid are excluded from both buckets
+    $w3 = @(
+        [ordered]@{ ProcessId = 300; Name = 'pwsh'; ThreadCount = 17; MB = 63; CpuDeltaMs = 900 },
+        [ordered]@{ ProcessId = 301; Name = 'pwsh'; ThreadCount = 17; MB = 63; CpuDeltaMs = 900 }
+    )
+    $a = Split-DispatchWaveActivity -Wave $w3 -IdleSampleSec 1 -IdleCpuFloorPercent 1 -IgnorePids @(300) -GatePid 301
+    Assert 'N3 ignored poller + gate PID excluded from both buckets' (@($a.Active).Count -eq 0 -and @($a.Idle).Count -eq 0)
+    # N4: un-annotated entries (snapshot/injected replays) stay active (back-compat)
+    $w4 = @([ordered]@{ ProcessId = 400; Name = 'Godot'; ThreadCount = 40; MB = 100 })
+    $a = Split-DispatchWaveActivity -Wave $w4 -IdleSampleSec 1 -IdleCpuFloorPercent 1
+    Assert 'N4 un-annotated snapshot entries stay active' (@($a.Active).Count -eq 1 -and @($a.Idle).Count -eq 0)
+    # N5: IdleSampleSec <= 0 disables the CPU filter
+    $w5 = @([ordered]@{ ProcessId = 500; Name = 'pwsh'; ThreadCount = 15; MB = 80; CpuDeltaMs = 0 })
+    $a = Split-DispatchWaveActivity -Wave $w5 -IdleSampleSec 0
+    Assert 'N5 IdleSampleSec 0 disables the idle filter' (@($a.Active).Count -eq 1 -and @($a.Idle).Count -eq 0)
+    # N6: baseline refresh unlocked by an idle-dominated wave (#695 circularity)
+    $bpN = Join-Path $work 'baseline-n6.json'
+    Write-DispatchBaseline -Path $bpN -Pids @(1,2,3) -Now (Get-ClockSec (-3600)) | Out-Null
+    $r = Get-DispatchBaselineRefresh -Path $bpN -WaveProcs 5 -MaxAgeMin 1 -Now $now -WaveIdleDominant $true
+    Assert 'N6 idle-dominated wave allows refresh (circularity broken)' ($r.Safe -and $r.ShouldRefresh -and $r.Reason -match 'idle-dominated' -and $r.IdleDominant) "reason=$($r.Reason)"
+    # N7: owner-authorized -Force refresh with an active wave
+    $r = Get-DispatchBaselineRefresh -Path $bpN -WaveProcs 5 -MaxAgeMin 1 -Now $now -Force
+    Assert 'N7 -Force refresh allowed with active wave' ($r.Safe -and $r.ShouldRefresh -and $r.Forced) "reason=$($r.Reason)"
+    # N8: regression - active wave without idle/force still defers
+    $r = Get-DispatchBaselineRefresh -Path $bpN -WaveProcs 5 -MaxAgeMin 1 -Now $now
+    Assert 'N8 active wave still defers refresh (no regression)' ((-not $r.Safe) -and (-not $r.ShouldRefresh) -and $r.Reason -match 'wave active')
+    # N9 CLI: -RefreshBaseline -Force refreshes even with a wave override
+    $bpN9 = Join-Path $work 'baseline-n9.json'
+    Write-DispatchBaseline -Path $bpN9 -Pids @(7,8) -Now (Get-ClockSec (-7200)) | Out-Null
+    $ctlN = New-StatePath 'n9'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RefreshBaseline -Force -MaxBaselineAgeMin 1 -BaselinePath $bpN9 -StatePath $ctlN -CpuPercent 10 -WaveThreads 10 -WaveProcs 4 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    Assert 'N9 CLI -RefreshBaseline -Force refreshes with wave override' ($j.baselineRefreshed -and $j.baselineRefreshReason -match 'forced') "refreshed=$($j.baselineRefreshed) reason=$($j.baselineRefreshReason)"
+    # N10 CLI: -IgnorePids binds and waveProcessTreesIdle is additive in JSON
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -IgnorePids @($PID) -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n10') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    Assert 'N10 CLI -IgnorePids binds; waveProcessTreesIdle additive in JSON' ($j.PSObject.Properties.Name -contains 'waveProcessTreesIdle' -and $j.waveProcessTreesIdle -eq 0) "hasIdle=$($j.PSObject.Properties.Name -contains 'waveProcessTreesIdle')"
+    # N11 CLI: -NoIdleFilter keeps the legacy verdict path with overrides (GO unchanged)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -NoIdleFilter -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n11') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $j = $out | ConvertFrom-Json
+    Assert 'N11 -NoIdleFilter with overrides -> GO, legacy verdict unchanged' ($j.verdict -eq 'GO' -and $j.waveProcessTrees -eq 1) "verdict=$($j.verdict)"
+    # N12: DISPATCH_GATE_IGNORE_PIDS env parsing (backward-compatible watcher channel)
+    $savedEnv = $env:DISPATCH_GATE_IGNORE_PIDS
+    try {
+        $env:DISPATCH_GATE_IGNORE_PIDS = '301, 300;;abc 302'
+        $pids = @(Get-DispatchEnvIgnorePids)
+        Assert 'N12 env ignore-pids parses mixed separators, skips junk, sorts unique' (($pids -join ',') -eq '300,301,302') "pids=$($pids -join ',')"
+        $env:DISPATCH_GATE_IGNORE_PIDS = ''
+        $pids = @(Get-DispatchEnvIgnorePids)
+        Assert 'N12b empty env -> empty ignore list' (@($pids).Count -eq 0)
+    }
+    finally {
+        if ($null -eq $savedEnv) { Remove-Item -Path Env:DISPATCH_GATE_IGNORE_PIDS -ErrorAction SilentlyContinue }
+        else { $env:DISPATCH_GATE_IGNORE_PIDS = $savedEnv }
+    }
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
