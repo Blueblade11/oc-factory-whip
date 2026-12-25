@@ -14,12 +14,12 @@
     {
       "src": "tools/agent-budget-tests.ps1",
       "dest": "tools/agent-budget-tests.ps1",
-      "sha256": "AC0BF49B2492C8B162AB044C1A663850CE667A8909ECBA143F70C738FFB4B5FE"
+      "sha256": "9188CCEE7BEC1E42CCB6BACFFD37F2F3A51D0390A61ACC5CCA8E4B1B2F7ECF87"
     },
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "3E034BEBB83C5277A984833856AB17F6B666A3894EB829F40A6E87202C5D7D11"
+      "sha256": "2E58E88D5E2A6B4CE08325219D42AA55B3C6F5BD5DBBFAD945E820AD126A3BE7"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
+      "sha256": "CEEE4FDCB74D56BC3A07D5E8265A84B8DFE2DB104750F10C31734C39F5538778"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -89,12 +89,12 @@
     {
       "src": "tools/deployed-tools-drift-check-tests.ps1",
       "dest": "tools/deployed-tools-drift-check-tests.ps1",
-      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+      "sha256": "F4F156073C99398E9428A70ABE1E7429BB55591E67143B56939399342FCA5FBF"
     },
     {
       "src": "tools/deployed-tools-drift-check.ps1",
       "dest": "tools/deployed-tools-drift-check.ps1",
-      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
+      "sha256": "A29354B2A65DB52D69E9C78AE10181ECE1BE49878F87AB90237DFFE75BFDF0FB"
     },
     {
       "src": "tools/docs-linter-tests.ps1",
@@ -119,7 +119,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "4E46F8AA301561A879A0084AB1F6119FD3AB2D0A19C5DD0BE8B70EC36CB2B93E"
+      "sha256": "BFDCB2BEBB5615D093EA0B89E17C7F3D5E85DC02BC4FA1BF6C56EC50B06A1B7D"
     },
     {
       "src": "tools/factory-project-tests.ps1",
@@ -289,7 +289,7 @@
     {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
-      "sha256": "1423BBF2216DF90E069AEF93F1D4EFFA0EA45BFBE14932C9C1E289D130E47C77"
+      "sha256": "8FD4FA6214590E610327FB8462E2AD7EA9EA514ED78951F6EE6070F644C0138F"
     },
     {
       "src": "tools/project-issue-intake-tests.ps1",
