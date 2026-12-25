@@ -43,7 +43,7 @@ $failures = @()
 function Assert {
     param([string]$Name, [bool]$Cond, [string]$Detail = '')
     if ($Cond) { $script:pass++; Write-Host "  PASS  $Name" }
-    else { $script:fail++; $script:failures += $Name; $script:failDetails += (@{ Name = $Name; Detail = $Detail }); Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
+    else { $script:fail++; $script:failures += $Name; $script:failDetails.Add(@{ Name = $Name; Detail = $Detail }); Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
 function Write-Fixture {
