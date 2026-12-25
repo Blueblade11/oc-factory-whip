@@ -269,6 +269,10 @@ function Classify-Failure {
             if (Test-Worker429Response -Response $Err -Body $corpus) {
                 $m = [string](Get-AnyField $Err 'model')
                 Record-Worker429Event -TaskId '' -SessionId '' -Model $m -Worktree '' -Source 'worker-dispatch-retry' | Out-Null
+                # Sanctioned swap-model path (D-224): rotate away from the failing model.
+                try {
+                    $sel = & (Join-Path $PSScriptRoot 'worker-model-select.ps1') -ExcludeModel $m 2>&1 | Out-Null
+                } catch { }
             }
         } catch { }
     } elseif ($corpus -match '(?i)aborterror|client.?abort|request.?aborted|\bcancelled\b|\bcanceled\b|econnaborted|err_canceled|promptaborted|operation was canceled') {
