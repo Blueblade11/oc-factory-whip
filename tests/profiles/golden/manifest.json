@@ -3,7 +3,7 @@
   "hashAlgorithm": "SHA-256 over UTF-8 (no BOM) text with LF line endings",
   "profile": {
     "file": "config/profiles/legacy-basalt.json",
-    "sha256": "BAC12248452CAAE9B2DA275691A9ADC7A138919FB8A36147A21389C7548CF85B"
+    "sha256": "6B71B16E81139F304CBB96304671A25D254844DFF9D40938092FFFA4383546EF"
   },
   "redactionRules": [
     {
@@ -52,7 +52,7 @@
   "serializer": "tools/profile-render.ps1 ConvertTo-CanonicalJson (2-space indent, ordinal key sort, LF)",
   "source": {
     "file": "live opencode.json (%USERPROFILE%/.config/opencode/opencode.json), redacted into the baseline fixture",
-    "sha256": "C02D4BCB263869B4DDDBEB8E2F48EDC73750911925CCAC66011795BBD6431246"
+    "sha256": "4F1DBF8BC7C3D915EB5B9C929D832E7F9A6796828F5BC645477165677CECD309"
   },
   "template": {
     "file": "config/opencode.json.template",

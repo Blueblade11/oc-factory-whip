@@ -105,7 +105,7 @@ authorization headers.** Callers should use a local gitignored path (e.g. under
 
 **Evidence (harness loop / policy):**
 - `docs/workflow/worker-model-allocation.md` → "Escalation (`-Escalation`) is
-  for hard engineering only: `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4.1-flash` -> `basalt/qwen4-local`. Never automatic."
+  for hard engineering only: `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local`. Never automatic."
 - `AGENTS.md` → "Escalation (`-Escalation`, hard engineering only): ..." and
   "On a 429/quota or provider failure, swap to the next `fallback_chain` entry
   and retry the same brief; record the swap; escalate when the chain is exhausted."

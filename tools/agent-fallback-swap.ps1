@@ -78,7 +78,7 @@ function Get-DefaultChain {
             if ($j -and $j.fallback_chain) { return @($j.fallback_chain | ForEach-Object { [string]$_ }) }
         } catch { }
     }
-    return @('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4.1-flash')
+    return @('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','opencode-go/hy4-flash')
 }
 
 $loaded = Read-JsonSafe $LedgerPath $null
