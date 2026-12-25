@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "task": "T511",
+  "description": "Protected categories that deterministic context reduction must pass through verbatim (never truncate, paraphrase, deduplicate or summarize). Shared by tools/context-compiler.ps1 and tools/tool-output-artifact.ps1.",
+  "categories": [
+    {
+      "id": "issue-board-mapping",
+      "reason": "Issue<->board ID links are the traceability spine of the harness.",
+      "patterns": [
+        "(?i)\\b(issue|board|task|epic|pr)\\s*#?\\d+\\b",
+        "(?i)\\bT\\d{3,4}[a-z]?\\b.{0,80}#\\d+|#\\d+.{0,80}\\bT\\d{3,4}[a-z]?\\b",
+        "https?://github\\.com/[^\\s)\\]>]+/(issues|pull)/\\d+"
+      ]
+    },
+    {
+      "id": "acceptance-criteria",
+      "reason": "Acceptance criteria are the verification contract; any loss is a correctness regression.",
+      "patterns": [
+        "(?i)^\\s*(#{1,6}\\s*)?(acceptance criteria|accept criteria|expected outcome|verification pass rate)\\b",
+        "(?i)^\\s*\\d+\\.\\s+(accept|criterion|criteria|the .* must|verify )",
+        "(?i)\\b(acceptance criteria|must not|shall not|non-negotiable)\\b"
+      ]
+    },
+    {
+      "id": "verify-stage-declarations",
+      "reason": "Verify stage declarations and results gate completion.",
+      "patterns": [
+        "(?i)\\b(stage|verify|verification|complete|merge-admission|merge-readiness)\\b.{0,40}\\b(PASS|FAIL|HOLD|BLOCK|SKIP|PENDING|REQUIRED|DECLARED)\\b",
+        "(?i)\\b(PASS|FAIL|HOLD|BLOCK|SKIP)\\b.{0,40}\\b(stage|verification|gate)\\b",
+        "(?i)^\\s*[-*]?\\s*stage\\s+\\S+"
+      ]
+    },
+    {
+      "id": "hard-rules",
+      "reason": "Hard invariants and safety rules must never be compressed.",
+      "patterns": [
+        "(?i)\\b(hard invariant|hard rule|never |do not |must never|fail closed|off-limits|stop-all|G[1-8]\\b|owner directive|owner-approved)\\b",
+        "(?i)^\\s*\\d+\\.\\s+\\*\\*(never|do not|fail closed|hard)"
+      ]
+    },
+    {
+      "id": "decision-entries",
+      "reason": "Decision entries are append-only canonical records; reference by pointer, never rewrite.",
+      "patterns": [
+        "^\\s*##\\s+(D-?\\d+|\\d{4}-\\d{2}-\\d{2})\\b",
+        "^\\s*\\[\\d{4}-\\d{2}-\\d{2}\\]\\s*(D-?\\d+)?",
+        "(?i)\\bD-\\d{2,4}\\b.{0,120}\\b(reversibility|rationale|owner|approved)\\b"
+      ]
+    },
+    {
+      "id": "git-identity",
+      "reason": "PR/issue authorship and branch/commit identity matter for merge gates.",
+      "patterns": [
+        "(?i)\\b(Blueblade11|OscarOcHarness|origin/main|worktree-implementer-|worktree-verifier-|branch\\s*:|commit\\s*:)\\b",
+        "\\b[0-9a-f]{7,40}\\b"
+      ]
+    },
+    {
+      "id": "exact-paths-commands-errors",
+      "reason": "Exact paths, commands and error strings are required for reproduction.",
+      "patterns": [
+        "(?i)(?:^|[\\s`\"'(])(?:[A-Za-z]:\\\\[^\\s`\"')]+|\\.{0,2}/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+|\\.harness/[A-Za-z0-9_.-]+|tools/[A-Za-z0-9_.-]+\\.ps1|orchestration/[A-Za-z0-9_./-]+|docs/[A-Za-z0-9_./-]+|modules/[A-Za-z0-9_./-]+)",
+        "(?i)(?:^|[\\s`\"'(])(?:pwsh|powershell(\\.exe)?|git|gh|harness\\.ps1|python|robocopy)\\s+",
+        "(?i)\\b(error|exception|denied|not found|failed|exit code|access is denied|OWNER-CONFLICT|G7)\\s*[:=]?\\s*\\S+"
+      ]
+    }
+  ]
+}
