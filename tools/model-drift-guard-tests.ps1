@@ -22,6 +22,8 @@
       T11 Human + machine-readable output (GUARD_JSON line; -Json pure JSON)
       T12 Read-only: fixture bytes and SHA256 unchanged after every guard call
       T13 Live config SHA256 unchanged across the whole suite
+      T14 Pre-dispatch dispatch-gate WARN wiring: drift warns but stays GO;
+          clean config silent; missing/failing guard fails OPEN
 
     Run with either edition:
       pwsh tools/model-drift-guard-tests.ps1
@@ -205,6 +207,53 @@ try {
     Assert 'T10b unknown switch exits 2' ($badSwitch.Exit -eq 2 -and $badSwitch.Err -match '\[USAGE\]')
     $missingValue = Invoke-Guard -ConfigPath (New-Fixture) -RawArgs @('-Mode')
     Assert 'T10c -Mode without value exits 2' ($missingValue.Exit -eq 2)
+
+    # ---- pre-dispatch WARN wiring in dispatch-gate (T14) ----
+    $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
+    $ownerMissing = Join-Path $work 'no-owner-lease.json'
+    function Invoke-GateDrift {
+        param([string]$ConfigPath, [string]$GuardPath)
+        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gate,
+            '-DispatchExempt', '-Json',
+            '-ModelDriftGuardPath', $GuardPath,
+            '-ModelDriftConfigPath', $ConfigPath,
+            '-OwnerStatePath', $ownerMissing)
+        $script:fixtureSeq++
+        $errPath = Join-Path $work ("gate-stderr-{0:D2}.txt" -f $script:fixtureSeq)
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $stdout = & $hostExe @argList 2> $errPath | Out-String }
+        finally { $ErrorActionPreference = $savedEap }
+        $stderr = if (Test-Path -LiteralPath $errPath) { [System.IO.File]::ReadAllText($errPath) } else { '' }
+        Remove-Item -LiteralPath $errPath -Force -ErrorAction SilentlyContinue
+        return @{ Exit = $LASTEXITCODE; Out = $stdout; Err = $stderr }
+    }
+    $driftFixture = New-Fixture $pinModel $pinModel
+    $gWarn = Invoke-GateDrift -ConfigPath $driftFixture -GuardPath $guard
+    $gWarnObj = $null
+    try { $gWarnObj = $gWarn.Out.Trim() | ConvertFrom-Json } catch { $gWarnObj = $null }
+    Assert 'T14a drift emits non-blocking WARN with GO' ($gWarn.Exit -eq 0 -and
+        $null -ne $gWarnObj -and $gWarnObj.verdict -eq 'GO' -and
+        $gWarn.Err -match '\[WARN\] MODEL-DRIFT-WARN' -and
+        [string]$gWarnObj.modelDriftWarn -match 'MODEL-DRIFT-WARN' -and
+        [string]$gWarnObj.modelDriftWarn -match '\-Mode Remote') `
+        "exit=$($gWarn.Exit) stderr=$($gWarn.Err.Trim()) out=$($gWarn.Out.Trim())"
+    $gClean = Invoke-GateDrift -ConfigPath (New-Fixture $remoteModel $remoteModel) -GuardPath $guard
+    $gCleanObj = $null
+    try { $gCleanObj = $gClean.Out.Trim() | ConvertFrom-Json } catch { $gCleanObj = $null }
+    Assert 'T14b clean config emits no WARN' ($gClean.Exit -eq 0 -and
+        $null -ne $gCleanObj -and $gCleanObj.verdict -eq 'GO' -and
+        $gClean.Err -notmatch 'MODEL-DRIFT-WARN' -and
+        [string]::IsNullOrEmpty([string]$gCleanObj.modelDriftWarn)) `
+        "exit=$($gClean.Exit) stderr=$($gClean.Err.Trim())"
+    $gMissing = Invoke-GateDrift -ConfigPath $driftFixture -GuardPath (Join-Path $work 'missing-guard.ps1')
+    $gMissingObj = $null
+    try { $gMissingObj = $gMissing.Out.Trim() | ConvertFrom-Json } catch { $gMissingObj = $null }
+    Assert 'T14c guard error fails OPEN (no block, no WARN)' ($gMissing.Exit -eq 0 -and
+        $null -ne $gMissingObj -and $gMissingObj.verdict -eq 'GO' -and
+        $gMissing.Err -notmatch 'MODEL-DRIFT-WARN' -and
+        [string]::IsNullOrEmpty([string]$gMissingObj.modelDriftWarn)) `
+        "exit=$($gMissing.Exit) stderr=$($gMissing.Err.Trim())"
 
     # ---- live config untouched (T13) ----
     if ($null -eq $liveConfig) {
