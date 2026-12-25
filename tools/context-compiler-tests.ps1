@@ -94,6 +94,7 @@ Assert-T511 'C11 index stores new input hash and output hash' ($idx3.entries.T51
 Assert-T511 'C12 decision pointer has relative path + line + sha' ($doc1 -match 'D-901 -> \.harness/DECISIONS\.md:\d+ sha256=[0-9A-F]{64}')
 Assert-T511 'C13 decision body not duplicated in compiled context' (-not $doc1.Contains('UniqueAncientDecisionBodyDoNotCopy'))
 Assert-T511 'C14 issue body passed verbatim' ($doc1.Contains($issueBody))
+Assert-T511 'C18 issue-body provenance is traceable relative path (no gh:issue pseudo-URI)' ($doc1 -notmatch 'gh:issue://' -and $doc1 -match 'issue\.md sha256=[0-9A-F]{64}')
 
 # 6. Never-compress categories survive verbatim.
 $protectedLines = @($accept, $hardRule, $cmdLine, $gitId, 'stage implementation: PASS')
