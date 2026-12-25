@@ -87,6 +87,16 @@
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
     },
     {
+      "src": "tools/deployed-tools-drift-check-tests.ps1",
+      "dest": "tools/deployed-tools-drift-check-tests.ps1",
+      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check.ps1",
+      "dest": "tools/deployed-tools-drift-check.ps1",
+      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
+    },
+    {
       "src": "tools/docs-linter-tests.ps1",
       "dest": "tools/docs-linter-tests.ps1",
       "sha256": "FE7D94078BE346AE9F4AE0E3BC68F3FF7A67AB14854A48878B95C7254BADCC39"
@@ -152,6 +162,16 @@
       "sha256": "26D419560EAFDE6FB4B68B23951ED948BB9F15E4A0186CEBC7391452F47027C1"
     },
     {
+      "src": "tools/shell-orphan-reaper.ps1",
+      "dest": "tools/shell-orphan-reaper.ps1",
+      "sha256": "1F21FE61CE58D147A37CFE0866BBB9CFB8B18402978B9C94C0A54B90A464BA93"
+    },
+    {
+      "src": "tools/shell-orphan-reaper-tests.ps1",
+      "dest": "tools/shell-orphan-reaper-tests.ps1",
+      "sha256": "47EC6AA49E15C7FAC079A6496BA82B9B04ADE364519E77C5C4C6272F5FB5F133"
+    },
+    {
       "src": "tools/hung-worker-scanner.ps1",
       "dest": "tools/hung-worker-scanner.ps1",
       "sha256": "9BB83C946F0FA17B7C3977FB231EB296C3D06A3FC528E13627F933E565AB85AB"
@@ -180,6 +200,16 @@
       "src": "tools/idle-work-scheduling-tests.ps1",
       "dest": "tools/idle-work-scheduling-tests.ps1",
       "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
+    },
+    {
+      "src": "tools/merge-proof-tests.ps1",
+      "dest": "tools/merge-proof-tests.ps1",
+      "sha256": "6CFC5361F5C0FD8ACF2F5EDF2F9B96F045A94643369DAB0A38F05271FC606FCB"
+    },
+    {
+      "src": "tools/merge-proof.ps1",
+      "dest": "tools/merge-proof.ps1",
+      "sha256": "F7A832C98716C625D4459001741C55BFDE7154A710EC0029423F0F8C281BC779"
     },
     {
       "src": "tools/merge-readiness.ps1",
@@ -348,3 +378,4 @@
     }
   ]
 }
+
