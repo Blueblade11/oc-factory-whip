@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic tests for tools/model-drift-guard.ps1 (T501 / #646).
 

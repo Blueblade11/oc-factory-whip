@@ -1,4 +1,4 @@
-# harness.ps1 - OpenCode project execution harness: task board engine.
+﻿# harness.ps1 - OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -1971,7 +1971,7 @@ function Resolve-IssueTracker {
     }
     $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath
     if ($cfg) { return @{ repo = $cfg.repo; visibility = $cfg.visibility; source = 'project' } }
-    # Fallback: git origin (convenience) — but only as a hint, not a configured tracker.
+    # Fallback: git origin (convenience) - but only as a hint, not a configured tracker.
     return $null
 }
 
@@ -2499,10 +2499,16 @@ function Get-AdmissionChangedFiles {
     if (-not $Base -or -not $Head) {
         throw 'merge-admission needs a diff source: -Files <list>, or -Base <ref> -Head <ref> (git diff). Refusing (fail closed).'
     }
+    # EAP Continue around native git call: PS5.1 turns stderr 2>&1 into terminating
+    # ErrorRecord under EAP Stop (C4/T509). Preserve fail-closed semantics.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try { $out = @(git -C $ProjectRoot diff --name-status -M "$Base...$Head" 2>&1) }
-    catch { throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
-    if ($LASTEXITCODE -ne 0) {
-        throw "merge-admission: git diff '$Base...$Head' failed (exit $LASTEXITCODE): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
+    catch { $ErrorActionPreference = $prevEap; throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
+    $gitExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($gitExit -ne 0) {
+        throw "merge-admission: git diff '$Base...$Head' failed (exit $gitExit): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
     }
     $result = @()
     foreach ($line in $out) {

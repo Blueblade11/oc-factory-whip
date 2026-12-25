@@ -1,4 +1,4 @@
-# context-budget-lint-tests.ps1 - hermetic tests for context-budget-lint.ps1
+﻿# context-budget-lint-tests.ps1 - hermetic tests for context-budget-lint.ps1
 # (T312, issue #355). Temp fixtures only; the real machine config is never read
 # (the global instruction-file target is always overridden or skipped).
 #

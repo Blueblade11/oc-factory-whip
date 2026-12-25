@@ -1,4 +1,4 @@
-# pdg-build.ps1 - canonical Package Dependency Graph (PDG) builder.
+﻿# pdg-build.ps1 - canonical Package Dependency Graph (PDG) builder.
 #
 # Derives packages/layers/edges from modules/*/manifest.json + explicit overrides,
 # canonicalizes (sorted keys, UTF-8 no BOM, stable SHA-256), and writes

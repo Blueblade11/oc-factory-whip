@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/agent-definition-sync.ps1 (T417 / issue #524).

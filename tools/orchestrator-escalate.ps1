@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Stuck-detection escalation from lightweight qwen3.5 Oscar to a

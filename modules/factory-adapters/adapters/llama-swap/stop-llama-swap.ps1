@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Stop/recovery for the Phase 1 llama-swap router (issue #53, board PH3).

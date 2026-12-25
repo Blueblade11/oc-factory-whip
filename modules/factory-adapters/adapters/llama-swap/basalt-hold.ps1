@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 basalt-hold.ps1 - llama-swap adapter for Basalt-Ada (issue #53, Phase 0/1 design)
 

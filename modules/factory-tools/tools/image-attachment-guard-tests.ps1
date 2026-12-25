@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Hermetic tests for tools/image-attachment-guard.ps1 (T497 / issue #627).

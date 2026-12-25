@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic test suite for tools/boundary-check.ps1 (board task T067, phase 2;
     host-agnostic defaults + host profile: T353 / issue #434).

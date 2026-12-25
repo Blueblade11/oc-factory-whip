@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Hermetic tests for T499 / #642 (turbo toggle, gate short-circuit, overnight Oscar).
 # PowerShell 7+ only (PS7-only policy, T397/#489). Temp fixtures only; no live config or processes touched.
 $ErrorActionPreference = 'Stop'

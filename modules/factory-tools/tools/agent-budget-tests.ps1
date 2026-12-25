@@ -1,4 +1,4 @@
-# Hermetic tests for tools/agent-budget.ps1
+﻿# Hermetic tests for tools/agent-budget.ps1
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
@@ -262,7 +262,7 @@ $joinedM = ($r.Out -join "`n")
 Assert-True 'T446 missing gate fails closed exit 2' ($r.Code -eq 2)
 Assert-True 'T446 missing gate reason surfaced' ($joinedM -match 'gate script not found')
 
-# T446-7 (corrective): engine invocation pattern — -StatePath passed, NO -GateScriptPath.
+# T446-7 (corrective): engine invocation pattern - -StatePath passed, NO -GateScriptPath.
 # Root cause: repoRoot was computed only when -StatePath was absent, so default gate
 # path resolved to Join-Path $null -> ParameterBindingException. Hermetic via temp repo layout.
 $root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-engine-$([guid]::NewGuid())"

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for tools\z-delegation-gate.ps1.
 

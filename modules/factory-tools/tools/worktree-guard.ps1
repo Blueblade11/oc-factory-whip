@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Worktree existence / liveness guard (T464 / issue #589, Class 2).

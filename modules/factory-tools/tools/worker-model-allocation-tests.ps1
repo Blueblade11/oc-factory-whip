@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 $auditScript = Join-Path $PSScriptRoot 'worker-model-audit.ps1'

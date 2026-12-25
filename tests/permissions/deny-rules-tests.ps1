@@ -1,4 +1,4 @@
-# tests/permissions/deny-rules-tests.ps1 - acceptance tests for issue #211 / T101.
+﻿# tests/permissions/deny-rules-tests.ps1 - acceptance tests for issue #211 / T101.
 #
 # This file is BOTH:
 #   (a) the regression guard that keeps the committed deny rules from being

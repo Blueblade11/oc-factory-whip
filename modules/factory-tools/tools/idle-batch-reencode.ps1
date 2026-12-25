@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Idle-gated CRF24 batch re-encode workflow (T311, issue #353).

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic FIFO dispatch queue helper for tools/dispatch-gate.ps1 (T366 / #453).

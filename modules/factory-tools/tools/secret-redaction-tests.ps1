@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline tests for tools\secret-redaction.ps1 (T063 / issue #106).
 

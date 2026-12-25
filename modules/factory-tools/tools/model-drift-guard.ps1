@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic READ-ONLY drift guard for the OpenCode default model (T501 / #646).

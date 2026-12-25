@@ -1,4 +1,4 @@
-# agent-budget.ps1 - centralized atomic active-agent budget manager.
+﻿# agent-budget.ps1 - centralized atomic active-agent budget manager.
 #
 # A single durable state file governs ALL agent sessions (top-level workers and
 # child agents). Every active agent consumes one slot regardless of spawn path.
@@ -50,7 +50,7 @@ $ErrorActionPreference = 'Stop'
 #   module source : <repo>\modules\factory-tools\tools  -> <repo>
 # The orchestration/ marker decides which parent is the root.
 # IMPORTANT: compute unconditionally (engine passes -StatePath; gate default
-# path also depends on repoRoot) — see T446/#540 corrective fix.
+# path also depends on repoRoot) - see T446/#540 corrective fix.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
     $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Read-only git hygiene audit: worktrees, local branches, stashes and primary-branch divergence (T338, #278).

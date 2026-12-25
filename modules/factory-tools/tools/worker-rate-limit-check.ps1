@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Periodic (10-minute) subagent rate-limit check + model cool-off (T097, issue #204).
 
@@ -28,7 +28,7 @@
     marking / tests).
 
     Outputs a JSON summary (checked_at, sessions_scanned, detected models,
-    cooled models, active cooldowns, and next_selection — a selector preview
+    cooled models, active cooldowns, and next_selection - a selector preview
     invoked with -NoRotationAdvance -SkipLocalProbe showing the next-priority
     model/chain after cooldown; pass -ExcludeLocalModels to preview the
     local-maintenance chain).

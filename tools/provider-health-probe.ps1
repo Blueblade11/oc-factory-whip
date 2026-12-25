@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     T331 (#399): parallel, cached provider liveness probes for dispatch-time
     worker-model selection.
