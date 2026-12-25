@@ -90,17 +90,16 @@ task ID get their title/body edited (`gh issue edit`) to the prefixed format;
 record/confirm the board ID first; never renumber existing tasks, never
 duplicate issues, preserve history.
 
-#### Known gap: issue-first is documented but not enforced at intake (#558 / T449)
+#### Issue-first enforcement (automated, #558 / T449)
 
-**Root cause to fix:** the issue-intake layer (#4) and hard rule 7 rely
-entirely on orchestrator discipline at task-creation time. `harness.ps1 init`
-scaffolds a board without recording or creating the project's issue tracker,
-and `harness.ps1 add` accepts tasks with no issue link and no warning;
-`issue-map` validation exists but is only ever run manually during onboarding
-(step 4 above). Policy without a gate drifts — untracked work is silently
-possible.
+**Root cause (fixed by automation):** the issue-intake layer (#4) and hard rule 7
+relied on orchestrator discipline at task-creation time. `harness.ps1 init`
+scaffolded a board without recording the project's issue tracker, and
+`harness.ps1 add` accepted tasks with no issue link and no warning; `issue-map`
+validation existed but was only ever run manually during onboarding (step 4
+above). Policy without a gate drifts - untracked work is silently possible.
 
-**Evidence (2026-12-23, D:\agentic-job-search):** 17 board tasks (T001–T017)
+**Evidence (2026-12-23, D:\agentic-job-search):** 17 board tasks (T001-T017)
 were created across two sessions with zero GitHub issues until the owner
 noticed and directed a manual backfill; separately, 11 issues were mis-filed
 into this repo's tracker because nothing steered task intake to the correct
@@ -108,13 +107,23 @@ repo. The same class of gap was independently confirmed for dependency
 enforcement (`Get-NextTasks` selects on status alone; `deps` are not checked
 at dispatch).
 
-**Fix (tracked in #558 / board T449):** `init` records the tracker in
-`PROJECT.md`; `add` files/links a `Tnnn:`-prefixed issue (or refuses loudly
-when no tracker is configured); a `sync --issues` verb reconciles board ↔
-tracker and detects this gap; docs updated accordingly. Until that lands,
-every `add` must be followed immediately by a manual `gh issue create` and
-cross-link in the task description — the backfill above is what non-automation
-looks like in practice.
+**Automation (T449, #558):**
+- `harness.ps1 init -Project <p> -IssueRepo <owner/repo> [-IssueVisibility public|private|internal]`
+  records the tracker in `.harness/PROJECT.md` (repo slug + visibility).
+- `harness.ps1 add ... -AutoIssue [-GhExe gh]` auto-creates a GitHub issue with
+  the mandatory `Tnnn: <title>` prefix and writes the issue number into the task
+  description/record. `-Issue`/`-IssueNumber` links an existing issue manually.
+  When a tracker is configured, `add` refuses (fail-closed) unless `-AutoIssue`
+  or `-Issue`/`-IssueNumber` is supplied (`-NoIssueCheck` is an explicit
+  override). When no tracker is configured, `add` warns loudly and allows legacy
+  creation (backward compat) — configure the tracker to enable enforcement.
+- `harness.ps1 sync -Project <p> -SyncIssues [-IssueRepo <owner/repo>] [-GhExe gh]`
+  reconciles board <-> tracker: creates missing issues for unlinked tasks and
+  reports closed/open-vs-task-status mismatches (the T001-T017 gap class).
+
+Manual `gh issue create` remains valid, but the engine now provides the default
+enforced path so new work does not depend on operator memory.
+
 
 ### 5. Lifecycle proof
 - Exercise the full loop on a **bookkeeping** task (not product work):
