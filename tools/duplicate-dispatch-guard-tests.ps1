@@ -1,19 +1,111 @@
 ﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Hermetic mutation-resistant tests for T548 duplicate-dispatch guard (#513).
+    Covers: first allowed + state, duplicate refused + no slot consume,
+    wiring into real worker-dispatch-retry.ps1 requeue path, agent-budget
+    acquire/release contract (AGENT_BUDGET_GATE_VERDICT_FIXTURE), TTL/stale,
+    -Release, different task IDs independently.
+#>
 $ErrorActionPreference = 'Stop'
+$pass = 0; $fail = 0
+function Assert($name, $cond, $detail = '') {
+    if ($cond) { $script:pass++; Write-Host "  PASS  $name" }
+    else { $script:fail++; Write-Host "  FAIL  $name $detail" }
+}
+function Invoke-Guard([string[]]$gargs) {
+    $ps = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1')) + $gargs
+    # Start-Process -ArgumentList joins with spaces on PS5.1 without quoting; use direct invocation
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $out = & $ps @argList 2>&1
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $old
+    return [pscustomobject]@{ Code = $code; Out = ($out -join "`n"); Err = '' }
+}
+function BudgetState([string]$p) {
+    if (-not (Test-Path $p)) { return @{ slots = @() } }
+    return (Get-Content $p -Raw | ConvertFrom-Json)
+}
+
 $tmp = Join-Path $env:TEMP "ddg-$(Get-Random)"
 New-Item -ItemType Directory -Path $tmp | Out-Null
-$sp = Join-Path $tmp 'inflight.json'
+$fixture = Join-Path $tmp 'gate-go.json'
+@{ verdict='GO'; reason='hermetic T548 fixture' } | ConvertTo-Json | Set-Content $fixture
+$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $fixture
+
 try {
-    # first dispatch allowed
-    & "$PSScriptRoot\duplicate-dispatch-guard.ps1" -TaskId T1 -StatePath $sp | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "first dispatch not allowed" }
-    # duplicate refused
-    & "$PSScriptRoot\duplicate-dispatch-guard.ps1" -TaskId T1 -StatePath $sp 2>$null
-    if ($LASTEXITCODE -ne 2) { throw "duplicate not refused" }
-    # queue path
-    & "$PSScriptRoot\duplicate-dispatch-guard.ps1" -TaskId T1 -StatePath $sp -Queue | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "queue failed" }
-    Write-Host "PASS: duplicate-dispatch-guard-tests (3/0)"
+    $sp = Join-Path $tmp 'inflight.json'
+    $bs = Join-Path $tmp 'agent-budget.json'
+
+    # (f) first dispatch allowed + state assertion
+    $r1 = Invoke-Guard @('-TaskId','T1','-Owner','w1','-SessionId','ses-1','-StatePath',$sp,'-BudgetStatePath',$bs)
+    Assert 'first dispatch allowed (exit 0)' ($r1.Code -eq 0) ("got=$($r1.Code)")
+    $reg = Get-Content $sp -Raw | ConvertFrom-Json
+    Assert 'first dispatch records in-flight entry' (@($reg.inFlight).Count -eq 1 -and $reg.inFlight[0].taskId -eq 'T1' -and $reg.inFlight[0].sessionId -eq 'ses-1')
+    $b1 = BudgetState $bs
+    Assert 'first dispatch acquires 1 real agent-budget slot' (@($b1.slots).Count -eq 1 -and $b1.slots[0].task_id -eq 'T1')
+
+    # (b) duplicate refused + observable state + no slot consume
+    $r2 = Invoke-Guard @('-TaskId','T1','-Owner','w1','-StatePath',$sp,'-BudgetStatePath',$bs)
+    Assert 'duplicate refused (exit 2)' ($r2.Code -eq 2) ("got=$($r2.Code)")
+    Assert 'refusal names in-flight task' ($r2.Out -match 'duplicate dispatch refused: task T1')
+    $b2 = BudgetState $bs
+    Assert 'refusal consumes no agent-budget slot' (@($b2.slots).Count -eq 1)
+    Assert 'refusal leaves registry with exactly one in-flight entry' (@((Get-Content $sp -Raw | ConvertFrom-Json).inFlight).Count -eq 1)
+
+    # (e) different task allowed independently (maxChildrenPerParent=2 pattern)
+    $r3 = Invoke-Guard @('-TaskId','T2','-Owner','w1','-StatePath',$sp,'-BudgetStatePath',$bs)
+    Assert 'different task allowed (exit 0)' ($r3.Code -eq 0) ("got=$($r3.Code)")
+    Assert 'two tasks hold two real slots' (@((BudgetState $bs).slots).Count -eq 2)
+
+    # (d) -Release clears in-flight and frees real slot; allows redispatch
+    $r4 = Invoke-Guard @('-TaskId','T1','-Owner','w1','-StatePath',$sp,'-BudgetStatePath',$bs,'-Release')
+    Assert 'release allowed (exit 0)' ($r4.Code -eq 0)
+    Assert 'release frees real budget slot' (@((BudgetState $bs).slots).Count -eq 1)
+    $r5 = Invoke-Guard @('-TaskId','T1','-Owner','w1','-StatePath',$sp,'-BudgetStatePath',$bs)
+    Assert 'redispatch after release allowed' ($r5.Code -eq 0) ("got=$($r5.Code)")
+    Assert 'redispatch holds 2 slots again' (@((BudgetState $bs).slots).Count -eq 2)
+
+    # (c) TTL/stale expiry allows redispatch and reaps stale budget slot
+    $staleSp = Join-Path $tmp 'stale.json'
+    $staleBs = Join-Path $tmp 'stale-budget.json'
+    $old = (Get-Date).ToUniversalTime().AddSeconds(-1200).ToString('o')
+    [pscustomobject]@{ inFlight = @([pscustomobject]@{ taskId='T9'; owner='w1'; sessionId='dead-ses'; slotId='slot-dead'; timestamp=$old }) } | ConvertTo-Json -Depth 8 | Set-Content $staleSp
+    @{ version=1; maxTotal=20; maxChildrenPerParent=2; slots=@([pscustomobject]@{ slot_id='slot-dead'; kind='top-level'; parent_slot=$null; depth=0; owner='w1'; task_id='T9'; acquired_at=$old; lease_expires_at=$old }) } | ConvertTo-Json -Depth 8 | Set-Content $staleBs
+    $r6 = Invoke-Guard @('-TaskId','T9','-Owner','w1','-StatePath',$staleSp,'-BudgetStatePath',$staleBs,'-TtlSec','600')
+    Assert 'stale in-flight entry does not block redispatch' ($r6.Code -eq 0) ("got=$($r6.Code)")
+    $staleReg = Get-Content $staleSp -Raw | ConvertFrom-Json
+    Assert 'stale entry pruned, fresh entry recorded' (@($staleReg.inFlight).Count -eq 1 -and $staleReg.inFlight[0].slotId -ne 'slot-dead')
+    Assert 'stale budget slot reaped and replaced' (@((BudgetState $staleBs).slots).Count -eq 1 -and (BudgetState $staleBs).slots[0].slot_id -ne 'slot-dead')
+
+    # (a) WIRING: real worker-dispatch-retry.ps1 requeue path calls guard end-to-end
+    $hDir = Join-Path $tmp 'harness'
+    New-Item -ItemType Directory -Path $hDir | Out-Null
+    @{ T1='Ready'; T2='Ready' } | ConvertTo-Json | Set-Content (Join-Path $hDir 'tasks.json')
+    $err = 'ECONNREFUSED 127.0.0.1:8090'
+    $hdrArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\worker-dispatch-retry.ps1",
+                 '-HarnessDir',$hDir,'-FailureText',$err,'-Task','T1','-SessionID','ses-live',
+                 '-DuplicateGuardStatePath',$sp,'-DuplicateGuardScriptPath',"$PSScriptRoot\duplicate-dispatch-guard.ps1",
+                 '-EvidenceDir',(Join-Path $tmp 'ev'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
+    $ps = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $wOut = & $ps @hdrArgs 2>&1
+    $wCode = $LASTEXITCODE
+    Assert 'real dispatch path invokes guard on requeue (T1 allowed)' ($wCode -eq 0 -and ($wOut -join "`n") -match '"action"\s*:\s*"requeued"') ("code=$($wCode)")
+    # now T1 is in-flight in the same registry (owner worker-dispatch-retry); second requeue of T1 must be refused
+    $hdrArgs2 = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
+                  '-HarnessDir',$hDir,'-FailureText',$err,'-Task','T1',
+                  '-DuplicateGuardStatePath',$sp,'-DuplicateGuardScriptPath',(Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1'),
+                  '-EvidenceDir',(Join-Path $tmp 'ev'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
+    $wOut2 = & $ps @hdrArgs2 2>&1
+    $wCode2 = $LASTEXITCODE
+    Assert 'real dispatch path refuses duplicate T1 via guard' ($wCode2 -eq 0 -and ($wOut2 -join "`n") -match '"action"\s*:\s*"duplicate-refused"') ("code=$($wCode2); out=$wOut2")
+
+    Write-Host "RESULTS: $pass passed, $fail failed"
+    if ($fail -gt 0) { exit 1 }
 } finally {
+    Remove-Item Env:\AGENT_BUDGET_GATE_VERDICT_FIXTURE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
+exit 0

@@ -83,6 +83,8 @@ param(
     [string]$RegistryDir = $null,
     [string]$CooldownStatePath = $null,
     [string]$RotationStatePath = $null,
+    [string]$DuplicateGuardStatePath = $null,
+    [string]$DuplicateGuardScriptPath = $null,
     [int]$Depth = 1,
     [int]$MaxRetries = 5,
     [switch]$ExcludeLocalModels
@@ -758,6 +760,40 @@ try {
             $notes.Add("session $($ev.session) is active; no duplicate dispatch for $taskId")
             $actionLog.Add($decision)
             continue
+        }
+
+        # D-224 / T548: deterministic duplicate-dispatch guard at the real
+        # re-queue acquisition point. Refuses (exit 2) a duplicate in-flight
+        # dispatch of the same task; allowed acquisitions consume one real
+        # agent-budget slot via the guard. Opt-in parameters keep hermetic
+        # existing tests isolated from machine-local guard state.
+        $guardScript = if ($DuplicateGuardScriptPath) { $DuplicateGuardScriptPath } else { Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1' }
+        if ((Test-Path -LiteralPath $guardScript) -and -not $readOnly -and $DuplicateGuardStatePath) {
+            $guardState = if ($DuplicateGuardStatePath) { $DuplicateGuardStatePath } else { Join-Path (Split-Path -Parent $RetryStatePath) 'dispatch-inflight.json' }
+            $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$taskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState)
+            if ($ev.session) { $gArgs += @('-SessionId',[string]$ev.session) }
+            $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+            $go = [System.IO.Path]::GetTempFileName()
+            $ge = [System.IO.Path]::GetTempFileName()
+            try {
+                $gProc = Start-Process -FilePath $psExeGuard -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $go -RedirectStandardError $ge
+            } finally {
+                Remove-Item -LiteralPath $go,$ge -Force -ErrorAction SilentlyContinue
+            }
+            if ($gProc.ExitCode -eq 2) {
+                $decision.action = 'duplicate-refused'
+                $decision.reason = 'duplicate-in-flight-dispatch'
+                $notes.Add("task $taskId duplicate in-flight dispatch refused by D-224 guard; no slot consumed")
+                $actionLog.Add($decision)
+                continue
+            }
+            if ($gProc.ExitCode -ne 0) {
+                $decision.action = 'guard-error'
+                $decision.reason = "duplicate-guard-exit-$($gProc.ExitCode)"
+                $notes.Add("task $taskId D-224 guard failed closed (exit $($gProc.ExitCode)); no re-queue")
+                $actionLog.Add($decision)
+                continue
+            }
         }
 
         $existing = @($queue | Where-Object { $_.task -eq $taskId -and $_.state -eq 'queued' })
