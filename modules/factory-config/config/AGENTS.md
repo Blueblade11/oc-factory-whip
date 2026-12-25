@@ -13,11 +13,11 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 **Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate; independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
 
 **Triggers (when X -> load Y; HR = `harness-rules` skill):**
-- dispatch/429 -> HR ┬ºModel routing; worker-model-allocation.md
-- stop-all -> HR ┬ºStop-all
-- merge/G1-G8 -> HR ┬ºMerge & GitHub; autonomous-merge-policy.md; human-auth
-- G7/owner -> HR ┬ºG7; owner-decisions.md (`question` tool)
-- issue/PR -> HR ┬ºIssue targets; upstream-pr-identity
+- dispatch/429 -> HR Γö¼┬║Model routing; worker-model-allocation.md
+- stop-all -> HR Γö¼┬║Stop-all
+- merge/G1-G8 -> HR Γö¼┬║Merge & GitHub; autonomous-merge-policy.md; human-auth
+- G7/owner -> HR Γö¼┬║G7; owner-decisions.md (`question` tool)
+- issue/PR -> HR Γö¼┬║Issue targets; upstream-pr-identity
 - deploy/restore -> environment-reference; harness-token-hygiene.md
 - Godot/GUI -> active host overlay skill (`headless-godot-policy`)
 - token audit -> harness-token-hygiene.md; context-budget.md
