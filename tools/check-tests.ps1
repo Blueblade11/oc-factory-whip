@@ -1,4 +1,4 @@
-# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
+﻿# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
 # Builds a throwaway tree, so no real repo files are touched.
 
 [CmdletBinding()]
@@ -105,6 +105,21 @@ try {
     "README.md" | Set-Content -LiteralPath $cf -Encoding UTF8
     $docs = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf -Quiet 2>&1
     Assert 'T099-k docs-only changed set exits 0' ($LASTEXITCODE -eq 0)
+
+    # 11. Repo-relative changed path is NOT read as a pathfile (F3 regression).
+    Set-Content -LiteralPath (Join-Path $tmp 'tools\a.ps1') -Value "x" -Encoding UTF8
+    $direct = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles 'tools/a.ps1' -List 2>&1
+    Assert 'T099-l repo-relative path maps to suite (not 0)' (
+        ("$direct" -match 'a-tests\.ps1') -and ("$direct" -notmatch '51 suite')
+    )
+
+    # 12. Multiple repo-relative paths do not full-fallback unless unknown.
+    $cf2 = Join-Path $tmp 'changed2.txt'
+    "tools/a.ps1`ntools/b.ps1" | Set-Content -LiteralPath $cf2 -Encoding UTF8
+    $multi = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $tmp -ChangedFiles $cf2 -List 2>&1
+    Assert 'T099-m multiple repo-relative paths map (not full fallback)' (
+        ("$multi" -match 'a-tests\.ps1') -and ("$multi" -match 'b-tests\.ps1')
+    )
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

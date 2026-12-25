@@ -95,7 +95,13 @@ function Get-ChangedPathList {
     if ($PathFile) { $candidates += $PathFile }
     foreach ($item in $candidates) {
         if ([string]::IsNullOrWhiteSpace($item)) { continue }
-        if (Test-Path -LiteralPath $item -PathType Leaf) {
+        $isPathFile = $false
+        if ($PathFile -and $item -eq $PathFile -and (Test-Path -LiteralPath $item -PathType Leaf)) { $isPathFile = $true }
+        elseif (Test-Path -LiteralPath $item -PathType Leaf) {
+            $ext = [System.IO.Path]::GetExtension($item).ToLowerInvariant()
+            if ($ext -in @('.txt', '.list')) { $isPathFile = $true }
+        }
+        if ($isPathFile) {
             $out += @(Get-Content -LiteralPath $item | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         } else {
             $out += $item
@@ -186,7 +192,7 @@ foreach ($suite in $selectedSuites) {
     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
     if (Test-SuiteRequiresPs7 -Path $suite -and $PSVersionTable.PSEdition -ne 'Core') {
         $skipped++
-        if (-not $Quiet) { Write-Host "check: SKIP (PS7-only) $rel" }
+        Write-Host "check: SKIP (PS7-only) $rel" 
         continue
     }
     if (-not $Quiet) { Write-Host "check: running $rel" }

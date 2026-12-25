@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Hermetic tests for T499 / #642 (turbo toggle, gate short-circuit, overnight Oscar).
 # PowerShell 7+ only (PS7-only policy, T397/#489). Temp fixtures only; no live config or processes touched.
 $ErrorActionPreference = 'Stop'
@@ -77,17 +77,19 @@ try {
     }
     [System.IO.File]::WriteAllText($cfgPath, ($fixture | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
     $overnight = Join-Path $root 'overnight-oscar.ps1'
-    $r = Run-Script $overnight @('-Status', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $turboScript = Join-Path $tmp 'dispatch-turbo.ps1'
+    Copy-Item -LiteralPath $turbo -Destination $turboScript -Force
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Status', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 'overnight status DAYTIME initially' ($r.out -match 'DAYTIME')
 
     # Health-check refusal when unreachable (point at dead port)
-    $r = Run-Script $overnight @('-Enable', '-ConfigPath', $cfgPath, '-StatePath', $statePath, '-HealthUrl', 'http://127.0.0.1:1/v1/models')
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-ConfigPath', $cfgPath, '-StatePath', $statePath, '-HealthUrl', 'http://127.0.0.1:1/v1/models')
     Assert-True 'overnight enable fails closed on unreachable llama-swap' ($r.exit -ne 0)
     $still = Read-JsonStrictSafe $cfgPath
     Assert-True 'config unchanged after failed enable' ($still.model -eq 'opencode-go/hy4-flash')
 
     # Enable with -SkipHealthCheck (simulates healthy llama-swap)
-    $r = Run-Script $overnight @('-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     $after = Read-JsonStrictSafe $cfgPath
     Assert-True 'enable switches top+orchestrator to qwen3.5-9b' ($r.exit -eq 0 -and $after.model -eq 'llama-local/qwen3.5-9b' -and $after.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
     $r = Run-Script $overnight @('-Status', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
@@ -95,16 +97,16 @@ try {
     Assert-True 'backup created before edit' ((Get-ChildItem (Join-Path (Split-Path -Parent $cfgPath) 'backups\overnight-oscar') -ErrorAction SilentlyContinue).Count -ge 1)
 
     # Restore
-    $r = Run-Script $overnight @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Restore', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     $restored = Read-JsonStrictSafe $cfgPath
     Assert-True 'restore returns exact daytime models' ($r.exit -eq 0 -and $restored.model -eq 'opencode-go/hy4-flash' -and $restored.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
 
     # Undeclared target model refused
-    $r = Run-Script $overnight @('-Enable', '-SkipHealthCheck', '-Model', 'llama-local/no-such-model', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', 'llama-local/no-such-model', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 'undeclared target model refused' ($r.exit -ne 0)
 
     # Re-enable 9b takeover for overnight-lock + escalation tests
-    $r = Run-Script $overnight @('-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 're-enable 9b for lock/escalation tests' ($r.exit -eq 0)
 
     # Overnight lock on cooldown-fallback cron
