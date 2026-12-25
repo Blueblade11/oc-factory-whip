@@ -259,9 +259,9 @@ try {
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'G7 cooldown drained -> exit 0 with 10s delay' ($code -eq 0 -and $j.recommendedDelaySec -eq 10) "exit=$code delay=$($j.recommendedDelaySec)"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath (Join-Path $env:TEMP 'g8-state.json') -Now $now -NoRecord 2>&1 | Out-String
     Assert 'G8 human line format' ($out -match '\[GO\] cpu=10% cores=16 waveTrees=1 waveThreads=10 .*child=standard delay=4s cooldown=0s - ') "out=$out"
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -EstimateChildCost godot -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath (Join-Path $env:TEMP 'g9-state.json') -EstimateChildCost godot -Now $now -NoRecord -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'G9 -EstimateChildCost alias classifies godot' ($j.costClass -eq 'heavy' -and $j.childThreads -eq 38) "class=$($j.costClass) threads=$($j.childThreads)"
     $sp = New-StatePath 'cli-norecord'
@@ -286,7 +286,7 @@ try {
         if ($c) { $otherHost = $c.Source }
     }
     if ($otherHost) {
-        $out = & $otherHost -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Now $now -NoRecord -Json 2>&1 | Out-String
+        $out = & $otherHost -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath (Join-Path $env:TEMP 'h4-state.json') -Now $now -NoRecord -Json 2>&1 | Out-String
         $code = $LASTEXITCODE
         $j = $out | ConvertFrom-Json
         Assert 'H4 other PowerShell edition agrees (GO/delay 4)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.recommendedDelaySec -eq 4) "exit=$code"
