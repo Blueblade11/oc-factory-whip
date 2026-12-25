@@ -101,7 +101,7 @@ Protocol gates also preserved via trigger table: G1-G8 + PR merge API + D-220 wa
 | Check | Result |
 |---|---|
 | `pwsh -NoProfile -File tools/module-layout-tests.ps1` (PS7) | 122 passed, 0 failed |
-| `pwsh -NoProfile -File tools/module-layout-tests.ps1` (PS5.1) | see final run note below |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/module-layout-tests.ps1` (PS5.1) | 122 passed, 0 failed |
 | `pwsh -NoProfile -File tools/factory-modules.ps1 verify` | PASS: 8 module(s) verified (factory-adapters, factory-agents, factory-commands, factory-config, factory-core, factory-skills, factory-themes, factory-tools) |
 | `pwsh -NoProfile -File tools/syntax-guard.ps1 -Root . -Recurse` | OK (224 file(s) checked) |
 | `pwsh -NoProfile -File modules/factory-core/engine/harness-tests.ps1` | Pre-existing environment failure at line 2354 (`$hLock` null after lock-holder Start-Process; 253 PASS lines, 0 FAIL lines before terminating InvalidOperation). Untouched by this change (baseline @ `6447b946` exhibits identical failure). |
