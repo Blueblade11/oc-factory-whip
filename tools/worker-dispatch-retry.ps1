@@ -271,7 +271,17 @@ function Classify-Failure {
                 Record-Worker429Event -TaskId '' -SessionId '' -Model $m -Worktree '' -Source 'worker-dispatch-retry' | Out-Null
                 # Sanctioned swap-model path (D-224): rotate away from the failing model.
                 try {
-                    $sel = & (Join-Path $PSScriptRoot 'worker-model-select.ps1') -ExcludeModel $m 2>&1 | Out-Null
+                    $selectorPath = if ($env:WORKER_SWAP_SELECTOR) { $env:WORKER_SWAP_SELECTOR } else { Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+                    $selArgs = @('-ExcludeModel', $m)
+                    if ($env:WORKER_ROTATION_STATE_PATH) { $selArgs += @('-RotationStatePath', $env:WORKER_ROTATION_STATE_PATH) }
+                    $selOut = & $selectorPath @selArgs 2>&1
+                    $rotated = $null
+                    try {
+                        $parsed = ($selOut | Out-String) | ConvertFrom-Json
+                        if ($parsed.selected_model) { $rotated = [string]$parsed.selected_model }
+                    } catch { }
+                    if (-not $rotated) { $rotated = ($selOut | Out-String).Trim() }
+                    Record-Worker429Event -TaskId '' -SessionId '' -Model $rotated -Worktree '' -Source 'swap-model' | Out-Null
                 } catch { }
             }
         } catch { }
