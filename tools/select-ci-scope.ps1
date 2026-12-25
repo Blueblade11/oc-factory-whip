@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Change-scoped CI selector for agent-facing PRs (T525 / issue #684).
@@ -80,6 +80,7 @@ function Get-CiScope {
     $harness = $false
     $moduleLayout = $false
     $targetedTools = $false
+    $dispatch = $false
     $fullFallback = $false
     foreach ($p in $norm) {
         $isHarness = Test-HarnessPath $p
@@ -88,15 +89,17 @@ function Get-CiScope {
         if ($isHarness) { $harness = $true }
         if ($isModule) { $moduleLayout = $true }
         if ($isTargeted) { $targetedTools = $true }
+        if ($p -match 'dispatch|turbo|agent-budget') { $dispatch = $true }
         $isKnown = $isHarness -or $isModule -or $isTargeted
         $isPs1 = $p.ToLowerInvariant().EndsWith('.ps1')
         if ($isPs1 -and -not $isKnown) { $fullFallback = $true }
     }
-    $docsOnly = ($norm.Count -gt 0) -and -not ($harness -or $moduleLayout -or $targetedTools -or $fullFallback)
+    $docsOnly = ($norm.Count -gt 0) -and -not ($harness -or $moduleLayout -or $targetedTools -or $dispatch -or $fullFallback)
     return [ordered]@{
         harness = [bool]$harness
         module_layout = [bool]$moduleLayout
         targeted_tools = [bool]$targetedTools
+        dispatch = [bool]$dispatch
         docs_only = [bool]$docsOnly
         full_fallback = [bool]$fullFallback
     }

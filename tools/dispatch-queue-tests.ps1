@@ -41,6 +41,8 @@ function Assert {
 
 $work = Join-Path $env:TEMP ('dispatch-queue-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+$turboPolicy = Join-Path $work 'dispatch-turbo.json'
+Set-Content -LiteralPath $turboPolicy -Value '{"turbo_enabled":false,"reason":"test"}' -Encoding ASCII
 $now = '2026-12-22T10:00:00Z'
 $nowT = ConvertTo-DispatchTime $now
 $seq = 0
@@ -93,7 +95,7 @@ try {
     Write-Host 'D. GO vs HOLD enqueue via CLI'
     $sp = New-StatePath 'go'
     $qp = New-QueuePath 'goq'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -QueuePath $qp -Now $now -Enqueue -Ticket 'GO1' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp -QueuePath $qp -Now $now -Enqueue -Ticket 'GO1' -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'D1 GO enqueue -> exit 0, verdict GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict)"
@@ -101,7 +103,7 @@ try {
 
     $sp2 = New-StatePath 'hold'
     $qp2 = New-QueuePath 'holdq'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp2 -QueuePath $qp2 -Now $now -Enqueue -Ticket 'HOLD1' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp2 -QueuePath $qp2 -Now $now -Enqueue -Ticket 'HOLD1' -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'D3 HOLD enqueue -> exit 3, verdict QUEUED' ($code -eq 3 -and $j.verdict -eq 'QUEUED') "exit=$code verdict=$($j.verdict)"
@@ -116,7 +118,7 @@ try {
 
     # ========================================================================
     Write-Host 'E. no duplicate ticket via CLI'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp2 -QueuePath $qp2 -Now $now -Enqueue -Ticket 'HOLD1' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp2 -QueuePath $qp2 -Now $now -Enqueue -Ticket 'HOLD1' -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     $qs = Read-DispatchQueue -Path $qp2
@@ -128,9 +130,9 @@ try {
     $qp3 = New-QueuePath 'priq'
     $sp3 = New-StatePath 'pri'
     # enqueue two holds with priorities
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -Enqueue -Ticket 'LOW' -Priority 1 -Json 2>&1 | Out-String
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -Enqueue -Ticket 'HIGH' -Priority 10 -Json 2>&1 | Out-String
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -QueueStatus -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -Enqueue -Ticket 'LOW' -Priority 1 -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -Enqueue -Ticket 'HIGH' -Priority 10 -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp3 -QueuePath $qp3 -Now $now -QueueStatus -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'F1 QueueStatus exit 0' ($code -eq 0)
@@ -144,16 +146,16 @@ try {
     # seed a queued ticket
     $st4 = Read-DispatchQueue -Path $qp4
     # ensure file exists by writing empty then enqueue via HOLD
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Enqueue -Ticket 'Q1' -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Enqueue -Ticket 'Q1' -Json 2>&1 | Out-String
     # dequeue while HOLD (CPU saturation) -> no mutation
     $before = (Get-Content -LiteralPath $qp4 -Raw)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Dequeue -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Dequeue -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $after = (Get-Content -LiteralPath $qp4 -Raw)
     Assert 'G1 dequeue on HOLD -> exit 2' ($code -eq 2)
     Assert 'G2 no mutation on HOLD dequeue' ($before -eq $after)
     # dequeue when GO -> releases
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Dequeue -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp4 -QueuePath $qp4 -Now $now -Dequeue -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'G3 dequeue on GO -> exit 0' ($code -eq 0)
@@ -165,9 +167,9 @@ try {
     Write-Host 'H. CancelTicket safe removal'
     $qp5 = New-QueuePath 'cancelq'
     $sp5 = New-StatePath 'cancelstate'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp5 -QueuePath $qp5 -Now $now -Enqueue -Ticket 'C1' -Json 2>&1 | Out-String
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp5 -QueuePath $qp5 -Now $now -Enqueue -Ticket 'C2' -Json 2>&1 | Out-String
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -QueuePath $qp5 -CancelTicket 'C1' -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp5 -QueuePath $qp5 -Now $now -Enqueue -Ticket 'C1' -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp5 -QueuePath $qp5 -Now $now -Enqueue -Ticket 'C2' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -QueuePath $qp5 -CancelTicket 'C1' -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'H1 CancelTicket exit 0' ($code -eq 0)
@@ -180,7 +182,7 @@ try {
     $qp6 = New-QueuePath 'norecordq'
     $sp6 = New-StatePath 'norecordstate'
     $beforeFiles = @(Get-ChildItem -LiteralPath $work -Recurse -Force).Count
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp6 -QueuePath $qp6 -Now $now -Enqueue -Ticket 'NR1' -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp6 -QueuePath $qp6 -Now $now -Enqueue -Ticket 'NR1' -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'I1 -NoRecord enqueue -> exit 3 QUEUED' ($code -eq 3 -and $j.verdict -eq 'QUEUED')
@@ -192,7 +194,7 @@ try {
     $qp7 = New-QueuePath 'corruptq'
     [System.IO.File]::WriteAllText($qp7, 'not-json')
     $sp7 = New-StatePath 'corruptstate'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp7 -QueuePath $qp7 -Now $now -Enqueue -Ticket 'CR1' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp7 -QueuePath $qp7 -Now $now -Enqueue -Ticket 'CR1' -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'J1 corrupt queue enqueue -> exit 3 QUEUED' ($code -eq 3 -and $j.verdict -eq 'QUEUED')
@@ -203,9 +205,9 @@ try {
     Write-Host 'K. restart resilience'
     $qp8 = New-QueuePath 'restartq'
     $sp8 = New-StatePath 'restartstate'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp8 -QueuePath $qp8 -Now $now -Enqueue -Ticket 'R1' -Priority 7 -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp8 -QueuePath $qp8 -Now $now -Enqueue -Ticket 'R1' -Priority 7 -Json 2>&1 | Out-String
     # read in a fresh process via a second invocation of QueueStatus
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -QueuePath $qp8 -QueueStatus -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -QueuePath $qp8 -QueueStatus -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'K1 restart: ticket survives' ($code -eq 0 -and $j.queueDepth -eq 1 -and $j.tickets[0].ticket -eq 'R1' -and $j.tickets[0].priority -eq 7)
@@ -214,8 +216,8 @@ try {
     Write-Host 'L. NextQueued alias'
     $qp9 = New-QueuePath 'aliasq'
     $sp9 = New-StatePath 'aliasstate'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp9 -QueuePath $qp9 -Now $now -Enqueue -Ticket 'AL1' -Json 2>&1 | Out-String
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp9 -QueuePath $qp9 -Now $now -NextQueued -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp9 -QueuePath $qp9 -Now $now -Enqueue -Ticket 'AL1' -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp9 -QueuePath $qp9 -Now $now -NextQueued -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'L1 -NextQueued releases ticket' ($code -eq 0 -and (@($j.released) -contains 'AL1'))
@@ -224,8 +226,8 @@ try {
     Write-Host 'M. MaxQueue enforcement'
     $qp10 = New-QueuePath 'maxq'
     $sp10 = New-StatePath 'maxstate'
-    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp10 -QueuePath $qp10 -Now $now -Enqueue -Ticket 'M1' -MaxQueue 1 -Json 2>&1 | Out-String
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp10 -QueuePath $qp10 -Now $now -Enqueue -Ticket 'M2' -MaxQueue 1 -Json 2>&1 | Out-String
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp10 -QueuePath $qp10 -Now $now -Enqueue -Ticket 'M1' -MaxQueue 1 -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $sp10 -QueuePath $qp10 -Now $now -Enqueue -Ticket 'M2' -MaxQueue 1 -Json 2>&1 | Out-String
     $code = $LASTEXITCODE
     $j = $out | ConvertFrom-Json
     Assert 'M1 queue full -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD')
@@ -243,8 +245,8 @@ try {
     if ($otherHost) {
         $qpN = New-QueuePath 'psq'
         $spN = New-StatePath 'psstate'
-        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spN -QueuePath $qpN -Now $now -Enqueue -Ticket 'PS1' -Json 2>&1 | Out-String
-        $baseArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-QueuePath',$qpN,'-QueueStatus','-Now',$now,'-Json')
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboPolicy -CpuPercent 90 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath $spN -QueuePath $qpN -Now $now -Enqueue -Ticket 'PS1' -Json 2>&1 | Out-String
+        $baseArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-TurboPolicyPath',$turboPolicy,'-StatePath',$spN,'-QueuePath',$qpN,'-QueueStatus','-Now',$now,'-Json')
         function Invoke-Raw { param([string]$Exe,[string[]]$ArgList)
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $Exe

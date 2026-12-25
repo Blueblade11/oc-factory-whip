@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/select-ci-scope.ps1 (T525 / issue #684).
@@ -24,6 +24,7 @@ $s = Scope @('README.md', 'docs/guide.md')
 Assert 'T1 docs-only: harness false' (-not $s.harness)
 Assert 'T1 docs-only: module_layout false' (-not $s.module_layout)
 Assert 'T1 docs-only: targeted_tools false' (-not $s.targeted_tools)
+Assert 'T1 docs-only: dispatch false' (-not $s.dispatch)
 Assert 'T1 docs-only: docs_only true' ($s.docs_only)
 Assert 'T1 docs-only: full_fallback false' (-not $s.full_fallback)
 
@@ -43,6 +44,16 @@ $s = Scope @('tools/foo.ps1')
 Assert 'T4 tool: targeted_tools true' ($s.targeted_tools)
 Assert 'T4 tool: docs_only false' (-not $s.docs_only)
 Assert 'T4 tool: full_fallback false' (-not $s.full_fallback)
+
+# T4b dispatch scope
+$s = Scope @('tools/dispatch-queue.ps1', 'tools/dispatch-turbo.json')
+Assert 'T4b dispatch: dispatch true' ($s.dispatch)
+Assert 'T4b dispatch: targeted_tools true' ($s.targeted_tools)
+Assert 'T4b dispatch: docs_only false' (-not $s.docs_only)
+
+# T4c non-dispatch tool
+$s = Scope @('tools/foo.ps1')
+Assert 'T4c non-dispatch: dispatch false' (-not $s.dispatch)
 
 # T5 unknown ps1 -> fail closed
 $s = Scope @('scripts/random.ps1')

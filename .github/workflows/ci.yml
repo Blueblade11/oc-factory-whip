@@ -27,6 +27,7 @@ jobs:
       harness: ${{ steps.scope.outputs.harness }}
       module_layout: ${{ steps.scope.outputs.module_layout }}
       targeted_tools: ${{ steps.scope.outputs.targeted_tools }}
+      dispatch: ${{ steps.scope.outputs.dispatch }}
       docs_only: ${{ steps.scope.outputs.docs_only }}
       full_fallback: ${{ steps.scope.outputs.full_fallback }}
     steps:
@@ -66,6 +67,7 @@ jobs:
           "harness=$($scope.harness.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "module_layout=$($scope.module_layout.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "targeted_tools=$($scope.targeted_tools.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "dispatch=$($scope.dispatch.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "docs_only=$($scope.docs_only.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "full_fallback=$($scope.full_fallback.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -215,6 +217,82 @@ jobs:
           path: factory-modules-verify.log
           if-no-files-found: warn
 
+  dispatch_ps51:
+    name: Dispatch suites (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    needs: [changes, preflight]
+    if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch queue tests (PS 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/dispatch-queue-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-queue-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-queue (PS 5.1) FAILED'; exit 1 }
+      - name: Dispatch gate tests (PS 5.1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/dispatch-gate-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-winps.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate (PS 5.1) FAILED'; exit 1 }
+      - name: Dispatch turbo tests (PS 5.1 - skipped, requires PS7)
+        shell: pwsh
+        run: |
+          Write-Host 'SKIP (PS7-only): tools/dispatch-turbo-tests.ps1'
+      - name: Archive dispatch logs (PS 5.1)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dispatch-logs-winps
+          path: |
+            dispatch-queue-winps.log
+            dispatch-gate-winps.log
+          if-no-files-found: warn
+
+  dispatch_ps7:
+    name: Dispatch suites (PowerShell 7)
+    runs-on: windows-latest
+    needs: [changes, preflight]
+    if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-queue-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-queue (PS 7) FAILED'; exit 1 }
+      - name: Dispatch gate tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-gate-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate (PS 7) FAILED'; exit 1 }
+      - name: Dispatch turbo tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-turbo-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-turbo-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-turbo (PS 7) FAILED'; exit 1 }
+      - name: Dispatch gate owner tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-gate-owner-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-owner-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate-owner (PS 7) FAILED'; exit 1 }
+      - name: Archive dispatch logs (PS 7)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dispatch-logs-pwsh7
+          path: |
+            dispatch-queue-pwsh7.log
+            dispatch-gate-pwsh7.log
+            dispatch-turbo-pwsh7.log
+            dispatch-gate-owner-pwsh7.log
+          if-no-files-found: warn
+
   # Required status check: branch protection and the autonomous-merge policy
   # match the check name `selftest` exactly. Runs even when a parallel job
   # fails (`if: always()`) and fails unless every needed job succeeded or
@@ -222,7 +300,7 @@ jobs:
   selftest:
     name: selftest
     if: always()
-    needs: [changes, preflight, selftest_ps51, selftest_ps7, factory_modules_verify]
+    needs: [changes, preflight, selftest_ps51, selftest_ps7, factory_modules_verify, dispatch_ps51, dispatch_ps7]
     runs-on: windows-latest
     steps:
       - name: Aggregate parallel job results
@@ -234,6 +312,8 @@ jobs:
             'Self-tests (Windows PowerShell 5.1)' = '${{ needs.selftest_ps51.result }}'
             'Self-tests (PowerShell 7)'           = '${{ needs.selftest_ps7.result }}'
             'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
+            'Dispatch suites (Windows PowerShell 5.1)' = '${{ needs.dispatch_ps51.result }}'
+            'Dispatch suites (PowerShell 7)'           = '${{ needs.dispatch_ps7.result }}'
           }
           $failed = $false
           if ('${{ needs.preflight.result }}' -ne 'success') { $failed = $true }
