@@ -49,6 +49,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
   child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
+- **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** both
+  roles use free rotation (`iceman-contributor-free`, `beam-contributor`,
+  `hy4.1-flash`) plus `basalt/qwen4-local` only — never the legacy paid
+  Hy4-Flash pin. Membership, cooldown fallback and forbidden entries live in
+  `docs/registries/role-model-pool.json` (content), enforced by the
+  provider-agnostic `tools/role-model-pool.ps1` and
+  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7).
 
 ## Per-worker child budget
 

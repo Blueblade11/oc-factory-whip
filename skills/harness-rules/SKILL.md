@@ -33,6 +33,7 @@ On 429/quota/provider failure, **swap the model inside the same subagent session
 
 - **Oscar (`orchestrator`)**: `opencode-go/hy4.1-flash`; mode all; never delegates directly to Build/Plan; selects each subagent's model from the depth-1 chain and swaps on failure.
 - **Workers** (`build` / `general` / `explore` / `implementer` / `verifier` / `documenter`): model passed explicitly by caller; configured default pin `llama-local/qwen3.5-4b`.
+- **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** free rotation (`opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`, `opencode-go/hy4.1-flash`) plus `basalt/qwen4-local` ONLY; no legacy paid Hy4-Flash pin. Cooldown fallback skips cooling free entries before local and escalates when exhausted. Content registry: `docs/registries/role-model-pool.json`; resolver: `tools/role-model-pool.ps1` (provider-agnostic, no hardcoded host defaults in shipped tools; T348/#429).
 - **Perry (`plan`)**: the one fixed exception, pinned to `opencode-go/deepseek-v4.1-flash`; fallback to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads) via `tools\perry-fallback.ps1`, not automatic.
 - While Basalt-Ada maintenance is active, live config denies `basalt` for every session. **Never add a model identifier to `agents/**` or `modules/factory-core/**`** (T067/Q-2 boundary invariant); full rule in `docs/workflow/worker-model-allocation.md`.
 

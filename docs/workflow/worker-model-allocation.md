@@ -37,6 +37,25 @@ per-agent pin:
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
 
+### Constrained role pool: `verifier` and `explorer` (#683, #669 / D-243, owner 2026-12-25)
+
+Independent `verifier` and read-only `explorer` dispatches are restricted to
+**free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`,
+`opencode-go/beam-contributor`, `opencode-go/hy4.1-flash`, then
+`basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role
+in active config, rules or tools.
+
+- Role membership, fallback order and the forbidden-model list are **content**,
+  declared in `docs/registries/role-model-pool.json`; the shipped resolver
+  `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host
+  model defaults (T348/#429 provider-agnostic deployability).
+- Cooldown/exclusion fallback skips cooling entries in free rotation first, then
+  uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never
+  falls back to a forbidden model. `-ConfigPath` validates an existing
+  `agents.<role>.model` pin against the pool and fails closed on violation.
+- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65
+  assertions, PowerShell 5.1 + PowerShell 7).
+
 ## DeepSeek peak-price gate (#304, enforced) and search override
 
 DeepSeek is **never used during peak**. Single source of truth: `tools/deepseek-gate/gate-config.json`
