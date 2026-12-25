@@ -5355,6 +5355,251 @@ if (-not $r449h.Threw -and $t449h -and $null -eq $t449h.issue) {
     $script:Pass++; Write-Host 'PASS  T449h add without tracker warns but succeeds (backward compat)'
 } else { $script:Fail++; $script:Failures += 'T449h'; Write-Host "FAIL  T449h - threw=$($r449h.Threw) issue=$($t449h.issue) out=$($r449h.Out) err=$($r449h.Err)" }
 
+
+# ---------------------------------------------------------------- T538 GitHub source-of-truth claim/status propagation (issue #705)
+Write-Host ''
+Write-Host '--- T538 GitHub source-of-truth claim/status propagation (issue #705) ---'
+
+function New-T538MockGh {
+    param([string]$Dir, [string]$Name = 'mock-gh-t538.ps1', [object]$InitialState)
+    $mock = Join-Path $Dir $Name
+    $state = Join-Path $Dir ($Name + '.state.json')
+    $InitialState | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+if (-not $st.calls) { $st | Add-Member -NotePropertyName calls -NotePropertyValue @() -Force }
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if (-not $st.labels) { $st | Add-Member -NotePropertyName labels -NotePropertyValue @() -Force }
+if (-not $st.comments) { $st | Add-Member -NotePropertyName comments -NotePropertyValue @() -Force }
+if (-not $st.issues) { $st | Add-Member -NotePropertyName issues -NotePropertyValue @() -Force }
+function Save-State { $st | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $statePath -Encoding UTF8 }
+function Get-ArgVal([string]$name, [object[]]$AllArgs) { for ($i=0; $i -lt $AllArgs.Count; $i++) { if ($AllArgs[$i] -eq $name -and ($i+1) -lt $AllArgs.Count) { return $AllArgs[$i+1] } } return '' }
+
+if ($st.failAll) { Save-State; Write-Error 'mock gh forced failure'; exit 1 }
+if ($st.failCommands) {
+  foreach ($pat in @($st.failCommands)) { if ((@($Args) -join ' ') -like "*$pat*") { Save-State; Write-Error "mock gh forced failure for $pat"; exit 1 } }
+}
+
+if ($Args.Count -ge 2 -and $Args[0] -eq 'label' -and $Args[1] -eq 'create') {
+  $name = $Args[2]
+  $existing = @($st.labels | Where-Object { $_.name -eq $name })
+  if ($existing.Count -eq 0) { $st.labels = @($st.labels) + ,@{ name = $name } }
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'view') {
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  $obj = [ordered]@{
+    number = [int]$issue.number
+    state = [string]$issue.state
+    title = [string]$issue.title
+    assignees = @($issue.assignees)
+    labels = @($issue.labels)
+    comments = @($st.comments | Where-Object { [int]$_.issue -eq $num } | ForEach-Object { [ordered]@{ body = [string]$_.body } })
+  }
+  Save-State; ($obj | ConvertTo-Json -Depth 20 -Compress); exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'edit') {
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  for ($i=0; $i -lt $Args.Count; $i++) {
+    if ($Args[$i] -eq '--add-assignee' -and ($i+1) -lt $Args.Count) {
+      $a = $Args[$i+1]
+      $exists = @($issue.assignees | Where-Object { $_.login -eq $a })
+      if ($exists.Count -eq 0) { $issue.assignees = @($issue.assignees) + ,@{ login = $a } }
+    }
+    if ($Args[$i] -eq '--add-label' -and ($i+1) -lt $Args.Count) {
+      $l = $Args[$i+1]
+      $exists = @($issue.labels | Where-Object { $_.name -eq $l })
+      if ($exists.Count -eq 0) { $issue.labels = @($issue.labels) + ,@{ name = $l } }
+    }
+    if ($Args[$i] -eq '--remove-label' -and ($i+1) -lt $Args.Count) {
+      $l = $Args[$i+1]
+      $issue.labels = @($issue.labels | Where-Object { $_.name -ne $l })
+    }
+  }
+  $newIssues = @()
+  foreach ($it in @($st.issues)) { if ([int]$it.number -eq $num) { $newIssues += ,$issue } else { $newIssues += ,$it } }
+  $st.issues = $newIssues
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'comment') {
+  $num = [int]$Args[2]
+  $body = Get-ArgVal '--body' $Args
+  $st.comments = @($st.comments) + ,@{ issue = $num; body = $body }
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  Save-State; (@($st.issues | ForEach-Object { @{ number = [int]$_.number; state = [string]$_.state; title = [string]$_.title } }) | ConvertTo-Json -Depth 10 -Compress); exit 0
+}
+Save-State
+Write-Error "mock-gh unsupported: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ mock = $mock; state = $state }
+}
+
+# T538a: claim propagates to GitHub (assignee + labels + structured comment) and is journalled locally
+$p538 = New-TestProject 't538'
+$mock538 = New-T538MockGh -Dir $p538 -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: Claim propagation test'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538.state
+Assert-Ok 'T538a init' $p538 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+Assert-Ok 'T538a add linked task' $p538 @('add', '-Title', 'Claim propagation test', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'T001 ->'
+$r538a = Invoke-HInProcess $p538 @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538.mock)
+$st538a = Get-Content (Join-Path $p538 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538a = $st538a.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538a = Get-Content $mock538.state -Raw | ConvertFrom-Json
+$iss538a = @($gh538a.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538a = @($iss538a.labels | ForEach-Object { $_.name })
+$comments538a = @($gh538a.comments | Where-Object { [int]$_.issue -eq 705 } | ForEach-Object { [string]$_.body })
+$assignees538a = @($iss538a.assignees | ForEach-Object { $_.login })
+if ((-not $r538a.Threw) -and $t538a.status -eq 'Assigned' -and ($assignees538a -contains 'Blueblade11') -and ($labels538a -contains 'harness:claimed') -and ($labels538a -contains 'agent:implementer-1') -and (@($comments538a | Where-Object { $_ -match '<!-- harness-claim:T001 -->' -and $_ -match 'state: Assigned' }).Count -ge 1)) {
+    $script:Pass++; Write-Host 'PASS  T538a claim propagates to GH (assignee+label+comment) and mutates local'
+} else {
+    $script:Fail++; $script:Failures += 'T538a'; Write-Host "FAIL  T538a - exit=$($r538a.Exit) status=$($t538a.status) assignees=$($assignees538a -join ',') labels=$($labels538a -join ',') comments=$($comments538a.Count) out=$($r538a.Out) err=$($r538a.Err)"
+}
+
+# T538b: GH failure fails closed with ZERO local claim mutation
+$p538b = New-TestProject 't538fail'
+$mock538b = New-T538MockGh -Dir $p538b -Name 'mock-gh-t538b.ps1' -InitialState @{
+    failAll = $false; failCommands = @('issue view'); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: fail closed'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538b.state
+Assert-Ok 'T538b init' $p538b @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538b add linked task' $p538b @('add', '-Title', 'Fail closed claim', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+$before538b = Get-Content (Join-Path $p538b '.harness/tasks.json') -Raw
+$r538b = Invoke-HInProcess $p538b @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538b.mock)
+$st538b = Get-Content (Join-Path $p538b '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538b = $st538b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$jr538b = Get-Content (Join-Path $p538b '.harness/journal.jsonl') -Raw
+if ($r538b.Threw -and $t538b.status -eq 'Ready' -and (-not $t538b.assignedAgent) -and $jr538b -notmatch '"action":"claim".*"id":"T001"') {
+    $script:Pass++; Write-Host 'PASS  T538b GH failure fails closed with zero local claim mutation'
+} else {
+    $script:Fail++; $script:Failures += 'T538b'; Write-Host "FAIL  T538b - threw=$($r538b.Threw) status=$($t538b.status) agent=$($t538b.assignedAgent) journalHasClaim=$(($jr538b -match '"action":"claim".*"id":"T001"')) out=$($r538b.Out) err=$($r538b.Err)"
+}
+
+# T538c: -LocalOnlyClaim explicit bypass allows local claim with no GH calls
+$p538c = New-TestProject 't538local'
+$mock538c = New-T538MockGh -Dir $p538c -Name 'mock-gh-t538c.ps1' -InitialState @{
+    failAll = $true; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: local only'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538c.state
+Assert-Ok 'T538c init' $p538c @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538c add linked task' $p538c @('add', '-Title', 'Local only bypass', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+$r538c = Invoke-HInProcess $p538c @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-LocalOnlyClaim', '-GhExe', $mock538c.mock)
+$st538c = Get-Content (Join-Path $p538c '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538c = $st538c.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538c = Get-Content $mock538c.state -Raw | ConvertFrom-Json
+$callCount538c = @($gh538c.calls).Count
+if ((-not $r538c.Threw) -and $t538c.status -eq 'Assigned' -and $callCount538c -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T538c -LocalOnlyClaim bypass allows local claim with no GH calls'
+} else {
+    $script:Fail++; $script:Failures += 'T538c'; Write-Host "FAIL  T538c - threw=$($r538c.Threw) status=$($t538c.status) ghCalls=$callCount538c out=$($r538c.Out) err=$($r538c.Err)"
+}
+
+# T538d: status propagation idempotence (labels stable, no duplicate status labels)
+$p538d = New-TestProject 't538status'
+$mock538d = New-T538MockGh -Dir $p538d -Name 'mock-gh-t538d.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: status'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538d.state
+Assert-Ok 'T538d init' $p538d @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538d add' $p538d @('add', '-Title', 'Status propagation', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538d claim' $p538d @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538d.mock) 'Assigned'
+Assert-Ok 'T538d start' $p538d @('start', '-Id', 'T001', '-GhExe', $mock538d.mock) 'InProgress'
+$r538d1 = Invoke-HInProcess $p538d @('sync-from-github', '-GhExe', $mock538d.mock)
+$r538d2 = Invoke-HInProcess $p538d @('sync-from-github', '-GhExe', $mock538d.mock)
+$gh538d2 = Get-Content $mock538d.state -Raw | ConvertFrom-Json
+$iss538d = @($gh538d2.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538d = @($iss538d.labels | ForEach-Object { $_.name })
+$inprogCount = @($labels538d | Where-Object { $_ -eq 'harness:in-progress' }).Count
+$claimCount = @($labels538d | Where-Object { $_ -eq 'harness:claimed' }).Count
+if ((-not $r538d1.Threw) -and (-not $r538d2.Threw) -and $inprogCount -eq 1 -and $claimCount -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T538d status propagation idempotent (labels stable, no duplicate status labels)'
+} else {
+    $script:Fail++; $script:Failures += 'T538d'; Write-Host "FAIL  T538d - exits=$($r538d1.Exit)/$($r538d2.Exit) inprog=$inprogCount claimed=$claimCount labels=$($labels538d -join ',') out1=$($r538d1.Out) out2=$($r538d2.Out)"
+}
+
+# T538e: reap clears GH claim labels and updates claim comment
+$p538e = New-TestProject 't538reap'
+$mock538e = New-T538MockGh -Dir $p538e -Name 'mock-gh-t538e.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: reap'; assignees = @(@{login='Blueblade11'}); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538e.state
+Assert-Ok 'T538e init' $p538e @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538e add' $p538e @('add', '-Title', 'Reap clears claim', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538e claim' $p538e @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538e.mock) 'Assigned'
+$st538e = Get-Content (Join-Path $p538e '.harness/tasks.json') -Raw | ConvertFrom-Json
+$task538e = $st538e.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$task538e.claimedAt = '2020-01-01T00:00:00Z'
+$task538e.updatedAt = '2020-01-01T00:00:00Z'
+$task538e.workerPid = $null
+$st538e | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $p538e '.harness/tasks.json') -Encoding UTF8
+$r538e = Invoke-HInProcess $p538e @('reap', '-GhExe', $mock538e.mock)
+$st538e2 = Get-Content (Join-Path $p538e '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538e2 = $st538e2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538e = Get-Content $mock538e.state -Raw | ConvertFrom-Json
+$iss538e = @($gh538e.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538e = @($iss538e.labels | ForEach-Object { $_.name })
+$comments538e = @($gh538e.comments | Where-Object { [int]$_.issue -eq 705 } | ForEach-Object { [string]$_.body })
+$hasClaimLabel = $labels538e -contains 'harness:claimed'
+$hasAgentLabel = @($labels538e | Where-Object { $_ -like 'agent:*' }).Count -gt 0
+$hasClearedComment = @($comments538e | Where-Object { $_ -match '<!-- harness-claim:T001 -->' -and $_ -match 'cleared|Ready' }).Count -ge 1
+if ((-not $r538e.Threw) -and $t538e2.status -eq 'Ready' -and (-not $hasClaimLabel) -and (-not $hasAgentLabel) -and $hasClearedComment) {
+    $script:Pass++; Write-Host 'PASS  T538e reap clears GH claim label and updates claim comment'
+} else {
+    $script:Fail++; $script:Failures += 'T538e'; Write-Host "FAIL  T538e - exit=$($r538e.Exit) status=$($t538e2.status) hasClaim=$hasClaimLabel hasAgent=$hasAgentLabel clearedComment=$hasClearedComment labels=$($labels538e -join ',') out=$($r538e.Out) err=$($r538e.Err)"
+}
+
+# T538f: sync-from-github reconciles local mirror from GH labels and reports divergences
+$p538f = New-TestProject 't538sync'
+$mock538f = New-T538MockGh -Dir $p538f -Name 'mock-gh-t538f.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(
+        @{ number = 705; state = 'open'; title = 'T001: sync'; assignees = @(); labels = @(@{name='harness:in-progress'}, @{name='agent:implementer-1'}) };
+        @{ number = 706; state = 'open'; title = 'T002: diverge'; assignees = @(); labels = @(@{name='harness:ready'}) }
+    );
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538f.state
+Assert-Ok 'T538f init' $p538f @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538f add T001' $p538f @('add', '-Title', 'Sync target', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538f add T002' $p538f @('add', '-Title', 'Divergence target', '-Issue', '706', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#706') 'T002 ->'
+$st538f = Get-Content (Join-Path $p538f '.harness/tasks.json') -Raw | ConvertFrom-Json
+foreach ($tt in $st538f.tasks) {
+    if ($tt.id -eq 'T001') { $tt.status = 'Ready' }
+    if ($tt.id -eq 'T002') { $tt.status = 'Verified' }
+}
+$st538f | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $p538f '.harness/tasks.json') -Encoding UTF8
+$r538f = Invoke-HInProcess $p538f @('sync-from-github', '-GhExe', $mock538f.mock)
+$st538f2 = Get-Content (Join-Path $p538f '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538f1 = $st538f2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$t538f2 = $st538f2.tasks | Where-Object { $_.id -eq 'T002' } | Select-Object -First 1
+$out538f = $r538f.Out + "`n" + $r538f.Err
+if ((-not $r538f.Threw) -and $t538f1.status -eq 'InProgress' -and $t538f2.status -eq 'Verified' -and $out538f -match 'DIVERGENCE T002' -and $out538f -match 'kept local Verified') {
+    $script:Pass++; Write-Host 'PASS  T538f sync-from-github reconciles mirror and reports divergence (no Verified regression)'
+} else {
+    $script:Fail++; $script:Failures += 'T538f'; Write-Host "FAIL  T538f - exit=$($r538f.Exit) t1=$($t538f1.status) t2=$($t538f2.status) out=$out538f"
+}
+
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
+
 # cleanup env
 Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
 
