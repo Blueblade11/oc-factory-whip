@@ -44,7 +44,7 @@ if ($existing.Count -gt 0) {
         Write-Output "queued:$TaskId"
         exit 0
     }
-    Write-Error "duplicate dispatch refused: task $TaskId already in-flight (session $($existing[0].sessionId))"
+    Write-Host "duplicate dispatch refused: task $TaskId already in-flight (session $($existing[0].sessionId))"
     exit 2
 }
 
