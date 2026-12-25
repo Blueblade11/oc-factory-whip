@@ -1,4 +1,4 @@
-# agent-budget.ps1 - centralized atomic active-agent budget manager.
+﻿# agent-budget.ps1 - centralized atomic active-agent budget manager.
 #
 # A single durable state file governs ALL agent sessions (top-level workers and
 # child agents). Every active agent consumes one slot regardless of spawn path.

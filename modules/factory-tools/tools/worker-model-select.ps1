@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Dispatch-time selector for worker model allocation (T075 #161; depth-based
     rotation/fallback policy, owner directive 2026-12-18; #279 basalt/qwen4-local).

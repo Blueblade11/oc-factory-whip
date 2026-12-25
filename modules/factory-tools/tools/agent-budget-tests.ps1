@@ -1,4 +1,4 @@
-# Hermetic tests for tools/agent-budget.ps1
+﻿# Hermetic tests for tools/agent-budget.ps1
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }

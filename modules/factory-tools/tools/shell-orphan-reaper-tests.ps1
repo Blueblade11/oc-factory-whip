@@ -1,4 +1,4 @@
-# shell-orphan-reaper-tests.ps1 - hermetic tests for shell-orphan-reaper.ps1
+﻿# shell-orphan-reaper-tests.ps1 - hermetic tests for shell-orphan-reaper.ps1
 # (T495 / #626). Temp fixtures only; no real process kills, no network,
 # no live session store dependency.
 #

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Read-only audit of OpenCode config layers + harness project-scope state (T318 / issue #374).
 

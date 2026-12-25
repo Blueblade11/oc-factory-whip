@@ -1,4 +1,4 @@
-# parallel-throttle-tests.ps1 - hermetic tests for parallel-throttle.ps1
+﻿# parallel-throttle-tests.ps1 - hermetic tests for parallel-throttle.ps1
 # (T307, issue #347).
 #
 # Every hardware fact is injected (-LogicalProcessors / -MemoryGB / -MediaType),

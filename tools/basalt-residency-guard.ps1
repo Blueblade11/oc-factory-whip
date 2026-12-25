@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Active guard preventing Basalt-Ada from loading qwen4-local (or any model)

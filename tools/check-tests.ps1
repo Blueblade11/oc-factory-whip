@@ -1,4 +1,4 @@
-# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
+﻿# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
 # Builds a throwaway tree, so no real repo files are touched.
 
 [CmdletBinding()]

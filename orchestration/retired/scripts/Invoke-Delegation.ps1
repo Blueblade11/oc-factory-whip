@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Single entry point for one full delegation cycle. Run by the orchestrator
     (Qwen4) as ONE tool call; it blocks until the delegated task is closed and

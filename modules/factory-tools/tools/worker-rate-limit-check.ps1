@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Periodic (10-minute) subagent rate-limit check + model cool-off (T097, issue #204).
 

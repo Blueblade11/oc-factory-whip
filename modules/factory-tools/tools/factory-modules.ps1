@@ -1,4 +1,4 @@
-# factory-modules.ps1 - module manifest loader / verifier for the Factory module layout.
+﻿# factory-modules.ps1 - module manifest loader / verifier for the Factory module layout.
 #
 # The module manifests (modules/<name>/manifest.json) are the source of truth for
 # what is installed where. This tool is the single verifier shared by

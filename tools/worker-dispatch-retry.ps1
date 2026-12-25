@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Transport-failure recovery for worker dispatch (T332 / #400, Q2 recommendation
     #2 from T330/#398): classify dispatch failures, record provider transport

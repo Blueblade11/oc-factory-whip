@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Static boundary check: factory-agents / factory-core carry no inference identity.
 

@@ -1,4 +1,4 @@
-# profile-render.ps1 - pure, dot-sourceable renderer for Factory inference profiles (T072, phase 1).
+﻿# profile-render.ps1 - pure, dot-sourceable renderer for Factory inference profiles (T072, phase 1).
 #
 # Consumed by tools/bootstrap.ps1 (-Profile mode) and by tests/profiles/profile-render-tests.ps1.
 # Dot-source only: this file defines functions and performs NO work when loaded.

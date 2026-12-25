@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Static documentation test for the search-delegation rule (T104 / #218).
 

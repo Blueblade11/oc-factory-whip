@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Proactive worker-outage alarm and orchestrator wake-up signal (T333, issue #402).
 

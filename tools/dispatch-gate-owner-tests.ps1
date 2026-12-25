@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Hermetic tests for T500/#645 owner-lease + dispatch-gate OWNER-CONFLICT.

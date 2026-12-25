@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for deepseek-peak-gate.ps1 and its dispatch-layer wiring
     into worker-model-select.ps1 (#304).

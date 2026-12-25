@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Shared helpers for the orchestration state layer. Dot-source from other scripts.
 .NOTES

@@ -1,4 +1,4 @@
-# shadow-merge-queue-tests.ps1 - hermetic tests for shadow-merge-queue.ps1
+﻿# shadow-merge-queue-tests.ps1 - hermetic tests for shadow-merge-queue.ps1
 # (T319, issue #375).
 #
 # Every scenario builds its own throwaway git repo in TEMP and runs the helper

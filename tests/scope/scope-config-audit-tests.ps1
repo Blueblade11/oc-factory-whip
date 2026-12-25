@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic tests for tools/scope-config-audit.ps1 (T318 / issue #374).
 #>

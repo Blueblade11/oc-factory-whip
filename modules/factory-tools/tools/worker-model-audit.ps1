@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Periodic audit tool for the worker model allocation registries (T075, #161).
 

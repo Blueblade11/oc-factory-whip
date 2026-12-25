@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for tools\model-schedule\set-time-routed-model.ps1
     (board task TR001 / issue #180 / decision D-029).

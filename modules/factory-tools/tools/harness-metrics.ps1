@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Harness baseline metrics (T320 / #376, T306 §5.2 step 2): read-only

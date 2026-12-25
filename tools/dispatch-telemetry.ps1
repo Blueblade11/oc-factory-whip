@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Fast host telemetry + short-TTL snapshot cache for the dispatch gate family
