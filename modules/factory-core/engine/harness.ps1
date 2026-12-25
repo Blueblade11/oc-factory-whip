@@ -6709,9 +6709,10 @@ function Invoke-T511BoundedReport {
         if ($KeepMilestones -ge 0 -and $milestones.Count -gt $KeepMilestones) {
             $keepStart = $milestones.Count - $KeepMilestones
         }
-        $dropped = $keepStart
-        $ptrLine = "> $dropped older completed milestones omitted (of $($milestones.Count)); full history: harness.ps1 list/next/report; older milestones in .harness/archive/milestones-<year>.md and .harness/archive/PROJECT_STATE-*.md."
+        $dropped = if ($KeepMilestones -ge 0) { [Math]::Max(0, $doneIds.Count - $KeepMilestones) } else { 0 }
+        $ptrLine = "> $dropped older completed milestones omitted (of $($doneIds.Count)); full history: harness.ps1 list/next/report; older milestones in .harness/archive/milestones-<year>.md and .harness/archive/PROJECT_STATE-*.md."
         $inMilestones = $false
+        $droppedBlocks = @()
         for ($i = 0; $i -lt $lines.Count; $i++) {
             $line = $lines[$i]
             if ($line -match '^## Completed milestones') {
@@ -6727,9 +6728,17 @@ function Invoke-T511BoundedReport {
             if ($inMilestones -and $line -match '^## ') { $inMilestones = $false }
             if ($inMilestones -and $milestoneIdx -contains $i) {
                 $mi = [Array]::IndexOf($milestoneIdx, $i)
-                if ($mi -lt $keepStart) { continue }
+                if ($mi -lt $keepStart) {
+                    $droppedBlocks += ($line + [Environment]::NewLine)
+                    continue
+                }
             }
             [void]$out.AppendLine($line)
+        }
+        if ($droppedBlocks.Count -gt 0) {
+            $archiveIndexPS = Read-ArchiveIndex $hDir
+            $psChanged = Invoke-ArchiveRotation -HarnessDir $hDir -BaseName 'PROJECT_STATE' -Blocks $droppedBlocks -Index $archiveIndexPS
+            if ($psChanged) { Write-ArchiveIndex $hDir $archiveIndexPS }
         }
         if (-not $raw.Contains('harness.ps1 list/next/report')) {
             $newText = ("$pointer`n" + $out.ToString())
@@ -6846,14 +6855,21 @@ function Update-Report {
         $milestoneEntries += ($line + [Environment]::NewLine)
     }
     $winState = Select-ReportWindow -BaseName 'PROJECT_STATE' -PinnedBytes (Get-TextByteCount $statePre.ToString()) -Entries $milestoneEntries
+    # T557 (#739): compose byte-cap window with count-cap (last K milestones).
+    # The stricter (larger keepFrom) wins; overflow is archived (never dropped).
+    $stateKeepFrom = $winState.KeepFrom
+    if ($KeepMilestones -ge 0 -and $milestoneEntries.Count -gt $KeepMilestones) {
+        $countKeepFrom = $milestoneEntries.Count - $KeepMilestones
+        if ($countKeepFrom -gt $stateKeepFrom) { $stateKeepFrom = $countKeepFrom }
+    }
     $olderState = @()
-    for ($i = 0; $i -lt $winState.KeepFrom; $i++) { $olderState += $milestoneEntries[$i] }
+    for ($i = 0; $i -lt $stateKeepFrom; $i++) { $olderState += $milestoneEntries[$i] }
     if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Blocks $olderState -Index $archiveIndex) { $indexChanged = $true }
     $statePtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Index $archiveIndex -Label 'milestones'
     $sb2 = [System.Text.StringBuilder]::new()
     [void]$sb2.Append($statePre.ToString())
     if ($statePtr) { [void]$sb2.AppendLine($statePtr); [void]$sb2.AppendLine("") }
-    for ($i = $winState.KeepFrom; $i -lt $milestoneEntries.Count; $i++) { [void]$sb2.Append($milestoneEntries[$i]) }
+    for ($i = $stateKeepFrom; $i -lt $milestoneEntries.Count; $i++) { [void]$sb2.Append($milestoneEntries[$i]) }
     if (-not $done.Count) { [void]$sb2.AppendLine("- (none yet)") }
     Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\PROJECT_STATE.md') -Content $sb2.ToString()
 
@@ -6885,14 +6901,20 @@ function Update-Report {
     else { [void]$delivPost.AppendLine("- (none)") }
     $pinnedDeliv = (Get-TextByteCount $delivPre.ToString()) + (Get-TextByteCount $delivPost.ToString())
     $winDeliv = Select-ReportWindow -BaseName 'DELIVERABLES' -PinnedBytes $pinnedDeliv -Entries $delivEntries
+    # T557 (#739): compose byte-cap window with count-cap (last N completed).
+    $delivKeepFrom = $winDeliv.KeepFrom
+    if ($KeepCompleted -ge 0 -and $delivEntries.Count -gt $KeepCompleted) {
+        $countKeepFrom = $delivEntries.Count - $KeepCompleted
+        if ($countKeepFrom -gt $delivKeepFrom) { $delivKeepFrom = $countKeepFrom }
+    }
     $olderDeliv = @()
-    for ($i = 0; $i -lt $winDeliv.KeepFrom; $i++) { $olderDeliv += $delivEntries[$i] }
+    for ($i = 0; $i -lt $delivKeepFrom; $i++) { $olderDeliv += $delivEntries[$i] }
     if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Blocks $olderDeliv -Index $archiveIndex) { $indexChanged = $true }
     $delivPtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Index $archiveIndex -Label 'deliverables'
     $sb3 = [System.Text.StringBuilder]::new()
     [void]$sb3.Append($delivPre.ToString())
     if ($delivPtr) { [void]$sb3.AppendLine($delivPtr); [void]$sb3.AppendLine("") }
-    for ($i = $winDeliv.KeepFrom; $i -lt $delivEntries.Count; $i++) { [void]$sb3.Append($delivEntries[$i]) }
+    for ($i = $delivKeepFrom; $i -lt $delivEntries.Count; $i++) { [void]$sb3.Append($delivEntries[$i]) }
     [void]$sb3.Append($delivPost.ToString())
     Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\DELIVERABLES.md') -Content $sb3.ToString()
 

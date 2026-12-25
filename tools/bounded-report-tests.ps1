@@ -78,6 +78,11 @@ $r5 = Invoke-T511Script $shim @('list', '-Project', $tmp)
 Assert-T511 'R15 list command forwards through shim' ($r5.Exit -eq 0 -and $r5.Out -match 'T030') $r5.Out
 
 # 5. Direct canonical module engine report is bounded (T557, issue #739).
+# Reset rendered/archive outputs after R14's cap-0 run so this block tests a clean default render.
+Remove-Item -LiteralPath (Join-Path $hDir 'archive') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $hDir 'TASKS.md') -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $hDir 'DELIVERABLES.md') -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $hDir 'PROJECT_STATE.md') -Force -ErrorAction SilentlyContinue
 $rm = Invoke-T511Script $module @('report', '-Project', $tmp)
 Assert-T511 'R16 direct module report exits 0' ($rm.Exit -eq 0 -and $rm.Out -match 'Report rendered') $rm.Out
 $tasksM = [System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Text.Encoding]::UTF8)
@@ -87,6 +92,16 @@ Assert-T511 'R17 direct module TASKS.md keeps active + last 20 completed' ($task
 Assert-T511 'R18 direct module TASKS.md carries pointer' ($tasksM.Contains('harness.ps1 list/next/report'))
 Assert-T511 'R19 direct module DELIVERABLES.md bounded + Outstanding work' ($delivM.Contains('## T006 -') -and -not $delivM.Contains('## T001 -') -and $delivM.Contains('## Outstanding work'))
 Assert-T511 'R20 direct module PROJECT_STATE.md caps milestones' ($stateM.Contains('older completed milestones omitted') -and $stateM.Contains('harness.ps1 list/next/report'))
+# R20b (T557 corrective): overflowing milestones exist exactly once across live+archive.
+$stateLive = [System.IO.File]::ReadAllText((Join-Path $hDir 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+$stateArch = ''
+$archDir = Join-Path $hDir 'archive'
+if (Test-Path -LiteralPath $archDir) {
+    Get-ChildItem -LiteralPath $archDir -Filter 'PROJECT_STATE-*.md' -File | Sort-Object Name | ForEach-Object { $stateArch += [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8) }
+}
+$milOnce = $true
+for ($mi2 = 1; $mi2 -le 25; $mi2++) { $tid = 'T{0:D3}' -f $mi2; $hits = [regex]::Matches(($stateArch + "`n" + $stateLive), "(?m)^- \*\*$tid\*\* ").Count; if ($hits -ne 1) { $milOnce = $false } }
+Assert-T511 'R20b overflowing milestones exist exactly once across live+archive' $milOnce
 
 # 6. -Project <path> report argument order works (shim + module).
 $ra = Invoke-T511Script $shim @('-Project', $tmp, 'report')
