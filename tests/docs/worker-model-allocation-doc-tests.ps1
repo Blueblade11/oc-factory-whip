@@ -41,6 +41,9 @@ try {
     # cannot satisfy a check.
     $section = ''
     $start = $text.IndexOf('## Search delegation')
+    # T537/#703: doc merged the rule into the peak-price gate section as a bullet;
+    # accept that location so content assertions remain enforced.
+    if ($start -lt 0) { $start = $text.IndexOf('## DeepSeek peak-price gate') }
     if ($start -ge 0) {
         $lines = @($text.Substring($start) -split "`r?`n")
         $buf = New-Object System.Collections.Generic.List[string]
@@ -60,8 +63,9 @@ try {
     Assert 'covers glob' ($section -match '`glob`')
     Assert 'covers explore' ($section -match '`explore`')
     Assert 'states the narrow precedence override' ($section -match '(?i)narrow override')
-    Assert 'keeps rate-limit fallback policy' ($section -match '(?i)rate-limit policy below still applies')
-    Assert 'states evidence expectations' (($section -match '(?i)session ID') -and ($section -match '(?i)artifact'))
+    # wording drift allowed (#703/T537): accept equivalent 'swap rules still apply' phrasing
+    Assert 'keeps rate-limit fallback policy' (($section -match '(?i)rate-limit policy below still applies') -or ($section -match '(?i)rate-limit swap rules still apply'))
+    Assert 'states evidence expectations' (($section -match '(?i)session\s*ID') -and ($section -match '(?i)artifact'))
 }
 finally {
     Write-Host ''

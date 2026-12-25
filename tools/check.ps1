@@ -41,21 +41,23 @@ if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
 $Root = (Resolve-Path -LiteralPath $Root).Path
 
 # Quarantined suites (#703 / T537): pre-existing broken or env-dependent on bare runners.
+# Class A (broken on origin/main at issue time): fixed/confirmed passing on current main
+#   and REMOVED from quarantine in this PR (re-enabled):
+#   - tests/docs/worker-model-allocation-doc-tests.ps1 (doc-section locator + wording drift)
+#   - tools/async-dispatch-invariants-tests.ps1 (stale location-specific assertions; contract now in async-orchestration.md)
+#   - tools/dispatch-telemetry-tests.ps1 (passes on current main)
+#   - tools/project-policy-guard-tests.ps1 (C2 narrowed to project-specific rule/binary; global AGENTS now carries generic overlay pointer)
+#   - tools/turbo-state-hygiene-tests.ps1 (passes on current main)
+#   - tools/worker-dispatch-retry-tests.ps1 (passes on current main)
+#   - tools/worker-model-allocation-tests.ps1 (passes on current main)
+#   - tools/worker-model-availability-probe-tests.ps1 (passes on current main)
+#   - tools/worker-rate-limit-check-tests.ps1 (passes on current main)
+# Class B (env-dep on bare runner per #703; pass locally; kept quarantined until bare-runner proof):
 $script:QuarantinedSuites = @(
-    'tests/docs/worker-model-allocation-doc-tests.ps1',
-    'tools/async-dispatch-invariants-tests.ps1',
-    'tools/dispatch-telemetry-tests.ps1',
-    'tools/project-policy-guard-tests.ps1',
-    'tools/turbo-state-hygiene-tests.ps1',
-    'tools/worker-dispatch-retry-tests.ps1',
-    'tools/worker-model-allocation-tests.ps1',
-    'tools/worker-model-availability-probe-tests.ps1',
-    'tools/worker-rate-limit-check-tests.ps1',
     'tools/factory-project-tests.ps1',
     'tools/project-scope-policy-tests.ps1',
     'tools/worker-outage-alert-tests.ps1'
 )
-
 function Get-CheckSuites {
     param([string]$Base)
     $found = @()
