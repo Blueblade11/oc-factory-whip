@@ -264,6 +264,13 @@ function Classify-Failure {
     if ($status -eq '429' -or $type -match 'rate.?limit' -or $corpus -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') {
         $classification = 'provider.rate-limit'
         $reason = 'HTTP 429 / quota signal (existing cooldown path; no provider circuit)'
+        try {
+            . (Join-Path $PSScriptRoot 'worker-429-detect.ps1')
+            if (Test-Worker429Response -Response $Err -Body $corpus) {
+                $m = [string](Get-AnyField $Err 'model')
+                Record-Worker429Event -TaskId '' -SessionId '' -Model $m -Worktree '' -Source 'worker-dispatch-retry' | Out-Null
+            }
+        } catch { }
     } elseif ($corpus -match '(?i)aborterror|client.?abort|request.?aborted|\bcancelled\b|\bcanceled\b|econnaborted|err_canceled|promptaborted|operation was canceled') {
         $classification = 'client.abort'
         $reason = 'client/user cancellation or abort'
