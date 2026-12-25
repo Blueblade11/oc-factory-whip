@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
+      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -85,6 +85,16 @@
       "src": "tools/demo-central-engine.ps1",
       "dest": "tools/demo-central-engine.ps1",
       "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check-tests.ps1",
+      "dest": "tools/deployed-tools-drift-check-tests.ps1",
+      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check.ps1",
+      "dest": "tools/deployed-tools-drift-check.ps1",
+      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
     },
     {
       "src": "tools/docs-linter-tests.ps1",
@@ -150,6 +160,16 @@
       "src": "tools/hung-worker-scanner-tests.ps1",
       "dest": "tools/hung-worker-scanner-tests.ps1",
       "sha256": "26D419560EAFDE6FB4B68B23951ED948BB9F15E4A0186CEBC7391452F47027C1"
+    },
+    {
+      "src": "tools/shell-orphan-reaper.ps1",
+      "dest": "tools/shell-orphan-reaper.ps1",
+      "sha256": "1F21FE61CE58D147A37CFE0866BBB9CFB8B18402978B9C94C0A54B90A464BA93"
+    },
+    {
+      "src": "tools/shell-orphan-reaper-tests.ps1",
+      "dest": "tools/shell-orphan-reaper-tests.ps1",
+      "sha256": "47EC6AA49E15C7FAC079A6496BA82B9B04ADE364519E77C5C4C6272F5FB5F133"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",
@@ -259,7 +279,7 @@
     {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
-      "sha256": "256028BA235D92A0A55290F585450DF829EE98422FBB3546725D51652412B2C1"
+      "sha256": "1423BBF2216DF90E069AEF93F1D4EFFA0EA45BFBE14932C9C1E289D130E47C77"
     },
     {
       "src": "tools/project-issue-intake-tests.ps1",
