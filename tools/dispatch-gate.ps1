@@ -24,12 +24,26 @@
     Advisory only: exit 2 = HOLD, exit 0 = GO. The gate never kills processes
     and never mutates harness state; the parallel cap stays 20.
 
+    Sustained-HOLD escalation (T541 / #695 item 4): when the gate HOLDs for
+    30+ minutes and the result shows waveProcessTreesIdle dominating
+    (idle trees, 0 active) with CPU below MaxLoadPercent, the orchestrator
+    must escalate to the owner via the question tool with the gate's tree
+    list (topWave + idle count) instead of silently re-arming drain waiters.
+    The standard companion is the atomic drain-waiter pattern: poll the gate,
+    on GO run -Dequeue in the same script, verify the ticket left
+    tools/dispatch-queue.json, then exit (see tools/dispatch-watcher.md when
+    the zero-token watcher is deployed). Pollers pass -IgnorePids $PID so the
+    waiting process never pins the threshold it waits on (#695 item 2).
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
 .PARAMETER RefreshBaseline
-    Refresh the baseline only when it is missing/stale AND no wave is running
-    (refreshing mid-wave would bake the wave into "idle").
+    Refresh the baseline only when it is missing/stale AND no ACTIVE wave is
+    running. T541 / #695 item 3: an idle-dominated wave (every counted tree
+    below the CPU-activity floor) does NOT block refresh - the idle trees are
+    exactly what a refresh must clear. -Force is the owner-authorized override
+    for the residual cases.
 
 .PARAMETER MaxLoadPercent
     CPU load threshold above which dispatch is HOLD (default 75).
@@ -111,6 +125,29 @@
     the sustained CPU threshold (default 3 samples, threshold MaxLoadPercent-10)
     or waveThreads/logicalCpus >= MaxThreadsPerCpu (default 3.5) -> HOLD instead
     of GO at the 75% edge. 0 disables either term.
+
+.PARAMETER IdleSampleSec / IdleCpuFloorPercent / NoIdleFilter
+    Idle-tree filter (T541 / #695 item 1): for fully live samples, each wave
+    tree is CPU-sampled twice across IdleSampleSec seconds (default 1). A tree
+    whose CPU delta is below IdleCpuFloorPercent of one core (default 1%) is
+    IDLE and excluded from the wave count: fan-out risk is active threads, not
+    idle windows (idle Godot editors, helper stubs). -NoIdleFilter restores the
+    legacy count-everything behaviour; IdleSampleSec 0 also disables sampling.
+    Injected snapshots/overrides never trigger sampling (replays stay hermetic).
+
+.PARAMETER IgnorePids
+    PIDs excluded from BOTH wave buckets (T541 / #695 item 2): the drain-waiter
+    and other pollers pass their own PID so the waiting process never pins the
+    threshold it waits on (self-referential deadlock). The gate's own process
+    ($PID) is always excluded automatically. The environment variable
+    DISPATCH_GATE_IGNORE_PIDS (comma/semicolon/whitespace-separated PIDs) is
+    merged in as well - the backward-compatible channel for callers that cannot
+    pass parameters (pre-T541 gate copies ignore it).
+
+.PARAMETER Force
+    Owner-authorized baseline refresh override (T541 / #695 item 3): with
+    -RefreshBaseline, refresh even when a non-idle wave is active. Only use
+    when the owner has confirmed the active trees are expected.
 #>
 [CmdletBinding()]
 param(
@@ -179,7 +216,13 @@ param(
     [int]$OwnerTtlMinutes = 15,
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
-    [string]$ModelDriftConfigPath = ''
+    [string]$ModelDriftConfigPath = '',
+    # ---- T541 / #695: sustained-HOLD pathology fixes ----
+    [int]$IdleSampleSec = 1,
+    [int]$IdleCpuFloorPercent = 1,
+    [switch]$NoIdleFilter,
+    [int[]]$IgnorePids = @(),
+    [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 # T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
@@ -393,6 +436,12 @@ if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state
 if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
 
+# T541 / #695 item 2: merge env-based waiter exclusion (DISPATCH_GATE_IGNORE_PIDS)
+# into -IgnorePids. Backward compatible: gate copies without T541 ignore the env
+# var; callers that can pass -IgnorePids directly are unaffected.
+$envIgnorePids = @(Get-DispatchEnvIgnorePids)
+if ($envIgnorePids.Count -gt 0) { $IgnorePids = @(Get-DispatchSortedPids (@($IgnorePids) + $envIgnorePids)) }
+
 $clockValue = $Now
 if ($Clock) { $clockValue = $Clock }
 $nowT = ConvertTo-DispatchTime $clockValue
@@ -417,6 +466,64 @@ function Get-DispatchLiveHeavyProcesses {
     # Live heavy process list (unsorted; caller sorts canonically).
     # Get-Process first with CIM fallback; field parity verified in T001.
     return @(Get-DispatchTelemetryHeavyProcesses)
+}
+
+function Get-DispatchWaveCpuTimeMs {
+    # T541 / #695 item 1: PID -> cumulative CPU time (milliseconds) map for
+    # idle-vs-active classification. Get-Process first (TotalProcessorTime),
+    # CIM fallback (Win32_Process UserModeTime + KernelModeTime, 100ns units).
+    # Best-effort: PIDs that cannot be read are simply absent from the map.
+    $map = @{}
+    try {
+        Get-Process -ErrorAction Stop | ForEach-Object {
+            $ms = 0.0
+            try { $ms = [double]$_.TotalProcessorTime.TotalMilliseconds } catch { $ms = 0.0 }
+            $map[[int]$_.Id] = $ms
+        }
+        return $map
+    }
+    catch { }
+    try {
+        Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+            $ms = ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000.0
+            $map[[int]$_.ProcessId] = $ms
+        }
+    }
+    catch { }
+    return $map
+}
+
+function Measure-DispatchWaveCpuDelta {
+    # T541 / #695 item 1: annotate each wave entry with CpuDeltaMs = CPU
+    # milliseconds consumed during $IdleSampleSec seconds (two Get-Process/CIM
+    # samples around a short sleep). Fail-safe: when the second sampling pass
+    # yields nothing (probe failure) the wave is returned UNANNOTATED so
+    # Split-DispatchWaveActivity keeps every tree active (fail closed toward
+    # HOLD, never toward a falsely-empty wave). PIDs that vanished between the
+    # passes get delta 0 (a gone process is not fan-out risk).
+    param($Wave, [int]$IdleSampleSec)
+    $waveArr = @($Wave)
+    if ($IdleSampleSec -le 0 -or $waveArr.Count -eq 0) { return $waveArr }
+    $first = Get-DispatchWaveCpuTimeMs
+    Start-Sleep -Seconds $IdleSampleSec
+    $second = Get-DispatchWaveCpuTimeMs
+    if ($second.Count -eq 0) { return $waveArr }
+    $out = @()
+    foreach ($w in $waveArr) {
+        $wPid = 0
+        try { $wPid = [int]$w.ProcessId } catch { continue }
+        $copy = [ordered]@{}
+        foreach ($k in $w.Keys) { $copy[$k] = $w[$k] }
+        $t0 = 0.0
+        $t1 = 0.0
+        if ($first.ContainsKey($wPid)) { $t0 = [double]$first[$wPid] }
+        if ($second.ContainsKey($wPid)) { $t1 = [double]$second[$wPid] }
+        $delta = $t1 - $t0
+        if ($delta -lt 0) { $delta = 0 }  # counter reset / PID reuse
+        $copy['CpuDeltaMs'] = [int][Math]::Round($delta)
+        $out += $copy
+    }
+    return $out
 }
 
 function Get-DispatchMemoryLive {
@@ -504,6 +611,11 @@ $cores = $LogicalCpus
 $wave = @()
 $waveCount = $WaveProcs
 $waveThreads = $WaveThreads
+# T541 / #695: active-wave view (idle trees + ignored pollers excluded) and
+# diagnostics carried into the result/refresh logic below.
+$waveActive = @()
+$waveIdleCount = 0
+$waveIdleDominant = $false
 
 if ($snapshot) {
     if ($cpu -lt 0) { $cpu = [int]$snapshot.CpuPercent }
@@ -511,6 +623,9 @@ if ($snapshot) {
     if ($waveCount -lt 0) { $waveCount = [int]$snapshot.WaveProcs }
     if ($waveThreads -lt 0) { $waveThreads = [int]$snapshot.WaveThreads }
     $wave = @(Get-DispatchSortedWave $snapshot.Wave)
+    # T541 / #695: injected snapshots are complete samples - no idle sampling;
+    # every snapshot wave tree counts as active (deterministic replays).
+    $waveActive = @($wave)
     if (@($baseline.Pids).Count -eq 0 -and @($snapshot.BaselinePids).Count -gt 0) {
         # Snapshot carries baseline PIDs for deterministic replay when no baseline file is present.
         $baseline = [pscustomobject]@{ CapturedAt = $baseline.CapturedAt; Pids = @(Get-DispatchSortedPids $snapshot.BaselinePids); Exists = $baseline.Exists; Corrupt = $baseline.Corrupt }
@@ -529,27 +644,38 @@ if ($liveNeeded -and -not $snapshot) {
 if ($liveNeeded) {
     if ($cpu -lt 0) { $cpu = [int]$liveSnapshot.CpuPercent }
     if ($cores -lt 0) { $cores = [int]$liveSnapshot.LogicalCpus }
+    $basePids = @(Get-DispatchSortedPids $baseline.Pids)
     if ($null -ne $liveSnapshot) {
-        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
         # Wave = heavy processes NOT present in the idle baseline PID snapshot
         $wave = @(Get-DispatchSortedWave @($liveSnapshot.AllHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
-        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
-        if ($waveThreads -lt 0) {
-            $sum = 0
-            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
-            $waveThreads = [int]$sum
-        }
     }
     else {
-        $basePids = @(Get-DispatchSortedPids $baseline.Pids)
         $allHeavy = @(Get-DispatchLiveHeavyProcesses)
         $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
-        if ($waveCount -lt 0) { $waveCount = @($wave).Count }
-        if ($waveThreads -lt 0) {
-            $sum = 0
-            foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
-            $waveThreads = [int]$sum
-        }
+    }
+    # T541 / #695 items 1+2: idle-tree filter + waiter/self exclusion. Fan-out
+    # risk is ACTIVE threads, not idle windows: trees below the CPU-activity
+    # floor are excluded from the counted wave (reported via waveProcessTreesIdle)
+    # and pollers/waiters never pin the threshold they wait on. Injected
+    # snapshots/overrides never reach here with sampling (replays stay hermetic).
+    $waveIdleCount = 0
+    $waveActive = @($wave)
+    if (-not $NoIdleFilter -and $IdleSampleSec -gt 0) {
+        $wave = @(Measure-DispatchWaveCpuDelta -Wave $wave -IdleSampleSec $IdleSampleSec)
+        $activity = Split-DispatchWaveActivity -Wave $wave -IdleSampleSec $IdleSampleSec -IdleCpuFloorPercent $IdleCpuFloorPercent -IgnorePids $IgnorePids -GatePid $PID
+        $waveActive = @($activity.Active)
+        $waveIdleCount = @($activity.Idle).Count
+    }
+    else {
+        # No CPU sampling: still apply waiter/self exclusion (pure PID filter).
+        $waveActive = @((Split-DispatchWaveActivity -Wave $wave -IdleSampleSec 0 -IgnorePids $IgnorePids -GatePid $PID).Active)
+    }
+    $waveIdleDominant = (@($waveActive).Count -eq 0) -and (@($wave).Count -gt 0)
+    if ($waveCount -lt 0) { $waveCount = @($waveActive).Count }
+    if ($waveThreads -lt 0) {
+        $sum = 0
+        foreach ($w in @($waveActive)) { $sum += [int]$w['ThreadCount'] }
+        $waveThreads = [int]$sum
     }
 }
 if ($cpu -lt 0) { $cpu = 0 }
@@ -586,7 +712,7 @@ $wave = @(Get-DispatchSortedWave $wave)
 $baselineRefreshed = $false
 $baselineRefreshReason = ''
 if ($RefreshBaseline) {
-    $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT
+    $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT -WaveIdleDominant $waveIdleDominant -Force:$Force
     $baselineRefreshReason = $refresh.Reason
     if ($refresh.ShouldRefresh) {
         if ($NoRecord) {
@@ -599,7 +725,9 @@ if ($RefreshBaseline) {
             Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
             $baseline = Read-DispatchBaseline -Path $BaselinePath
             $baselineRefreshed = $true
-            $baselineRefreshReason = 'refreshed'
+            if ($Force.IsPresent -and $waveCount -gt 0) { $baselineRefreshReason = 'refreshed (forced, #695)' }
+            elseif ($waveIdleDominant) { $baselineRefreshReason = 'refreshed (idle-dominated wave, #695)' }
+            else { $baselineRefreshReason = 'refreshed' }
         }
     }
 }
@@ -615,7 +743,7 @@ $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCou
     -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
     -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
 
-$topWave = @($wave | Select-Object -First 5 | ForEach-Object {
+$topWave = @($waveActive | Select-Object -First 5 | ForEach-Object {
     [ordered]@{
         ProcessId   = [int]$_.ProcessId
         Name        = [string]$_.Name
@@ -634,6 +762,7 @@ $result = [ordered]@{
     baselineRefreshed     = [bool]$baselineRefreshed
     baselineRefreshReason = $baselineRefreshReason
     waveProcessTrees      = $decision.WaveProcs
+    waveProcessTreesIdle  = $waveIdleCount
     waveThreads           = $decision.WaveThreads
     childKinds            = @($decision.ChildKinds)
     childThreads          = $decision.ChildThreads
