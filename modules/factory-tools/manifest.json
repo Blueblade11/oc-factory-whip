@@ -52,6 +52,16 @@
       "sha256": "84F1EEB11AC2149DF369931F46B30C1867DAE71EF6187B154FBDCAB0E2871701"
     },
     {
+      "src": "tools/config-edit-guard-tests.ps1",
+      "dest": "tools/config-edit-guard-tests.ps1",
+      "sha256": "9385355FA3D4B34B7CE26D488F5C20D0D0E59CCBECF8D49D883ED45AC58A30B6"
+    },
+    {
+      "src": "tools/config-edit-guard.ps1",
+      "dest": "tools/config-edit-guard.ps1",
+      "sha256": "FE2B05962AA6D13660D6B2AE394E9A27A716A5E2A9413A40AAF5D0722E858F8A"
+    },
+    {
       "src": "tools/context-budget-compact-tests.ps1",
       "dest": "tools/context-budget-compact-tests.ps1",
       "sha256": "1790A7BC08E8FA9CA989D1B4CC5EF1E0D3D149AE3B5E6A205C165319DE9CB1C1"
