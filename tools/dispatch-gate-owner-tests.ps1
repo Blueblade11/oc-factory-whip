@@ -11,6 +11,14 @@
 param()
 $ErrorActionPreference = 'Stop'
 
+# T076/T503 hermetic isolation (proven pattern from harness-tests.ps1).
+if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
+if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $env:TEMP "harness-agent-budget-gate-go-$PID.json"
+    @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
+
 $harness = Join-Path $PSScriptRoot '..\orchestration\harness\harness.ps1'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
 $gateExempt = Join-Path $PSScriptRoot 'dispatch-gate-exempt.ps1'
