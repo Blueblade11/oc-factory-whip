@@ -194,7 +194,7 @@ immutable; see `orchestration/README.md` and `MIGRATION.md`.
 **Engine version and self-tests:** `pwsh modules/factory-core/engine/harness.ps1 help`
 reports `engine v2.2.5, state schema v1` (source:
 `modules/factory-core/engine/harness.ps1:128`). The protocol README pins
-**754 assertions** (`modules/factory-core/engine/README.md:1084`, checked by
+**789 assertions** (`modules/factory-core/engine/README.md:1084`, checked by
 `tools/doctor.ps1 -SelfTest`); an earlier root-README record claimed
 **396/396 passing on PowerShell 7 (2026-12-20)**. Local rerun on **2026-12-24**
 (`pwsh orchestration/harness/harness-tests.ps1`, PS 7) did **not** achieve a clean
