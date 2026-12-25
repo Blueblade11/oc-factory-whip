@@ -132,7 +132,10 @@ param(
     [switch]$AutoIssue,       # add: auto-create a GitHub issue when -Issue is not supplied
     [switch]$NoIssueCheck,    # add: explicit override - bypass the fail-closed "no tracker configured" refusal
     [switch]$SyncIssues,      # sync: reconcile board <-> issue tracker (create missing issues, report mismatches)
-    [string]$GhExe = 'gh'     # gh CLI executable (test seam; override with a mock script in tests)
+    [string]$GhExe = 'gh',    # gh CLI executable (test seam; override with a mock script in tests)
+    # T538 (#705): GitHub = source of truth for claim/status; local tasks.json = mirror.
+    [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
+    [switch]$SyncFromGitHub   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -141,6 +144,9 @@ $script:EngineVersion = '2.2.5'   # engine version (C001): 2.x = hardening era (
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
 # T449 (#558): gh CLI seam (overridable for hermetic tests). Never call real gh in tests.
 $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
+# T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
+$script:LocalOnlyClaim = [bool]$LocalOnlyClaim
+$script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1')
 
 # ---------------------------------------------------------------- utilities
 
@@ -1024,6 +1030,17 @@ $script:LockStream = $null
 
 function Enter-HarnessLock {
     param([string]$HarnessDir, [int]$TimeoutSec = 10)
+    # Test injection (T-85t1 / #687): allow a deterministic short timeout without
+    # changing the production default. Env var wins when set to a positive integer.
+    # #697: guard against [int] overflow on a very long all-digit value (clamp).
+    $envOverride = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
+    if ($null -ne $envOverride -and $envOverride -match '^\d+$') {
+        $parsedLong = 0L
+        if ([long]::TryParse($envOverride, [ref]$parsedLong) -and $parsedLong -gt 0) {
+            if ($parsedLong -gt [int]::MaxValue) { $parsedLong = [int]::MaxValue }
+            $TimeoutSec = [int]$parsedLong
+        }
+    }
     $lockPath = Join-Path $HarnessDir 'state.lock'
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
@@ -2010,6 +2027,513 @@ function Get-HarnessIssueList {
         $out += @{ number = [int]$it.number; state = [string]$it.state; title = [string]$it.title }
     }
     return ,$out
+}
+
+# ---------------------------------------------------------------- T538 (#705): GitHub source-of-truth helpers
+# GitHub Issues are the authority for claim/assignment and status. Local tasks.json
+# is a mirror. All gh calls go through Invoke-HarnessGh (hermetic mock seam).
+
+function Get-HarnessGhAuthoritative {
+    return ($script:SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1'))
+}
+
+function Resolve-TaskIssueNumber {
+    # Returns positive int issue number, or 0 when none.
+    param([object]$Task)
+    if ($null -ne $Task) {
+        $ip = $Task.PSObject.Properties['issue']
+        if ($ip -and $null -ne $ip.Value -and [string]$ip.Value -ne '') {
+            $n = 0
+            try { $n = [int]$ip.Value } catch { $n = 0 }
+            if ($n -gt 0) { return $n }
+        }
+        $desc = [string]$Task.description
+        if ($desc) {
+            $m = [regex]::Match($desc, '(?im)(?:^|\s)Issue:\s*(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(\d+)')
+            if ($m.Success) { return [int]$m.Groups[1].Value }
+        }
+    }
+    return 0
+}
+
+function Resolve-TaskIssueRepo {
+    # Resolve repo slug for a task. Priority: task.issueRepo, explicit -IssueRepo, project tracker, git origin.
+    param([string]$ProjectPath, [object]$Task)
+    if ($null -ne $Task) {
+        $rp = $Task.PSObject.Properties['issueRepo']
+        if ($rp -and $rp.Value) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+            if ($slug) { return $slug }
+        }
+    }
+    $tracker = $null
+    try { $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo } catch { $tracker = $null }
+    if ($tracker -and $tracker.repo) { return [string]$tracker.repo }
+    # Fallback: try reading config directly
+    $cfg = $null
+    try { $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath } catch { $cfg = $null }
+    if ($cfg -and $cfg.repo) { return [string]$cfg.repo }
+    return $null
+}
+
+function Test-IsTaskIssueBacked {
+    # A task is issue-backed when the project declares a tracker (GH-source-of-truth mode)
+    # OR the task carries an explicit issueRepo. A bare legacy issue number without a
+    # resolvable repo/tracker is treated as local-only link metadata (backward compat).
+    param([string]$ProjectPath, [object]$Task)
+    $tracker = $null
+    try { $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo } catch { $tracker = $null }
+    if ($tracker) { return $true }
+    $cfg = $null
+    try { $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath } catch { $cfg = $null }
+    if ($cfg) { return $true }
+    if ($null -ne $Task) {
+        $rp = $Task.PSObject.Properties['issueRepo']
+        if ($rp -and $rp.Value) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+            if ($slug) { return $true }
+        }
+        # Explicit issue number is issue-backed only when a repo is resolvable.
+        $n = Resolve-TaskIssueNumber -Task $Task
+        if ($n -gt 0) {
+            $resolved = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $Task
+            if ($resolved) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-GitHubAgentLabel {
+    param([string]$Agent)
+    if (-not $Agent) { return 'agent:unknown' }
+    # Sanitize for GitHub label (max 50 chars, safe chars only)
+    $s = ($Agent.ToLowerInvariant() -replace '[^a-z0-9._-]', '-').Trim('-')
+    if (-not $s) { $s = 'unknown' }
+    if ($s.Length -gt 40) { $s = $s.Substring(0, 40).Trim('-') }
+    return "agent:$s"
+}
+
+function Invoke-HarnessGhChecked {
+    # Throws on non-zero exit. Returns stdout text.
+    param([string[]]$GhArgs, [string]$Context)
+    $r = Invoke-HarnessGh -GhArgs $GhArgs
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "GitHub propagation failed ($Context, exit $($r.Exit)): $msg"
+    }
+    return (($r.Out | Out-String).Trim())
+}
+
+function Ensure-GitHubLabel {
+    # Idempotent label upsert. --force updates existing label.
+    param([string]$Repo, [string]$Name, [string]$Color = 'ededed', [string]$Description = '')
+    $ghArgs = @('label','create', $Name, '--repo', $Repo, '--color', $Color, '--force')
+    if ($Description) { $ghArgs += @('--description', $Description) }
+    [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "label create $Name")
+}
+
+function Get-GitHubIssueCommentsJson {
+    # Returns raw JSON array string of comments (or '[]').
+    param([string]$Repo, [int]$IssueNumber)
+    $out = Invoke-HarnessGhChecked -GhArgs @('issue','view', "$IssueNumber", '--repo', $Repo, '--json', 'comments,assignees,labels,state,number,title') -Context "issue view #$IssueNumber"
+    if (-not $out) { return '{}' }
+    return $out
+}
+
+function Get-GitHubIssueState {
+    # Returns a hashtable with state/assignees/labels/comments for an issue.
+    param([string]$Repo, [int]$IssueNumber)
+    $raw = Get-GitHubIssueCommentsJson -Repo $Repo -IssueNumber $IssueNumber
+    $obj = $null
+    try { $obj = $raw | ConvertFrom-Json } catch { throw "GitHub propagation failed (issue view #$IssueNumber): unparseable JSON: $raw" }
+    return $obj
+}
+
+function Set-GitHubIssueCommentMarker {
+    # Idempotent comment upsert by marker. If a comment containing $Marker exists, skip when body matches,
+    # otherwise post a new comment (we do not delete/edit to avoid extra API surface; marker is task-scoped).
+    # To avoid spam on repeated identical calls, we skip when an identical marker+body is already present.
+    param([string]$Repo, [int]$IssueNumber, [string]$Marker, [string]$Body)
+    $issue = Get-GitHubIssueState -Repo $Repo -IssueNumber $IssueNumber
+    $comments = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['comments'] -and $null -ne $issue.comments) { $comments = @($issue.comments) }
+    foreach ($c in $comments) {
+        $b = [string]$c.body
+        if ($b -and $b.Contains($Marker)) {
+            # Already present. If same logical body, skip (idempotent no-spam). If different, post an update comment
+            # with the same marker (latest wins; reconciliation reads latest marker comment).
+            if ($b.Trim() -eq $Body.Trim()) { return @{ action = 'skipped'; reason = 'identical' } }
+            # Post updated comment (marker repeated; latest-wins by createdAt). This is explicit, not spammy for state changes.
+            [void](Invoke-HarnessGhChecked -GhArgs @('issue','comment', "$IssueNumber", '--repo', $Repo, '--body', $Body) -Context "issue comment #$IssueNumber update $Marker")
+            return @{ action = 'updated'; reason = 'body-changed' }
+        }
+    }
+    [void](Invoke-HarnessGhChecked -GhArgs @('issue','comment', "$IssueNumber", '--repo', $Repo, '--body', $Body) -Context "issue comment #$IssueNumber create $Marker")
+    return @{ action = 'created'; reason = 'missing' }
+}
+
+function Get-GitHubOwnerLogin {
+    param([string]$Repo)
+    if (-not $Repo) { return $null }
+    $parts = $Repo.Split('/')
+    if ($parts.Count -lt 1) { return $null }
+    return $parts[0]
+}
+
+function Assert-GitHubIssueBackedClaim {
+    # Fail closed when the task is issue-backed but missing a resolvable issue number/repo.
+    param([string]$ProjectPath, [object]$Task)
+    $issueNum = Resolve-TaskIssueNumber -Task $Task
+    $repo = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $Task
+    $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
+    if (-not $backed) { return @{ backed = $false; issue = 0; repo = $null } }
+    if ($issueNum -le 0) {
+        throw "Claim refused (T538/#705): task '$($Task.id)' is issue-backed but has no linked GitHub issue number. Link the issue (harness.ps1 link-issue / sync -SyncIssues) or pass -LocalOnlyClaim for explicit offline maintenance only."
+    }
+    if (-not $repo) {
+        throw "Claim refused (T538/#705): task '$($Task.id)' issue #$issueNum has no resolvable GitHub repo (set issueRepo, configure tracker in .harness/PROJECT.md, or pass -LocalOnlyClaim for explicit offline maintenance only)."
+    }
+    return @{ backed = $true; issue = $issueNum; repo = $repo }
+}
+
+function Set-GitHubIssueClaim {
+    # Propagates claim to GitHub (fail closed). Returns info hashtable.
+    param([string]$ProjectPath, [object]$Task, [string]$Agent, [string]$SessionId)
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $owner = Get-GitHubOwnerLogin -Repo $repo
+    $agentLabel = Get-GitHubAgentLabel -Agent $Agent
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+
+    # Ensure labels exist (idempotent)
+    Ensure-GitHubLabel -Repo $repo -Name 'harness:claimed' -Color '0e8a16' -Description 'Harness: task claimed by an agent'
+    Ensure-GitHubLabel -Repo $repo -Name $agentLabel -Color '1d76db' -Description "Harness: claimed by agent $Agent"
+
+    # Assign to repo owner if unassigned (idempotent). Owner must be a real GitHub login.
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $assignees = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['assignees'] -and $null -ne $issue.assignees) {
+        $assignees = @($issue.assignees | ForEach-Object { [string]$_.login } | Where-Object { $_ })
+    }
+    if ($owner -and ($assignees.Count -eq 0)) {
+        [void](Invoke-HarnessGhChecked -GhArgs @('issue','edit', "$issueNum", '--repo', $repo, '--add-assignee', $owner) -Context "issue edit #$issueNum add-assignee $owner")
+    }
+
+    # Add claim labels (idempotent)
+    [void](Invoke-HarnessGhChecked -GhArgs @('issue','edit', "$issueNum", '--repo', $repo, '--add-label', 'harness:claimed', '--add-label', $agentLabel) -Context "issue edit #$issueNum add-label claim")
+
+    # Structured claim comment (idempotent by marker+body)
+    $marker = "<!-- harness-claim:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness claim (T538/#705)"
+        "- task: $($Task.id)"
+        "- agent: $Agent"
+        "- timestamp: $ts"
+        "- state: Assigned"
+        "- sessionID: $SessionId"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 claim (GitHub source-of-truth mode)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; assignee = $owner; agentLabel = $agentLabel; comment = $commentResult.action }
+}
+
+function Clear-GitHubIssueClaim {
+    # Clears claim labels on GitHub (fail closed for issue-backed tasks unless local-only). Used by reap/reassign.
+    param([string]$ProjectPath, [object]$Task, [string]$Agent = '', [string]$Reason = 'reap')
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $agentLabel = if ($Agent) { Get-GitHubAgentLabel -Agent $Agent } else { $null }
+
+    # Remove labels (idempotent: gh issue edit --remove-label fails if label absent; treat as non-fatal by checking)
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $labels = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) {
+        $labels = @($issue.labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    }
+    $toRemove = New-Object System.Collections.Generic.List[string]
+    if ($labels -contains 'harness:claimed') { $toRemove.Add('harness:claimed') | Out-Null }
+    if ($agentLabel -and ($labels -contains $agentLabel)) { $toRemove.Add($agentLabel) | Out-Null }
+    # also remove any agent:* labels (stale)
+    foreach ($l in $labels) { if ($l -like 'agent:*' -and $l -ne $agentLabel) { $toRemove.Add($l) | Out-Null } }
+    $toRemove = @($toRemove | Select-Object -Unique)
+    if ($toRemove.Count -gt 0) {
+        $ghArgs = @('issue','edit', "$issueNum", '--repo', $repo)
+        foreach ($l in $toRemove) { $ghArgs += @('--remove-label', $l) }
+        [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "issue edit #$issueNum remove claim labels")
+    }
+
+    # Structured status comment
+    $marker = "<!-- harness-claim:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness claim cleared (T538/#705)"
+        "- task: $($Task.id)"
+        "- timestamp: $ts"
+        "- state: Ready"
+        "- reason: $Reason"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 (GitHub source-of-truth mode)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; removed = $toRemove; comment = $commentResult.action }
+}
+
+function Invoke-GitHubStatusPropagation {
+    # T538 (#705): fail-closed status propagation wrapper. Skips when not issue-backed.
+    # -LocalOnlyClaim is explicit offline maintenance bypass (warns).
+    param([string]$ProjectPath, [object]$Task, [string]$Status, [string]$Agent = '', [string]$Note = '', [switch]$ClearClaim)
+    if ($script:LocalOnlyClaim) {
+        Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$($Task.id)' status '$Status' - GitHub propagation SKIPPED."
+        return $null
+    }
+    $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
+    if (-not $backed) { return $null }
+    if ($ClearClaim) {
+        $null = Clear-GitHubIssueClaim -ProjectPath $ProjectPath -Task $Task -Agent $Agent -Reason $Note
+    }
+    return (Set-GitHubIssueStatus -ProjectPath $ProjectPath -Task $Task -Status $Status -Agent $Agent -Note $Note)
+}
+
+function Set-GitHubIssueStatus {
+    # Propagate task status to GitHub labels/comment. Never closes issues.
+    param([string]$ProjectPath, [object]$Task, [string]$Status, [string]$Agent = '', [string]$Note = '')
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+
+    $statusLabelMap = @{
+        'Ready' = 'harness:ready'
+        'Assigned' = 'harness:claimed'
+        'InProgress' = 'harness:in-progress'
+        'AwaitingVerification' = 'harness:awaiting-verification'
+        'Verified' = 'harness:verified'
+        'Completed' = 'harness:completed'
+        'Failed' = 'harness:failed'
+        'Blocked' = 'harness:blocked'
+    }
+    $allStatusLabels = @($statusLabelMap.Values | Select-Object -Unique)
+    $desired = $statusLabelMap[$Status]
+    if (-not $desired) { $desired = "harness:status-$($Status.ToLowerInvariant())" }
+
+    # Ensure desired label exists
+    $color = switch ($Status) {
+        'Ready' { 'c5def5' }
+        'Assigned' { '0e8a16' }
+        'InProgress' { 'fbca04' }
+        'AwaitingVerification' { 'd4c5f9' }
+        'Verified' { '0e8a16' }
+        'Completed' { '1d76db' }
+        'Failed' { 'b60205' }
+        'Blocked' { '5319e7' }
+        default { 'ededed' }
+    }
+    Ensure-GitHubLabel -Repo $repo -Name $desired -Color $color -Description "Harness status: $Status"
+
+    # Read current labels
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $labels = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) {
+        $labels = @($issue.labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    }
+
+    # Remove other harness status labels (idempotent)
+    $toRemove = @($allStatusLabels | Where-Object { $_ -ne $desired -and $labels -contains $_ })
+    # On reap/ready, also clear claim labels
+    if ($Status -in @('Ready','Failed','Blocked','Completed')) {
+        if ($labels -contains 'harness:claimed' -and $desired -ne 'harness:claimed') { $toRemove += 'harness:claimed' }
+        foreach ($l in $labels) { if ($l -like 'agent:*') { $toRemove += $l } }
+    }
+    $toRemove = @($toRemove | Select-Object -Unique)
+
+    $ghArgs = @('issue','edit', "$issueNum", '--repo', $repo, '--add-label', $desired)
+    foreach ($l in $toRemove) { $ghArgs += @('--remove-label', $l) }
+    [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "issue edit #$issueNum status $Status")
+
+    # Structured status comment marker (one per task, latest-wins)
+    $marker = "<!-- harness-status:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness status (T538/#705)"
+        "- task: $($Task.id)"
+        "- status: $Status"
+        "- agent: $Agent"
+        "- timestamp: $ts"
+        "- note: $Note"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 (GitHub source-of-truth mode; issue not auto-closed)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; status = $Status; label = $desired; removed = $toRemove; comment = $commentResult.action }
+}
+
+function Get-GitHubStatusFromLabels {
+    param([object[]]$Labels)
+    $names = @($Labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    # Priority: more advanced/specific states first where unambiguous
+    if ($names -contains 'harness:completed') { return 'Completed' }
+    if ($names -contains 'harness:verified') { return 'Verified' }
+    if ($names -contains 'harness:awaiting-verification') { return 'AwaitingVerification' }
+    if ($names -contains 'harness:in-progress') { return 'InProgress' }
+    if ($names -contains 'harness:claimed') { return 'Assigned' }
+    if ($names -contains 'harness:failed') { return 'Failed' }
+    if ($names -contains 'harness:blocked') { return 'Blocked' }
+    if ($names -contains 'harness:ready') { return 'Ready' }
+    return $null
+}
+
+function Get-GitHubAgentFromLabelsOrComments {
+    param([object[]]$Labels, [object[]]$Comments, [string]$TaskId)
+    $names = @($Labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    $agentLabel = @($names | Where-Object { $_ -like 'agent:*' } | Select-Object -First 1)
+    if ($agentLabel.Count -gt 0) {
+        # label is agent:<sanitized>; prefer structured claim comment for exact agent name
+    }
+    # Prefer exact agent from structured claim comment (latest wins)
+    $exact = $null
+    foreach ($c in @($Comments)) {
+        $b = [string]$c.body
+        if (-not $b) { continue }
+        if ($b.Contains("<!-- harness-claim:$TaskId -->")) {
+            $m = [regex]::Match($b, '(?m)^- agent:\s*(.+?)\s*$')
+            if ($m.Success) { $exact = $m.Groups[1].Value.Trim() }
+        }
+    }
+    if ($exact) { return $exact }
+    if ($agentLabel.Count -gt 0) {
+        $v = [string]$agentLabel[0]
+        return $v.Substring('agent:'.Length)
+    }
+    return $null
+}
+
+function Sync-FromGitHub {
+    # T538 (#705): reconcile local mirror from GitHub issue state/labels/comments.
+    # Conflict-safe: never overwrite a locally Verified task with a stale GH label;
+    # report divergences explicitly. Local is mirror/cache; GitHub is source of truth.
+    param([string]$ProjectPath, [switch]$Quiet)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    $repo = $null
+    if ($tracker -and $tracker.repo) { $repo = [string]$tracker.repo }
+    $dirty = $false
+    $changes = New-Object System.Collections.Generic.List[string]
+    $divergences = New-Object System.Collections.Generic.List[string]
+
+    foreach ($t in @($State.tasks)) {
+        $issueNum = Resolve-TaskIssueNumber -Task $t
+        if ($issueNum -le 0) { continue }
+        $taskRepo = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $t
+        if (-not $taskRepo) { $taskRepo = $repo }
+        if (-not $taskRepo) {
+            $divergences.Add("DIVERGENCE $($t.id): issue #$issueNum has no resolvable repo; skipped") | Out-Null
+            continue
+        }
+        $issue = $null
+        try {
+            $issue = Get-GitHubIssueState -Repo $taskRepo -IssueNumber $issueNum
+        }
+        catch {
+            $divergences.Add("DIVERGENCE $($t.id): failed to read ${taskRepo}#$issueNum - $($_.Exception.Message)") | Out-Null
+            continue
+        }
+        $labels = @()
+        $comments = @()
+        $ghState = ''
+        if ($null -ne $issue) {
+            if ($issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) { $labels = @($issue.labels) }
+            if ($issue.PSObject.Properties['comments'] -and $null -ne $issue.comments) { $comments = @($issue.comments) }
+            if ($issue.PSObject.Properties['state']) { $ghState = [string]$issue.state }
+        }
+        $ghStatus = Get-GitHubStatusFromLabels -Labels $labels
+        $ghAgent = Get-GitHubAgentFromLabelsOrComments -Labels $labels -Comments $comments -TaskId ([string]$t.id)
+        $localStatus = [string]$t.status
+
+        # Closed issue divergence (never auto-complete local; strict merge proof owns completion)
+        if ($ghState -eq 'closed' -and $localStatus -ne 'Completed') {
+            $divergences.Add("DIVERGENCE $($t.id): GH ${taskRepo}#$issueNum is closed but local status is $localStatus (no auto-complete; merge proof required)") | Out-Null
+        }
+
+        if (-not $ghStatus) {
+            # No harness status label - only report if labels exist but no harness label
+            continue
+        }
+
+        if ($localStatus -eq $ghStatus) {
+            # Still refresh agent mirror when missing locally but GH has it
+            if ($ghAgent -and -not $t.assignedAgent -and $ghStatus -in @('Assigned','InProgress','AwaitingVerification')) {
+                $t.assignedAgent = $ghAgent
+                $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+                $dirty = $true
+                $changes.Add("$($t.id): assignedAgent <- $ghAgent (from GH mirror)") | Out-Null
+            }
+            continue
+        }
+
+        # Conflict-safe rules
+        if ($localStatus -eq 'Verified' -and $ghStatus -in @('Ready','Assigned','InProgress','AwaitingVerification','Failed','Blocked')) {
+            $divergences.Add("DIVERGENCE $($t.id): local=Verified but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local Verified)") | Out-Null
+            continue
+        }
+        if ($localStatus -eq 'Completed' -and $ghStatus -ne 'Completed') {
+            $divergences.Add("DIVERGENCE $($t.id): local=Completed but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local Completed)") | Out-Null
+            continue
+        }
+        if ($localStatus -in @('InProgress','AwaitingVerification') -and $ghStatus -in @('Ready')) {
+            # GH says ready but local is actively in-flight - report divergence, do not regress silently
+            $divergences.Add("DIVERGENCE $($t.id): local=$localStatus but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local; may need reap/reconcile)") | Out-Null
+            continue
+        }
+        if ($ghStatus -eq 'Completed' -and $localStatus -ne 'Completed') {
+            # Mirror completion state only as a mirror field update; do not bypass gates.
+            # We record the divergence and only update if local is already Verified.
+            if ($localStatus -eq 'Verified') {
+                $divergences.Add("DIVERGENCE $($t.id): GH=${taskRepo}#$issueNum says Completed but local is Verified (kept local Verified; use complete with merge proof)") | Out-Null
+            } else {
+                $divergences.Add("DIVERGENCE $($t.id): GH=${taskRepo}#$issueNum says Completed but local is $localStatus (kept local; no gate bypass)") | Out-Null
+            }
+            continue
+        }
+
+        # Safe mirror updates
+        $old = $localStatus
+        $t.status = $ghStatus
+        if ($ghAgent -and $ghStatus -in @('Assigned','InProgress','AwaitingVerification')) { $t.assignedAgent = $ghAgent }
+        if ($ghStatus -in @('Ready','Failed','Blocked') -and -not $ghAgent) {
+            # don't erase agent blindly; only clear when GH clearly indicates unclaimed/ready
+            if ($ghStatus -eq 'Ready') { $t.assignedAgent = $null; $t.claimedAt = $null }
+        }
+        $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $dirty = $true
+        $changes.Add("$($t.id): status $old -> $ghStatus (from GH ${taskRepo}#$issueNum)") | Out-Null
+        Write-Journal $harnessDir 'sync-from-github' $t.id "repo=$taskRepo issue=#$issueNum local=$old gh=$ghStatus agent='$ghAgent'"
+    }
+
+    if ($dirty) {
+        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        Write-State $State $harnessDir
+    }
+
+    if (-not $Quiet) {
+        Write-Output "sync-from-github: scanned mapped tasks (T538/#705)."
+        foreach ($c in $changes) { Write-Output "  CHANGE: $c" }
+        foreach ($d in $divergences) { Write-Output "  $d" }
+        if ($changes.Count -eq 0 -and $divergences.Count -eq 0) { Write-Output "  no changes, no divergences." }
+    }
+    return @{ changes = @($changes); divergences = @($divergences) }
 }
 
 function ConvertTo-ScopeFullPath {
@@ -3684,6 +4208,20 @@ function Claim-Task {
         # ANY state change and ANY journal write.
         throw "claim -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
+    # T538 (#705): GitHub is source of truth for claims. Propagate to GH BEFORE any
+    # local mutation/budget-slot acquisition. Fail closed for issue-backed tasks when
+    # gh is unavailable/fails or issue linkage is missing. -LocalOnlyClaim is an
+    # explicit offline-maintenance bypass (warning, never default).
+    $ghClaim = $null
+    if ($script:LocalOnlyClaim) {
+        Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$Id' - GitHub claim propagation SKIPPED (local-only maintenance mode)."
+    }
+    else {
+        $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
+        if ($isBacked) {
+            $ghClaim = Set-GitHubIssueClaim -ProjectPath $ProjectPath -Task $t -Agent $Agent -SessionId $callerSid
+        }
+    }
     # T076 (#168): acquire a global active-agent budget slot before claim (after validations).
     $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
     $t.status = 'Assigned'
@@ -3711,9 +4249,15 @@ function Claim-Task {
     # the conflicts detail (destructive/bypass class - justification is evidence).
     $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
     $sessionPart = if ([string]::IsNullOrWhiteSpace($callerSid)) { '' } else { " sessionID='$callerSid' host='$callerHost'" }
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart$sessionPart"
+    $ghPart = ''
+    if ($null -ne $ghClaim -and $ghClaim.propagated) { $ghPart = " ghIssue=#$($ghClaim.issue) ghRepo=$($ghClaim.repo)" }
+    elseif ($script:LocalOnlyClaim) { $ghPart = " ghLocalOnly=true" }
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart$sessionPart$ghPart"
     Write-State $State $harnessDir
-    Write-Output "$Id -> Assigned ($Agent)"
+    $ghMsg = ''
+    if ($null -ne $ghClaim -and $ghClaim.propagated) { $ghMsg = " [gh: $($ghClaim.repo)#$($ghClaim.issue) label=$($ghClaim.agentLabel)]" }
+    elseif ($script:LocalOnlyClaim) { $ghMsg = ' [gh: local-only-bypass]' }
+    Write-Output "$Id -> Assigned ($Agent)$ghMsg"
 }
 
 function Start-Task {
@@ -3731,6 +4275,8 @@ function Start-Task {
     $t = Find-Task $State $Id
     if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
     Assert-D224NoDuplicateSession -TaskId $Id -HarnessDir $harnessDir
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'InProgress' -Agent ([string]$t.assignedAgent) -Note 'start'
     Set-TaskStatus $State $t 'InProgress' $harnessDir 'start' "started by $($t.assignedAgent)"
     Write-Output "$Id -> InProgress"
 }
@@ -4156,6 +4702,8 @@ function Record-Verify {
 
     if ($Result -eq 'fail') {
         if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
+        # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note "verify-fail stage=$Stage"
         $t.attempts = [int]$t.attempts + 1
         $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
         $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
@@ -4170,10 +4718,14 @@ function Record-Verify {
     $declared = @($t.verify)
     $resolved = @($t.verification | Where-Object { $_.stage -in $declared -and $_.result -in @('pass', 'skip') })
     if ($resolved.Count -eq $declared.Count) {
+        # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Verified' -Agent ([string]$t.assignedAgent) -Note "verify stage=$Stage result=$Result all-resolved"
         Set-TaskStatus $State $t 'Verified' $harnessDir 'verify' "$detail; all declared stages resolved"
         Write-Output "$Id -> Verified (all declared stages resolved)"
     }
     else {
+        # T538 (#705): propagate partial verify progress (stage verdict) to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'AwaitingVerification' -Agent ([string]$t.assignedAgent) -Note "verify stage=$Stage result=$Result pending"
         # P008 (issue #5): journal-first ordering (see Sync-Statuses).
         Write-Journal $harnessDir 'verify' $Id $detail
         Write-State $State $harnessDir
@@ -4446,6 +4998,9 @@ function Record-VerifyBatch {
 
     $at = (Get-Date).ToUniversalTime().ToString('o')
     $outcome = Apply-VerifyBatch -Task $t -Verdicts $m.verdicts -At $at
+    # T538 (#705): propagate status to GitHub before local persistent mutation (fail closed).
+    $ghStatus = if ($outcome -eq 'Failed') { 'Failed' } elseif ($outcome -eq 'Verified') { 'Verified' } else { 'AwaitingVerification' }
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status $ghStatus -Agent ([string]$t.assignedAgent) -Note "verify-batch outcome=$outcome"
     $manifestJson = ConvertTo-VerifyBatchJournalManifest -TaskId $m.id -Verdicts $m.verdicts
     # P008: ONE journal event for the whole batch, BEFORE the state write.
     Write-Journal $harnessDir 'verify-batch' $m.id "batch=$batchKey manifest=$manifestJson"
@@ -4537,6 +5092,10 @@ function Complete-Task {
     }
 
     $deliverableRefs = @(Normalize-FileList -List $Files)
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    # NEVER auto-closes the GitHub issue; only labels/comment. Closure stays with
+    # the orchestrator's strict merge proof.
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Completed' -Agent ([string]$t.assignedAgent) -Note 'complete (no auto-close; merge proof required)'
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
@@ -4621,6 +5180,8 @@ function Fail-Task {
     # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (fail carries the same exposure as block).
     if ((Get-OperationRiskClass 'fail') -eq 'destructive') { Assert-WorkerDead $t 'fail' }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on fail.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
     $t.agentSlot = $null
@@ -4670,6 +5231,8 @@ function Reopen-Task {
     $t = Find-Task $State $Id
     if ($t.status -ne 'Failed') { throw "Only Failed tasks can be reopened (status: $($t.status))." }
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
+        # T538 (#705): propagate escalated-block status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note "reopen-escalated attempts=$($t.attempts)/$($t.maxAttempts)"
         $t.status = 'Blocked'
         $t.blockReason = "Escalation: attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Orchestrator must re-strategize (split task, change approach) or escalate to the user."
         # P008 (issue #5): journal-first ordering (see Sync-Statuses).
@@ -4677,6 +5240,8 @@ function Reopen-Task {
         Write-State $State $harnessDir
         throw $t.blockReason
     }
+    # T538 (#705): propagate reopen->Ready to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent ([string]$t.assignedAgent) -Note 'reopen'
     $detail = "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
     $keptStageList = @()
     $resetStageList = @()
@@ -4788,6 +5353,8 @@ function Block-Task {
     # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (a "safely blocked" task must not keep writing).
     if ((Get-OperationRiskClass 'block') -eq 'destructive') { Assert-WorkerDead $t 'block' }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on block.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
     $t.agentSlot = $null
@@ -4809,6 +5376,8 @@ function Unblock-Task {
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
         throw "Cannot unblock task '$Id': attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Split into a new task or escalate to the owner."
     }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent ([string]$t.assignedAgent) -Note $(if ($Note) { $Note } else { 'unblock' })
     $t.blockReason = $null
     Set-TaskStatus $State $t 'Ready' $harnessDir 'unblock' $(if ($Note) { "note='$Note'" } else { '' })
     Write-Output "$Id -> Ready"
@@ -5745,6 +6314,7 @@ function Reap-StaleTasks {
     $State = Read-State $harnessDir
     $now = Get-Date
     $reaped = @(); $held = 0; $changed = $false
+    $reapCandidates = @()
     foreach ($t in @($State.tasks)) {
         if ($t.status -notin @('Assigned', 'InProgress')) { continue }
         if ($t.paused) {
@@ -5810,6 +6380,29 @@ function Reap-StaleTasks {
             }
             $why = "no worker pid recorded; age $([int]$ageMin)m >= threshold ${ThresholdMinutes}m - treated as abandoned"
         }
+        $reapCandidates += ,@{ task = $t; why = $why }
+    }
+
+    # T538 (#705): propagate GH claim-clear/status for all reap candidates BEFORE any
+    # local mutation/journal. Fail closed on issue-backed tasks.
+    foreach ($cand in @($reapCandidates)) {
+        $t = $cand.task
+        $why = [string]$cand.why
+        if ($script:LocalOnlyClaim) {
+            Write-Warning "T538/#705: -LocalOnlyClaim bypass active for reap '$($t.id)' - GitHub propagation SKIPPED."
+        }
+        else {
+            $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
+            if ($isBacked) {
+                $null = Clear-GitHubIssueClaim -ProjectPath $ProjectPath -Task $t -Agent ([string]$t.assignedAgent) -Reason "reap: $why"
+                $null = Set-GitHubIssueStatus -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent '' -Note "reap: $why"
+            }
+        }
+    }
+
+    foreach ($cand in @($reapCandidates)) {
+        $t = $cand.task
+        $why = [string]$cand.why
         # T076 (#168): release worker slot on reap.
         Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
         $t.agentSlot = $null
@@ -6333,9 +6926,10 @@ try {
             if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
             else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
         }
-        'list'       { List-Tasks -ProjectPath $Project }
-        'next'       { Get-NextTasks -ProjectPath $Project }
-        'claim'      { Claim-Task -ProjectPath $Project }
+        'sync-from-github' { Sync-FromGitHub -ProjectPath $Project }
+        'list'       { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; List-Tasks -ProjectPath $Project }
+        'next'       { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; Get-NextTasks -ProjectPath $Project }
+        'claim'      { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
         'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }

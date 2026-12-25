@@ -12,6 +12,16 @@ See `docs/workflow/harness-owner-lease.md` for the full preflight/stand-down wor
 - `claim` records `sessionID`/`host` on the task and in the journal (backward-compatible with legacy records) and refuses in-flight tasks owned by a different live session.
 - `tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) for a different live owner; `tools/dispatch-gate-exempt.ps1` honours it (never bypassed). Use `-OwnerStatePath` / `-SessionID` for hermetic checks.
 
+## GitHub source-of-truth (T538 / #705)
+
+GitHub Issues are the source of truth for claim/assignment and task status; local `.harness/tasks.json` is a mirror/cache.
+
+- `claim` propagates to GitHub before local mutation (assignee + `harness:claimed`/`agent:*` labels + structured claim comment). Fail closed when GH is unavailable/fails or issue linkage is missing for an issue-backed task. Explicit offline bypass: `-LocalOnlyClaim` (warning, never default).
+- `start|verify|complete|fail|reopen|block|reap` propagate status/labels/comments to GitHub (idempotent). `complete` never auto-closes issues (merge proof owns closure). `reap` clears claim labels/comment.
+- `sync-from-github` reconciles local mirror from GH labels/comments (conflict-safe; never regresses local Verified/Completed on stale GH state; reports divergences).
+- Auto-sync before `claim|next|list` when `-SyncFromGitHub` or `HARNESS_GH_AUTHORITATIVE=1`.
+- See `docs/workflow/github-source-of-truth.md`.
+
 ## Bounded rendering & context tools (T511 / #667)
 
 This shim forwards to `modules/factory-core/engine/harness.ps1` with the exact

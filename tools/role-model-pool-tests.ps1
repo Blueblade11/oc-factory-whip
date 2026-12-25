@@ -1,16 +1,17 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Hermetic tests for the verifier / explorer role model pool (T532 / #683).
+    Hermetic tests for the verifier / explorer role model pool (T532 / #683, T539).
 
 .DESCRIPTION
     Runs on PowerShell 5.1 and PowerShell 7. Verifies:
       A. verifier + explorer pool membership (free rotation + local qwen4 only,
-         no deprecated pin);
-      B. zero 'opencode-go/hy4-flash' strings in the active config/rules/tools
-         set and no forbidden pin for either role in the active profile;
+         no opencode-go/hy4-dot-1-flash mistaken pin);
+      B. zero 'opencode-go/hy4-dot-1-flash' strings in the active config/rules/tools
+         set and no forbidden hy4-flash entry for either role in the active profile;
       C. cooldown / exclusion fallback picks a free-rotation or qwen4-local
-         entry for both roles, and fails closed on pool/config violations.
+         entry for both roles (including hy4-flash), and fails closed on
+         pool/config violations.
 
     Exit code 0 = all pass, 1 = at least one failure.
 #>
@@ -50,10 +51,13 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 $freeExpected = @(
     'opencode-go/iceman-contributor-free',
     'opencode-go/beam-contributor',
-    'opencode-go/hy4.1-flash'
+    'opencode-go/hy4-flash'
 )
 $localExpected = @('basalt/qwen4-local')
-$forbidden = 'opencode-go/hy4-flash'
+# T539: hy4-flash is the provider-reported free model ID (D-247). The mistaken
+# hy4-dot-1-flash string must not appear in active sources. Forbidden-mechanism tests
+# use a synthetic sentinel so the mechanism stays covered.
+$deprecatedPin = 'opencode-go/hy4' + '.1-flash'
 
 try {
     # ------------------------------------------------------------------ A ---
@@ -67,8 +71,8 @@ try {
         $r = $doc.roles.$role
         Assert "A4 $role free_rotation exact" ((@($r.free_rotation) -join ',') -eq ($freeExpected -join ',')) (@($r.free_rotation) -join ',')
         Assert "A5 $role local_fallback exact" ((@($r.local_fallback) -join ',') -eq ($localExpected -join ',')) (@($r.local_fallback) -join ',')
-        Assert "A6 $role forbidden list contains deprecated pin" (@($r.forbidden) -contains $forbidden)
-        Assert "A7 $role chain has no forbidden pin" ((@($r.free_rotation) + @($r.local_fallback)) -notcontains $forbidden)
+        Assert "A6 $role forbidden list does not block provider-reported hy4-flash" (-not (@($r.forbidden) -contains 'opencode-go/hy4-flash'))
+        Assert "A7 $role chain has no deprecated hy4-dot-1-flash pin" ((@($r.free_rotation) + @($r.local_fallback) + @($r.forbidden)) -notcontains $deprecatedPin)
         $res = Invoke-PoolTool @('-Role', $role, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
@@ -78,7 +82,7 @@ try {
     }
 
     # ------------------------------------------------------------------ B ---
-    Write-Host 'B. active config/rules/tools set has zero deprecated pins'
+    Write-Host 'B. active config/rules/tools set has zero deprecated hy4-dot-1-flash pins'
     $activeFiles = @(
         'config/profiles/legacy-basalt.json',
         'modules/factory-config/profiles/legacy-basalt.json',
@@ -101,19 +105,19 @@ try {
         Assert "B1 active file exists: $rel" (Test-Path -LiteralPath $full -PathType Leaf)
         if (Test-Path -LiteralPath $full -PathType Leaf) {
             $text = [System.IO.File]::ReadAllText($full)
-            $hits = ([regex]::Matches($text, [regex]::Escape($forbidden))).Count
+            $hits = ([regex]::Matches($text, [regex]::Escape($deprecatedPin))).Count
             $totalHits += $hits
-            Assert "B2 no deprecated pin in $rel" ($hits -eq 0) "hits=$hits"
+            Assert "B2 no deprecated hy4-dot-1-flash pin in $rel" ($hits -eq 0) "hits=$hits"
         }
     }
-    Assert 'B3 active set total deprecated pin count is 0' ($totalHits -eq 0) "hits=$totalHits"
+    Assert 'B3 active set total deprecated hy4-dot-1-flash pin count is 0' ($totalHits -eq 0) "hits=$totalHits"
 
     $profilePath = Join-Path $repoRoot 'config\profiles\legacy-basalt.json'
     $profile = [System.IO.File]::ReadAllText($profilePath) | ConvertFrom-Json
     $allowedChain = @($freeExpected) + @($localExpected)
     $verifierConfigured = [string]$profile.agents.verifier.model
     Assert 'B4 verifier profile model is in role pool' ($allowedChain -contains $verifierConfigured) $verifierConfigured
-    Assert 'B5 verifier profile model is not forbidden' ($verifierConfigured -ne $forbidden) $verifierConfigured
+    Assert 'B5 verifier profile model is not the deprecated hy4-dot-1-flash pin' ($verifierConfigured -ne $deprecatedPin) $verifierConfigured
     $res = Invoke-PoolTool @('-Role', 'verifier', '-ConfigPath', $profilePath, '-Json')
     $j = $null
     try { $j = $res.Out | ConvertFrom-Json } catch { }
@@ -148,7 +152,7 @@ try {
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdPartial, '-Now', $now, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
-        Assert "C1 $role partial cooldown falls to third free entry" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
+        Assert "C1 $role partial cooldown falls to third free entry (hy4-flash)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
         Assert "C2 $role cooling entries excluded from allowed" ($null -ne $j -and (@($j.allowed_candidates) -notcontains $freeExpected[0]) -and (@($j.allowed_candidates) -notcontains $freeExpected[1]))
 
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdFreeAll, '-Now', $now, '-Json')
@@ -165,19 +169,22 @@ try {
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdExpired, '-ExcludeModel', ($freeExpected[0] + ',' + $freeExpected[1]), '-Now', $now, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
-        Assert "C6 $role exclusion + expired cooldown picks free rotation" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
+        Assert "C6 $role exclusion + expired cooldown picks free rotation (hy4-flash)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
     }
 
     # Fail-closed negative cases (hermetic fixtures only).
+    # C7: an out-of-pool config pin (the old mistaken hy4-dot-1-flash ID) is refused.
     $badConfig = Join-Path $work 'bad-config.json'
-    Write-JsonFixture $badConfig ('{ "agents": { "verifier": { "model": "' + $forbidden + '" }, "explorer": { "model": "' + $forbidden + '" } } }')
+    Write-JsonFixture $badConfig ('{ "agents": { "verifier": { "model": "' + $deprecatedPin + '" }, "explorer": { "model": "' + $deprecatedPin + '" } } }')
     $res = Invoke-PoolTool @('-Role', 'verifier', '-ConfigPath', $badConfig, '-Json')
     $j = $null
     try { $j = $res.Out | ConvertFrom-Json } catch { }
-    Assert 'C7 forbidden role config pin refused (exit 5)' ($res.Code -eq 5 -and $null -ne $j -and $j.configured_allowed -eq $false) $res.Out
+    Assert 'C7 out-of-pool role config pin refused (exit 5)' ($res.Code -eq 5 -and $null -ne $j -and $j.configured_allowed -eq $false) $res.Out
 
+    # C8: forbidden-in-chain hygiene violation fails closed (synthetic sentinel).
+    $sentinel = 'opencode-go/forbidden-sentinel-model'
     $badPool = Join-Path $work 'bad-pool.json'
-    Write-JsonFixture $badPool ('{ "schema_version":"1.0", "roles": { "verifier": { "free_rotation": ["' + $forbidden + '"], "local_fallback": ["' + $localExpected[0] + '"], "forbidden": ["' + $forbidden + '"] } } }')
+    Write-JsonFixture $badPool ('{ "schema_version":"1.0", "roles": { "verifier": { "free_rotation": ["' + $sentinel + '"], "local_fallback": ["' + $localExpected[0] + '"], "forbidden": ["' + $sentinel + '"] } } }')
     $res = Invoke-PoolTool @('-Role', 'verifier', '-PoolPath', $badPool, '-Json')
     Assert 'C8 forbidden model in pool content fails closed (exit 2)' ($res.Code -eq 2 -and $res.Out -match 'pool hygiene violation') $res.Out
 }
