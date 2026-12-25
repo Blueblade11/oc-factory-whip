@@ -208,9 +208,23 @@ Enforcement is deterministic and default-deny:
    registry entry and its own local board; it does **not** grant factory-board
    access. Factory-board tasks are factory work only.
 
+## Game-project onboarding addendum (#720 / T545)
+
+When the target repo is a **game project** (Godot `project.godot`, Unity
+`ProjectSettings/ProjectVersion.txt`, Unreal `*.uproject`, or a design brief
+describing a game), the harness ships two bundled skills — `game-design`
+(mechanics/balance/economy/loop design) and `godot` (typed GDScript, scenes,
+resources, Godot 4.8 snapshot). They deploy automatically with every
+`tools/bootstrap.ps1` run; no separate installer is required. Read
+`skills/game-project-deployment.md` for the deployment path, the version-check
+and usage contract, scope rules, and maintenance procedure before onboarding a
+game project or refreshing its skills (bundle origin: #710 / T540).
+
 ## Cross-links
 
 - INSTALLATION.md §3 (safe update of an existing install); BACKUP_AND_RECOVERY.md.
+- `skills/game-project-deployment.md` — game-project skill bundle (game-design
+  + godot 4.8) deployment and usage contract (#720 / T545, bundle origin #710 / T540).
 - `orchestration/harness/README.md` — C002 registry/update-check, C003 atomic
   `update` verb (safe boundary refuses unpaused Assigned/InProgress work;
   bootstrap is the install-time path doctor recommends), C004 pins, C005 demo.
