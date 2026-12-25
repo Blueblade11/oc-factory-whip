@@ -8,7 +8,16 @@
     Worktree). Never spawns sessions.
 #>
 
-$script:Worker429JournalPath = Join-Path $PSScriptRoot 'worker-429-events.jsonl'
+if (-not $env:WORKER_429_JOURNAL_PATH) { $env:WORKER_429_JOURNAL_PATH = '' }
+$script:Worker429JournalPath = if ($env:WORKER_429_JOURNAL_PATH) { $env:WORKER_429_JOURNAL_PATH } else { Join-Path $env:TEMP 'worker-429-events.jsonl' }
+
+function Get-Worker429JournalPath {
+    param([string]$JournalPath)
+    if ($JournalPath) { return $JournalPath }
+    if ($script:Worker429JournalPath) { return $script:Worker429JournalPath }
+    if ($env:WORKER_429_JOURNAL_PATH) { return $env:WORKER_429_JOURNAL_PATH }
+    return (Join-Path $env:TEMP 'worker-429-events.jsonl')
+}
 
 function Test-Worker429Response {
     param([object]$Response, [string]$Body)
@@ -21,7 +30,11 @@ function Test-Worker429Response {
 }
 
 function Record-Worker429Event {
-    param([string]$TaskId, [string]$SessionId, [string]$Model, [string]$Worktree, [string]$Source)
+    param(
+        [string]$TaskId, [string]$SessionId, [string]$Model, [string]$Worktree, [string]$Source,
+        [string]$JournalPath
+    )
+    $jp = Get-Worker429JournalPath -JournalPath $JournalPath
     $evt = [ordered]@{
         timestamp = (Get-Date).ToUniversalTime().ToString('o')
         taskId    = $TaskId
@@ -32,11 +45,13 @@ function Record-Worker429Event {
         kind       = 'http-429'
     }
     $line = ($evt | ConvertTo-Json -Compress)
-    Add-Content -Path $script:Worker429JournalPath -Value $line -Encoding UTF8
+    Add-Content -Path $jp -Value $line -Encoding UTF8
     return $evt
 }
 
 function Get-Worker429Events {
-    if (-not (Test-Path $script:Worker429JournalPath)) { return @() }
-    return (Get-Content $script:Worker429JournalPath | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    param([string]$JournalPath)
+    $jp = Get-Worker429JournalPath -JournalPath $JournalPath
+    if (-not (Test-Path $jp)) { return @() }
+    return (Get-Content $jp | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
 }
