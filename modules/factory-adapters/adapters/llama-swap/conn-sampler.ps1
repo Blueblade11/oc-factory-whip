@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)][string]$Csv,
   [Parameter(Mandatory = $true)][string]$StopFile,
   [Parameter(Mandatory = $true)][string]$ApiKeyFile,

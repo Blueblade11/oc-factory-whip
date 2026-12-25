@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Remediation migration: Windows Scheduled Tasks -> OpenCode crons.

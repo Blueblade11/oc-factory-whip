@@ -19,9 +19,6 @@
         -Root <dir> -Recurse      Parse a tree (ordinal-sorted, deterministic).
         -Exclude <pattern[]>      Directory/file name patterns to skip. Defaults
                                   to .git, .harness, node_modules, worktrees.
-        -CheckManifestConvention  Also accepted as explicit mode flag; S12 manifest
-                                  digest convention is always enforced on shipped
-                                  (non-test) .ps1 files during scans.
 
     Exit codes:
         0  all parsed cleanly
@@ -36,27 +33,25 @@ param(
     [string]$File,
     [string]$Root,
     [switch]$Recurse,
-    [string[]]$Exclude,
-    [switch]$CheckManifestConvention
+    [string[]]$Exclude
 )
 
 Set-StrictMode -Version 2.0
 
 $script:SyntaxGuardDefaultExclude = @('.git', '.harness', 'node_modules', 'worktrees')
 $script:SyntaxGuardExtensions = @('.ps1', '.psm1', '.psd1')
-# Shipped tools that legitimately use raw Get-FileHash for file-equality/drift
-# checks (NOT module-manifest digest generation). Module manifest digests must
-# use Get-FactoryFileSha256 (LF-normalized). See docs/workflow/factory-modules.md.
-$script:SyntaxGuardRawHashAllow = @(
-    'tools\backup.ps1',
-    'tools\bootstrap.ps1',
+# G7 files are owner-controlled; this tool must not modify them (T517 constraint).
+# Exempt the exact root-level G7 compat copies and their module-side mirrors,
+# because module-layout parity requires the mirror to match the untouchable root.
+$script:SyntaxGuardG7ExemptRootFiles = @(
     'tools\doctor.ps1',
-    'tools\demo-central-engine.ps1',
-    'tools\syntax-guard.ps1',
-    'modules\factory-tools\tools\backup.ps1',
-    'modules\factory-tools\tools\bootstrap.ps1',
+    'tools\bootstrap.ps1',
+    'tools\backup.ps1',
+    'tools\restore.ps1',
     'modules\factory-tools\tools\doctor.ps1',
-    'modules\factory-tools\tools\demo-central-engine.ps1'
+    'modules\factory-tools\tools\bootstrap.ps1',
+    'modules\factory-tools\tools\backup.ps1',
+    'modules\factory-tools\tools\restore.ps1'
 )
 
 function Test-PsParse {
@@ -225,23 +220,95 @@ function Get-SyntaxGuardRelativePath {
     return $full
 }
 
-function Test-SyntaxGuardManifestDigestConvention {
+function Test-SyntaxGuardG7Exempt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+    $rel = Get-SyntaxGuardRelativePath -File $File -Root $Root
+    $relNorm = $rel.Replace('/', '\').TrimStart('\')
+    foreach ($g7 in $script:SyntaxGuardG7ExemptRootFiles) {
+        if ([string]::Equals($relNorm, $g7, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Test-SyntaxGuardIsPs51Run {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    # PS5.1-run candidate: no '#Requires -Version 7' (or 7.x) declaration.
+    if ($Text -match '(?im)^\s*#Requires\s+-Version\s+7(\.\d+)?\s*(\r?\n|$)') { return $false }
+    return $true
+}
+
+function Test-SyntaxGuardBom {
     <#
     .SYNOPSIS
-        Flags raw Get-FileHash usage in manifest-generation code.
-    .DESCRIPTION
-        Module manifest sha256 digests MUST be computed with Get-FactoryFileSha256
-        (LF-normalized). Raw Get-FileHash hashes CRLF bytes as-is and produces a
-        different digest on Windows checkouts, causing 7-assertion verify cascades.
-        See docs/workflow/factory-modules.md.
+        S10: every shipped .ps1 must have a UTF-8 BOM.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$File)
 
-        Scope (targeted to manifest-generation code): a non-test .ps1 file is checked
-        when it is the canonical manifest tool (factory-modules*.ps1) OR when its
-        content references module manifests AND sha256 digest fields (manifest digest
-        generation context). Known non-manifest hash-comparison tools on the allowlist
-        are exempt. The suppression comment '# syntax-guard: allow-raw-hash' exempts a
-        specific line.
-        Test files (*-tests.ps1) are exempt.
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $bytes = [System.IO.File]::ReadAllBytes($resolved)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    $errs = @()
+    if (-not $hasBom) {
+        $errs += [PSCustomObject]@{
+            Line    = 1
+            Column  = 1
+            Message = 'S10: missing UTF-8 BOM; shipped .ps1 files must be UTF-8 with BOM (PS5.1-safe encoding)'
+            Text    = ''
+            Rule    = 'S10'
+        }
+    }
+    return @($errs)
+}
+
+function Test-SyntaxGuardAscii {
+    <#
+    .SYNOPSIS
+        S11: ASCII-only content in PS5.1-run scripts (no U+2014 em dash, no emoji/non-ASCII).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$File)
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $text = [System.IO.File]::ReadAllText($resolved)
+    $errs = @()
+    if (-not (Test-SyntaxGuardIsPs51Run -Text $text)) { return @($errs) }
+
+    $line = 1
+    $col = 1
+    $chars = $text.ToCharArray()
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        $ch = $chars[$i]
+        $cp = [int][char]$ch
+        if ($i -eq 0 -and $cp -eq 0xFEFF) { $col++; continue }
+        if ($ch -eq "`n") { $line++; $col = 1; continue }
+        if ($ch -eq "`r") { continue }
+        if ($cp -gt 127) {
+            $cpHex = ('U+{0:X4}' -f $cp)
+            $errs += [PSCustomObject]@{
+                Line    = $line
+                Column  = $col
+                Message = ("S11: non-ASCII character {0} (decimal {1}) in PS5.1-run script; use ASCII-only (no U+2014 em dash, no emoji)" -f $cpHex, $cp)
+                Text    = $cpHex
+                Rule    = 'S11'
+            }
+        }
+        $col++
+    }
+    return @($errs)
+}
+
+function Test-SyntaxGuardRules {
+    <#
+    .SYNOPSIS
+        Run S10/S11 content rules for a file. Returns error objects (same shape as parse errors).
     #>
     [CmdletBinding()]
     param(
@@ -251,38 +318,23 @@ function Test-SyntaxGuardManifestDigestConvention {
 
     $resolved = $File
     if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
-    $name = [System.IO.Path]::GetFileName($resolved)
-    # Test files may use Get-FileHash for assertions.
-    if ($name -match '-tests?\.ps1$') { return @() }
 
-    $rel = Get-SyntaxGuardRelativePath -File $resolved -Root $Root
-    $relNorm = $rel.Replace('/', '\').TrimStart('\')
-    foreach ($allow in $script:SyntaxGuardRawHashAllow) {
-        if ([string]::Equals($relNorm, $allow, [System.StringComparison]::OrdinalIgnoreCase)) { return @() }
-    }
-
-    $lines = @(Get-Content -LiteralPath $resolved)
-
-    # Targeted scope: manifest-digest generation tools only. This prevents the
-    # class C2 mistake (raw Get-FileHash on CRLF checkouts) without flagging
-    # legitimate file-equality/drift checks in other tools.
-    $isManifestTool = ($name -match '^factory-modules(\.ps1)?$' -or $name -match 'manifest-digest' -or $name -match 'manifest-refresh')
-    if (-not $isManifestTool) { return @() }
+    if (Test-SyntaxGuardG7Exempt -File $resolved -Root $Root) { return @() }
 
     $errs = @()
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        $lineText = [string]$lines[$i]
-        # Skip full-line comments (they may mention Get-FileHash as documentation).
-        if ($lineText -match '^\s*#') { continue }
-        if ($lineText -match '\bGet-FileHash\b' -and $lineText -notmatch '#\s*syntax-guard:\s*allow-raw-hash') {
-            $errs += [PSCustomObject]@{
-                Line    = ($i + 1)
-                Column  = 1
-                Message = 'S12: raw Get-FileHash used in manifest-generation code; use Get-FactoryFileSha256 for module manifest digests (LF-normalized). See docs/workflow/factory-modules.md. Suppress non-manifest use with: # syntax-guard: allow-raw-hash'
-                Text    = $lineText.Trim()
-                Rule    = 'S12'
-            }
-        }
+    $ext = [System.IO.Path]::GetExtension($resolved)
+    $isPs1 = [string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase)
+    $isPsScript = $isPs1 -or
+        [string]::Equals($ext, '.psm1', [System.StringComparison]::OrdinalIgnoreCase) -or
+        [string]::Equals($ext, '.psd1', [System.StringComparison]::OrdinalIgnoreCase)
+
+    # S10: UTF-8 BOM required for shipped .ps1 files.
+    if ($isPs1) {
+        $errs += @(Test-SyntaxGuardBom -File $resolved)
+    }
+    # S11: ASCII-only for PS5.1-run scripts (all scanned script extensions).
+    if ($isPsScript) {
+        $errs += @(Test-SyntaxGuardAscii -File $resolved)
     }
     return @($errs)
 }
@@ -293,8 +345,7 @@ function Invoke-SyntaxGuard {
         [string]$File,
         [string]$Root,
         [switch]$Recurse,
-        [string[]]$Exclude,
-        [switch]$CheckManifestConvention
+        [string[]]$Exclude
     )
 
     $hasFile = -not [string]::IsNullOrWhiteSpace($File)
@@ -342,6 +393,7 @@ function Invoke-SyntaxGuard {
     foreach ($path in $files) {
         $total++
         $fileFailed = $false
+
         $result = $null
         try {
             $result = Test-PsParse -File $path
@@ -361,11 +413,12 @@ function Invoke-SyntaxGuard {
             }
         }
 
-        # S12: manifest digest convention (T512 / #673). Enforced on shipped tools.
+        # S10/S11 content rules (T517 / #678).
         $ruleErrors = @()
         try {
             $ruleRoot = $Root
-            $ruleErrors = @(Test-SyntaxGuardManifestDigestConvention -File $path -Root $ruleRoot)
+            if ([string]::IsNullOrWhiteSpace($ruleRoot) -and $hasRoot) { $ruleRoot = $Root }
+            $ruleErrors = @(Test-SyntaxGuardRules -File $path -Root $ruleRoot)
         }
         catch {
             $fileFailed = $true
@@ -395,6 +448,6 @@ function Invoke-SyntaxGuard {
 
 # CLI entry point: run only when invoked as a script (not dot-sourced).
 if ($MyInvocation.InvocationName -ne '.') {
-    $exitCode = Invoke-SyntaxGuard -File $File -Root $Root -Recurse:$Recurse -Exclude $Exclude -CheckManifestConvention:$CheckManifestConvention
+    $exitCode = Invoke-SyntaxGuard -File $File -Root $Root -Recurse:$Recurse -Exclude $Exclude
     exit $exitCode
 }

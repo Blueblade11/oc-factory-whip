@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Active GPU-exclusivity watchdog for a delegation window.
 .DESCRIPTION

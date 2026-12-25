@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Host-adapter-driven model fallback watchdog for the `orchestrator` agent.
 

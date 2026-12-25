@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Cooldown-aware orchestrator fallback for the */5 cron (T499 / #642).

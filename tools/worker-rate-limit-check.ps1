@@ -1,4 +1,4 @@
-# Compatibility shim (Factory module split, T068): the source now lives in the
+﻿# Compatibility shim (Factory module split, T068): the source now lives in the
 # module tree; this forwards with the identical invocation contract (same
 # arguments, same output, same exit code). Dot-sourcing is preserved for callers
 # that load the script for its functions. A terminating error is never masked as
@@ -27,6 +27,7 @@ param(
     [int]$MarkTimeoutMinutes = 5,
     [string]$RegistryDir = $null,
     [string]$RotationStatePath = $null,
+    [string]$HostProfilePath = $null,
     [string]$SelectScript = $null,
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,

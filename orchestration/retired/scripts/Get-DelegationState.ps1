@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Read-only inspection of delegation state (projects, tasks, audit trail, lock).
 .EXAMPLE

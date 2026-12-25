@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Self-contained tests for tools/task-hidden-launcher.vbs (T107, issue #221).
 .DESCRIPTION

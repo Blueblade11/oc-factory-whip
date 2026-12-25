@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Host-load-aware dispatch gate for parallel worker launches (D-232 / #386).

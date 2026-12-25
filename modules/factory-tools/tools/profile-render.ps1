@@ -1,4 +1,4 @@
-# profile-render.ps1 - pure, profile-first renderer for Factory inference profiles
+﻿# profile-render.ps1 - pure, profile-first renderer for Factory inference profiles
 # (T072 phase 1; T340/#417 FU-02 provider-neutral defaults).
 #
 # Consumed by tools/bootstrap.ps1 (-Profile mode) and by tests/profiles/profile-render-tests.ps1.

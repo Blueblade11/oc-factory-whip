@@ -1,4 +1,4 @@
-# config-edit-guard.ps1 - deterministic, fail-closed safe config writer (T483/#614).
+﻿# config-edit-guard.ps1 - deterministic, fail-closed safe config writer (T483/#614).
 #
 # Prevents a live config from being blanked by a scripting error. Incident: a
 # -replace error under $ErrorActionPreference='Continue' set $raw to $null,

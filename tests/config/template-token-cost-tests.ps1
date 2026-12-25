@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic inheritance test for the portable base config template (#303, T340/#423).
 

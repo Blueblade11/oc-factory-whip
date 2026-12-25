@@ -1,4 +1,4 @@
-# Hermetic self-tests for the comparison-dashboard-offer skill (T498 / #629).
+﻿# Hermetic self-tests for the comparison-dashboard-offer skill (T498 / #629).
 # PS5.1 + PS7 compatible. No network, no filesystem writes outside temp, no live config edits.
 $ErrorActionPreference = 'Stop'
 

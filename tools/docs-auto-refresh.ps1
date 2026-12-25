@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Daily zero-token README drift check + issue-first handoff.
@@ -10,6 +10,9 @@
       .harness/docs-drift-pending.json handoff for the orchestrator to
       dispatch a documenter, and exits 1.
 
+    -DryRun is strictly read-only: it never writes or removes any file
+    (including the JSON report and handoff) and never invokes gh.
+
     The orchestrator picks up the pending handoff at the start of its loop,
     creates the linked board task, runs the dispatch gate, dispatches
     documenter with the compact brief, and gates completion via the
@@ -19,7 +22,7 @@
     Repository root.
 
 .PARAMETER DryRun
-    Do not create a GitHub issue or write the handoff (report only).
+    Report only: do not write any file or invoke gh.
 #>
 [CmdletBinding()]
 param(
@@ -31,9 +34,12 @@ $ErrorActionPreference = 'Stop'
 $checker = Join-Path $PSScriptRoot 'docs-drift-check.ps1'
 $handoff = Join-Path $Root '.harness/docs-drift-pending.json'
 $reportPath = Join-Path $Root '.harness/docs-drift-report.json'
+$bodyFile = Join-Path $Root '.harness/docs-drift-issue-body.md'
 
-$raw = & pwsh -NoProfile -File $checker -Root $Root -Json -ReportPath $reportPath 2>&1
-$code = $LASTEXITCODE
+# -DryRun omits -ReportPath so the checker does not create the report file.
+$checkArgs = @('-NoProfile', '-File', $checker, '-Root', $Root, '-Json')
+if (-not $DryRun) { $checkArgs += @('-ReportPath', $reportPath) }
+$raw = & pwsh @checkArgs 2>&1
 $text = ($raw | Out-String)
 $jsonStart = $text.IndexOf('{')
 if ($jsonStart -lt 0) {
@@ -43,7 +49,7 @@ if ($jsonStart -lt 0) {
 $report = $text.Substring($jsonStart) | ConvertFrom-Json
 
 if ($report.verdict -ne 'DRIFT') {
-    if (Test-Path -LiteralPath $handoff) { Remove-Item -LiteralPath $handoff -Force }
+    if (-not $DryRun -and (Test-Path -LiteralPath $handoff)) { Remove-Item -LiteralPath $handoff -Force }
     exit 0
 }
 
@@ -53,18 +59,31 @@ $summary = @($report.findings | ForEach-Object {
 $title = 'README drift detected (daily check)'
 $body = "Automated daily drift report (tools/docs-drift-check.ps1, verdict DRIFT, $($report.counts.high) high / $($report.counts.medium) medium):`n`n$summary`n`nAuto-refresh protocol: add linked board task, dispatch documenter with the compact report, gate via independent verifier."
 
+if ($DryRun) {
+    "[DRIFT-DRYRUN] $($report.counts.high) high / $($report.counts.medium) medium; read-only (no files written, no gh calls)"
+    exit 1
+}
+
 $issueUrl = $null
-if (-not $DryRun) {
-    $bodyFile = Join-Path $Root '.harness/docs-drift-issue-body.md'
+$ghFailed = $false
+try {
+    # Remove any leftover issue body from a previous interrupted run.
+    Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath $bodyFile -Value $body -Encoding UTF8
     $ghOut = & gh issue create --repo Blueblade11/oc-factory-whip --title $title --body-file $bodyFile 2>&1
     if ($LASTEXITCODE -ne 0) {
         "ERROR: gh issue create failed: $($ghOut | Out-String)"
-        exit 2
+        $ghFailed = $true
     }
-    $issueUrl = ($ghOut | Select-Object -Last 1).Trim()
+    else {
+        $issueUrl = ($ghOut | Select-Object -Last 1).Trim()
+    }
+}
+finally {
+    # D5: always remove the temporary issue body, including on gh failure.
     Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue
 }
+if ($ghFailed) { exit 2 }
 
 $handoffObj = [ordered]@{
     createdAt = (Get-Date).ToUniversalTime().ToString('o')

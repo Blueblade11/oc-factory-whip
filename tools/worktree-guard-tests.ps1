@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline tests for tools/worktree-guard.ps1 (T464, #589).
 #>

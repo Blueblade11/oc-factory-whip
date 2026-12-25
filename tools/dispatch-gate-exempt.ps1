@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     One-command deterministic dispatch gate wrapper (D-238 / T394 / #486).

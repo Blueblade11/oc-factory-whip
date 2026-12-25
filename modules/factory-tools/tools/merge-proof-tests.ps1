@@ -1,4 +1,4 @@
-# merge-proof-tests.ps1 - hermetic tests for merge-proof.ps1 (T494, issue #625).
+﻿# merge-proof-tests.ps1 - hermetic tests for merge-proof.ps1 (T494, issue #625).
 #
 # Stubs gh (via temp PATH shim) and uses real local git repos for ancestry checks.
 # No network, no live repo mutation, no GitHub writes.

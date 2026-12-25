@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verifies that at most one inference engine holds the GPU (single-residency check).
 .DESCRIPTION

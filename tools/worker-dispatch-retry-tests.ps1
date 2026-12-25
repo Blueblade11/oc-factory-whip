@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Unit tests for tools/worker-dispatch-retry.ps1 (T332 / #400).
     Hermetic fixtures only; PS 7 + Windows PowerShell 5.1.
