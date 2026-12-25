@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/docs-auto-refresh.ps1 (T504 / #636, findings D1, D5).
