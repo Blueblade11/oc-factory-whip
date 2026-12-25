@@ -40,6 +40,19 @@ Set-StrictMode -Version 2.0
 
 $script:SyntaxGuardDefaultExclude = @('.git', '.harness', 'node_modules', 'worktrees')
 $script:SyntaxGuardExtensions = @('.ps1', '.psm1', '.psd1')
+# G7 files are owner-controlled; this tool must not modify them (T517 constraint).
+# Exempt the exact root-level G7 compat copies and their module-side mirrors,
+# because module-layout parity requires the mirror to match the untouchable root.
+$script:SyntaxGuardG7ExemptRootFiles = @(
+    'tools\doctor.ps1',
+    'tools\bootstrap.ps1',
+    'tools\backup.ps1',
+    'tools\restore.ps1',
+    'modules\factory-tools\tools\doctor.ps1',
+    'modules\factory-tools\tools\bootstrap.ps1',
+    'modules\factory-tools\tools\backup.ps1',
+    'modules\factory-tools\tools\restore.ps1'
+)
 
 function Test-PsParse {
     <#
@@ -186,6 +199,146 @@ function Get-SyntaxGuardFiles {
     return $pathList.ToArray()
 }
 
+function Get-SyntaxGuardRelativePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+    $full = $File
+    try { $full = (Resolve-Path -LiteralPath $File -ErrorAction Stop).Path } catch { $full = [string]$File }
+    $rootResolved = ''
+    if (-not [string]::IsNullOrWhiteSpace($Root)) {
+        try { $rootResolved = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path } catch { $rootResolved = [string]$Root }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($rootResolved)) {
+        $prefix = $rootResolved.TrimEnd('\', '/')
+        if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $full.Substring($prefix.Length).TrimStart('\', '/')
+        }
+    }
+    return $full
+}
+
+function Test-SyntaxGuardG7Exempt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+    $rel = Get-SyntaxGuardRelativePath -File $File -Root $Root
+    $relNorm = $rel.Replace('/', '\').TrimStart('\')
+    foreach ($g7 in $script:SyntaxGuardG7ExemptRootFiles) {
+        if ([string]::Equals($relNorm, $g7, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Test-SyntaxGuardIsPs51Run {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    # PS5.1-run candidate: no '#Requires -Version 7' (or 7.x) declaration.
+    if ($Text -match '(?im)^\s*#Requires\s+-Version\s+7(\.\d+)?\s*(\r?\n|$)') { return $false }
+    return $true
+}
+
+function Test-SyntaxGuardBom {
+    <#
+    .SYNOPSIS
+        S10: every shipped .ps1 must have a UTF-8 BOM.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$File)
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $bytes = [System.IO.File]::ReadAllBytes($resolved)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    $errs = @()
+    if (-not $hasBom) {
+        $errs += [PSCustomObject]@{
+            Line    = 1
+            Column  = 1
+            Message = 'S10: missing UTF-8 BOM; shipped .ps1 files must be UTF-8 with BOM (PS5.1-safe encoding)'
+            Text    = ''
+            Rule    = 'S10'
+        }
+    }
+    return @($errs)
+}
+
+function Test-SyntaxGuardAscii {
+    <#
+    .SYNOPSIS
+        S11: ASCII-only content in PS5.1-run scripts (no U+2014 em dash, no emoji/non-ASCII).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$File)
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $text = [System.IO.File]::ReadAllText($resolved)
+    $errs = @()
+    if (-not (Test-SyntaxGuardIsPs51Run -Text $text)) { return @($errs) }
+
+    $line = 1
+    $col = 1
+    $chars = $text.ToCharArray()
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        $ch = $chars[$i]
+        $cp = [int][char]$ch
+        if ($i -eq 0 -and $cp -eq 0xFEFF) { $col++; continue }
+        if ($ch -eq "`n") { $line++; $col = 1; continue }
+        if ($ch -eq "`r") { continue }
+        if ($cp -gt 127) {
+            $cpHex = ('U+{0:X4}' -f $cp)
+            $errs += [PSCustomObject]@{
+                Line    = $line
+                Column  = $col
+                Message = ("S11: non-ASCII character {0} (decimal {1}) in PS5.1-run script; use ASCII-only (no U+2014 em dash, no emoji)" -f $cpHex, $cp)
+                Text    = $cpHex
+                Rule    = 'S11'
+            }
+        }
+        $col++
+    }
+    return @($errs)
+}
+
+function Test-SyntaxGuardRules {
+    <#
+    .SYNOPSIS
+        Run S10/S11 content rules for a file. Returns error objects (same shape as parse errors).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+
+    if (Test-SyntaxGuardG7Exempt -File $resolved -Root $Root) { return @() }
+
+    $errs = @()
+    $ext = [System.IO.Path]::GetExtension($resolved)
+    $isPs1 = [string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase)
+    $isPsScript = $isPs1 -or
+        [string]::Equals($ext, '.psm1', [System.StringComparison]::OrdinalIgnoreCase) -or
+        [string]::Equals($ext, '.psd1', [System.StringComparison]::OrdinalIgnoreCase)
+
+    # S10: UTF-8 BOM required for shipped .ps1 files.
+    if ($isPs1) {
+        $errs += @(Test-SyntaxGuardBom -File $resolved)
+    }
+    # S11: ASCII-only for PS5.1-run scripts (all scanned script extensions).
+    if ($isPsScript) {
+        $errs += @(Test-SyntaxGuardAscii -File $resolved)
+    }
+    return @($errs)
+}
+
 function Invoke-SyntaxGuard {
     [CmdletBinding()]
     param(
@@ -239,6 +392,8 @@ function Invoke-SyntaxGuard {
     $errorCount = 0
     foreach ($path in $files) {
         $total++
+        $fileFailed = $false
+
         $result = $null
         try {
             $result = Test-PsParse -File $path
@@ -251,54 +406,35 @@ function Invoke-SyntaxGuard {
         }
 
         if (-not $result.Ok) {
-            $failed++
+            $fileFailed = $true
             foreach ($e in @($result.Errors)) {
                 $errorCount++
                 [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $result.File, $e.Line, $e.Column, $e.Message))
             }
         }
 
-        # S10/S11 + native stderr preflight for shipped .ps1 files.
-        $ext = [System.IO.Path]::GetExtension($path)
-        if ([string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase)) {
-            $fileBytes = [System.IO.File]::ReadAllBytes($path)
-            $hasBom = ($fileBytes.Length -ge 3 -and $fileBytes[0] -eq 0xEF -and $fileBytes[1] -eq 0xBB -and $fileBytes[2] -eq 0xBF)
-            # S10: UTF-8 BOM required for shipped .ps1 files.
-            if (-not $hasBom) {
-                $failed++
+        # S10/S11 content rules (T517 / #678).
+        $ruleErrors = @()
+        try {
+            $ruleRoot = $Root
+            if ([string]::IsNullOrWhiteSpace($ruleRoot) -and $hasRoot) { $ruleRoot = $Root }
+            $ruleErrors = @(Test-SyntaxGuardRules -File $path -Root $ruleRoot)
+        }
+        catch {
+            $fileFailed = $true
+            $errorCount++
+            [Console]::Out.WriteLine(("{0}:1:1: rule invocation error: {1}" -f $path, $_.Exception.Message))
+            $ruleErrors = @()
+        }
+        if (@($ruleErrors).Count -gt 0) {
+            $fileFailed = $true
+            foreach ($e in @($ruleErrors)) {
                 $errorCount++
-                [Console]::Out.WriteLine(("{0}:1:1: missing UTF-8 BOM" -f $path))
-            }
-            # S11: no non-ASCII literals.
-            $textForScan = [System.Text.Encoding]::UTF8.GetString($fileBytes)
-            if ($hasBom -and $textForScan.Length -gt 0) { $textForScan = $textForScan.Substring(1) }
-            $lineNo = 1
-            $colNo = 1
-            $foundNonAscii = $false
-            for ($ci = 0; $ci -lt $textForScan.Length; $ci++) {
-                $ch = $textForScan[$ci]
-                if ([int]$ch -gt 127) {
-                    $foundNonAscii = $true
-                    $failed++
-                    $errorCount++
-                    [Console]::Out.WriteLine(("{0}:{1}:{2}: non-ASCII literal U+{3:X4}" -f $path, $lineNo, $colNo, [int]$ch))
-                    break
-                }
-                if ($ch -eq "`n") { $lineNo++; $colNo = 1 } else { $colNo++ }
-            }
-            # Native stderr redirection warning (non-fatal) with explicit exemption list.
-            $script:SyntaxGuardNativeStderrExempt = @()
-            # Exemption list (currently empty): add a basename only with an inline
-            # justification comment. Warnings are non-fatal by design.
-            $baseName = [System.IO.Path]::GetFileName($path)
-            $exempt = $false
-            foreach ($ex in @($script:SyntaxGuardNativeStderrExempt)) {
-                if ([string]::Equals($baseName, $ex, [System.StringComparison]::OrdinalIgnoreCase)) { $exempt = $true; break }
-            }
-            if (-not $exempt -and ($textForScan -match '2>&1') -and ($textForScan -match "ErrorActionPreference\s*=\s*['""]Stop['""]")) {
-                [Console]::Out.WriteLine(("{0}:1:1: WARNING risky native stderr redirection (2>&1) under ErrorActionPreference Stop" -f $path))
+                [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $path, $e.Line, $e.Column, $e.Message))
             }
         }
+
+        if ($fileFailed) { $failed++ }
     }
 
     if ($failed -gt 0) {

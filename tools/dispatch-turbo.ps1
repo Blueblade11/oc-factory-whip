@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Owner-controlled turbo toggle for the dispatch gate (T499 / #642).

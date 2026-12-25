@@ -1,4 +1,4 @@
-# factory.ps1 - Factory CLI: project layer install / uninstall (T069, phase 4).
+﻿# factory.ps1 - Factory CLI: project layer install / uninstall (T069, phase 4).
 #
 # Creates or removes a self-contained Factory project layer at <project>/.factory/:
 #

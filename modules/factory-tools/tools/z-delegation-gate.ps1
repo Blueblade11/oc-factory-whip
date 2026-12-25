@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Default-disabled delegation gate for the Z-workstream (Vice + Qwen3.5 worker).
 

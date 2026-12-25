@@ -1,4 +1,4 @@
-# module-layout-tests.ps1 - tests for the Factory module layout (T068, epic #151).
+﻿# module-layout-tests.ps1 - tests for the Factory module layout (T068, epic #151).
 #
 # Hermetic where possible: manifest failure cases are built in TEMP fixture trees;
 # the clean-repo checks read the real modules/ tree. Also covers the compatibility

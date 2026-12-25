@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Dispatch-time selector for worker model allocation: free-model rotation plus a
     host-profile-driven fallback chain (portable; no host identity in this file).

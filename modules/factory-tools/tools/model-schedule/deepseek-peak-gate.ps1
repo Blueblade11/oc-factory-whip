@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     DeepSeek UTC peak-price gate for DISPATCH decisions (#304): reusable,
     dot-sourceable, fail-closed.

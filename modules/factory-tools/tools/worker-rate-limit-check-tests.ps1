@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 $checkScript = Join-Path $PSScriptRoot 'worker-rate-limit-check.ps1'

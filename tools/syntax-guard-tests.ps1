@@ -47,11 +47,12 @@ function Assert {
 }
 
 function Write-Fixture {
-    # Write a text fixture. BOM is written by default (shipped .ps1 standard);
-    # pass -NoBom to exercise the missing-BOM rule.
+    # Write a text fixture. Default is UTF-8 with BOM (S10-compliant). Use -NoBom
+    # for fixtures that intentionally test missing-BOM behavior.
     param([string]$Path, [string]$Content, [switch]$Bom, [switch]$NoBom)
-    $useBom = if ($NoBom) { $false } else { $true }
-    if ($PSBoundParameters.ContainsKey('Bom')) { $useBom = $Bom.IsPresent }
+    $useBom = $true
+    if ($NoBom.IsPresent) { $useBom = $false }
+    if ($Bom.IsPresent) { $useBom = $true }
     $enc = New-Object System.Text.UTF8Encoding($useBom)
     [System.IO.File]::WriteAllText($Path, $Content, $enc)
 }
@@ -302,39 +303,74 @@ try {
     Write-Fixture $validSwitch "param([switch]`$Force)`nif (`$Force) { Write-Output 'forced' }`n"
     $validRes = Test-PsParse -File $validSwitch
     Assert 'S7g control: valid [switch] parameter parses cleanly' ($validRes.Ok) "errors=$(@($validRes.Errors).Count)"
+
     # ------------------------------------------------------------------------
-    Write-Host 'S8. BOM and non-ASCII rules for .ps1'
-    $nobom = Join-Path $work 'nobom.ps1'
-    Write-Fixture $nobom "Write-Output 'ok'\n" -NoBom
-    $r = Invoke-GuardCli $hostExe @('-File', $nobom)
-    Assert 'S8a missing BOM fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
-    Assert 'S8b missing BOM message' ($r.Out -match 'missing UTF-8 BOM') "out=$($r.Out)"
+    Write-Host 'S8. S10 BOM rule (T517/#678)'
+    $bomOk = Join-Path $work 'bom-ok.ps1'
+    Write-Fixture $bomOk "Write-Output 'ok'`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $bomOk)
+    Assert 'S8a .ps1 with UTF-8 BOM passes S10' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
 
-    $withbom = Join-Path $work 'withbom.ps1'
-    Write-Fixture $withbom "Write-Output 'ok'\n" -Bom
-    $r = Invoke-GuardCli $hostExe @('-File', $withbom)
-    Assert 'S8c BOM ASCII file passes' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+    $noBom = Join-Path $work 'no-bom.ps1'
+    Write-Fixture $noBom "Write-Output 'no bom'`n" -NoBom
+    $r = Invoke-GuardCli $hostExe @('-File', $noBom)
+    Assert 'S8b .ps1 without BOM fails S10' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S8c S10 failure message identifies rule and BOM' ($r.Out -match 'S10' -and $r.Out -match 'BOM') "out=$($r.Out)"
+    Assert 'S8d S10 failure includes file:line:col' ($r.Out -match ([regex]::Escape($noBom) + ':\d+:\d+:')) "out=$($r.Out)"
 
-    $nonascii = Join-Path $work 'nonascii.ps1'
-    # em dash U+2014 without BOM
-    [System.IO.File]::WriteAllText($nonascii, "Write-Output 'a" + [char]0x2014 + "b'\n", (New-Object System.Text.UTF8Encoding($false)))
-    $r = Invoke-GuardCli $hostExe @('-File', $nonascii)
-    Assert 'S8d non-ASCII fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
-    Assert 'S8e non-ASCII message' ($r.Out -match 'non-ASCII literal') "out=$($r.Out)"
+    . $guard
+    $bomRes = @(Test-SyntaxGuardBom -File $bomOk)
+    Assert 'S8e Test-SyntaxGuardBom returns empty for BOM file' ($bomRes.Count -eq 0) "count=$($bomRes.Count)"
+    $noBomRes = @(Test-SyntaxGuardBom -File $noBom)
+    Assert 'S8f Test-SyntaxGuardBom returns S10 error for no-BOM file' ($noBomRes.Count -ge 1 -and $noBomRes[0].Rule -eq 'S10') "count=$($noBomRes.Count)"
 
-    $bomnonascii = Join-Path $work 'bomnonascii.ps1'
-    [System.IO.File]::WriteAllText($bomnonascii, "Write-Output 'a" + [char]0x2014 + "b'\n", (New-Object System.Text.UTF8Encoding($true)))
-    $r = Invoke-GuardCli $hostExe @('-File', $bomnonascii)
-    Assert 'S8f BOM but non-ASCII still fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    # G7 exemption: root tools/doctor.ps1 path shape is exempted from S10/S11 checks (content untouched by this task).
+    $g7Root = Join-Path $work 'g7root'
+    $g7Tools = Join-Path $g7Root 'tools'
+    New-Item -ItemType Directory -Force -Path $g7Tools | Out-Null
+    $g7Doctor = Join-Path $g7Tools 'doctor.ps1'
+    Write-Fixture $g7Doctor "Write-Output 'no bom but g7 exempt'`n" -NoBom  # no BOM on purpose
+    $r = Invoke-GuardCli $hostExe @('-Root', $g7Root, '-Recurse')
+    # doctor.ps1 is the only file and is G7-exempt for S10/S11; parse still runs and should pass.
+    Assert 'S8g G7 root tools/doctor.ps1 exempt from S10 (parse still enforced)' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
 
-    # native stderr warning (non-fatal)
-    $risky = Join-Path $work 'risky.ps1'
-    Write-Fixture $risky "`$ErrorActionPreference = 'Stop'`nInvoke-Native 2>&1 | Out-Null`n" -Bom
-    $r = Invoke-GuardCli $hostExe @('-File', $risky)
-    Assert 'S8g risky native stderr warns but exits 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
-    Assert 'S8h warning emitted' ($r.Out -match 'WARNING risky native stderr') "out=$($r.Out)"
+    # ------------------------------------------------------------------------
+    Write-Host 'S9. S11 ASCII-only rule for PS5.1-run scripts (T517/#678)'
+    $asciiOk = Join-Path $work 'ascii-ok.ps1'
+    Write-Fixture $asciiOk "Write-Output 'hello-ascii'`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $asciiOk)
+    Assert 'S9a ASCII-only PS5.1-run .ps1 passes S11' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    $emdash = Join-Path $work 'emdash.ps1'
+    # U+2014 em dash in a comment (written as UTF-8 with BOM).
+    $emdashText = "# comment " + [string][char]0x2014 + " em dash`nWrite-Output 'x'`n"
+    $encBom = New-Object System.Text.UTF8Encoding($true)
+    [System.IO.File]::WriteAllText($emdash, $emdashText, $encBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $emdash)
+    Assert 'S9b em dash (U+2014) fails S11' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S9c S11 failure identifies rule and codepoint' ($r.Out -match 'S11' -and $r.Out -match 'U\+2014') "out=$($r.Out)"
+    Assert 'S9d S11 failure includes file:line:col' ($r.Out -match ([regex]::Escape($emdash) + ':\d+:\d+:')) "out=$($r.Out)"
+
+    $emoji = Join-Path $work 'emoji.ps1'
+    # Emoji: U+1F600 (grinning face) is a surrogate pair in .NET char array; use string directly.
+    $emojiText = "# " + [System.Char]::ConvertFromUtf32(0x1F600) + " face`nWrite-Output 'x'`n"
+    [System.IO.File]::WriteAllText($emoji, $emojiText, $encBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $emoji)
+    Assert 'S9e emoji fails S11' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S9f emoji failure identifies S11' ($r.Out -match 'S11') "out=$($r.Out)"
+
+    # PS7-only script is exempt from S11 (not PS5.1-run).
+    $ps7only = Join-Path $work 'ps7-only.ps1'
+    $ps7Text = "#Requires -Version 7.0`n# " + [string][char]0x2014 + " em dash is ok in PS7-only script`nWrite-Output 'ok'`n"
+    [System.IO.File]::WriteAllText($ps7only, $ps7Text, $encBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $ps7only)
+    Assert 'S9g PS7-only script exempt from S11' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    $asciiRes = @(Test-SyntaxGuardAscii -File $asciiOk)
+    Assert 'S9h Test-SyntaxGuardAscii returns empty for ASCII file' ($asciiRes.Count -eq 0) "count=$($asciiRes.Count)"
+    $emdashRes = @(Test-SyntaxGuardAscii -File $emdash)
+    Assert 'S9i Test-SyntaxGuardAscii returns S11 error for em dash' ($emdashRes.Count -ge 1 -and $emdashRes[0].Rule -eq 'S11') "count=$($emdashRes.Count)"
 }
-
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

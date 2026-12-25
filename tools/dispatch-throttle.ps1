@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Heavy-child throttle + wave cooldown policy for tools/dispatch-gate.ps1 (D-232 / #386).

@@ -1,4 +1,4 @@
-# async-dispatch-invariants-tests.ps1 - static invariants for T116 / issue #234
+﻿# async-dispatch-invariants-tests.ps1 - static invariants for T116 / issue #234
 # (async orchestration dispatch and session availability).
 #
 # Run with either edition:

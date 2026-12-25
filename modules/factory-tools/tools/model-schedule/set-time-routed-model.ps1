@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Time-routed model switcher: rewrites ONLY `agents.time-routed.model` in an
     OpenCode config between the DeepSeek Flash model (off-peak) and the

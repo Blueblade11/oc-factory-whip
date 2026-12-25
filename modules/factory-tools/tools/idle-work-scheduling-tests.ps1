@@ -1,4 +1,4 @@
-# Idle-work scheduling tests (T061 / issue #126)
+﻿# Idle-work scheduling tests (T061 / issue #126)
 # Hermetic: builds temp boards, exercises tools/idle-work-scheduler.ps1 behaviour.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 

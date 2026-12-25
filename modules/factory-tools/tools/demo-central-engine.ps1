@@ -49,7 +49,7 @@ $srcVersion = (Select-String -LiteralPath $realEngine -Pattern "EngineVersion\s*
 
 # --- fixture -------------------------------------------------------------------------
 # File set = exactly what the engine's update replaces (harness.ps1, harness-tests.ps1,
-# README.md + templates\*) — derived dynamically, never hardcoded.
+# README.md + templates\*) - derived dynamically, never hardcoded.
 $files = @('harness.ps1', 'harness-tests.ps1', 'README.md')
 $tplDir = Join-Path $srcEngine 'templates'
 if (Test-Path -LiteralPath $tplDir) {

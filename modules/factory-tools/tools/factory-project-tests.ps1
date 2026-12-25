@@ -1,4 +1,4 @@
-# factory-project-tests.ps1 - tests for the Factory project layer CLI (T069, phase 4).
+﻿# factory-project-tests.ps1 - tests for the Factory project layer CLI (T069, phase 4).
 #
 # Hermetic: every project / global-root / registry fixture lives under $env:TEMP
 # and is removed at the end. No network, no live config, no servers, no
