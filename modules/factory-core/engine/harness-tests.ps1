@@ -2325,8 +2325,10 @@ $pT = New-TestProject 'proj-i85f'
 #     in a clear refusal, never an unbounded hang and never a silent second
 #     writer; the refusal must be side-effect free; the lock frees for the next
 #     command). A separate process holds state.lock exclusively past the
-#     engine's 10s bounded wait; the timed-out command must refuse and touch
+#     injected short bounded wait; the timed-out command must refuse and touch
 #     nothing. (T-17a proves the race serialises; this proves the timeout path.)
+# #687: timeout is injectable via HARNESS_STATE_LOCK_TIMEOUT_SEC (production
+# default 10s unchanged) so this test stays deterministic and fast.
 $lockHolder = @'
 param([string]$LockPath, [int]$HoldSec)
 $ErrorActionPreference = 'Stop'
@@ -2344,24 +2346,34 @@ Run-H $pT @('add', '-Title', 'lock timeout target', '-Files', 'a.txt')   # T001 
 $jrnPathT1 = Join-Path $pT '.harness\journal.jsonl'
 $lockPathT1 = Join-Path $pT '.harness\state.lock'
 $jrnCountT1 = @(Get-Content $jrnPathT1).Count
-$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '16') -NoNewWindow -PassThru
+# Hold longer than the injected timeout (1s) but short overall; 5s gives margin.
+$holderArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '5')
+# Quote for PS 5.1 ArgumentList joining (matches Invoke-HFile pattern).
+$holderArgList = @($holderArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList -NoNewWindow -PassThru
+$prevLockTimeout = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
 try {
     Start-Sleep -Seconds 2   # let the holder acquire the exclusive lock
+    $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
     $hLock = Invoke-HFile $pT @('list')
-    if ($hLock.Exit -ne 0 -and $hLock.Err -like '*locked by another command*') {
+    $hLockErr = [string]$hLock.Err
+    if ($hLock.Exit -ne 0 -and $hLockErr -like '*locked by another command*') {
         $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$($hLock.Exit) err=$($hLock.Err.Trim())" }
-    if ($hLock.Err -like '*state.lock*') {
+    else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$($hLock.Exit) err=$($hLockErr.Trim())" }
+    if ($hLockErr -like '*state.lock*') {
         $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLock.Err.Trim())" }
+    else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLockErr.Trim())" }
     if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
         $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
     }
     else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
 }
-finally { $holder.WaitForExit() }
+finally {
+    $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = $prevLockTimeout
+    $holder.WaitForExit()
+}
 Assert-Ok 'T-85t1d lock released: the next command proceeds' $pT @('list') 'T001'
 
 # t2: stage re-run REPLACEMENT on the LIVE path (lifecycle invariant: a stage

@@ -1024,6 +1024,12 @@ $script:LockStream = $null
 
 function Enter-HarnessLock {
     param([string]$HarnessDir, [int]$TimeoutSec = 10)
+    # Test injection (T-85t1 / #687): allow a deterministic short timeout without
+    # changing the production default. Env var wins when set to a positive integer.
+    $envOverride = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
+    if ($null -ne $envOverride -and $envOverride -match '^\d+$' -and [int]$envOverride -gt 0) {
+        $TimeoutSec = [int]$envOverride
+    }
     $lockPath = Join-Path $HarnessDir 'state.lock'
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
