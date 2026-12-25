@@ -58,3 +58,4 @@ tools/dispatch-queue.json
 tools/dispatch-telemetry-cache.json
 tools/dispatch-turbo.json
 modules/factory-adapters/adapters/deepseek-gate/logs/proxy.pid
+tools/*-released.marker
