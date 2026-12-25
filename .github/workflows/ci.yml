@@ -69,10 +69,27 @@ jobs:
           "docs_only=$($scope.docs_only.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "full_fallback=$($scope.full_fallback.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+  preflight:
+    name: Fast preflight (manifest drift + syntax)
+    runs-on: windows-latest
+    needs: changes
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manifest + root-module drift guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/root-module-drift-guard.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
   selftest_ps51:
     name: Self-tests (Windows PowerShell 5.1)
     runs-on: windows-latest
-    needs: changes
+    needs: [changes, preflight]
     steps:
       - uses: actions/checkout@v4
 
@@ -113,7 +130,7 @@ jobs:
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
-    needs: changes
+    needs: [changes, preflight]
     steps:
       - uses: actions/checkout@v4
 
@@ -154,6 +171,7 @@ jobs:
   factory_modules_verify:
     name: Factory modules verify
     runs-on: windows-latest
+    needs: [preflight]
     steps:
       - uses: actions/checkout@v4
 
@@ -180,7 +198,7 @@ jobs:
   selftest:
     name: selftest
     if: always()
-    needs: [changes, selftest_ps51, selftest_ps7, factory_modules_verify]
+    needs: [changes, preflight, selftest_ps51, selftest_ps7, factory_modules_verify]
     runs-on: windows-latest
     steps:
       - name: Aggregate parallel job results
@@ -188,14 +206,16 @@ jobs:
         run: |
           $results = [ordered]@{
             'Changes detection'              = '${{ needs.changes.result }}'
+            'Fast preflight'                 = '${{ needs.preflight.result }}'
             'Self-tests (Windows PowerShell 5.1)' = '${{ needs.selftest_ps51.result }}'
             'Self-tests (PowerShell 7)'           = '${{ needs.selftest_ps7.result }}'
             'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
           }
           $failed = $false
+          if ('${{ needs.preflight.result }}' -ne 'success') { $failed = $true }
           foreach ($entry in $results.GetEnumerator()) {
             Write-Host ("{0}: {1}" -f $entry.Key, $entry.Value)
-            if ($entry.Value -ne 'success' -and $entry.Value -ne 'skipped') { $failed = $true }
+            if ($entry.Key -ne 'Fast preflight' -and $entry.Value -ne 'success' -and $entry.Value -ne 'skipped') { $failed = $true }
           }
           if ($failed) { Write-Host 'one or more parallel jobs did not succeed'; exit 1 }
           Write-Host 'all parallel jobs succeeded or were skipped'
