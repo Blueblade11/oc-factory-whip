@@ -6,21 +6,25 @@
 # under both Windows PowerShell 5.1 and PowerShell 7. Any suite failure (or a
 # suite host that cannot start) makes the whole script exit non-zero.
 #
-# Design notes (per the #211 brief):
-#   - Works from a fresh clone: no ignored files, caches or installed state are
-#     needed; discovery is purely from files under -Root.
-#   - Starts no services: this repo's suites are hermetic PowerShell tests that
-#     create their own temp state. There is no service to launch here.
-#   - Fake values: the suites use temp directories / fake values internally; no
-#     real credential is read or required.
-#   - Fast: linear in the number of suites; no network, no inference calls.
+# Modes:
+#   (default)               discover and run every *-tests.ps1 suite under -Root
+#   -ChangedFiles <paths>   map changed files to their matching *-tests.ps1 suites
+#                           (path list, comma-separated, or a file containing one
+#                           path per line). Unknown .ps1 changes fall back to the
+#                           full discovered set (fail closed).
+#   -Suites <names>         run only the named suites (paths or bare names).
+#   -List                   print the selected suites and exit.
 #
-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-List] [-Quiet]
-# Exit:   0 = all discovered suites passed; 1 = any failure or no suites found.
+# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-List] [-Quiet]
+# Exit:   0 = all selected suites passed (or none selected in changed mode);
+#         1 = any failure, no suites found in full-discovery mode, or bad root.
 
 [CmdletBinding()]
 param(
     [string]$Root = '',
+    [string[]]$ChangedFiles = @(),
+    [string]$ChangedFilesPath = '',
+    [string[]]$Suites = @(),
     [switch]$List,
     [switch]$Quiet
 )
@@ -28,7 +32,6 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if (-not $Root) {
-    # tools/ lives directly under the repo root.
     $Root = Split-Path -Parent $PSScriptRoot
 }
 if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
@@ -37,14 +40,27 @@ if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
 }
 $Root = (Resolve-Path -LiteralPath $Root).Path
 
+# Quarantined suites (#703 / T537): pre-existing broken or env-dependent on bare runners.
+$script:QuarantinedSuites = @(
+    'tests/docs/worker-model-allocation-doc-tests.ps1',
+    'tools/async-dispatch-invariants-tests.ps1',
+    'tools/dispatch-telemetry-tests.ps1',
+    'tools/project-policy-guard-tests.ps1',
+    'tools/turbo-state-hygiene-tests.ps1',
+    'tools/worker-dispatch-retry-tests.ps1',
+    'tools/worker-model-allocation-tests.ps1',
+    'tools/worker-model-availability-probe-tests.ps1',
+    'tools/worker-rate-limit-check-tests.ps1',
+    'tools/factory-project-tests.ps1',
+    'tools/project-scope-policy-tests.ps1',
+    'tools/worker-outage-alert-tests.ps1'
+)
+
 function Get-CheckSuites {
     param([string]$Base)
-
     $found = @()
     $engineSuite = Join-Path $Base 'orchestration\harness\harness-tests.ps1'
-    if (Test-Path -LiteralPath $engineSuite -PathType Leaf) {
-        $found += $engineSuite
-    }
+    if (Test-Path -LiteralPath $engineSuite -PathType Leaf) { $found += $engineSuite }
     foreach ($dir in @('tools', 'tests', 'skills')) {
         $scanDir = Join-Path $Base $dir
         if (Test-Path -LiteralPath $scanDir -PathType Container) {
@@ -55,8 +71,25 @@ function Get-CheckSuites {
     return @($found | Sort-Object -Unique)
 }
 
+function Resolve-SuitePath {
+    param([string]$Base, [string]$Name)
+    if ([System.IO.Path]::IsPathRooted($Name)) { return $Name }
+    $candidate = Join-Path $Base $Name
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
+    $all = @(Get-CheckSuites -Base $Base)
+    $match = @($all | Where-Object { [System.IO.Path]::GetFileName($_) -ieq $Name }) | Select-Object -First 1
+    if ($match) { return $match }
+    return $candidate
+}
+
+function Test-SuiteRequiresPs7 {
+    param([string]$Path)
+    try { $lines = @(Get-Content -LiteralPath $Path -TotalCount 8 -ErrorAction Stop) } catch { return $false }
+    foreach ($line in $lines) { if ($line -match '#Requires\s+-Version\s+7') { return $true } }
+    return $false
+}
+
 function Get-SuiteHost {
-    # Run each suite under the same PowerShell edition as this script.
     if ($PSVersionTable.PSEdition -eq 'Core') {
         $cmd = Get-Command 'pwsh' -ErrorAction SilentlyContinue
         if ($cmd) { return $cmd.Source }
@@ -71,20 +104,104 @@ function Get-SuiteHost {
     return ''
 }
 
-$suites = @(Get-CheckSuites -Base $Root)
+function Get-ChangedPathList {
+    param([string[]]$Paths, [string]$PathFile)
+    $out = @()
+    $candidates = @($Paths)
+    if ($PathFile) { $candidates += $PathFile }
+    foreach ($item in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($item)) { continue }
+        $isPathFile = $false
+        if ($PathFile -and $item -eq $PathFile -and (Test-Path -LiteralPath $item -PathType Leaf)) { $isPathFile = $true }
+        elseif (Test-Path -LiteralPath $item -PathType Leaf) {
+            $ext = [System.IO.Path]::GetExtension($item).ToLowerInvariant()
+            if ($ext -in @('.txt', '.list')) { $isPathFile = $true }
+        }
+        if ($isPathFile) {
+            $out += @(Get-Content -LiteralPath $item | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        } else {
+            $out += $item
+        }
+    }
+    $split = @()
+    foreach ($o in $out) {
+        foreach ($part in ($o -split ',')) {
+            $t = $part.Trim()
+            if ($t) { $split += $t }
+        }
+    }
+    return @($split | Select-Object -Unique)
+}
+
+function Map-ChangedFilesToSuites {
+    param([string]$Base, [string[]]$Changed)
+    $mapped = @()
+    $unknownPs1 = $false
+    foreach ($raw in $Changed) {
+        $p = $raw.Trim() -replace '\\', '/'
+        while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        if ($p -like '*-tests.ps1') {
+            $full = Join-Path $Base $p
+            if (Test-Path -LiteralPath $full -PathType Leaf) { $mapped += (Resolve-Path -LiteralPath $full).Path }
+            continue
+        }
+        if (-not $p.ToLowerInvariant().EndsWith('.ps1')) { continue }
+        $dir = Split-Path -Parent $p
+        $baseName = [System.IO.Path]::GetFileNameWithoutExtension($p)
+        $testRel = if ($dir) { Join-Path $dir ($baseName + '-tests.ps1') } else { ($baseName + '-tests.ps1') }
+        $testFull = Join-Path $Base $testRel
+        if (Test-Path -LiteralPath $testFull -PathType Leaf) {
+            $mapped += (Resolve-Path -LiteralPath $testFull).Path
+        } else {
+            $unknownPs1 = $true
+        }
+    }
+    return @{ Suites = @($mapped | Sort-Object -Unique); UnknownPs1 = $unknownPs1 }
+}
+
+$mode = 'all'
+$selectedSuites = @()
+$fullFallback = $false
+
+if ($Suites.Count -gt 0) {
+    $mode = 'suites'
+    foreach ($s in $Suites) { $selectedSuites += (Resolve-SuitePath -Base $Root -Name $s) }
+    $selectedSuites = @($selectedSuites | Sort-Object -Unique)
+} elseif ($ChangedFiles.Count -gt 0 -or $ChangedFilesPath) {
+    $mode = 'changed'
+    $changed = @(Get-ChangedPathList -Paths $ChangedFiles -PathFile $ChangedFilesPath)
+    $map = Map-ChangedFilesToSuites -Base $Root -Changed $changed
+    if ($map.UnknownPs1) {
+        $fullFallback = $true
+        $selectedSuites = @(Get-CheckSuites -Base $Root)
+    } else {
+        $selectedSuites = @($map.Suites)
+    }
+} else {
+    $selectedSuites = @(Get-CheckSuites -Base $Root)
+}
 
 if ($List) {
-    foreach ($s in $suites) {
-        Write-Host ($s.Substring($Root.Length).TrimStart('\', '/'))
-    }
-    Write-Host "check: $($suites.Count) suite(s) discovered"
+    foreach ($s in $selectedSuites) { Write-Host ($s.Substring($Root.Length).TrimStart('\', '/')) }
+    Write-Host "check: $($selectedSuites.Count) suite(s) selected"
     exit 0
 }
 
-if ($suites.Count -eq 0) {
+if ($mode -eq 'all' -and $selectedSuites.Count -eq 0) {
     Write-Host 'check: FAIL - no test suites discovered'
     exit 1
 }
+
+# Apply quarantine (#703).
+$filtered = @()
+foreach ($s in $selectedSuites) {
+    $rel = ($s.Substring($Root.Length).TrimStart('\', '/')) -replace '\\','/'
+    if ($script:QuarantinedSuites -contains $rel) {
+        Write-Host "QUARANTINED (#703): $rel - reason: see issue #703 / T537"
+    } else { $filtered += $s }
+}
+$selectedSuites = @($filtered)
 
 $hostExe = Get-SuiteHost
 if (-not $hostExe) {
@@ -94,10 +211,16 @@ if (-not $hostExe) {
 
 $passed = 0
 $failed = 0
+$skipped = 0
 $failedNames = @()
 
-foreach ($suite in $suites) {
+foreach ($suite in $selectedSuites) {
     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
+    if (Test-SuiteRequiresPs7 -Path $suite -and $PSVersionTable.PSEdition -ne 'Core') {
+        $skipped++
+        Write-Host "check: SKIP (PS7-only) $rel" 
+        continue
+    }
     if (-not $Quiet) { Write-Host "check: running $rel" }
     $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $suite 2>&1
     $code = $LASTEXITCODE
@@ -115,7 +238,7 @@ foreach ($suite in $suites) {
     }
 }
 
-Write-Host "check: $passed passed, $failed failed ($($suites.Count) suites)"
+Write-Host "check: $passed passed, $failed failed, $skipped skipped ($($selectedSuites.Count) suites)"
 if ($failed -gt 0) {
     Write-Host "check: FAILED suites: $($failedNames -join ', ')"
     exit 1

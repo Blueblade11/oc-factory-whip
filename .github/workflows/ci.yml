@@ -1,13 +1,21 @@
 name: harness-ci
 
 # Runs the harness engine self-test suite and the module-layout tests on
-# Windows under BOTH PowerShell editions (Windows PowerShell 5.1 + PowerShell
-# 7) IN PARALLEL, plus the factory module manifest verification, and
-# aggregates their results into the required status check `selftest`
-# (branch protection and docs/workflow/autonomous-merge-policy.md, gate
-# G2/G6). Any nonzero exit or test failure fails its job; the `selftest`
+# Windows under PowerShell 7 IN PARALLEL, plus the factory module manifest
+# verification, and aggregates their results into the required status check
+# `selftest` (branch protection and docs/workflow/autonomous-merge-policy.md,
+# gate G2/G6). Any nonzero exit or test failure fails its job; the `selftest`
 # aggregator fails unless every parallel job succeeded. Logs are archived
 # per job as workflow artifacts.
+#
+# PS7-ONLY: Windows PowerShell 5.1 is no longer supported or tested (gate G2,
+# docs/workflow/autonomous-merge-policy.md, T397/#489). The former PS5.1 jobs
+# were removed in T535 (#701).
+#
+# Change-scoped selection (T525 / #684): a `changes` job computes the
+# changed-path set and selects which test suites are relevant. harness-tests
+# and module-layout-tests steps are skipped when irrelevant; unknown .ps1
+# changes fail closed to the full run. factory-modules verify ALWAYS runs.
 
 on:
   pull_request:
@@ -15,51 +23,112 @@ on:
     branches: [main]
 
 jobs:
-  selftest_ps51:
-    name: Self-tests (Windows PowerShell 5.1)
+  changes:
+    name: Detect changed paths
     runs-on: windows-latest
+    outputs:
+      harness: ${{ steps.scope.outputs.harness }}
+      module_layout: ${{ steps.scope.outputs.module_layout }}
+      targeted_tools: ${{ steps.scope.outputs.targeted_tools }}
+      dispatch: ${{ steps.scope.outputs.dispatch }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      full_fallback: ${{ steps.scope.outputs.full_fallback }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Self-tests (Windows PowerShell 5.1)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File orchestration/harness/harness-tests.ps1 2>&1 |
-            Tee-Object -FilePath selftest-winps.log
-          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 self-tests FAILED'; exit 1 }
-          $tail = Get-Content selftest-winps.log | Select-Object -Last 3
-          $tail | Write-Host
-          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
-
-      - name: Module layout tests (Windows PowerShell 5.1)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/module-layout-tests.ps1 2>&1 |
-            Tee-Object -FilePath module-layout-winps.log
-          if ($LASTEXITCODE -ne 0) { Write-Host 'PS 5.1 module layout tests FAILED'; exit 1 }
-          $tail = Get-Content module-layout-winps.log | Select-Object -Last 3
-          $tail | Write-Host
-          if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
-
-      - name: Archive test logs (Windows PowerShell 5.1)
-        if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: selftest-logs-winps
-          path: |
-            selftest-winps.log
-            module-layout-winps.log
-          if-no-files-found: warn
+          fetch-depth: 0
+
+      - name: Compute changed paths
+        id: changed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              $changed = @(git ls-tree -r --name-only HEAD)
+            } else {
+              $changed = @(git diff --name-only "$before..${{ github.sha }}")
+            }
+          }
+          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+          Write-Host 'Changed paths:'
+          foreach ($p in $changed) { Write-Host "  $p" }
+
+      - name: Select CI scope
+        id: scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          $json = & (Join-Path $env:GITHUB_WORKSPACE 'tools/select-ci-scope.ps1') -Paths $paths -Json
+          Write-Host "Selected scope: $json"
+          $scope = $json | ConvertFrom-Json
+          "harness=$($scope.harness.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "module_layout=$($scope.module_layout.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "targeted_tools=$($scope.targeted_tools.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "dispatch=$($scope.dispatch.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "docs_only=$($scope.docs_only.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "full_fallback=$($scope.full_fallback.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  preflight:
+    name: Fast preflight (manifest drift + syntax)
+    runs-on: windows-latest
+    needs: changes
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the changed-.ps1 syntax guard below diffs against the
+          # PR base (origin/<base>...HEAD); a shallow checkout has no merge base
+          # and the guard silently saw "no changed .ps1 files".
+          fetch-depth: 0
+
+      - name: Manifest + root-module drift guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/root-module-drift-guard.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
+            else { $changed = @(git diff --name-only "$before..${{ github.sha }}") }
+          }
+          $ps1 = @($changed | Where-Object { $_.ToLower().EndsWith('.ps1') })
+          if ($ps1.Count -eq 0) { Write-Host 'syntax-guard: no changed .ps1 files'; exit 0 }
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          foreach ($f in $ps1) {
+            if (-not (Test-Path -LiteralPath $f)) { Write-Host "syntax-guard: skip missing $f"; continue }
+            Write-Host "syntax-guard: $f"
+            & (Join-Path $env:GITHUB_WORKSPACE 'tools/syntax-guard.ps1') -File $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $sw.Stop()
+          Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
+    needs: [changes, preflight]
     steps:
       - uses: actions/checkout@v4
 
       - name: Self-tests (PowerShell 7)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.harness == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -71,6 +140,7 @@ jobs:
           if (-not (($tail | Out-String) -match '(\d+) passed, 0 failed')) { Write-Host 'no passing summary found'; exit 1 }
 
       - name: Module layout tests (PowerShell 7)
+        if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.module_layout == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -94,6 +164,7 @@ jobs:
   factory_modules_verify:
     name: Factory modules verify
     runs-on: windows-latest
+    needs: [preflight]
     steps:
       - uses: actions/checkout@v4
 
@@ -113,27 +184,106 @@ jobs:
           path: factory-modules-verify.log
           if-no-files-found: warn
 
+  dispatch_ps7:
+    name: Dispatch suites (PowerShell 7)
+    runs-on: windows-latest
+    needs: [changes, preflight]
+    if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-queue-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-queue (PS 7) FAILED'; exit 1 }
+      - name: Dispatch gate tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-gate-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate (PS 7) FAILED'; exit 1 }
+      - name: Dispatch turbo tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-turbo-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-turbo-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-turbo (PS 7) FAILED'; exit 1 }
+      - name: Dispatch gate owner tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/dispatch-gate-owner-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-owner-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate-owner (PS 7) FAILED'; exit 1 }
+      - name: Archive dispatch logs (PS 7)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dispatch-logs-pwsh7
+          path: |
+            dispatch-queue-pwsh7.log
+            dispatch-gate-pwsh7.log
+            dispatch-turbo-pwsh7.log
+            dispatch-gate-owner-pwsh7.log
+          if-no-files-found: warn
+
+  targeted_tool_tests:
+    name: Targeted tool suites
+    runs-on: windows-latest
+    needs: [changes, preflight]
+    if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compute changed paths
+        id: changed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
+            else { $changed = @(git diff --name-only "$before..${{ github.sha }}") }
+          }
+          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+      - name: Selected tool suites (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet
+          if ($LASTEXITCODE -ne 0) { Write-Host 'targeted tool suites (PS 7) FAILED'; exit 1 }
+
   # Required status check: branch protection and the autonomous-merge policy
   # match the check name `selftest` exactly. Runs even when a parallel job
-  # fails (`if: always()`) and fails unless every needed job succeeded.
+  # fails (`if: always()`) and fails unless every needed job succeeded or
+  # was skipped (change-scoped selection). Never weakens on failure.
   selftest:
     name: selftest
     if: always()
-    needs: [selftest_ps51, selftest_ps7, factory_modules_verify]
+    needs: [changes, preflight, selftest_ps7, factory_modules_verify, dispatch_ps7, targeted_tool_tests]
     runs-on: windows-latest
     steps:
       - name: Aggregate parallel job results
         shell: pwsh
         run: |
           $results = [ordered]@{
-            'Self-tests (Windows PowerShell 5.1)' = '${{ needs.selftest_ps51.result }}'
+            'Changes detection'              = '${{ needs.changes.result }}'
+            'Fast preflight'                 = '${{ needs.preflight.result }}'
             'Self-tests (PowerShell 7)'           = '${{ needs.selftest_ps7.result }}'
             'Factory modules verify'             = '${{ needs.factory_modules_verify.result }}'
+            'Dispatch suites (PowerShell 7)'           = '${{ needs.dispatch_ps7.result }}'
+            'Targeted tool suites'                   = '${{ needs.targeted_tool_tests.result }}'
           }
           $failed = $false
+          if ('${{ needs.preflight.result }}' -ne 'success') { $failed = $true }
           foreach ($entry in $results.GetEnumerator()) {
             Write-Host ("{0}: {1}" -f $entry.Key, $entry.Value)
-            if ($entry.Value -ne 'success') { $failed = $true }
+            if ($entry.Key -ne 'Fast preflight' -and $entry.Value -ne 'success' -and $entry.Value -ne 'skipped') { $failed = $true }
           }
           if ($failed) { Write-Host 'one or more parallel jobs did not succeed'; exit 1 }
-          Write-Host 'all parallel jobs succeeded'
+          Write-Host 'all parallel jobs succeeded or were skipped'

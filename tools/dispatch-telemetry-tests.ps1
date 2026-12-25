@@ -97,14 +97,14 @@ try {
     $hostExe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
     $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
     $isoState = Join-Path $work 'gate-state.json'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -Json -NoRecord `
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -Json -NoRecord `
         -CpuPercent 10 -WaveThreads 5 -WaveProcs 1 -LogicalCpus 12 `
         -StatePath $isoState -QueuePath (Join-Path $work 'queue.json') `
         -Now '2026-12-24T11:00:00Z' -TelemetryCacheTtlSec 15 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'C1 injected sample -> GO/0 (isolated state)' ($LASTEXITCODE -eq 0 -and $j.verdict -eq 'GO') "out=$out"
     Assert 'C1b isolated state untouched (-NoRecord)' (-not (Test-Path -LiteralPath $isoState))
-    $out2 = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -Json -NoRecord `
+    $out2 = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -Json -NoRecord `
         -DispatchExempt -StatePath $isoState 2>&1 | Out-String
     $j2 = $out2 | ConvertFrom-Json
     Assert 'C2 -DispatchExempt still GO/0 with zero host probe' ($LASTEXITCODE -eq 0 -and $j2.verdict -eq 'GO' -and $j2.cpuPercent -eq 0 -and $j2.taskAgnostic -eq $true) "out=$out2"

@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
+      "sha256": "CEEE4FDCB74D56BC3A07D5E8265A84B8DFE2DB104750F10C31734C39F5538778"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -119,7 +119,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "10E486FF7C30C882F5B944CC98DE9BB57B588C9051B043ACF17943139EFE34FC"
+      "sha256": "E0898C3D43E8F934E1821458D98C6B0F65C40042A3438B22ACF3AD414253DEC4"
     },
     {
       "src": "tools/factory-project-tests.ps1",
