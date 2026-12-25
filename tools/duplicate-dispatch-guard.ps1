@@ -43,6 +43,8 @@ $existing = @($inFlight | Where-Object { $_.taskId -eq $TaskId })
 if ($existing.Count -gt 0) {
     if ($Queue) {
         # wire to dispatch-queue if available
+        $dg = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
+        if (Test-Path $dg) { . $dg }
         $dq = Join-Path $PSScriptRoot 'dispatch-queue.ps1'
         if (Test-Path $dq) { . $dq; $qs = Read-DispatchQueue -Path (Join-Path $PSScriptRoot 'dispatch-queue.json'); Add-DispatchQueueTicket -State $qs -Id $TaskId | Out-Null; Write-DispatchQueue -Path (Join-Path $PSScriptRoot 'dispatch-queue.json') -State $qs }
         Write-Host "queued:$TaskId"
