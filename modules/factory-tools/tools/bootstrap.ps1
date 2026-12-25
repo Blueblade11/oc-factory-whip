@@ -1,9 +1,20 @@
-﻿# bootstrap.ps1 — deploy the portable opencode-harness source onto a NEW Windows machine.
+﻿# bootstrap.ps1 — deploy the portable opencode-harness source onto a NEW machine.
+#
+# Shipped defaults are provider-neutral: NO provider, model, endpoint, port, key
+# path or user path is baked into this script or the portable config template
+# (T340/#417 FU-02, #424). Host inference identity enters only via:
+#   (a) a host profile (-Profile, config/profile.schema.json),
+#   (b) an existing live opencode.json with provider/model (live user config), or
+#   (c) explicitly installed adapters / explicit caller parameters.
+# Without any of those, bootstrap FAILS CLOSED with a "no host profile" message
+# rather than emitting host-specific defaults.
 #
 # What it does (idempotent; safe to re-run):
+#   0. Host identity gate: resolve identity from -Profile, an existing live config,
+#      or explicit inference parameters; fail closed when none is available.
 #   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell), opencode.
-#      The Basalt-Ada inference server is EXTERNAL and is NOT installed by this script;
-#      if it is unreachable the script warns (non-fatal) and tells you what to do.
+#      The inference server is EXTERNAL and is NOT installed by this script; it is
+#      probed only when an explicit -InferenceBaseUrl is provided.
 #   2. Deploys the Factory modules (modules/<name>/manifest.json) into
 #      ~/.config/opencode/ (default live dir): factory-core -> orchestration/harness,
 #      factory-agents -> agents/, factory-tools -> tools/, factory-config ->
@@ -13,19 +24,16 @@
 #      existing DIFFERING files are only overwritten with -Force (a *.pre-bootstrap.bak
 #      copy of the first-seen original is kept).
 #   3. Renders the OpenCode config into ~/.config/opencode/opencode.json:
-#        legacy mode (default): config/opencode.json.template with the 4 machine placeholders
-#        profile mode (-Profile): a Factory profile (config/profile.schema.json), MERGED into
-#          any existing opencode.json - profile-owned keys override, unknown keys (extra
-#          providers, MCP servers, user additions) are preserved. See tools/profile-render.ps1.
-#          {{VAR}} tokens resolve from the profile's vars, then -ProfileVar values, then the
-#          legacy parameter aliases below; an unresolved token FAILS CLOSED (a profile with
-#          machine placeholders, e.g. -DryRun -Profile config/profiles/legacy-basalt.json,
-#          needs those machine vars supplied).
-#      Legacy placeholders:
-#        {{INFERENCE_BASE_URL}}  <- -InferenceBaseUrl (default http://127.0.0.1:8080/v1)
-#        {{API_KEY_FILE}}        <- -ApiKeyFile / $env:OPENCODE_API_KEY_FILE (omitted if absent)
-#        {{PYTHONW_PATH}}/{{UVX_PATH}} <- -PythonwPath/-UvxPath; when either is missing the
-#                                         whole godot-ai "mcp" section is omitted.
+#        profile-first mode (-Profile): a host profile (config/profile.schema.json),
+#          MERGED into any existing opencode.json - profile-owned keys override,
+#          unknown keys (extra providers, MCP servers, user additions) are preserved.
+#          See tools/profile-render.ps1. {{VAR}} tokens resolve from the profile's
+#          vars, then -ProfileVar values, then the explicit parameter aliases below;
+#          an unresolved token FAILS CLOSED.
+#        explicit-params mode: the provider-neutral template with caller-supplied
+#          values only (no defaults); the template has no provider/mcp placeholders.
+#        live-config mode: inference identity stays unmanaged when an existing
+#          opencode.json already declares model/providers and no -Profile is given.
 #      An existing opencode.json is NEVER clobbered without -Force; a diff summary is
 #      printed instead.
 #   4. -DryRun prints the planned file actions only (dependency checks still run — they
@@ -46,18 +54,20 @@ param(
     # adapters are opt-in per device.
     [switch]$IncludeOptional,
 
-    # Base URL of the inference server (Basalt-Ada).
-    [string]$InferenceBaseUrl = 'http://127.0.0.1:8080/v1',
+    # Optional explicit inference base URL (caller-supplied host identity only;
+    # there is NO shipped default endpoint or port).
+    [string]$InferenceBaseUrl = '',
 
-    # Path to the inference API-key file. Falls back to $env:OPENCODE_API_KEY_FILE;
-    # when absent the apiKey setting is omitted from the rendered config.
+    # Optional path to the inference API-key file. Falls back to
+    # $env:OPENCODE_API_KEY_FILE (live user config); when absent the apiKey setting
+    # is omitted from the rendered config. No key path is shipped.
     [string]$ApiKeyFile = $env:OPENCODE_API_KEY_FILE,
 
-    # Optional: path to pythonw.exe (godot-ai MCP). Both this and -UvxPath must be
-    # given, otherwise the godot-ai MCP section is omitted entirely.
+    # Optional: path to pythonw.exe (legacy MCP template parameter). Both this and
+    # -UvxPath must be given, otherwise the legacy MCP section is omitted entirely.
     [string]$PythonwPath,
 
-    # Optional: path to uvx.exe (godot-ai MCP).
+    # Optional: path to uvx.exe (legacy MCP template parameter).
     [string]$UvxPath,
 
     # Optional: render opencode.json from a Factory profile (config/profile.schema.json)
@@ -67,8 +77,7 @@ param(
     [string]$Profile,
 
     # Extra {{VAR}} values for -Profile rendering (name -> value). Resolution order:
-    # profile vars -> these values -> the legacy aliases ({{INFERENCE_BASE_URL}},
-    # {{API_KEY_FILE}}, {{PYTHONW_PATH}}, {{UVX_PATH}}).
+    # profile vars -> these values -> explicit parameter aliases for legacy variable names.
     [hashtable]$ProfileVar = @{},
 
     # Repo checkout root (defaults to the parent of tools/).
@@ -125,6 +134,39 @@ function Invoke-Action {
     & $Block
 }
 
+# --- 0. Host identity gate -----------------------------------------------------
+# Shipped defaults never name a provider, model, endpoint, port, key path or user
+# path. Resolve identity from a host profile, live user config, or explicit caller
+# parameters; otherwise fail closed before any file changes.
+$destCfg = Join-Path $LiveDir 'opencode.json'
+$existingCfg = $null
+$existingInferenceIdentity = $false
+if (Test-Path -LiteralPath $destCfg) {
+    try { $existingCfg = Read-JsonDocument -Path $destCfg }
+    catch {
+        Write-Fail "existing opencode.json cannot be parsed - refusing to guess inference identity: $destCfg ($($_.Exception.Message))"
+        exit 1
+    }
+    if ((Get-ValueKind $existingCfg) -eq 'object') {
+        $existingModel = Get-ObjectMember $existingCfg 'model'
+        $existingProviders = Get-ObjectMember $existingCfg 'providers'
+        if (($existingModel -and ($existingModel -ne '@none')) -or
+            ($existingProviders -and ((Get-ObjectMemberNames $existingProviders).Count -gt 0))) {
+            $existingInferenceIdentity = $true
+        }
+    }
+}
+$explicitInference = (-not [string]::IsNullOrWhiteSpace($InferenceBaseUrl)) -or
+                     (-not [string]::IsNullOrWhiteSpace($ApiKeyFile))
+if (-not $Profile -and -not $existingInferenceIdentity -and -not $explicitInference) {
+    Write-Host '[bootstrap][FAIL] no host profile: shipped defaults are provider-neutral (no provider, model, endpoint, port, key path or user path).' -ForegroundColor Red
+    Write-Host '  Supply -Profile <host-profile.json>, an existing opencode.json with model/providers (live user config), or explicit -InferenceBaseUrl/-ApiKeyFile.' -ForegroundColor Red
+    exit 1
+}
+if ($Profile) { Write-Info "host identity source: profile $Profile" }
+elseif ($existingInferenceIdentity) { Write-Info 'host identity source: existing live opencode.json' }
+else { Write-Info 'host identity source: explicit caller parameters' }
+
 # --- 1. Dependency checks -----------------------------------------------------
 
 function Test-Dependency {
@@ -144,22 +186,26 @@ if ($psHost) { Write-Info ("dep OK: PowerShell host -> {0}" -f $psHost.Source) }
 else { Write-Fail 'No PowerShell host (pwsh/powershell) found — this should be impossible; aborting.' }
 $okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
 
-# Inference server: external dependency — warn only, never fatal here.
-# Auth-aware probe (audit L9): an auth-required-but-healthy server previously
-# reported "NOT reachable"; send the key when the key file exists.
+# Inference server: external dependency — probed only when an endpoint was
+# explicitly supplied (no shipped endpoint/port is assumed). Warn only, never fatal.
+# Auth-aware probe: send the caller-supplied key when the key file exists.
 $serverOk = $false
-try {
-    $probeHeaders = @{}
-    $keyFile = if ($env:OPENCODE_API_KEY_FILE) { $env:OPENCODE_API_KEY_FILE } else { Join-Path $env:LOCALAPPDATA 'Basalt-Ada\api-key.txt' }
-    if (Test-Path -LiteralPath $keyFile) {
-        $probeHeaders['Authorization'] = "Bearer $((Get-Content -LiteralPath $keyFile -Raw).Trim())"
+if (-not [string]::IsNullOrWhiteSpace($InferenceBaseUrl)) {
+    try {
+        $probeHeaders = @{}
+        if ($ApiKeyFile -and (Test-Path -LiteralPath $ApiKeyFile)) {
+            $probeHeaders['Authorization'] = "Bearer $((Get-Content -LiteralPath $ApiKeyFile -Raw).Trim())"
+        }
+        $null = Invoke-RestMethod -Uri ($InferenceBaseUrl.TrimEnd('/') + '/models') -Headers $probeHeaders -TimeoutSec 5 -ErrorAction Stop
+        $serverOk = $true
+        Write-Info "inference server reachable at $InferenceBaseUrl"
     }
-    $null = Invoke-RestMethod -Uri ($InferenceBaseUrl.TrimEnd('/') + '/models') -Headers $probeHeaders -TimeoutSec 5 -ErrorAction Stop
-    $serverOk = $true
-    Write-Info "inference server reachable at $InferenceBaseUrl"
+    catch {
+        Write-Warn2 ("inference server NOT reachable at {0}. The inference server is external to the harness and is NOT provided by this script: install/start your provider, then re-run doctor.ps1." -f $InferenceBaseUrl)
+    }
 }
-catch {
-    Write-Warn2 ("inference server NOT reachable at {0}. Basalt-Ada is an external install and is NOT provided by this script: install/start it (start-basalt.ps1), then re-run doctor.ps1." -f $InferenceBaseUrl)
+else {
+    Write-Info 'no explicit inference endpoint supplied; skipping reachability probe.'
 }
 
 if (-not ($okGit -and $okOc -and $psHost)) {
@@ -240,16 +286,16 @@ else {
 Write-Info '=== rendering opencode.json ==='
 
 function Render-Config {
-    # Legacy mode: template + the 4 machine placeholders (unchanged contract).
-    # The template is a factory-config module source; the old config/ path is kept
-    # as a compatibility copy and used only when the module tree is absent.
+    # Explicit-params mode: provider-neutral template + caller-supplied values only
+    # (no shipped defaults). The template is a factory-config module source; the
+    # old config/ path is kept as a compatibility copy when the module tree is absent.
     $templatePath = Join-Path $RepoRoot 'modules\factory-config\template\opencode.json.template'
     if (-not (Test-Path -LiteralPath $templatePath)) { $templatePath = Join-Path $RepoRoot 'config\opencode.json.template' }
     $cfg = Convert-TemplateToConfig -TemplatePath $templatePath -InferenceBaseUrl $InferenceBaseUrl `
         -ApiKeyFile $ApiKeyFile -PythonwPath $PythonwPath -UvxPath $UvxPath `
         -Warn { param($m) Write-Warn2 $m }
     if (-not ($PythonwPath -and $UvxPath)) {
-        Write-Info 'godot-ai MCP section omitted (no -PythonwPath/-UvxPath provided).'
+        Write-Info 'optional MCP section omitted (no -PythonwPath/-UvxPath provided).'
     }
     return ($cfg | ConvertTo-Json -Depth 100)
 }
@@ -274,7 +320,7 @@ function Render-ProfileConfig {
     if ($ApiKeyFile) { $legacyAliases['API_KEY_FILE'] = $ApiKeyFile }
     if ($PythonwPath) { $legacyAliases['PYTHONW_PATH'] = $PythonwPath }
     if ($UvxPath) { $legacyAliases['UVX_PATH'] = $UvxPath }
-    $cfg = New-ConfigFromProfile -ProfilePath $profilePath -BaseConfig $existingCfg -Overrides $ProfileVar -LegacyAliases $legacyAliases
+    $cfg = New-ProfileFirstConfig -ProfilePath $profilePath -BaseConfig $existingCfg -Overrides $ProfileVar -LegacyAliases $legacyAliases
     return (ConvertTo-CanonicalJson -InputObject $cfg)
 }
 
@@ -292,36 +338,41 @@ function Show-DiffSummary {
     }
 }
 
-$destCfg = Join-Path $LiveDir 'opencode.json'
 if ($Profile) {
     Write-Info ("=== rendering opencode.json from profile: {0} ===" -f $Profile)
     $rendered = Render-ProfileConfig
 }
+elseif ($existingInferenceIdentity -and -not $explicitInference) {
+    Write-Info 'existing opencode.json supplies inference identity; leaving inference config unmanaged (pass -Profile to apply a host profile).'
+    $rendered = $null
+}
 else {
     $rendered = Render-Config
 }
-if (-not (Test-Path -LiteralPath $destCfg)) {
-    Invoke-Action ("write rendered opencode.json -> {0}" -f $destCfg) {
-        $parent = Split-Path -Parent $destCfg
-        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-        Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
-    }
-}
-else {
-    $existing = Get-Content -LiteralPath $destCfg -Raw
-    if ($existing -eq $rendered) {
-        Write-Info ("skip (identical): {0}" -f $destCfg)
+if ($null -ne $rendered) {
+    if (-not (Test-Path -LiteralPath $destCfg)) {
+        Invoke-Action ("write rendered opencode.json -> {0}" -f $destCfg) {
+            $parent = Split-Path -Parent $destCfg
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
+        }
     }
     else {
-        Show-DiffSummary -Existing $existing -Rendered $rendered
-        if (-not $Force) {
-            Write-Warn2 ("existing opencode.json differs and will NOT be clobbered — re-run with -Force to overwrite (backup kept as opencode.json.pre-bootstrap.bak).")
+        $existing = Get-Content -LiteralPath $destCfg -Raw
+        if ($existing -eq $rendered) {
+            Write-Info ("skip (identical): {0}" -f $destCfg)
         }
         else {
-            Invoke-Action ("overwrite {0} (keeping opencode.json.pre-bootstrap.bak backup)" -f $destCfg) {
-                $bak = "$destCfg.pre-bootstrap.bak"
-                if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $destCfg -Destination $bak }
-                Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
+            Show-DiffSummary -Existing $existing -Rendered $rendered
+            if (-not $Force) {
+                Write-Warn2 ("existing opencode.json differs and will NOT be clobbered — re-run with -Force to overwrite (backup kept as opencode.json.pre-bootstrap.bak).")
+            }
+            else {
+                Invoke-Action ("overwrite {0} (keeping opencode.json.pre-bootstrap.bak backup)" -f $destCfg) {
+                    $bak = "$destCfg.pre-bootstrap.bak"
+                    if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $destCfg -Destination $bak }
+                    Set-Content -LiteralPath $destCfg -Value $rendered -Encoding UTF8
+                }
             }
         }
     }
