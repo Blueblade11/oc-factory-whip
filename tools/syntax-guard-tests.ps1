@@ -43,7 +43,7 @@ $failures = @()
 function Assert {
     param([string]$Name, [bool]$Cond, [string]$Detail = '')
     if ($Cond) { $script:pass++; Write-Host "  PASS  $Name" }
-    else { $script:fail++; $script:failures += $Name; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
+    else { $script:fail++; $script:failures += $Name; $script:failDetails += (@{ Name = $Name; Detail = $Detail }); Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
 function Write-Fixture {
@@ -82,6 +82,7 @@ function Get-ErrorLocations {
 
 $work = Join-Path $env:TEMP ('syntax-guard-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+$work = (Get-Item -LiteralPath $work).FullName
 
 try {
     # ------------------------------------------------------------------------

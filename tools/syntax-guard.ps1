@@ -207,9 +207,11 @@ function Get-SyntaxGuardRelativePath {
     )
     $full = $File
     try { $full = (Resolve-Path -LiteralPath $File -ErrorAction Stop).Path } catch { $full = [string]$File }
+    try { $item = Get-Item -LiteralPath $full -ErrorAction Stop; if ($item) { $full = $item.FullName } } catch { }
     $rootResolved = ''
     if (-not [string]::IsNullOrWhiteSpace($Root)) {
         try { $rootResolved = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path } catch { $rootResolved = [string]$Root }
+        try { $ritem = Get-Item -LiteralPath $rootResolved -ErrorAction Stop; if ($ritem) { $rootResolved = $ritem.FullName } } catch { }
     }
     if (-not [string]::IsNullOrWhiteSpace($rootResolved)) {
         $prefix = $rootResolved.TrimEnd('\', '/')
