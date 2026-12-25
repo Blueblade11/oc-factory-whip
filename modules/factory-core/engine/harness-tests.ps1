@@ -2383,7 +2383,7 @@ try {
         $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
         $hLock = Invoke-HFile $pT @('list')
         $hLockExit = if ($null -ne $hLock) { $hLock.Exit } else { -1 }
-        $hLockErr = if ($null -ne $hLock) { [string]$hLock.Err } else { '' }
+        $hLockErr = if ($null -ne $hLock -and $null -ne $hLock.Err) { [string]$hLock.Err } else { '' }
         if ($hLockExit -ne 0 -and $hLockErr -like '*locked by another command*') {
             $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
         }
