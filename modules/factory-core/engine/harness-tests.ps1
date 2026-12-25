@@ -1,4 +1,4 @@
-# harness-tests.ps1 - deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 - deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -6,6 +6,13 @@ $ErrorActionPreference = 'Stop'
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
+# T503 / #650: isolate the dispatch gate so harness lifecycle tests are hermetic
+# (the real gate probes host load and HOLDs on saturated CI runners). The gate
+# itself is tested in agent-budget-tests.ps1 and dispatch-gate-tests.ps1.
+if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $env:TEMP "harness-agent-budget-gate-go-$PID.json"
+    @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
 $script:Pass = 0
 $script:Fail = 0

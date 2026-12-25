@@ -1,63 +1,95 @@
-<#
+﻿<#
 .SYNOPSIS
-    Dispatch-time selector for worker model allocation (T075 #161; depth-based
-    rotation/fallback policy, owner directive 2026-12-18; #279 basalt/qwen4-local).
+    Dispatch-time selector for worker model allocation: free-model rotation plus a
+    host-profile-driven fallback chain (portable; no host identity in this file).
 
 .DESCRIPTION
-    Owner policy (current harness, 2026-12-20; supersedes 2026-12-18):
+    This shipped selector names NO provider, model, endpoint, port, key path or
+    user path. Every host-specific slot comes from a host profile JSON (or from
+    the explicit parameters below), so the same code runs on any inference stack.
 
+    Host profile resolution (first match wins):
+      1. -HostProfilePath <file>
+      2. $env:OPENCODE_FACTORY_HOST_PROFILE
+      3. <repo>/docs/host-profiles/host-profile.json
+      4. <repo>/orchestration/state/host-profile.json   (live user state)
+      5. <home>/.config/opencode/adapters/worker-model-host-profile.json
+         (explicitly installed adapter; optional)
+
+    Host profile schema (every key optional; unknown keys are ignored):
+      {
+        "schema_version": "1.0",
+        "name": "<informational label>",
+        "free_rotation": { "providers": ["<provider>", ...] },
+        "chains": {
+          "depth1":     ["<provider/model>", ...],
+          "depth2":     ["<provider/model>", ...],
+          "escalation": ["<provider/model>", ...]
+        },
+        "tiers": { "<provider/model>": "<label>" },
+        "local": {
+          "url": "<base url of the local inference server>",
+          "api_key_file": "<path; read only for the advisory probe, never logged>",
+          "providers": ["<provider>", ...]
+        },
+        "provider_health": {
+          "providers": { "<probe key>": "<provider>" },
+          "gate": { "<probe key>": ["<provider>", ...] }
+        }
+      }
+
+    Chains (the policy shape; the concrete models are host data):
       Depth 1 (subagent dispatched by the orchestrator / top level):
-        free opencode-go models in rotation
-          -> basalt/qwen4-local
-          -> opencode-go/hy4-flash
-
+        free models in rotation -> chains.depth1
       Depth 2 (child spawned by a level-1 worker):
-        basalt/qwen4-local
-          -> opencode-go/hy4-flash
-
+        chains.depth2
       Escalation (-Escalation, hard engineering only):
-        opencode-go/deepseek-v4.1-flash
-          -> opencode-go/hy4-flash
-          -> basalt/qwen4-local
-
-    Prints JSON with an ordered candidate chain. `selected_model` is the first
-    candidate (pass it as the subagent tool's `model`); on a rate limit
-    (429/quota), a dispatch timeout, or model/provider failure the orchestrator
-    swaps to the next entry in `fallback_chain` and retries the same brief. A
-    failed model is NEVER retried in the same rotation: mark it with
-    `-ExcludeModel`, or let worker-rate-limit-check.ps1 cool it off (the
-    selector omits cooling models). Record every swap (model, reason,
-    timestamp) in the task journal; `-RecordPath` keeps a selector audit trail.
-
-    `-ExcludeLocalModels` is a read-only maintenance switch (#302): it drops
-    every local-provider model from the chain for this dispatch (default OFF =
-    chain unchanged). It never loads, unloads, restarts or stops any inference
-    server; the advisory health probe is skipped entirely while it is ON.
-
-    DeepSeek peak-price gate (#304): the selector evaluates the DeepSeek UTC
-    schedule from tools/deepseek-gate/gate-config.json (single source of truth;
-    CN holidays exempt, windows start-inclusive/end-exclusive) and OMITS every
-    DeepSeek model from ALL emitted chains (rotation, depth 1/2, escalation)
-    during peak windows. Off-peak/holidays DeepSeek stays allowed. Fail closed:
-    a corrupt/missing gate config or holiday calendar blocks DeepSeek (it is
-    never silently allowed). The decision is reported in `deepseek_gate`.
+        chains.escalation
 
     Free models are the eligible + fresh entries of the infinite-quota
     registry, cycled by a durable rotation cursor (default
     orchestration/state/worker-model-rotation.json, gitignored).
+    free_rotation.providers is optional: absent -> every provider in the
+    registry rotates; present -> only those providers rotate. An entry's
+    provider falls back to the registry-level "provider" field.
+
+    Prints JSON with an ordered candidate chain. `selected_model` is the first
+    candidate (pass it as the subagent tool's `model`); on a rate limit
+    (429/quota), a dispatch timeout, or model/provider failure the orchestrator
+    swaps to the next entry in `fallback_chain` and retries the same brief IN
+    THE SAME subagent session (D-224: resume with the recorded sessionID, never
+    a fresh worker unless resumption is impossible). A failed model is NEVER
+    retried in the same rotation: mark it with `-ExcludeModel`, or let
+    worker-rate-limit-check.ps1 cool it off (the selector omits cooling
+    models). Record every swap (model, reason, timestamp) in the task journal;
+    `-RecordPath` keeps a selector audit trail.
+
+    `-ExcludeLocalModels` is a read-only maintenance switch: it drops every
+    model of a local provider (host profile local.providers) from the chain for
+    this dispatch (default OFF = chain unchanged). It never loads, unloads,
+    restarts or stops any inference server; the advisory health probe is
+    skipped entirely while it is ON.
+
+    DeepSeek peak-price gate (#304): the selector evaluates the DeepSeek UTC
+    schedule from gate-config.json (single source of truth; CN holidays exempt,
+    windows start-inclusive/end-exclusive) and OMITS every DeepSeek model from
+    ALL emitted chains (rotation, depth 1/2, escalation) during peak windows.
+    Off-peak/holidays DeepSeek stays allowed. Fail closed: a corrupt/missing
+    gate config or holiday calendar blocks DeepSeek (it is never silently
+    allowed). The decision is reported in `deepseek_gate`.
 
     Pre-dispatch provider health + circuit breaker (T331, #399): the selector
-    dot-sources tools/provider-health-probe.ps1 and uses its cached parallel
-    liveness probes (local `http://127.0.0.1:8090/health` -> 2xx,
-    remote `https://opencode.ai/inference/go/openai/v1/models` -> 2xx). An
-    unreachable `llama-local/*` candidate is removed from the chain with an
-    explicit reason. A provider circuit opens after >=2 consecutive
-    `provider.transport` failures (ECONNREFUSED/ENOTFOUND/EAI_AGAIN/5xx) within
-    5 minutes and only leaves `open` via a successful health probe
-    (`open` -> `half-open` -> `closed`). HTTP 429 is NEVER a circuit failure
-    (model-level cooldown lives in worker-model-cooldown.json). Output adds
-    `provider_health` and `healthy_candidates`; Basalt-Ada :8080 is never
-    probed.
+    dot-sources provider-health-probe.ps1 and uses its cached parallel liveness
+    probes. The probe endpoints are the probe tool's own configuration; the
+    host profile maps probe keys to providers and declares which providers are
+    gated by a probe (`provider_health.gate`). A gated candidate whose probe is
+    unhealthy is removed from the chain with an explicit reason. A provider
+    circuit opens after >=2 consecutive `provider.transport` failures
+    (ECONNREFUSED/ENOTFOUND/EAI_AGAIN/5xx) within 5 minutes and only leaves
+    `open` via a successful health probe (`open` -> `half-open` -> `closed`).
+    HTTP 429 is NEVER a circuit failure (model-level cooldown lives in
+    worker-model-cooldown.json). Output adds `provider_health` and
+    `healthy_candidates`.
 
     Exits non-zero with tier 'none' when the chain is empty -> escalate.
 #>
@@ -67,25 +99,22 @@ param(
     [int]$Depth = 1,
     [switch]$Escalation,                  # hard-engineering escalation chain (overrides depth chain)
     [string]$RegistryDir = 'docs/registries/worker-models',
+    [string]$HostProfilePath = $null,      # host identity record (see .DESCRIPTION; no default host pins)
     [string]$Now = $null,
-    [string]$BasaltUrl = 'http://127.0.0.1:8080',        # Basalt-Ada base URL (advisory probe when -ProbeBasalt)
-    [string]$WorkerUrl = 'http://10.0.0.18:8080',        # deprecated: llama.cpp URL (accepted for caller compatibility)
+    [string]$LocalUrl = $null,            # local inference base URL (default: host profile local.url)
+    [string]$LocalApiKeyFile = $null,     # key file for the advisory probe (default: host profile local.api_key_file)
     [int]$TimeoutSec = 5,
-    [string]$ApiKeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',  # Basalt API key (for advisory probe)
-    [string]$BasaltModelsFixturePath = $null,            # fixture for Basalt /v1/models probe (tests)
-    [string]$BasaltStatusFixturePath = $null,            # deprecated (accepted for caller compatibility)
-    [string]$WorkerHealthFixturePath = $null,            # deprecated (accepted for caller compatibility)
-    [switch]$ProbeBasalt,                 # advisory Basalt reachability probe (does not block dispatch)
+    [string]$LocalModelsFixturePath = $null,   # fixture for the local /v1/models probe (tests)
+    [switch]$ProbeLocal,                 # advisory local reachability probe (does not block dispatch)
     [string]$RecordPath = $null,
     [string]$RotationStatePath = $null,
     [string]$CooldownStatePath = $null,   # default orchestration/state/worker-model-cooldown.json (rate-limit cool-off)
     [switch]$NoRotationAdvance,           # read-only preview: do not advance the rotation cursor
-    [switch]$SkipLocalProbe,              # skip advisory local/Basalt probe
-    [switch]$ExcludeLocalModels,         # read-only maintenance switch: drop local-provider models from the chain
+    [switch]$SkipLocalProbe,              # skip the advisory local probe
+    [switch]$ExcludeLocalModels,          # read-only maintenance switch: drop local-provider models from the chain
     [string]$GateConfigPath = '',        # DeepSeek peak-price gate config (default: gate-config.json in the repo/adapter layout)
     [string]$ProviderHealthStatePath = $null,       # default orchestration/state/worker-model-health.json (probe cache + circuit state)
     [string]$ProviderHealthFixturePath = $null,     # deterministic health fixture (no live network)
-    [string]$LocalFallbackModel = 'basalt/qwen4-local', # local candidate slot (tests may pass llama-local/*)
     [string]$RecordTransportFailure = '',           # record a provider.transport failure for <provider/model|provider>
     [string]$TransportFailureReason = '',           # ECONNREFUSED / ENOTFOUND / EAI_AGAIN / provider.transport / 5xx
     [int]$TransportFailureStatus = 0,               # HTTP status (5xx opens circuit; 429 never does)
@@ -93,10 +122,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
-# T464 (#589): pre-dispatch pin validation helper (dot-sourced, read-only).
-$pinValidateScript = Join-Path $PSScriptRoot 'pin-validate.ps1'
-if (Test-Path -LiteralPath $pinValidateScript) { . $pinValidateScript }
 
 function Get-UtcNow {
     if ($Now) { return [DateTime]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) }
@@ -115,6 +140,32 @@ function Test-Fresh {
         }
         return (($NowUtc - $dt).TotalDays -le $MaxAgeDays)
     } catch { return $false }
+}
+
+function Get-JsonPropertyValue {
+    # PS 5.1 / 7 safe property read on a PSCustomObject (never throws).
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
+function Import-ModelPinValidation {
+    # T464 (#589): load the read-only pin validator WITHOUT clobbering this
+    # script's parameters. Dot-sourcing inside a function isolates the helper's
+    # param() block to the function's local scope; its functions are then lifted
+    # into script scope for use on free-rotation candidates.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    . $Path
+    foreach ($fn in @('Get-PinUtcNow', 'Resolve-PinRegistryDir', 'Test-PinDeprecatedOrDisabled', 'Test-ModelPin')) {
+        $cmd = Get-Command -Name $fn -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.CommandType -eq 'Function') {
+            Set-Item -LiteralPath "function:script:$fn" -Value $cmd.ScriptBlock
+        }
+    }
+    return ($null -ne (Get-Command Test-ModelPin -ErrorAction SilentlyContinue))
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -143,8 +194,139 @@ if (-not [System.IO.Path]::IsPathRooted($RegistryDir)) {
 $utc = Get-UtcNow
 $checkedAt = Iso $utc
 
+# --- host profile: the ONLY place host identity enters this tool ---------------
+# A shipped default has no provider/model/endpoint/key path; a host installs a
+# profile (or passes the explicit parameters above).
+$hostProfileInfo = [ordered]@{ path = $null; name = $null; loaded = $false; error = $null }
+$hostProfile = $null
+$profilePath = $HostProfilePath
+$profileExplicit = [bool]$HostProfilePath
+if (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) {
+    $profilePath = [string]$env:OPENCODE_FACTORY_HOST_PROFILE
+    $profileExplicit = $true
+}
+if (-not $profilePath) {
+    $homeDir = $HOME
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
+    $profileCandidates = @(
+        (Join-Path $repoRoot 'docs\host-profiles\host-profile.json'),
+        (Join-Path $repoRoot 'orchestration\state\host-profile.json')
+    )
+    if (-not [string]::IsNullOrWhiteSpace($homeDir)) {
+        $profileCandidates += (Join-Path $homeDir '.config\opencode\adapters\worker-model-host-profile.json')
+    }
+    foreach ($candidate in $profileCandidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $profilePath = $candidate; break }
+    }
+}
+if ($profilePath) {
+    $hostProfileInfo.path = $profilePath
+    try {
+        if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) { throw "host profile not found: $profilePath" }
+        $profileRaw = [System.IO.File]::ReadAllText($profilePath)
+        if ([string]::IsNullOrWhiteSpace($profileRaw)) { throw "host profile is empty: $profilePath" }
+        $hostProfile = $profileRaw | ConvertFrom-Json
+        $hostProfileInfo.loaded = $true
+        $hostProfileInfo.name = Get-JsonPropertyValue $hostProfile 'name'
+    } catch {
+        $hostProfile = $null
+        $hostProfileInfo.error = "$($_.Exception.Message)"
+        if ($profileExplicit) {
+            # An explicitly requested profile that cannot be read is a hard
+            # error: never dispatch on a partial understanding of it.
+            $failReasons = @("host profile could not be loaded (explicitly requested): $($hostProfileInfo.error)")
+            $failResult = [ordered]@{
+                depth = $Depth
+                escalation = [bool]$Escalation
+                exclude_local_models = [bool]$ExcludeLocalModels
+                host_profile = $hostProfileInfo
+                selected_model = $null
+                fallback_chain = @()
+                tier = 'none'
+                rotation_index = $null
+                rotation_count = 0
+                reasons = @($failReasons)
+                registry_evidence_timestamps = [ordered]@{}
+                local_availability = [ordered]@{ endpoint = $null; reachable = $null }
+                provider_health = [ordered]@{}
+                healthy_candidates = @()
+                cooldown_state = [ordered]@{ path = $CooldownStatePath; active = @() }
+                deepseek_gate = $null
+                checked_at = $checkedAt
+            }
+            Write-Output ($failResult | ConvertTo-Json -Depth 20)
+            exit 1
+        }
+    }
+}
+
+# --- host profile readers (each returns an empty default when absent) ---------
+function Get-ProfileChain {
+    # Ordered model-slot list of a named chain ('depth1' / 'depth2' / 'escalation').
+    # Slots are strings or { "model": "..." } objects.
+    param([string]$Name)
+    $out = New-Object System.Collections.Generic.List[string]
+    $chains = Get-JsonPropertyValue $hostProfile 'chains'
+    $raw = Get-JsonPropertyValue $chains $Name
+    foreach ($item in @($raw)) {
+        if ($null -eq $item) { continue }
+        if ($item -is [string]) {
+            if ($item) { $out.Add($item) }
+        } else {
+            $m = [string](Get-JsonPropertyValue $item 'model')
+            if ($m) { $out.Add($m) }
+        }
+    }
+    return $out.ToArray()
+}
+function Get-FreeRotationProviders {
+    $fr = Get-JsonPropertyValue $hostProfile 'free_rotation'
+    $providers = Get-JsonPropertyValue $fr 'providers'
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($providers)) { if ($p) { $out.Add([string]$p) } }
+    return $out.ToArray()
+}
+function Get-LocalProviderList {
+    $local = Get-JsonPropertyValue $hostProfile 'local'
+    $providers = Get-JsonPropertyValue $local 'providers'
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($providers)) { if ($p) { $out.Add([string]$p) } }
+    return $out.ToArray()
+}
+function Get-ProbeProviderMap {
+    # probe key -> provider it represents (reporting + gating).
+    $map = [ordered]@{}
+    $ph = Get-JsonPropertyValue $hostProfile 'provider_health'
+    $providers = Get-JsonPropertyValue $ph 'providers'
+    if ($providers) {
+        foreach ($p in $providers.PSObject.Properties) { $map[[string]$p.Name] = [string]$p.Value }
+    }
+    return $map
+}
+function Get-ProviderGateMap {
+    # probe key -> providers whose candidates are dropped when that probe is unhealthy.
+    $map = [ordered]@{}
+    $ph = Get-JsonPropertyValue $hostProfile 'provider_health'
+    $gate = Get-JsonPropertyValue $ph 'gate'
+    if ($gate) {
+        foreach ($p in $gate.PSObject.Properties) {
+            $list = New-Object System.Collections.Generic.List[string]
+            foreach ($v in @($p.Value)) { if ($v) { $list.Add([string]$v) } }
+            $map[[string]$p.Name] = $list.ToArray()
+        }
+    }
+    return $map
+}
+function Get-ProfileTier {
+    param([string]$ModelId)
+    $tiers = Get-JsonPropertyValue $hostProfile 'tiers'
+    $tier = Get-JsonPropertyValue $tiers $ModelId
+    if ($tier) { return [string]$tier }
+    return 'fallback'
+}
+
 # --- DeepSeek peak-price gate (#304): hard-block DeepSeek in ALL chains during peak ---
-# Single source of truth: tools/deepseek-gate/gate-config.json + its holidaysPath
+# Single source of truth: gate-config.json + its holidaysPath
 # (CN holiday exemption, start-inclusive/end-exclusive UTC windows). The gate is
 # invoked through its CLI contract (JSON + exit code); it is NOT dot-sourced here
 # because a dot-sourced param block would overwrite this script's parameters.
@@ -206,6 +388,36 @@ if ($infReg -and $infReg.max_age_days) { $maxAge = [int]$infReg.max_age_days }
 elseif ($cheapReg -and $cheapReg.max_age_days) { $maxAge = [int]$cheapReg.max_age_days }
 
 $reasons = New-Object System.Collections.Generic.List[string]
+$pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRoot 'pin-validate.ps1')
+
+# Fail closed on a fresh deployment with neither a host profile nor a model
+# registry: never synthesize host-specific chains or endpoints.
+if (-not $hostProfile -and -not $infReg -and -not $cheapReg) {
+    $reasons.Add('no model registry configured: install a host profile or model registry before dispatching (fail-closed; no default host pins)')
+    $reasons.Add('no host profile loaded (pass -HostProfilePath or install a host profile)')
+    $failResult = [ordered]@{
+        depth                       = $Depth
+        escalation                  = [bool]$Escalation
+        exclude_local_models        = [bool]$ExcludeLocalModels
+        host_profile                = $hostProfileInfo
+        selected_model              = $null
+        fallback_chain              = @()
+        tier                        = 'none'
+        rotation_index              = $null
+        rotation_count              = 0
+        reasons                     = @($reasons)
+        registry_evidence_timestamps = [ordered]@{}
+        local_availability          = [ordered]@{ endpoint = $null; reachable = $null }
+        provider_health             = [ordered]@{}
+        healthy_candidates          = @()
+        cooldown_state              = [ordered]@{ path = $CooldownStatePath; active = @() }
+        deepseek_gate               = $deepseekGateInfo
+        checked_at                  = $checkedAt
+    }
+    Write-Output ($failResult | ConvertTo-Json -Depth 20)
+    exit 1
+}
+
 function ConvertTo-UtcOrNull {
     param($Value)
     if (-not $Value) { return $null }
@@ -215,18 +427,20 @@ function ConvertTo-UtcOrNull {
     } catch { return $null }
 }
 
-# --- T331 (#399): pre-dispatch provider health probe + circuit breaker ---
-$probeScriptPath = Join-Path $repoRoot 'tools\provider-health-probe.ps1'
-$providerHealth = [ordered]@{}
-$circuits = @{}
-$circuitsDirty = $false
-$probeProviderMap = [ordered]@{ local_llama = 'llama-local'; opencode_go = 'opencode-go' }
-
 function Get-ProviderKeyFromModel {
     param([string]$ModelId)
     if ($ModelId -match '^([^/]+)/') { return $Matches[1] }
     return ''
 }
+
+# --- T331 (#399): pre-dispatch provider health probe + circuit breaker ---
+$probeScriptPath = Join-Path $repoRoot 'tools\provider-health-probe.ps1'
+$providerHealth = [ordered]@{}
+$circuits = @{}
+$circuitsDirty = $false
+$probeProviderMap = Get-ProbeProviderMap
+$providerGateMap = Get-ProviderGateMap
+
 function Test-CircuitTransportFailure {
     param([string]$Reason, [int]$Status)
     # HTTP 429 / quota is model-level (worker-model-cooldown.json), NEVER a circuit event.
@@ -310,7 +524,9 @@ foreach ($prov in @($circuits.Keys)) {
     }
 }
 
-if (-not $ProviderHealthFixturePath -and ($SkipLocalProbe -or $ExcludeLocalModels -or $WorkerHealthFixturePath -or $BasaltModelsFixturePath)) {
+# Cached health is used whenever a live probe is not appropriate; the host
+# profile decides which endpoints/providers the probe covers.
+if (-not $ProviderHealthFixturePath -and ($SkipLocalProbe -or $ExcludeLocalModels -or $LocalModelsFixturePath)) {
     # no live probe; cached health (if any) is reported without network I/O
     if ($healthStateOnDisk -and $healthStateOnDisk.providers) {
         foreach ($p in $healthStateOnDisk.providers.PSObject.Properties) {
@@ -318,12 +534,24 @@ if (-not $ProviderHealthFixturePath -and ($SkipLocalProbe -or $ExcludeLocalModel
         }
     }
     $reasons.Add('provider health probe skipped; cached provider_health used')
+} elseif ($probeProviderMap.Count -eq 0 -and -not $ProviderHealthFixturePath) {
+    $reasons.Add('provider health probe skipped: no provider health configuration (host profile provider_health.providers or -ProviderHealthFixturePath)')
+    if ($healthStateOnDisk -and $healthStateOnDisk.providers) {
+        foreach ($p in $healthStateOnDisk.providers.PSObject.Properties) {
+            $providerHealth[[string]$p.Name] = $p.Value
+        }
+    }
 } elseif (Test-Path -LiteralPath $probeScriptPath -PathType Leaf) {
     # dot-source defines Invoke-ProviderHealthProbe without invoking a probe;
     # cached probes do zero network I/O, cold probes run both URLs in parallel.
     . $probeScriptPath
-    $probeResult = Invoke-ProviderHealthProbe -StatePath $ProviderHealthStatePath -TimeoutSec 1 -Now $checkedAt -FixturePath $ProviderHealthFixturePath
-    $providerHealth = $probeResult.providers
+    $probeArgs = @{ StatePath = $ProviderHealthStatePath; TimeoutSec = 1; Now = $checkedAt; FixturePath = $ProviderHealthFixturePath }
+    $probeLocalUrl = Get-JsonPropertyValue (Get-JsonPropertyValue $hostProfile 'provider_health') 'local_url'
+    $probeRemoteUrl = Get-JsonPropertyValue (Get-JsonPropertyValue $hostProfile 'provider_health') 'remote_url'
+    if ($probeLocalUrl) { $probeArgs['LocalUrl'] = [string]$probeLocalUrl }
+    if ($probeRemoteUrl) { $probeArgs['RemoteUrl'] = [string]$probeRemoteUrl }
+    $probeResult = Invoke-ProviderHealthProbe @probeArgs
+    foreach ($k in $probeResult.providers.Keys) { $providerHealth[[string]$k] = $probeResult.providers[$k] }
     foreach ($key in $probeProviderMap.Keys) {
         if (-not $providerHealth.Contains($key)) { continue }
         $entry = $providerHealth[$key]
@@ -387,10 +615,14 @@ if ($RecordTransportFailure) {
 
 # enrich provider_health with circuit state (never include credentials)
 $providerHealthOut = [ordered]@{}
-foreach ($key in $probeProviderMap.Keys) {
-    $p = if ($providerHealth.Contains($key)) { $providerHealth[$key] } else { [ordered]@{ probed = $false; healthy = $null; reason = 'no health probe run' } }
-    $prov = $probeProviderMap[$key]
-    $c = Get-CircuitRecord $prov
+$probeKeys = New-Object System.Collections.Generic.List[string]
+foreach ($k in $probeProviderMap.Keys) { if (-not ($probeKeys -contains [string]$k)) { $probeKeys.Add([string]$k) } }
+foreach ($k in @($providerHealth.Keys)) { if (-not ($probeKeys -contains [string]$k)) { $probeKeys.Add([string]$k) } }
+foreach ($key in $probeKeys) {
+    $p = $providerHealth[$key]
+    $prov = $null
+    if ($probeProviderMap.Contains($key)) { $prov = $probeProviderMap[$key] }
+    $c = Get-CircuitRecord ([string]$prov)
     $entry = [ordered]@{}
     if ($p -is [System.Collections.IDictionary]) {
         foreach ($pk in $p.Keys) { $entry[$pk] = $p[$pk] }
@@ -400,19 +632,10 @@ foreach ($key in $probeProviderMap.Keys) {
     foreach ($tsKey in @('checked_at', 'expires_at')) {
         if ($entry.Contains($tsKey) -and $entry[$tsKey] -is [datetime]) { $entry[$tsKey] = Iso $entry[$tsKey] }
     }
-    $entry['provider'] = $prov
+    if ($prov) { $entry['provider'] = $prov }
     $entry['circuit'] = $(if ($c.state) { [string]$c.state } else { 'closed' })
     $entry['consecutive_transport_failures'] = [int]$c.consecutive_failures
     $providerHealthOut[$key] = $entry
-}
-$basaltC = Get-CircuitRecord 'basalt'
-$providerHealthOut['basalt'] = [ordered]@{
-    provider                        = 'basalt'
-    probed                          = $false
-    healthy                         = $null
-    circuit                         = $(if ($basaltC.state) { [string]$basaltC.state } else { 'closed' })
-    consecutive_transport_failures  = [int]$basaltC.consecutive_failures
-    reason                          = 'Basalt-Ada :8080 is never probed by provider-health-probe (out of scope)'
 }
 $providerHealth = $providerHealthOut
 
@@ -472,58 +695,63 @@ function Emit-Result {
     if ($recordOutPath) { Add-Content -LiteralPath $recordOutPath -Value $json }
 }
 
-# --- local Basalt/llama.cpp reachability (read-only probe; advisory - dispatch attempt is final) ---
+# --- local inference reachability (read-only probe; advisory - dispatch attempt is final) ---
+# (distinct names: variable names are case-insensitive, so $localUrl would alias
+# the [string]-constrained $LocalUrl parameter and coerce $null back to ''.)
+$effectiveLocalUrl = $LocalUrl
+if (-not $effectiveLocalUrl) { $effectiveLocalUrl = Get-JsonPropertyValue (Get-JsonPropertyValue $hostProfile 'local') 'url' }
+if ([string]::IsNullOrEmpty($effectiveLocalUrl)) { $effectiveLocalUrl = $null }
+$effectiveApiKeyFile = $LocalApiKeyFile
+if (-not $effectiveApiKeyFile) { $effectiveApiKeyFile = Get-JsonPropertyValue (Get-JsonPropertyValue $hostProfile 'local') 'api_key_file' }
 $localReachable = $null
 if ($ExcludeLocalModels) {
     # maintenance switch: no local model can be dispatched, so do not touch the local server at all
     $reasons.Add('local health probe skipped: local models excluded (-ExcludeLocalModels)')
 } elseif ($SkipLocalProbe) {
-    $reasons.Add('local Basalt health probe skipped (-SkipLocalProbe)')
+    $reasons.Add('local health probe skipped (-SkipLocalProbe)')
+} elseif (-not $effectiveLocalUrl -and -not $LocalModelsFixturePath) {
+    $reasons.Add('local health probe skipped: no local endpoint configured (host profile local.url or -LocalUrl)')
 } else {
     $localReachable = $false
     try {
-        if ($WorkerHealthFixturePath) {
-            # backwards compat: legacy llama.cpp health fixture
-            $wRaw = [System.IO.File]::ReadAllText($WorkerHealthFixturePath)
-            if ($wRaw -match 'UNREACHABLE') { throw 'unreachable' }
-            $localReachable = $true
-        } elseif ($BasaltModelsFixturePath) {
-            $bRaw = [System.IO.File]::ReadAllText($BasaltModelsFixturePath)
+        if ($LocalModelsFixturePath) {
+            $bRaw = [System.IO.File]::ReadAllText($LocalModelsFixturePath)
             if ($bRaw -match 'UNREACHABLE') { throw 'unreachable' }
             $null = $bRaw | ConvertFrom-Json
             $localReachable = $true
-        } elseif ($ProbeBasalt) {
+        } elseif ($ProbeLocal) {
             $headers = @{}
-            if ($ApiKeyFile -and (Test-Path -LiteralPath $ApiKeyFile)) {
-                $k = ([System.IO.File]::ReadAllText($ApiKeyFile)).Trim()
+            if ($effectiveApiKeyFile -and (Test-Path -LiteralPath $effectiveApiKeyFile)) {
+                $k = ([System.IO.File]::ReadAllText($effectiveApiKeyFile)).Trim()
                 if ($k) { $headers['Authorization'] = "Bearer $k" }
             }
-            $wResp = Invoke-WebRequest -Uri "$($BasaltUrl.TrimEnd('/'))/v1/models" -UseBasicParsing -TimeoutSec $TimeoutSec -Headers $headers
+            $wResp = Invoke-WebRequest -Uri "$($effectiveLocalUrl.TrimEnd('/'))/v1/models" -UseBasicParsing -TimeoutSec $TimeoutSec -Headers $headers
             if ($wResp.StatusCode -ge 200 -and $wResp.StatusCode -lt 300) { $localReachable = $true }
         } else {
             # no probe requested; do not guess reachability
             $localReachable = $null
-            $reasons.Add('local Basalt probe not requested (dispatch attempt decides)')
+            $reasons.Add('local probe not requested (dispatch attempt decides)')
         }
     } catch { $localReachable = $false }
 }
-$llamaReachableCompat = $null
-if ($WorkerHealthFixturePath) { $llamaReachableCompat = $localReachable }
 $localSnapshot = [ordered]@{
-    basalt = [ordered]@{ url = $BasaltUrl; reachable = $localReachable }
-    llama  = [ordered]@{ url = $WorkerUrl; reachable = $llamaReachableCompat }  # deprecated; kept for caller compatibility
+    endpoint  = $effectiveLocalUrl
+    reachable = $localReachable
 }
 
-# --- depth 1 free opencode-go models (eligible + fresh), rotated ---
+# --- free models in rotation (eligible + fresh), provider-agnostic -----------
+$freeProviders = @(Get-FreeRotationProviders)
 $freeCandidates = New-Object System.Collections.Generic.List[string]
 $freeEvidence = $null
 if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
     foreach ($e in $infReg.entries) {
         if ($e.eligibility_status -ne 'eligible') { continue }
-        if ($e.provider -and $e.provider -ne 'opencode-go') { continue }
+        $entryProvider = [string]$e.provider
+        if (-not $entryProvider) { $entryProvider = [string]$infReg.provider }
+        if ($freeProviders.Count -gt 0 -and ($freeProviders -notcontains $entryProvider)) { continue }
         $mid = [string]$e.model_id
         if (-not $mid) { continue }
-        $id = "opencode-go/$mid"
+        $id = if ($entryProvider) { "$entryProvider/$mid" } else { $mid }
         if ($ExcludeModel -contains $id) { continue }
         $ts = $e.last_verified_at
         if (-not $ts) { $ts = $e.retrieved_at }
@@ -532,6 +760,20 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $deepseekAllowed -and (Test-DeepSeekModelId $id)) {
             $reasons.Add("$id omitted from rotation: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
             continue
+        }
+        # T464 (#589): read-only deprecation/validity check on registry-tracked
+        # free pins (the validator itself decides which providers it tracks).
+        if ($pinValidationAvailable -and $id -match '/') {
+            try {
+                $pinVerdict = Test-ModelPin -Pin $id -RegistryDir $RegistryDir -CooldownStatePath $CooldownStatePath -NowUtc $utc -SkipCooldown
+                if (-not $pinVerdict.valid) {
+                    $reasons.Add("$id omitted from rotation: pin validation failed ($($pinVerdict.reason))")
+                    continue
+                }
+            } catch {
+                $reasons.Add("$id omitted from rotation: pin validation unavailable ($($_.Exception.Message))")
+                continue
+            }
         }
         if (-not ($freeCandidates -contains $id)) { $freeCandidates.Add($id) }
         if (-not $freeEvidence) { $freeEvidence = $ts }
@@ -568,12 +810,18 @@ if ($freeCandidates.Count -gt 0) {
 
 # --- build ordered candidate chain (model priority order; cooling models skipped) ---
 $chain = New-Object System.Collections.Generic.List[string]
+$localProviders = @(Get-LocalProviderList)
+if (-not $hostProfile) {
+    $reasons.Add('no host profile loaded: host chain slots unavailable (pass -HostProfilePath or install a profile)')
+}
 function Test-LocalModelId {
     param([string]$ModelId)
-    return ($ModelId -like 'llama-local/*' -or $ModelId -like 'basalt/*')
+    if ($localProviders.Count -eq 0) { return $false }
+    return ($localProviders -contains (Get-ProviderKeyFromModel $ModelId))
 }
 function Add-ChainCandidate {
     param([string]$ModelId)
+    if (-not $ModelId) { return }
     if ($ExcludeModel -contains $ModelId) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
     if ($ExcludeLocalModels -and (Test-LocalModelId $ModelId)) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
     if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
@@ -588,47 +836,37 @@ function Add-ChainCandidate {
         $reasons.Add("$ModelId excluded: $prov circuit OPEN after $([int]$c.consecutive_failures) consecutive provider.transport failures within 300s ($lastReason); needs a successful health probe")
         return
     }
-    if ($ModelId -like 'llama-local/*') {
-        $h = if ($providerHealth.Contains('local_llama')) { $providerHealth['local_llama'] } else { $null }
+    foreach ($gateKey in $providerGateMap.Keys) {
+        $gatedProviders = @($providerGateMap[$gateKey])
+        if ($gatedProviders -notcontains $prov) { continue }
+        $h = if ($providerHealth.Contains($gateKey)) { $providerHealth[$gateKey] } else { $null }
         if ($SkipLocalProbe -or $ExcludeLocalModels) {
-            $reasons.Add("$ModelId kept: local llama health probe skipped (-SkipLocalProbe / -ExcludeLocalModels)")
+            $reasons.Add("$ModelId kept: health probe '$gateKey' skipped (-SkipLocalProbe / -ExcludeLocalModels)")
         } elseif ($null -eq $h -or $h.healthy -ne $true) {
             $hReason = if ($h -and $h.reason) { [string]$h.reason } else { 'no probe result' }
             $hStatus = if ($h -and $null -ne $h.http_status) { [string]$h.http_status } else { 'none' }
-            $reasons.Add("$ModelId excluded: local llama health probe unhealthy (reason=$hReason; http_status=$hStatus); http://127.0.0.1:8090/health is not 2xx")
-            return
-        }
-    }
-    # T464 (#589): pre-dispatch pin validation for remote opencode-go pins.
-    if ($ModelId -like 'opencode-go/*' -and (Get-Command Test-ModelPin -ErrorAction SilentlyContinue)) {
-        $pinVerdict = Test-ModelPin -Pin $ModelId -RegistryDir $RegistryDir -CooldownStatePath $CooldownStatePath -NowUtc $utc -SkipCooldown
-        if (-not $pinVerdict.valid) {
-            $reasons.Add("$ModelId excluded: pin validation failed ($($pinVerdict.reason))")
+            $reasons.Add("$ModelId excluded: health probe '$gateKey' unhealthy (reason=$hReason; http_status=$hStatus)")
             return
         }
     }
     $chain.Add($ModelId)
 }
 if ($Escalation) {
-    $escalationChainText = "deepseek-v4.1-flash -> hy4-flash -> $LocalFallbackModel"
-    if (-not $deepseekAllowed) { $escalationChainText = "deepseek-v4.1-flash OMITTED by the DeepSeek peak-price gate ($($deepseekDecision.reason_code)) -> hy4-flash -> $LocalFallbackModel" }
-    $reasons.Add("escalation: hard-engineering chain ($escalationChainText)")
-    Add-ChainCandidate 'opencode-go/deepseek-v4.1-flash'
-    Add-ChainCandidate 'opencode-go/hy4-flash'
-    Add-ChainCandidate $LocalFallbackModel
+    $escalationSlots = @(Get-ProfileChain 'escalation')
+    $reasons.Add("escalation: hard-engineering chain ($($escalationSlots -join ' -> '))")
+    foreach ($m in $escalationSlots) { Add-ChainCandidate $m }
 } elseif ($Depth -eq 1) {
     foreach ($m in $freeOrdered) { Add-ChainCandidate $m }
+    $providerNote = if ($freeProviders.Count -gt 0) { " (providers: $($freeProviders -join ', '))" } else { ' (all registry providers)' }
     if ($freeOrdered.Count -gt 0) {
-        $reasons.Add("depth 1: free opencode-go models in rotation (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
+        $reasons.Add("depth 1: free models in rotation$providerNote (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
     } else {
-        $reasons.Add('depth 1: no eligible+fresh (non-cooling) free opencode-go model in the infinite-quota registry')
+        $reasons.Add("depth 1: no eligible+fresh (non-cooling) free model in the infinite-quota registry$providerNote")
     }
-    Add-ChainCandidate $LocalFallbackModel
-    Add-ChainCandidate 'opencode-go/hy4-flash'
+    foreach ($m in @(Get-ProfileChain 'depth1')) { Add-ChainCandidate $m }
 } else {
     $reasons.Add('depth 2: free-model rotation is not used at depth 2')
-    Add-ChainCandidate $LocalFallbackModel
-    Add-ChainCandidate 'opencode-go/hy4-flash'
+    foreach ($m in @(Get-ProfileChain 'depth2')) { Add-ChainCandidate $m }
 }
 
 # dedupe preserving order (defensive)
@@ -639,13 +877,8 @@ foreach ($m in $chain) { if (-not $seen.ContainsKey($m)) { $seen[$m] = $true; $o
 function Get-Tier {
     param([string]$ModelId)
     if (-not $ModelId) { return 'none' }
-    if ($ModelId -eq 'opencode-go/hy4-flash') { return 'hy4-flash' }
-    if ($ModelId -eq 'opencode-go/deepseek-v4.1-flash') { return 'deepseek-escalation' }
-    if ($ModelId -eq 'basalt/qwen4-local') { return 'qwen4-local' }
-    if ($ModelId -like 'opencode-go/*') { return 'free-rotation' }
-    if ($ModelId -like 'llama-local/*') { return 'local' }
-    if ($ModelId -like 'basalt/*') { return 'local' }
-    return 'none'
+    if ($freeCandidates -contains $ModelId) { return 'free-rotation' }
+    return (Get-ProfileTier $ModelId)
 }
 
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
@@ -654,11 +887,12 @@ if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
 $cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object) }
 
 if ($ordered.Count -eq 0) {
-    $reasons.Add('no eligible worker model — escalate to Oscar/owner')
+    $reasons.Add('no eligible worker model - escalate to Oscar/owner')
     $result = [ordered]@{
         depth = $Depth
         escalation = [bool]$Escalation
         exclude_local_models = [bool]$ExcludeLocalModels
+        host_profile = $hostProfileInfo
         selected_model = $null
         fallback_chain = @()
         tier = 'none'
@@ -697,13 +931,14 @@ if ($NoRotationAdvance) {
 $selected = $ordered[0]
 if ($SkipLocalProbe) { }
 elseif ($null -eq $localReachable) { }
-elseif ($localReachable) { $reasons.Add('local Basalt probe reachable') }
-else { $reasons.Add('local Basalt probe unreachable (fallback remains in chain; dispatch attempt decides)') }
+elseif ($localReachable) { $reasons.Add('local inference probe reachable') }
+else { $reasons.Add('local inference probe unreachable (fallback remains in chain; dispatch attempt decides)') }
 
 $result = [ordered]@{
     depth = $Depth
     escalation = [bool]$Escalation
     exclude_local_models = [bool]$ExcludeLocalModels
+    host_profile = $hostProfileInfo
     selected_model = $selected
     fallback_chain = @($ordered)
     tier = Get-Tier $selected

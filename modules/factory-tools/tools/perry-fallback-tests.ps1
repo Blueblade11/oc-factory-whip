@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for tools\perry-fallback.ps1 (board task T058 / D-019,
     host-adapter follow-through T351 / issue #432).

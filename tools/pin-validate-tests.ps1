@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline tests for tools/pin-validate.ps1 (T464, #589).
 .DESCRIPTION

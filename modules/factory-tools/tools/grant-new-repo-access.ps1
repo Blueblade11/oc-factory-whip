@@ -116,7 +116,7 @@ if (Test-Path -LiteralPath $Baseline) {
         $bj = Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8 | ConvertFrom-Json
         $baselineRepos = @($bj.repos) | Where-Object { $_ }
     }
-    catch { Write-Warning "Baseline unreadable ($Baseline): $($_.Exception.Message) — treating as empty." }
+    catch { Write-Warning "Baseline unreadable ($Baseline): $($_.Exception.Message) - treating as empty." }
 }
 
 if ($SeedBaseline) {
@@ -138,7 +138,7 @@ $activeBefore = Current-GhLogin
 if (-not $activeBefore) { throw 'No active gh account (gh auth status). Log in first.' }
 if ($DryRun) {
     # No account switching in DryRun: list via the active account (owner's public
-    # repos are visible; private ones are not — DryRun may under-report).
+    # repos are visible; private ones are not - DryRun may under-report).
     $repos = @(Get-OwnerRepos -OwnerName $Owner)
     $targets = if ($All) { $repos } else { @($repos | Where-Object { $baselineRepos -notcontains $_ }) }
     Write-Host "[grant] DRY RUN (active account: $activeBefore). New/target repos: $($targets.Count)"
@@ -163,11 +163,11 @@ try {
         $isCollab = $false
         & gh api "repos/$repo/collaborators/$Invitee" *>$null
         if ($LASTEXITCODE -eq 0) { $isCollab = $true }
-        if ($isCollab) { Write-Host "  $repo : already a collaborator — skip invite"; continue }
+        if ($isCollab) { Write-Host "  $repo : already a collaborator - skip invite"; continue }
         $pending = 0
         $pendingOut = & gh api "repos/$repo/invitations" --jq ".[] | select(.user.login == \"$Invitee\") | .id" 2>$null
         if ($LASTEXITCODE -eq 0 -and $pendingOut) { $pending = @($pendingOut).Count }
-        if ($pending -gt 0) { Write-Host "  $repo : invitation already pending — not re-sent (phase 2 accepts)"; continue }
+        if ($pending -gt 0) { Write-Host "  $repo : invitation already pending - not re-sent (phase 2 accepts)"; continue }
         & gh api -X PUT "repos/$repo/collaborators/$Invitee" -f "permission=$Permission" *>$null
         if ($LASTEXITCODE -eq 0) { Write-Host "  $repo : invitation sent ($Permission)" }
         else { Write-Warning "  $repo : invite failed (exit $LASTEXITCODE)"; $exitCode = 1 }
@@ -180,7 +180,7 @@ try {
         if ($LASTEXITCODE -eq 0 -and $invId) {
             foreach ($id in @($invId)) {
                 & gh api -X PATCH "user/repository_invitations/$id" *>$null
-                if ($LASTEXITCODE -ne 0) { Write-Warning "  $repo : accepting invitation $id failed (fine-grained token limitation?) — accept manually via web UI" ; $exitCode = 1 }
+                if ($LASTEXITCODE -ne 0) { Write-Warning "  $repo : accepting invitation $id failed (fine-grained token limitation?) - accept manually via web UI" ; $exitCode = 1 }
             }
         }
         if (Test-InviteeHasPush -FullName $repo) {
@@ -188,7 +188,7 @@ try {
             [void]$granted.Add($repo)
         }
         else {
-            Write-Warning "  $repo : NOT granted yet (invitation pending or token cannot accept) — not baselined; retried next run"
+            Write-Warning "  $repo : NOT granted yet (invitation pending or token cannot accept) - not baselined; retried next run"
             $exitCode = 1
         }
     }

@@ -1,21 +1,42 @@
-# Hermetic tests for tools/agent-budget.ps1
+﻿# Hermetic tests for tools/agent-budget.ps1
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
 $tool = Join-Path $PSScriptRoot 'agent-budget.ps1'
 function New-TempState { $p = Join-Path $env:TEMP "ab-$([guid]::NewGuid()).json"; return $p }
+
+# Mock gate scripts (hermetic, no CIM). T446 / #540.
+function New-MockGate {
+    param([string]$Verdict, [string]$Reason, [int]$ExitCode)
+    $p = Join-Path $env:TEMP "ab-gate-$([guid]::NewGuid()).ps1"
+    $content = @"
+param([switch]`$Json,[switch]`$NoRecord,[switch]`$DispatchExempt)
+`$v = '$Verdict'
+`$r = '$Reason'
+if (`$Json) { [ordered]@{ verdict = `$v; reason = `$r } | ConvertTo-Json -Compress } else { "[$v] $Reason" }
+exit $ExitCode
+"@
+    Set-Content -LiteralPath $p -Value $content -Encoding UTF8
+    return $p
+}
+$script:MockGateGo = New-MockGate -Verdict 'GO' -Reason 'ok' -ExitCode 0
+$script:MockGateHold = New-MockGate -Verdict 'HOLD' -Reason 'host saturated' -ExitCode 2
+
 function Invoke-Budget {
-    param([string[]]$A)
+    param([string[]]$A, [string]$GateScript = $script:MockGateGo)
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool) + $A
+    $hasGate = $false
+    foreach ($a in $A) { if ($a -eq '-GateScriptPath') { $hasGate = $true; break } }
+    if (-not $hasGate -and $GateScript) { $argList += @('-GateScriptPath', $GateScript) }
     $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
     $err = (Get-Content $e -Raw)
     if ($err) { $out = $out + ($err -split "`r?`n") }
     Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
-    return @{ Out=$out; Code=$proc.ExitCode }
+    return @{ Out=$out; Code=$proc.ExitCode; Err=$err }
 }
 
 # 1. basic acquire/release
@@ -87,11 +108,10 @@ $procs = @()
 for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
-    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2')
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
     $procs += Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $o
 }
 $procs | Wait-Process
-$ids = @()
 $ok = 0
 foreach ($pr in $procs) {
     if ($pr.ExitCode -eq 0) { $ok++ }
@@ -194,6 +214,162 @@ $r = Invoke-DefaultStatus (Join-Path $rootTools 'agent-budget.ps1')
 $expectedLegacy = Join-Path $root 'orchestration\state\agent-budget.json'
 Assert-True 'C7b default state path matches engine (legacy tools/ layout)' ($r.Code -eq 0 -and $r.StatePath -eq $expectedLegacy)
 Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+
+# T446 / #540: dispatch gate enforcement at acquire/renew chokepoint
+
+# T446-1: GO-pass (mock gate returns GO) -> acquire succeeds
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','g1','-TaskId','TG1','-StatePath',$sp) $script:MockGateGo
+Assert-True 'T446 GO-pass acquire succeeds' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+# T446-2: HOLD-refuse -> acquire fails exit 2 with gate reason surfaced
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','h1','-TaskId','TH1','-StatePath',$sp) $script:MockGateHold
+$joined = ($r.Out -join "`n")
+Assert-True 'T446 HOLD-refuse acquire exit 2' ($r.Code -eq 2)
+Assert-True 'T446 HOLD-refuse reason surfaced' ($joined -match 'host saturated')
+# no slot granted
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+Assert-True 'T446 HOLD-refuse no slot granted' (($bs.Out | ConvertFrom-Json).activeCount -eq 0)
+
+# T446-3: exempt-pass -> explicit -DispatchExempt passthrough bypasses HOLD gate
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','e1','-TaskId','TE1','-StatePath',$sp,'-DispatchExempt','-GateScriptPath',$script:MockGateHold)
+Assert-True 'T446 exempt-pass acquire succeeds despite HOLD gate' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+# T446-4: renew-refuse -> Renew re-checks gate and refuses on HOLD
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','r1','-TaskId','TR1','-StatePath',$sp) $script:MockGateGo
+$slot = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'T446 renew setup acquired' ($r.Code -eq 0 -and $slot -match '^slot-')
+$r2 = Invoke-Budget @('-Renew','-Slot',$slot,'-StatePath',$sp,'-LeaseSeconds','300') $script:MockGateHold
+$joined2 = ($r2.Out -join "`n")
+Assert-True 'T446 renew-refuse exit 2' ($r2.Code -eq 2)
+Assert-True 'T446 renew-refuse reason surfaced' ($joined2 -match 'host saturated')
+
+# T446-5: exempt-pass on renew (passthrough) -> renew succeeds despite HOLD gate
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','r2','-TaskId','TR2','-StatePath',$sp) $script:MockGateGo
+$slot = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r2 = Invoke-Budget @('-Renew','-Slot',$slot,'-StatePath',$sp,'-LeaseSeconds','300','-DispatchExempt','-GateScriptPath',$script:MockGateHold)
+Assert-True 'T446 exempt-pass renew succeeds despite HOLD gate' ($r2.Code -eq 0)
+
+# T446-6: missing gate script fails closed (no -DispatchExempt)
+$sp = New-TempState
+$missingGate = Join-Path $env:TEMP "ab-gate-missing-$([guid]::NewGuid()).ps1"
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m1','-TaskId','TM1','-StatePath',$sp,'-GateScriptPath',$missingGate)
+$joinedM = ($r.Out -join "`n")
+Assert-True 'T446 missing gate fails closed exit 2' ($r.Code -eq 2)
+Assert-True 'T446 missing gate reason surfaced' ($joinedM -match 'gate script not found')
+
+# T446-7 (corrective): engine invocation pattern - -StatePath passed, NO -GateScriptPath.
+# Root cause: repoRoot was computed only when -StatePath was absent, so default gate
+# path resolved to Join-Path $null -> ParameterBindingException. Hermetic via temp repo layout.
+$root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-engine-$([guid]::NewGuid())"
+$rootTools = Join-Path $root 'tools'
+New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'orchestration') -Force | Out-Null
+Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
+# mock GO gate at the default-resolved location (<root>\tools\dispatch-gate.ps1)
+$goGate = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'ok-mock' } | ConvertTo-Json -Compress } else { '[GO] ok-mock' }
+exit 0
+'@
+Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $goGate -Encoding UTF8
+$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+$spEngine = Join-Path $root 'state.json'
+$o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
+$proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$outE = (Get-Content $o -Raw) -split "`r?`n"
+$errE = Get-Content $e -Raw
+Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
+$slotE = ($outE | Where-Object { $_ -match '^slot-' } | Select-Object -First 1)
+Assert-True 'T446-7 engine-pattern acquire (StatePath set, no GateScriptPath) exits 0' ($proc.ExitCode -eq 0)
+Assert-True 'T446-7 engine-pattern acquire grants slot' ($null -ne $slotE -and $slotE.ToString().Trim() -match '^slot-')
+Assert-True 'T446-7 no ParameterBindingException' (-not ($errE -match "Cannot bind argument to parameter 'Path'"))
+
+# T446-8: same engine pattern but HOLD gate -> fail-closed exit 2, no slot created
+$holdGate = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'HOLD'; reason = 'saturated-mock' } | ConvertTo-Json -Compress } else { '[HOLD] saturated-mock' }
+exit 2
+'@
+Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $holdGate -Encoding UTF8
+$spEngine2 = Join-Path $root 'state2.json'
+$o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
+$proc2 = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine2','-TaskId','T-ENG2','-StatePath',$spEngine2) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$outH = ((Get-Content $o -Raw) + "`n" + (Get-Content $e -Raw))
+Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
+$stateAfter = $null
+if (Test-Path $spEngine2) { try { $stateAfter = Get-Content $spEngine2 -Raw | ConvertFrom-Json } catch {} }
+$slotsAfter = if ($stateAfter -and $stateAfter.slots) { @($stateAfter.slots).Count } else { 0 }
+Assert-True 'T446-8 engine-pattern HOLD fail-closed exit 2' ($proc2.ExitCode -eq 2)
+Assert-True 'T446-8 engine-pattern HOLD reason surfaced' ($outH -match 'saturated-mock')
+Assert-True 'T446-8 engine-pattern HOLD no slot created' ($slotsAfter -eq 0)
+Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+
+# T503 / #650: hermetic verdict-fixture hook (no gate subprocess, no host probe)
+
+# T503-1: GO verdict fixture allows acquire
+$sp = New-TempState
+$goFixture = Join-Path $env:TEMP "ab-gate-fixture-go-$([guid]::NewGuid()).json"
+@{ verdict = 'GO'; reason = 'fixture-go' } | ConvertTo-Json | Set-Content -LiteralPath $goFixture -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx1','-TaskId','TFX1','-StatePath',$sp,'-GateVerdictFixture',$goFixture) $null
+Assert-True 'T503-1 GO verdict fixture allows acquire' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+# T503-2: HOLD verdict fixture refuses acquire (fail-closed) and surfaces reason
+$sp = New-TempState
+$holdFixture = Join-Path $env:TEMP "ab-gate-fixture-hold-$([guid]::NewGuid()).json"
+@{ verdict = 'HOLD'; reason = 'fixture-saturated' } | ConvertTo-Json | Set-Content -LiteralPath $holdFixture -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx2','-TaskId','TFX2','-StatePath',$sp,'-GateVerdictFixture',$holdFixture) $null
+$joinedFx = ($r.Out -join "`n")
+Assert-True 'T503-2 HOLD verdict fixture refuses acquire exit 2' ($r.Code -eq 2)
+Assert-True 'T503-2 HOLD verdict fixture reason surfaced' ($joinedFx -match 'fixture-saturated')
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+Assert-True 'T503-2 HOLD verdict fixture grants no slot' (($bs.Out | ConvertFrom-Json).activeCount -eq 0)
+
+# T503-3: missing verdict fixture fails closed
+$sp = New-TempState
+$missingFixture = Join-Path $env:TEMP "ab-gate-fixture-missing-$([guid]::NewGuid()).json"
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx3','-TaskId','TFX3','-StatePath',$sp,'-GateVerdictFixture',$missingFixture) $null
+$joinedFxM = ($r.Out -join "`n")
+Assert-True 'T503-3 missing verdict fixture fails closed exit 2' ($r.Code -eq 2)
+Assert-True 'T503-3 missing verdict fixture reason surfaced' ($joinedFxM -match 'fixture not found')
+
+# T503-4: verdict fixture also governs renew
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx4','-TaskId','TFX4','-StatePath',$sp,'-GateVerdictFixture',$goFixture) $null
+$slotFx = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r2 = Invoke-Budget @('-Renew','-Slot',$slotFx,'-StatePath',$sp,'-LeaseSeconds','300','-GateVerdictFixture',$holdFixture) $null
+Assert-True 'T503-4 HOLD verdict fixture refuses renew exit 2' ($r2.Code -eq 2)
+$r3 = Invoke-Budget @('-Renew','-Slot',$slotFx,'-StatePath',$sp,'-LeaseSeconds','300','-GateVerdictFixture',$goFixture) $null
+Assert-True 'T503-4 GO verdict fixture allows renew' ($r3.Code -eq 0)
+
+# T503-5: env var AGENT_BUDGET_GATE_VERDICT_FIXTURE is honored (harness-tests pattern)
+$sp = New-TempState
+$oldFx = $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+$oldGs = $env:AGENT_BUDGET_GATE_SCRIPT_PATH
+try {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $goFixture
+    $env:AGENT_BUDGET_GATE_SCRIPT_PATH = $null
+    # No -GateVerdictFixture, no -GateScriptPath: env fixture must be used.
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx5','-TaskId','TFX5','-StatePath',$sp) $null
+    Assert-True 'T503-5 env verdict fixture allows acquire' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+} finally {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $oldFx
+    $env:AGENT_BUDGET_GATE_SCRIPT_PATH = $oldGs
+}
+
+# T503-6: explicit -DispatchExempt still wins over HOLD fixture (passthrough contract)
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','fx6','-TaskId','TFX6','-StatePath',$sp,'-DispatchExempt','-GateVerdictFixture',$holdFixture) $null
+Assert-True 'T503-6 DispatchExempt wins over HOLD fixture' ($r.Code -eq 0 -and ($r.Out -join "`n") -match 'slot-')
+
+Remove-Item -LiteralPath $goFixture,$holdFixture -Force -ErrorAction SilentlyContinue
+
+# cleanup mock gates
+Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "Results: $script:Pass passed, $script:Fail failed"

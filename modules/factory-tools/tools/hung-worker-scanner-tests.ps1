@@ -1,4 +1,4 @@
-# hung-worker-scanner-tests.ps1 - hermetic tests for hung-worker-scanner.ps1
+﻿# hung-worker-scanner-tests.ps1 - hermetic tests for hung-worker-scanner.ps1
 # (T403 / #495). Temp fixtures only; no real project state, no live PIDs unless
 # the opt-in process-snapshot block runs against the test process itself.
 #

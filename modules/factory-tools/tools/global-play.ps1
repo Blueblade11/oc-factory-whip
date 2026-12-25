@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Global factory resume (T030 / issue #82). Only clears a deliberate pause.
 

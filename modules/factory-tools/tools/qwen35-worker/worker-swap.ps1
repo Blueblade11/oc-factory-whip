@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Z003 Qwen3.5-4B worker serving via Option B (GPU serving with swap lifecycle).
 

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic, read-only drift check for AGENTS.md-referenced tools in a deployed tools directory (T505 / #633).

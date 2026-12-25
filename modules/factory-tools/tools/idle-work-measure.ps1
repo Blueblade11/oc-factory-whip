@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   T061 measurement: baseline vs idle-work scheduling (simulated).
 #>
