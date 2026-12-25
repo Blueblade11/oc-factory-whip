@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
+      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -279,7 +279,7 @@
     {
       "src": "tools/profile-render.ps1",
       "dest": "tools/profile-render.ps1",
-      "sha256": "256028BA235D92A0A55290F585450DF829EE98422FBB3546725D51652412B2C1"
+      "sha256": "1423BBF2216DF90E069AEF93F1D4EFFA0EA45BFBE14932C9C1E289D130E47C77"
     },
     {
       "src": "tools/project-issue-intake-tests.ps1",
