@@ -86,6 +86,30 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
+            else { $changed = @(git diff --name-only "$before..${{ github.sha }}") }
+          }
+          $ps1 = @($changed | Where-Object { $_.ToLower().EndsWith('.ps1') })
+          if ($ps1.Count -eq 0) { Write-Host 'syntax-guard: no changed .ps1 files'; exit 0 }
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          foreach ($f in $ps1) {
+            if (-not (Test-Path -LiteralPath $f)) { Write-Host "syntax-guard: skip missing $f"; continue }
+            Write-Host "syntax-guard: $f"
+            & (Join-Path $env:GITHUB_WORKSPACE 'tools/syntax-guard.ps1') -File $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $sw.Stop()
+          Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
   selftest_ps51:
     name: Self-tests (Windows PowerShell 5.1)
     runs-on: windows-latest

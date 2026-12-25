@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/syntax-guard.ps1 (T369/SG-2 / #456; expands the
@@ -47,9 +47,12 @@ function Assert {
 }
 
 function Write-Fixture {
-    # Write a text fixture. -Bom writes UTF-8 with a BOM (parser must still read it).
-    param([string]$Path, [string]$Content, [switch]$Bom)
-    $enc = New-Object System.Text.UTF8Encoding($Bom.IsPresent)
+    # Write a text fixture. BOM is written by default (shipped .ps1 standard);
+    # pass -NoBom to exercise the missing-BOM rule.
+    param([string]$Path, [string]$Content, [switch]$Bom, [switch]$NoBom)
+    $useBom = if ($NoBom) { $false } else { $true }
+    if ($PSBoundParameters.ContainsKey('Bom')) { $useBom = $Bom.IsPresent }
+    $enc = New-Object System.Text.UTF8Encoding($useBom)
     [System.IO.File]::WriteAllText($Path, $Content, $enc)
 }
 
@@ -299,7 +302,39 @@ try {
     Write-Fixture $validSwitch "param([switch]`$Force)`nif (`$Force) { Write-Output 'forced' }`n"
     $validRes = Test-PsParse -File $validSwitch
     Assert 'S7g control: valid [switch] parameter parses cleanly' ($validRes.Ok) "errors=$(@($validRes.Errors).Count)"
+    # ------------------------------------------------------------------------
+    Write-Host 'S8. BOM and non-ASCII rules for .ps1'
+    $nobom = Join-Path $work 'nobom.ps1'
+    Write-Fixture $nobom "Write-Output 'ok'\n" -NoBom
+    $r = Invoke-GuardCli $hostExe @('-File', $nobom)
+    Assert 'S8a missing BOM fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S8b missing BOM message' ($r.Out -match 'missing UTF-8 BOM') "out=$($r.Out)"
+
+    $withbom = Join-Path $work 'withbom.ps1'
+    Write-Fixture $withbom "Write-Output 'ok'\n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $withbom)
+    Assert 'S8c BOM ASCII file passes' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    $nonascii = Join-Path $work 'nonascii.ps1'
+    # em dash U+2014 without BOM
+    [System.IO.File]::WriteAllText($nonascii, "Write-Output 'a" + [char]0x2014 + "b'\n", (New-Object System.Text.UTF8Encoding($false)))
+    $r = Invoke-GuardCli $hostExe @('-File', $nonascii)
+    Assert 'S8d non-ASCII fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S8e non-ASCII message' ($r.Out -match 'non-ASCII literal') "out=$($r.Out)"
+
+    $bomnonascii = Join-Path $work 'bomnonascii.ps1'
+    [System.IO.File]::WriteAllText($bomnonascii, "Write-Output 'a" + [char]0x2014 + "b'\n", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-GuardCli $hostExe @('-File', $bomnonascii)
+    Assert 'S8f BOM but non-ASCII still fails' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+
+    # native stderr warning (non-fatal)
+    $risky = Join-Path $work 'risky.ps1'
+    Write-Fixture $risky "`$ErrorActionPreference = 'Stop'`nInvoke-Native 2>&1 | Out-Null`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $risky)
+    Assert 'S8g risky native stderr warns but exits 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S8h warning emitted' ($r.Out -match 'WARNING risky native stderr') "out=$($r.Out)"
 }
+
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

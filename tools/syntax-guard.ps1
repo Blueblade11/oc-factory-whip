@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic PowerShell syntax guard (AST parse only).
@@ -255,6 +255,48 @@ function Invoke-SyntaxGuard {
             foreach ($e in @($result.Errors)) {
                 $errorCount++
                 [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $result.File, $e.Line, $e.Column, $e.Message))
+            }
+        }
+
+        # S10/S11 + native stderr preflight for shipped .ps1 files.
+        $ext = [System.IO.Path]::GetExtension($path)
+        if ([string]::Equals($ext, '.ps1', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $fileBytes = [System.IO.File]::ReadAllBytes($path)
+            $hasBom = ($fileBytes.Length -ge 3 -and $fileBytes[0] -eq 0xEF -and $fileBytes[1] -eq 0xBB -and $fileBytes[2] -eq 0xBF)
+            # S10: UTF-8 BOM required for shipped .ps1 files.
+            if (-not $hasBom) {
+                $failed++
+                $errorCount++
+                [Console]::Out.WriteLine(("{0}:1:1: missing UTF-8 BOM" -f $path))
+            }
+            # S11: no non-ASCII literals.
+            $textForScan = [System.Text.Encoding]::UTF8.GetString($fileBytes)
+            if ($hasBom -and $textForScan.Length -gt 0) { $textForScan = $textForScan.Substring(1) }
+            $lineNo = 1
+            $colNo = 1
+            $foundNonAscii = $false
+            for ($ci = 0; $ci -lt $textForScan.Length; $ci++) {
+                $ch = $textForScan[$ci]
+                if ([int]$ch -gt 127) {
+                    $foundNonAscii = $true
+                    $failed++
+                    $errorCount++
+                    [Console]::Out.WriteLine(("{0}:{1}:{2}: non-ASCII literal U+{3:X4}" -f $path, $lineNo, $colNo, [int]$ch))
+                    break
+                }
+                if ($ch -eq "`n") { $lineNo++; $colNo = 1 } else { $colNo++ }
+            }
+            # Native stderr redirection warning (non-fatal) with explicit exemption list.
+            $script:SyntaxGuardNativeStderrExempt = @()
+            # Exemption list (currently empty): add a basename only with an inline
+            # justification comment. Warnings are non-fatal by design.
+            $baseName = [System.IO.Path]::GetFileName($path)
+            $exempt = $false
+            foreach ($ex in @($script:SyntaxGuardNativeStderrExempt)) {
+                if ([string]::Equals($baseName, $ex, [System.StringComparison]::OrdinalIgnoreCase)) { $exempt = $true; break }
+            }
+            if (-not $exempt -and ($textForScan -match '2>&1') -and ($textForScan -match "ErrorActionPreference\s*=\s*['""]Stop['""]")) {
+                [Console]::Out.WriteLine(("{0}:1:1: WARNING risky native stderr redirection (2>&1) under ErrorActionPreference Stop" -f $path))
             }
         }
     }
