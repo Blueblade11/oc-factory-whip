@@ -677,15 +677,15 @@ try {
     $bpN9 = Join-Path $work 'baseline-n9.json'
     Write-DispatchBaseline -Path $bpN9 -Pids @(7,8) -Now (Get-ClockSec (-7200)) | Out-Null
     $ctlN = New-StatePath 'n9'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -RefreshBaseline -Force -MaxBaselineAgeMin 1 -BaselinePath $bpN9 -StatePath $ctlN -CpuPercent 10 -WaveThreads 10 -WaveProcs 4 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RefreshBaseline -Force -MaxBaselineAgeMin 1 -BaselinePath $bpN9 -StatePath $ctlN -CpuPercent 10 -WaveThreads 10 -WaveProcs 4 -LogicalCpus 16 -Now $now -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'N9 CLI -RefreshBaseline -Force refreshes with wave override' ($j.baselineRefreshed -and $j.baselineRefreshReason -match 'forced') "refreshed=$($j.baselineRefreshed) reason=$($j.baselineRefreshReason)"
     # N10 CLI: -IgnorePids binds and waveProcessTreesIdle is additive in JSON
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -IgnorePids @($PID) -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n10') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -IgnorePids @($PID) -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n10') -Now $now -NoRecord -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'N10 CLI -IgnorePids binds; waveProcessTreesIdle additive in JSON' ($j.PSObject.Properties.Name -contains 'waveProcessTreesIdle' -and $j.waveProcessTreesIdle -eq 0) "hasIdle=$($j.PSObject.Properties.Name -contains 'waveProcessTreesIdle')"
     # N11 CLI: -NoIdleFilter keeps the legacy verdict path with overrides (GO unchanged)
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -TurboPolicyPath $turboOff -NoIdleFilter -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n11') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -NoIdleFilter -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -PagesInputPerSec 0 -AvailableMB 8192 -TotalMB 16384 -MemoryCompressionMB 0 -StatePath (New-StatePath 'n11') -Now $now -NoRecord -Json 2>&1 | Out-String
     $j = $out | ConvertFrom-Json
     Assert 'N11 -NoIdleFilter with overrides -> GO, legacy verdict unchanged' ($j.verdict -eq 'GO' -and $j.waveProcessTrees -eq 1) "verdict=$($j.verdict)"
     # N12: DISPATCH_GATE_IGNORE_PIDS env parsing (backward-compatible watcher channel)
