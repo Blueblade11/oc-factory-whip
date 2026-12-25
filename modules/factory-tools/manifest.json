@@ -17,134 +17,9 @@
       "sha256": "5B5C59458F1D40EB545372756D8289323590A11A512C1F6912307D932797EEE9"
     },
     {
-      "src": "tools/worker-rate-limit-check-tests.ps1",
-      "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "DC6DCA2D0AA038864634BBADFD95A827FFE249A0533B2FC0D5A38853E572BE36"
-    },
-    {
-      "src": "tools/parallel-throttle-tests.ps1",
-      "dest": "tools/parallel-throttle-tests.ps1",
-      "sha256": "8E90EE4EF49BAE7D1ACF6947B8B664BCD0BD240C6A721FD51673F7134ABAE660"
-    },
-    {
-      "src": "tools/idle-batch-reencode.ps1",
-      "dest": "tools/idle-batch-reencode.ps1",
-      "sha256": "5CC0A9046F74D6E6CB6E4786BF1A77545CBB74C120C1CB3F848EDF4461616503"
-    },
-    {
-      "src": "tools/model-schedule/set-time-routed-model.ps1",
-      "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "3516FE11224C0C0B88FAFEEE0351B3A45EA33BB706381508D91EE9FFECEBC098"
-    },
-    {
-      "src": "tools/project-issue-intake-tests.ps1",
-      "dest": "tools/project-issue-intake-tests.ps1",
-      "sha256": "FA31C16D65060E09404F94C70BB1CE3A0D830DDCE5FD12862CF9EB1B295FDB92"
-    },
-    {
-      "src": "tools/worker-rate-limit-check.ps1",
-      "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "489941F3E5442745505741435DEB2CF9859EE2A2D15039D484773505438AAEA0"
-    },
-    {
-      "src": "tools/merge-readiness.ps1",
-      "dest": "tools/merge-readiness.ps1",
-      "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
-    },
-    {
-      "src": "tools/perry-fallback-tests.ps1",
-      "dest": "tools/perry-fallback-tests.ps1",
-      "sha256": "0131A878BD6349F45A13FCA8487BAB0E0C4D25F6FE2D63CB22B9009E0514A8EC"
-    },
-    {
-      "src": "tools/parallel-throttle.ps1",
-      "dest": "tools/parallel-throttle.ps1",
-      "sha256": "7CD693D43BCB21187F9AC2D9F1A07054811A67CFD68708F26D757400CC635355"
-    },
-    {
-      "src": "tools/secret-redaction-tests.ps1",
-      "dest": "tools/secret-redaction-tests.ps1",
-      "sha256": "80153EC3F248EF2AD580916BDA1ECAB493FEA0A9B07C428A476EA95214865C7C"
-    },
-    {
-      "src": "tools/repo-access-baseline.json",
-      "dest": "tools/repo-access-baseline.json",
-      "sha256": "F625AD33AA3870A3C4767229F791862AA6596208AE4F582D3007E389651E534C"
-    },
-    {
-      "src": "tools/idle-work-scheduler.ps1",
-      "dest": "tools/idle-work-scheduler.ps1",
-      "sha256": "EE47CDAEB10E873E4611AB89BBF083A357F6C7B49F0EFE220D1DB90DE83BB419"
-    },
-    {
-      "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
-    },
-    {
-      "src": "tools/factory-lifecycle-tests.ps1",
-      "dest": "tools/factory-lifecycle-tests.ps1",
-      "sha256": "CA78397BF4DF993C418F2B4EEA9852CE4F2680231E0D3E75D723F5FF0D1E4CDA"
-    },
-    {
-      "src": "tools/pdg-build.ps1",
-      "dest": "tools/pdg-build.ps1",
-      "sha256": "47175F120D468DB6D9627980F9AE0580EE98F5281ABE2F4C0BEFD7EB6AA16847"
-    },
-    {
-      "src": "tools/demo-central-engine.ps1",
-      "dest": "tools/demo-central-engine.ps1",
-      "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
-    },
-    {
-      "src": "tools/worker-model-select.ps1",
-      "dest": "tools/worker-model-select.ps1",
-      "sha256": "8B3964F7B8075D129D5BE019B8AF8DBDC7A1084EBD07BE2B8E19A90E2C8B102F"
-    },
-    {
-      "src": "tools/qwen35-worker/worker-swap.ps1",
-      "dest": "tools/qwen35-worker/worker-swap.ps1",
-      "sha256": "8E249962BDF66F97139B7EA166000D0A8327D0E06E82A29AEA23129DCB8BADDD"
-    },
-    {
-      "src": "tools/model-schedule/deepseek-peak-gate.ps1",
-      "dest": "tools/model-schedule/deepseek-peak-gate.ps1",
-      "sha256": "97A18FE567B6347C3FBE811A81E8097C9B803EA4AE07967A7C5E2061C4D54A98"
-    },
-    {
-      "src": "tools/post-issue-comments.ps1",
-      "dest": "tools/post-issue-comments.ps1",
-      "sha256": "49ACDAA819F81970CFB6822912A9A328C4B15F47825AED178BFD3B93CF3AB3FA"
-    },
-    {
-      "src": "tools/module-layout-tests.ps1",
-      "dest": "tools/module-layout-tests.ps1",
-      "sha256": "8522094B2850255C43F0C9BC1FBA81BA9243404F5B8B772F6CA7C0F7BAE4AB3E"
-    },
-    {
-      "src": "tools/factory-project-tests.ps1",
-      "dest": "tools/factory-project-tests.ps1",
-      "sha256": "EA4A33A2AAD3CCA5199B76A14DAA81B270ABE0E11467422872F062E28A74904D"
-    },
-    {
-      "src": "tools/context-budget-compact-tests.ps1",
-      "dest": "tools/context-budget-compact-tests.ps1",
-      "sha256": "1790A7BC08E8FA9CA989D1B4CC5EF1E0D3D149AE3B5E6A205C165319DE9CB1C1"
-    },
-    {
-      "src": "tools/pdg-build-tests.ps1",
-      "dest": "tools/pdg-build-tests.ps1",
-      "sha256": "E3101B78971B2F52F1257A875BE721342C399B4C6B531425F974CEE8E583B355"
-    },
-    {
-      "src": "tools/hung-worker-scanner.ps1",
-      "dest": "tools/hung-worker-scanner.ps1",
-      "sha256": "9BB83C946F0FA17B7C3977FB231EB296C3D06A3FC528E13627F933E565AB85AB"
-    },
-    {
-      "src": "tools/scope-config-audit-tests.ps1",
-      "dest": "tools/scope-config-audit-tests.ps1",
-      "sha256": "832CC5EFF84D5BB44DC1F56EF9124CC24F7931A18E6CD104371398BAA4F54052"
+      "src": "tools/agent-budget.ps1",
+      "dest": "tools/agent-budget.ps1",
+      "sha256": "F4D4A4FE752EA1479418D468E95EA92D3AB55883C7E1D321313BE61E10756C65"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -152,14 +27,44 @@
       "sha256": "6CAC065B79E62514F10A8946FA6924A3F3F12160AB61A3C7CE7E1AFE2DEEF092"
     },
     {
-      "src": "tools/idle-work-measure.ps1",
-      "dest": "tools/idle-work-measure.ps1",
-      "sha256": "CD65961D87A9BCD97CEF33D08A071FC28E034C23EF77E105E34BFE9D485D880A"
+      "src": "tools/agent-session-gc.py",
+      "dest": "tools/agent-session-gc.py",
+      "sha256": "5332A95C5591703D55A0B48ADDC401F88C7501C2B4458D19A0122F9A6A1768C0"
     },
     {
-      "src": "tools/global-play.ps1",
-      "dest": "tools/global-play.ps1",
-      "sha256": "28EFD46CADD25E224D604B33E731F34F09946F0F583CD9DA2175C269AF311654"
+      "src": "tools/backup.ps1",
+      "dest": "tools/backup.ps1",
+      "sha256": "299D33FAC98AD27FFE52E4F8B06094AA0D024AFA9C9506EACBB9DFD07925AA70"
+    },
+    {
+      "src": "tools/bootstrap.ps1",
+      "dest": "tools/bootstrap.ps1",
+      "sha256": "D14DFB9E156A1221DCEF84576A72AC5DCBFD3F7736C696D73EF0E99D519B7802"
+    },
+    {
+      "src": "tools/boundary-check-tests.ps1",
+      "dest": "tools/boundary-check-tests.ps1",
+      "sha256": "A459FA1C92B3360C28156984AC0F2341D9347CA8D37697ED2273390CBCD32FB2"
+    },
+    {
+      "src": "tools/boundary-check.ps1",
+      "dest": "tools/boundary-check.ps1",
+      "sha256": "84F1EEB11AC2149DF369931F46B30C1867DAE71EF6187B154FBDCAB0E2871701"
+    },
+    {
+      "src": "tools/config-edit-guard-tests.ps1",
+      "dest": "tools/config-edit-guard-tests.ps1",
+      "sha256": "9385355FA3D4B34B7CE26D488F5C20D0D0E59CCBECF8D49D883ED45AC58A30B6"
+    },
+    {
+      "src": "tools/config-edit-guard.ps1",
+      "dest": "tools/config-edit-guard.ps1",
+      "sha256": "FE2B05962AA6D13660D6B2AE394E9A27A716A5E2A9413A40AAF5D0722E858F8A"
+    },
+    {
+      "src": "tools/context-budget-compact-tests.ps1",
+      "dest": "tools/context-budget-compact-tests.ps1",
+      "sha256": "1790A7BC08E8FA9CA989D1B4CC5EF1E0D3D149AE3B5E6A205C165319DE9CB1C1"
     },
     {
       "src": "tools/context-budget-compact.ps1",
@@ -177,14 +82,19 @@
       "sha256": "F0E66E7807A235A37D2ED683DB67B8DE31A32F550FE620D43365C7FD39B5F9E7"
     },
     {
-      "src": "tools/shell-orphan-reaper.ps1",
-      "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "1F21FE61CE58D147A37CFE0866BBB9CFB8B18402978B9C94C0A54B90A464BA93"
+      "src": "tools/demo-central-engine.ps1",
+      "dest": "tools/demo-central-engine.ps1",
+      "sha256": "30DDF0D6D024DA138DFF1724646DE285D6CB10B6AB9704D260E1B33CE1B0821E"
     },
     {
-      "src": "tools/z-delegation-gate.ps1",
-      "dest": "tools/z-delegation-gate.ps1",
-      "sha256": "C90B6A02F886CFF96EEE75ECD583155F1A7EE4A42DB58FC88CD79192F6B56EF6"
+      "src": "tools/deployed-tools-drift-check-tests.ps1",
+      "dest": "tools/deployed-tools-drift-check-tests.ps1",
+      "sha256": "3A9BF241405A1ACADA8B02CBFB07E51A722ED7E6778C46E7866006BA99063832"
+    },
+    {
+      "src": "tools/deployed-tools-drift-check.ps1",
+      "dest": "tools/deployed-tools-drift-check.ps1",
+      "sha256": "875C58FF1303A52F1FA3423D172625BCC63F99241C3ABB4B68A5EFB7756EF399"
     },
     {
       "src": "tools/docs-linter-tests.ps1",
@@ -192,44 +102,9 @@
       "sha256": "FE7D94078BE346AE9F4AE0E3BC68F3FF7A67AB14854A48878B95C7254BADCC39"
     },
     {
-      "src": "tools/idle-work-scheduling-tests.ps1",
-      "dest": "tools/idle-work-scheduling-tests.ps1",
-      "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
-    },
-    {
-      "src": "tools/config-edit-guard-tests.ps1",
-      "dest": "tools/config-edit-guard-tests.ps1",
-      "sha256": "9385355FA3D4B34B7CE26D488F5C20D0D0E59CCBECF8D49D883ED45AC58A30B6"
-    },
-    {
-      "src": "tools/agent-budget.ps1",
-      "dest": "tools/agent-budget.ps1",
-      "sha256": "F4D4A4FE752EA1479418D468E95EA92D3AB55883C7E1D321313BE61E10756C65"
-    },
-    {
-      "src": "tools/scope-config-audit.ps1",
-      "dest": "tools/scope-config-audit.ps1",
-      "sha256": "CA63BB6FC69B50014B73FA5C21104B6E7FC7D2CC533C04B7F1E54CA6D44B4899"
-    },
-    {
-      "src": "tools/boundary-check.ps1",
-      "dest": "tools/boundary-check.ps1",
-      "sha256": "84F1EEB11AC2149DF369931F46B30C1867DAE71EF6187B154FBDCAB0E2871701"
-    },
-    {
-      "src": "tools/boundary-check-tests.ps1",
-      "dest": "tools/boundary-check-tests.ps1",
-      "sha256": "A459FA1C92B3360C28156984AC0F2341D9347CA8D37697ED2273390CBCD32FB2"
-    },
-    {
-      "src": "tools/factory-modules.ps1",
-      "dest": "tools/factory-modules.ps1",
-      "sha256": "4E46F8AA301561A879A0084AB1F6119FD3AB2D0A19C5DD0BE8B70EC36CB2B93E"
-    },
-    {
-      "src": "tools/config-edit-guard.ps1",
-      "dest": "tools/config-edit-guard.ps1",
-      "sha256": "FE2B05962AA6D13660D6B2AE394E9A27A716A5E2A9413A40AAF5D0722E858F8A"
+      "src": "tools/docs-linter.ps1",
+      "dest": "tools/docs-linter.ps1",
+      "sha256": "8C2C13621864638316976AA3FA92AEB423EB3F17D193F468D0FB7A9CC16C9F4D"
     },
     {
       "src": "tools/doctor.ps1",
@@ -237,14 +112,19 @@
       "sha256": "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
     },
     {
-      "src": "tools/shell-orphan-reaper-tests.ps1",
-      "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "47EC6AA49E15C7FAC079A6496BA82B9B04ADE364519E77C5C4C6272F5FB5F133"
+      "src": "tools/factory-lifecycle-tests.ps1",
+      "dest": "tools/factory-lifecycle-tests.ps1",
+      "sha256": "CA78397BF4DF993C418F2B4EEA9852CE4F2680231E0D3E75D723F5FF0D1E4CDA"
     },
     {
-      "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "5D06BAACFBE181EDA4E792353536AA9C35477646A99CCDAD5939196C3EBF50F7"
+      "src": "tools/factory-modules.ps1",
+      "dest": "tools/factory-modules.ps1",
+      "sha256": "4E46F8AA301561A879A0084AB1F6119FD3AB2D0A19C5DD0BE8B70EC36CB2B93E"
+    },
+    {
+      "src": "tools/factory-project-tests.ps1",
+      "dest": "tools/factory-project-tests.ps1",
+      "sha256": "EA4A33A2AAD3CCA5199B76A14DAA81B270ABE0E11467422872F062E28A74904D"
     },
     {
       "src": "tools/factory.ps1",
@@ -252,64 +132,14 @@
       "sha256": "85B7D4F46D6FDA44E00CE05AF172EB8CE31088401FBFB703C0380E456FB17176"
     },
     {
-      "src": "tools/image-attachment-guard-tests.ps1",
-      "dest": "tools/image-attachment-guard-tests.ps1",
-      "sha256": "B4A995DA7F93EEA2F4622CA535184D75A3B2B62C259D4312232E9C18DE1C7AD6"
-    },
-    {
-      "src": "tools/harness-metrics-tests.ps1",
-      "dest": "tools/harness-metrics-tests.ps1",
-      "sha256": "FBA532499E407995EB344E395699BE4695CFA11E3387A4156828545A2F2610F8"
-    },
-    {
-      "src": "tools/z-delegation-gate-tests.ps1",
-      "dest": "tools/z-delegation-gate-tests.ps1",
-      "sha256": "B729EDCCB99137448DF21D05DD5DC8798F995E869E83CEE66040CE3B8B27AAE8"
-    },
-    {
-      "src": "tools/project-issue-intake.ps1",
-      "dest": "tools/project-issue-intake.ps1",
-      "sha256": "F349C4AA7E4F19F06D543A324143E1B323FE9E6053C55A24D4B0C8E05BE89DD4"
-    },
-    {
-      "src": "tools/worker-model-audit.ps1",
-      "dest": "tools/worker-model-audit.ps1",
-      "sha256": "6C7AFC86DFFABCFC89FDC42913EB8D5B0FE1BD2A7AFC6A05D73AD724E704D86E"
-    },
-    {
-      "src": "tools/shadow-merge-queue.ps1",
-      "dest": "tools/shadow-merge-queue.ps1",
-      "sha256": "BDBCBD4BEC01DFFA7E372B18179FD2CF355BC2FA9BEDF009C193D154B3F6EFEC"
-    },
-    {
-      "src": "tools/agent-session-gc.py",
-      "dest": "tools/agent-session-gc.py",
-      "sha256": "5332A95C5591703D55A0B48ADDC401F88C7501C2B4458D19A0122F9A6A1768C0"
-    },
-    {
-      "src": "tools/harness-metrics.ps1",
-      "dest": "tools/harness-metrics.ps1",
-      "sha256": "8313AD2AC9372A1B90611007BC18AD04D3E3478107C1DAB271E3DB0AF101616F"
-    },
-    {
       "src": "tools/global-pause.ps1",
       "dest": "tools/global-pause.ps1",
       "sha256": "046AD78A64C38CBC2FEFC7BC40585594FCAEC4D27C85EFB7296255D6EC88473B"
     },
     {
-      "src": "tools/shadow-merge-queue-tests.ps1",
-      "dest": "tools/shadow-merge-queue-tests.ps1",
-      "sha256": "3950F0FE4DC4787D26E337F6CF2BE0A860ED466DC9FEABC7B19FCDA1DE16289F"
-    },
-    {
-      "src": "tools/merge-proof.ps1",
-      "dest": "tools/merge-proof.ps1",
-      "sha256": "F7A832C98716C625D4459001741C55BFDE7154A710EC0029423F0F8C281BC779"
-    },
-    {
-      "src": "tools/merge-proof-tests.ps1",
-      "dest": "tools/merge-proof-tests.ps1",
-      "sha256": "6CFC5361F5C0FD8ACF2F5EDF2F9B96F045A94643369DAB0A38F05271FC606FCB"
+      "src": "tools/global-play.ps1",
+      "dest": "tools/global-play.ps1",
+      "sha256": "28EFD46CADD25E224D604B33E731F34F09946F0F583CD9DA2175C269AF311654"
     },
     {
       "src": "tools/grant-new-repo-access.ps1",
@@ -317,39 +147,14 @@
       "sha256": "3EA317C1B76A98007004B1685DFC74F115C4F555E9DCACDB730971792AED280A"
     },
     {
-      "src": "tools/secret-redaction.ps1",
-      "dest": "tools/secret-redaction.ps1",
-      "sha256": "8788BB33CBB7FBD8F0A749AA68340B1C4002ACA4F1DF7DCFD9A58062A8AABE7A"
+      "src": "tools/harness-metrics-tests.ps1",
+      "dest": "tools/harness-metrics-tests.ps1",
+      "sha256": "FBA532499E407995EB344E395699BE4695CFA11E3387A4156828545A2F2610F8"
     },
     {
-      "src": "tools/backup.ps1",
-      "dest": "tools/backup.ps1",
-      "sha256": "299D33FAC98AD27FFE52E4F8B06094AA0D024AFA9C9506EACBB9DFD07925AA70"
-    },
-    {
-      "src": "tools/perry-fallback.ps1",
-      "dest": "tools/perry-fallback.ps1",
-      "sha256": "34C86E547F36E92592DB77907D2A167656016671230E2821978950D16A7068BD"
-    },
-    {
-      "src": "tools/worker-model-allocation-tests.ps1",
-      "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "5FAA48E54475BD4C764063D2A32BF5EEC8B79E62348AF6204B22776EB65C381F"
-    },
-    {
-      "src": "tools/bootstrap.ps1",
-      "dest": "tools/bootstrap.ps1",
-      "sha256": "F7C48FC7DD433FD14724F1EC9D83F675F138F9020902E07F7B6124993BC94A90"
-    },
-    {
-      "src": "tools/restore.ps1",
-      "dest": "tools/restore.ps1",
-      "sha256": "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
-    },
-    {
-      "src": "tools/image-attachment-guard.ps1",
-      "dest": "tools/image-attachment-guard.ps1",
-      "sha256": "EEB2F8EEF291E0184B39C3566DAD9A06BDCB84D40224257DFF9EDFCCC87E1698"
+      "src": "tools/harness-metrics.ps1",
+      "dest": "tools/harness-metrics.ps1",
+      "sha256": "8313AD2AC9372A1B90611007BC18AD04D3E3478107C1DAB271E3DB0AF101616F"
     },
     {
       "src": "tools/hung-worker-scanner-tests.ps1",
@@ -357,14 +162,19 @@
       "sha256": "26D419560EAFDE6FB4B68B23951ED948BB9F15E4A0186CEBC7391452F47027C1"
     },
     {
-      "src": "tools/profile-render.ps1",
-      "dest": "tools/profile-render.ps1",
-      "sha256": "256028BA235D92A0A55290F585450DF829EE98422FBB3546725D51652412B2C1"
+      "src": "tools/shell-orphan-reaper.ps1",
+      "dest": "tools/shell-orphan-reaper.ps1",
+      "sha256": "1F21FE61CE58D147A37CFE0866BBB9CFB8B18402978B9C94C0A54B90A464BA93"
     },
     {
-      "src": "tools/docs-linter.ps1",
-      "dest": "tools/docs-linter.ps1",
-      "sha256": "8C2C13621864638316976AA3FA92AEB423EB3F17D193F468D0FB7A9CC16C9F4D"
+      "src": "tools/shell-orphan-reaper-tests.ps1",
+      "dest": "tools/shell-orphan-reaper-tests.ps1",
+      "sha256": "47EC6AA49E15C7FAC079A6496BA82B9B04ADE364519E77C5C4C6272F5FB5F133"
+    },
+    {
+      "src": "tools/hung-worker-scanner.ps1",
+      "dest": "tools/hung-worker-scanner.ps1",
+      "sha256": "9BB83C946F0FA17B7C3977FB231EB296C3D06A3FC528E13627F933E565AB85AB"
     },
     {
       "src": "tools/idle-batch-reencode-tests.ps1",
@@ -372,9 +182,199 @@
       "sha256": "770A3161F3BE9DA212E7856E948863A0A613AA2B504A0C906D66E0A087D99ED0"
     },
     {
+      "src": "tools/idle-batch-reencode.ps1",
+      "dest": "tools/idle-batch-reencode.ps1",
+      "sha256": "5CC0A9046F74D6E6CB6E4786BF1A77545CBB74C120C1CB3F848EDF4461616503"
+    },
+    {
+      "src": "tools/idle-work-measure.ps1",
+      "dest": "tools/idle-work-measure.ps1",
+      "sha256": "CD65961D87A9BCD97CEF33D08A071FC28E034C23EF77E105E34BFE9D485D880A"
+    },
+    {
+      "src": "tools/idle-work-scheduler.ps1",
+      "dest": "tools/idle-work-scheduler.ps1",
+      "sha256": "EE47CDAEB10E873E4611AB89BBF083A357F6C7B49F0EFE220D1DB90DE83BB419"
+    },
+    {
+      "src": "tools/idle-work-scheduling-tests.ps1",
+      "dest": "tools/idle-work-scheduling-tests.ps1",
+      "sha256": "1934DB76C411049E2B3E16CE6902C2295911BCA9362197697F8C26924E5B36CF"
+    },
+    {
+      "src": "tools/merge-proof-tests.ps1",
+      "dest": "tools/merge-proof-tests.ps1",
+      "sha256": "6CFC5361F5C0FD8ACF2F5EDF2F9B96F045A94643369DAB0A38F05271FC606FCB"
+    },
+    {
+      "src": "tools/merge-proof.ps1",
+      "dest": "tools/merge-proof.ps1",
+      "sha256": "F7A832C98716C625D4459001741C55BFDE7154A710EC0029423F0F8C281BC779"
+    },
+    {
+      "src": "tools/merge-readiness.ps1",
+      "dest": "tools/merge-readiness.ps1",
+      "sha256": "984A7F218D78F3C120283ECE03A2CDFD291AFFC4A47EC41AD5751925AA0321F1"
+    },
+    {
+      "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
+      "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
+      "sha256": "E592242FEC98176C18EDC9B0A18779090956E5A62FFDC415F04D28E7CB083E4F"
+    },
+    {
+      "src": "tools/model-schedule/deepseek-peak-gate.ps1",
+      "dest": "tools/model-schedule/deepseek-peak-gate.ps1",
+      "sha256": "97A18FE567B6347C3FBE811A81E8097C9B803EA4AE07967A7C5E2061C4D54A98"
+    },
+    {
+      "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
+      "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
+      "sha256": "5D06BAACFBE181EDA4E792353536AA9C35477646A99CCDAD5939196C3EBF50F7"
+    },
+    {
+      "src": "tools/model-schedule/set-time-routed-model.ps1",
+      "dest": "tools/model-schedule/set-time-routed-model.ps1",
+      "sha256": "3516FE11224C0C0B88FAFEEE0351B3A45EA33BB706381508D91EE9FFECEBC098"
+    },
+    {
+      "src": "tools/module-layout-tests.ps1",
+      "dest": "tools/module-layout-tests.ps1",
+      "sha256": "8522094B2850255C43F0C9BC1FBA81BA9243404F5B8B772F6CA7C0F7BAE4AB3E"
+    },
+    {
+      "src": "tools/parallel-throttle-tests.ps1",
+      "dest": "tools/parallel-throttle-tests.ps1",
+      "sha256": "8E90EE4EF49BAE7D1ACF6947B8B664BCD0BD240C6A721FD51673F7134ABAE660"
+    },
+    {
+      "src": "tools/parallel-throttle.ps1",
+      "dest": "tools/parallel-throttle.ps1",
+      "sha256": "7CD693D43BCB21187F9AC2D9F1A07054811A67CFD68708F26D757400CC635355"
+    },
+    {
+      "src": "tools/pdg-build-tests.ps1",
+      "dest": "tools/pdg-build-tests.ps1",
+      "sha256": "E3101B78971B2F52F1257A875BE721342C399B4C6B531425F974CEE8E583B355"
+    },
+    {
+      "src": "tools/pdg-build.ps1",
+      "dest": "tools/pdg-build.ps1",
+      "sha256": "47175F120D468DB6D9627980F9AE0580EE98F5281ABE2F4C0BEFD7EB6AA16847"
+    },
+    {
+      "src": "tools/perry-fallback-tests.ps1",
+      "dest": "tools/perry-fallback-tests.ps1",
+      "sha256": "0131A878BD6349F45A13FCA8487BAB0E0C4D25F6FE2D63CB22B9009E0514A8EC"
+    },
+    {
+      "src": "tools/perry-fallback.ps1",
+      "dest": "tools/perry-fallback.ps1",
+      "sha256": "34C86E547F36E92592DB77907D2A167656016671230E2821978950D16A7068BD"
+    },
+    {
+      "src": "tools/post-issue-comments.ps1",
+      "dest": "tools/post-issue-comments.ps1",
+      "sha256": "49ACDAA819F81970CFB6822912A9A328C4B15F47825AED178BFD3B93CF3AB3FA"
+    },
+    {
+      "src": "tools/profile-render.ps1",
+      "dest": "tools/profile-render.ps1",
+      "sha256": "1423BBF2216DF90E069AEF93F1D4EFFA0EA45BFBE14932C9C1E289D130E47C77"
+    },
+    {
+      "src": "tools/project-issue-intake-tests.ps1",
+      "dest": "tools/project-issue-intake-tests.ps1",
+      "sha256": "FA31C16D65060E09404F94C70BB1CE3A0D830DDCE5FD12862CF9EB1B295FDB92"
+    },
+    {
+      "src": "tools/project-issue-intake.ps1",
+      "dest": "tools/project-issue-intake.ps1",
+      "sha256": "F349C4AA7E4F19F06D543A324143E1B323FE9E6053C55A24D4B0C8E05BE89DD4"
+    },
+    {
       "src": "tools/qwen35-worker/benchmark.ps1",
       "dest": "tools/qwen35-worker/benchmark.ps1",
       "sha256": "210D9144520D27546319027D8831CB5DEB596DE70C51DAAF3112061284D470F4"
+    },
+    {
+      "src": "tools/qwen35-worker/worker-swap.ps1",
+      "dest": "tools/qwen35-worker/worker-swap.ps1",
+      "sha256": "8E249962BDF66F97139B7EA166000D0A8327D0E06E82A29AEA23129DCB8BADDD"
+    },
+    {
+      "src": "tools/repo-access-baseline.json",
+      "dest": "tools/repo-access-baseline.json",
+      "sha256": "F625AD33AA3870A3C4767229F791862AA6596208AE4F582D3007E389651E534C"
+    },
+    {
+      "src": "tools/restore.ps1",
+      "dest": "tools/restore.ps1",
+      "sha256": "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
+    },
+    {
+      "src": "tools/scope-config-audit-tests.ps1",
+      "dest": "tools/scope-config-audit-tests.ps1",
+      "sha256": "832CC5EFF84D5BB44DC1F56EF9124CC24F7931A18E6CD104371398BAA4F54052"
+    },
+    {
+      "src": "tools/scope-config-audit.ps1",
+      "dest": "tools/scope-config-audit.ps1",
+      "sha256": "CA63BB6FC69B50014B73FA5C21104B6E7FC7D2CC533C04B7F1E54CA6D44B4899"
+    },
+    {
+      "src": "tools/secret-redaction-tests.ps1",
+      "dest": "tools/secret-redaction-tests.ps1",
+      "sha256": "80153EC3F248EF2AD580916BDA1ECAB493FEA0A9B07C428A476EA95214865C7C"
+    },
+    {
+      "src": "tools/secret-redaction.ps1",
+      "dest": "tools/secret-redaction.ps1",
+      "sha256": "8788BB33CBB7FBD8F0A749AA68340B1C4002ACA4F1DF7DCFD9A58062A8AABE7A"
+    },
+    {
+      "src": "tools/shadow-merge-queue-tests.ps1",
+      "dest": "tools/shadow-merge-queue-tests.ps1",
+      "sha256": "3950F0FE4DC4787D26E337F6CF2BE0A860ED466DC9FEABC7B19FCDA1DE16289F"
+    },
+    {
+      "src": "tools/shadow-merge-queue.ps1",
+      "dest": "tools/shadow-merge-queue.ps1",
+      "sha256": "BDBCBD4BEC01DFFA7E372B18179FD2CF355BC2FA9BEDF009C193D154B3F6EFEC"
+    },
+    {
+      "src": "tools/worker-model-allocation-tests.ps1",
+      "dest": "tools/worker-model-allocation-tests.ps1",
+      "sha256": "5FAA48E54475BD4C764063D2A32BF5EEC8B79E62348AF6204B22776EB65C381F"
+    },
+    {
+      "src": "tools/worker-model-audit.ps1",
+      "dest": "tools/worker-model-audit.ps1",
+      "sha256": "6C7AFC86DFFABCFC89FDC42913EB8D5B0FE1BD2A7AFC6A05D73AD724E704D86E"
+    },
+    {
+      "src": "tools/worker-model-select.ps1",
+      "dest": "tools/worker-model-select.ps1",
+      "sha256": "8B3964F7B8075D129D5BE019B8AF8DBDC7A1084EBD07BE2B8E19A90E2C8B102F"
+    },
+    {
+      "src": "tools/worker-rate-limit-check-tests.ps1",
+      "dest": "tools/worker-rate-limit-check-tests.ps1",
+      "sha256": "DC6DCA2D0AA038864634BBADFD95A827FFE249A0533B2FC0D5A38853E572BE36"
+    },
+    {
+      "src": "tools/worker-rate-limit-check.ps1",
+      "dest": "tools/worker-rate-limit-check.ps1",
+      "sha256": "489941F3E5442745505741435DEB2CF9859EE2A2D15039D484773505438AAEA0"
+    },
+    {
+      "src": "tools/z-delegation-gate-tests.ps1",
+      "dest": "tools/z-delegation-gate-tests.ps1",
+      "sha256": "B729EDCCB99137448DF21D05DD5DC8798F995E869E83CEE66040CE3B8B27AAE8"
+    },
+    {
+      "src": "tools/z-delegation-gate.ps1",
+      "dest": "tools/z-delegation-gate.ps1",
+      "sha256": "C90B6A02F886CFF96EEE75ECD583155F1A7EE4A42DB58FC88CD79192F6B56EF6"
     }
   ]
 }
