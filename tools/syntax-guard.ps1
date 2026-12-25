@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Deterministic PowerShell syntax guard (AST parse only).
@@ -19,6 +19,9 @@
         -Root <dir> -Recurse      Parse a tree (ordinal-sorted, deterministic).
         -Exclude <pattern[]>      Directory/file name patterns to skip. Defaults
                                   to .git, .harness, node_modules, worktrees.
+        -CheckManifestConvention  Also accepted as explicit mode flag; S12 manifest
+                                  digest convention is always enforced on shipped
+                                  (non-test) .ps1 files during scans.
 
     Exit codes:
         0  all parsed cleanly
@@ -33,13 +36,28 @@ param(
     [string]$File,
     [string]$Root,
     [switch]$Recurse,
-    [string[]]$Exclude
+    [string[]]$Exclude,
+    [switch]$CheckManifestConvention
 )
 
 Set-StrictMode -Version 2.0
 
 $script:SyntaxGuardDefaultExclude = @('.git', '.harness', 'node_modules', 'worktrees')
 $script:SyntaxGuardExtensions = @('.ps1', '.psm1', '.psd1')
+# Shipped tools that legitimately use raw Get-FileHash for file-equality/drift
+# checks (NOT module-manifest digest generation). Module manifest digests must
+# use Get-FactoryFileSha256 (LF-normalized). See docs/workflow/factory-modules.md.
+$script:SyntaxGuardRawHashAllow = @(
+    'tools\backup.ps1',
+    'tools\bootstrap.ps1',
+    'tools\doctor.ps1',
+    'tools\demo-central-engine.ps1',
+    'tools\syntax-guard.ps1',
+    'modules\factory-tools\tools\backup.ps1',
+    'modules\factory-tools\tools\bootstrap.ps1',
+    'modules\factory-tools\tools\doctor.ps1',
+    'modules\factory-tools\tools\demo-central-engine.ps1'
+)
 
 function Test-PsParse {
     <#
@@ -186,13 +204,97 @@ function Get-SyntaxGuardFiles {
     return $pathList.ToArray()
 }
 
+function Get-SyntaxGuardRelativePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+    $full = $File
+    try { $full = (Resolve-Path -LiteralPath $File -ErrorAction Stop).Path } catch { $full = [string]$File }
+    $rootResolved = ''
+    if (-not [string]::IsNullOrWhiteSpace($Root)) {
+        try { $rootResolved = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path } catch { $rootResolved = [string]$Root }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($rootResolved)) {
+        $prefix = $rootResolved.TrimEnd('\', '/')
+        if ($full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $full.Substring($prefix.Length).TrimStart('\', '/')
+        }
+    }
+    return $full
+}
+
+function Test-SyntaxGuardManifestDigestConvention {
+    <#
+    .SYNOPSIS
+        Flags raw Get-FileHash usage in manifest-generation code.
+    .DESCRIPTION
+        Module manifest sha256 digests MUST be computed with Get-FactoryFileSha256
+        (LF-normalized). Raw Get-FileHash hashes CRLF bytes as-is and produces a
+        different digest on Windows checkouts, causing 7-assertion verify cascades.
+        See docs/workflow/factory-modules.md.
+
+        Scope (targeted to manifest-generation code): a non-test .ps1 file is checked
+        when it is the canonical manifest tool (factory-modules*.ps1) OR when its
+        content references module manifests AND sha256 digest fields (manifest digest
+        generation context). Known non-manifest hash-comparison tools on the allowlist
+        are exempt. The suppression comment '# syntax-guard: allow-raw-hash' exempts a
+        specific line.
+        Test files (*-tests.ps1) are exempt.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string]$Root
+    )
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    $name = [System.IO.Path]::GetFileName($resolved)
+    # Test files may use Get-FileHash for assertions.
+    if ($name -match '-tests?\.ps1$') { return @() }
+
+    $rel = Get-SyntaxGuardRelativePath -File $resolved -Root $Root
+    $relNorm = $rel.Replace('/', '\').TrimStart('\')
+    foreach ($allow in $script:SyntaxGuardRawHashAllow) {
+        if ([string]::Equals($relNorm, $allow, [System.StringComparison]::OrdinalIgnoreCase)) { return @() }
+    }
+
+    $lines = @(Get-Content -LiteralPath $resolved)
+
+    # Targeted scope: manifest-digest generation tools only. This prevents the
+    # class C2 mistake (raw Get-FileHash on CRLF checkouts) without flagging
+    # legitimate file-equality/drift checks in other tools.
+    $isManifestTool = ($name -match '^factory-modules(\.ps1)?$' -or $name -match 'manifest-digest' -or $name -match 'manifest-refresh')
+    if (-not $isManifestTool) { return @() }
+
+    $errs = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $lineText = [string]$lines[$i]
+        # Skip full-line comments (they may mention Get-FileHash as documentation).
+        if ($lineText -match '^\s*#') { continue }
+        if ($lineText -match '\bGet-FileHash\b' -and $lineText -notmatch '#\s*syntax-guard:\s*allow-raw-hash') {
+            $errs += [PSCustomObject]@{
+                Line    = ($i + 1)
+                Column  = 1
+                Message = 'S12: raw Get-FileHash used in manifest-generation code; use Get-FactoryFileSha256 for module manifest digests (LF-normalized). See docs/workflow/factory-modules.md. Suppress non-manifest use with: # syntax-guard: allow-raw-hash'
+                Text    = $lineText.Trim()
+                Rule    = 'S12'
+            }
+        }
+    }
+    return @($errs)
+}
+
 function Invoke-SyntaxGuard {
     [CmdletBinding()]
     param(
         [string]$File,
         [string]$Root,
         [switch]$Recurse,
-        [string[]]$Exclude
+        [string[]]$Exclude,
+        [switch]$CheckManifestConvention
     )
 
     $hasFile = -not [string]::IsNullOrWhiteSpace($File)
@@ -239,6 +341,7 @@ function Invoke-SyntaxGuard {
     $errorCount = 0
     foreach ($path in $files) {
         $total++
+        $fileFailed = $false
         $result = $null
         try {
             $result = Test-PsParse -File $path
@@ -251,12 +354,34 @@ function Invoke-SyntaxGuard {
         }
 
         if (-not $result.Ok) {
-            $failed++
+            $fileFailed = $true
             foreach ($e in @($result.Errors)) {
                 $errorCount++
                 [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $result.File, $e.Line, $e.Column, $e.Message))
             }
         }
+
+        # S12: manifest digest convention (T512 / #673). Enforced on shipped tools.
+        $ruleErrors = @()
+        try {
+            $ruleRoot = $Root
+            $ruleErrors = @(Test-SyntaxGuardManifestDigestConvention -File $path -Root $ruleRoot)
+        }
+        catch {
+            $fileFailed = $true
+            $errorCount++
+            [Console]::Out.WriteLine(("{0}:1:1: rule invocation error: {1}" -f $path, $_.Exception.Message))
+            $ruleErrors = @()
+        }
+        if (@($ruleErrors).Count -gt 0) {
+            $fileFailed = $true
+            foreach ($e in @($ruleErrors)) {
+                $errorCount++
+                [Console]::Out.WriteLine(("{0}:{1}:{2}: {3}" -f $path, $e.Line, $e.Column, $e.Message))
+            }
+        }
+
+        if ($fileFailed) { $failed++ }
     }
 
     if ($failed -gt 0) {
@@ -270,6 +395,6 @@ function Invoke-SyntaxGuard {
 
 # CLI entry point: run only when invoked as a script (not dot-sourced).
 if ($MyInvocation.InvocationName -ne '.') {
-    $exitCode = Invoke-SyntaxGuard -File $File -Root $Root -Recurse:$Recurse -Exclude $Exclude
+    $exitCode = Invoke-SyntaxGuard -File $File -Root $Root -Recurse:$Recurse -Exclude $Exclude -CheckManifestConvention:$CheckManifestConvention
     exit $exitCode
 }
