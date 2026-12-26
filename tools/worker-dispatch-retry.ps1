@@ -764,7 +764,7 @@ try {
         }
 
         # D-224 / T578: deterministic duplicate-dispatch guard at the real
-        # re-queue acquisition point — UNCONDITIONAL on every non-read-only
+        # re-queue acquisition point - UNCONDITIONAL on every non-read-only
         # dispatch acquisition. -DuplicateGuardStatePath / -DuplicateGuardScriptPath
         # are OVERRIDES for hermetic tests, never an enable switch. Default state
         # path is derived from the active retry/harness state directory so a
