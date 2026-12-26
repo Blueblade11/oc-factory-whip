@@ -124,7 +124,7 @@
     {
       "src": "tools/factory-project-tests.ps1",
       "dest": "tools/factory-project-tests.ps1",
-      "sha256": "74803D722FBF9C81CE519CE07A39A0EE478D854CBD1D1D6B3B5F27AE507529A4"
+      "sha256": "D83CE4E198336369490FEF641C128D497E746A756672B415125FCDDF251145E2"
     },
     {
       "src": "tools/factory.ps1",

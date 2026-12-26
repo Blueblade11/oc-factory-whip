@@ -39,7 +39,11 @@ function Assert([string]$name, [bool]$cond, [string]$detail = '') {
     if ($cond) { $script:passed++; Write-Output "  PASS  $name" }
     else { $script:failed++; Write-Output "  FAIL  $name $detail" }
 }
-$work = Join-Path $env:TEMP ('oneoff-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# Canonicalize TEMP: bare CI runners expose an 8.3 short path
+# (C:\Users\RUNNER~1\AppData\Local\Temp) while .NET/Get-Item resolve it to the
+# long form, so fixture paths must be canonical before they are compared with
+# refusal messages and registry entries produced by child processes.
+$work = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP ('oneoff-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $reg = Join-Path $work 'projects.json'
 $factory = Join-Path $work 'factory'
@@ -108,7 +112,10 @@ try {
         $o7 = ''
         try { $o7 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $oneOff -Title 'leaked one-off task' 2>&1 | Out-String }
         catch { $o7 = $_.Exception.Message }
-        Assert 'P7 harness add refuses one-off project' ($o7 -match 'ONE-OFF PROJECT REFUSAL' -and $o7 -match [regex]::Escape($oneOff)) $o7
+        # PowerShell host formatting can wrap long thrown messages mid-path;
+        # collapse whitespace before matching the canonical fixture path.
+        $o7Flat = ($o7 -replace '(?m)^\s*\|\s*', '') -replace '\s+', ' '
+        Assert 'P7 harness add refuses one-off project' ($o7 -match 'ONE-OFF PROJECT REFUSAL' -and $o7Flat -match [regex]::Escape($oneOff)) $o7
         Assert 'P7b zero state/journal mutation' (
             ([System.IO.File]::ReadAllText((Join-Path $oneOff '.harness\tasks.json')) -eq $beforeTasks) -and
             ([System.IO.File]::ReadAllText((Join-Path $oneOff '.harness\journal.jsonl')) -eq $beforeJournal))
