@@ -237,5 +237,5 @@ pwsh tools/worker-model-select.ps1 -Depth 1   # level-1 subagent dispatch
 pwsh tools/worker-model-select.ps1 -Depth 2   # level-2 child (spawned by a level-1 worker)
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -Escalation   # hard engineering only
-pwsh tools/worker-model-allocation-tests.ps1  # 86 assertions, PS 7 + PS 5.1
+pwsh tools/worker-model-allocation-tests.ps1  # 121 assertions, PS 7 + PS 5.1
 ```
