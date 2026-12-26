@@ -1,15 +1,16 @@
 {
   "schema_version": "1.0",
-  "policy": "T576 (#756) owner policy 2026-12-25: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
+  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
   "approved_at": "2026-12-25",
   "order": ["free", "local", "cheap"],
   "order_note": "Bucket order is data-driven; FREE rotation always leads depth-1 selection. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority.",
   "refresh": {
     "mode": "approved-now static list + live registry for FREE",
-    "procedure": "FREE is populated dynamically at dispatch time from infinite-quota-registry.json (refreshed by tools/worker-model-audit.ps1 from the provider catalog endpoint); this file only maps the free models to their default thinking variant and provider allowlist. CHEAP and LOCAL are the approved-now auditable list below: re-check each provider catalog (opencode-go /v1/models, provider deepseek catalog, llama-swap /v1/models, local basalt catalog), then update entries/variants/costs and bump approved_at. No selector-side network call is invented; the selector stays hermetic and reads only this file + the registries.",
+    "procedure": "FREE is populated dynamically at dispatch time from infinite-quota-registry.json (refreshed by tools/worker-model-audit.ps1 from the opencode-go catalog endpoint and by the daily tools/worker-model-commandcode-refresh.ps1 diff tool from the Command Code public /provider/v1/models endpoint, which also refreshes last_verified_at); this file only maps the free models to their default thinking variant and provider allowlist. CHEAP and LOCAL are the approved-now auditable list below: re-check each provider catalog (opencode-go /v1/models, provider deepseek catalog, Command Code /provider/v1/models, llama-swap /v1/models, local basalt catalog), then update entries/variants/costs and bump approved_at. No selector-side network call is invented; the selector stays hermetic and reads only this file + the registries.",
     "sources": [
       "https://opencode.ai/inference/go/v1/models",
       "https://opencode.ai/docs/go/",
+      "https://api.commandcode.ai/provider/v1/models (public, no auth; :free ids + daily T584 diff refresh)",
       "vercel provider catalog (all=true): deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4.1-flash-1214, deepseek/deepseek-v4-flash; owner directive 2026-12-25: all deepseek calls via vercel only",
       "local llama.cpp / llama-swap /v1/models listing",
       "local basalt catalog (single resident model: availability degrades per dispatch)"
@@ -17,7 +18,7 @@
   },
   "hard_environment_facts": [
     "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
-    "FREE = opencode-go free models ONLY (beam-contributor, iceman-contributor-free, hy4-flash free).",
+    "FREE = opencode-go free models AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free, hy4-flash free.",
     "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
   ],
   "thinking_policy": {
@@ -27,7 +28,7 @@
   },
   "buckets": {
     "free": {
-      "providers": ["opencode-go"],
+      "providers": ["opencode-go", "commandcode"],
       "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
       "entries": [
         {
@@ -58,11 +59,51 @@
           "cost_output_per_1m": 0,
           "source_url": "https://opencode.ai/inference/go/v1/models",
           "note": "free via opencode API (owner-confirmed 2026-12-25); thinking none"
+        },
+        {
+          "model": "commandcode/recursive/flint-v1.1:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Flint 1.1, ctx 262144; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/reflection/beam-contributor:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Beam 1.0 Contributor, ctx 1048576; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/stealth/glyph-cluster:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Glyph Cluster, ctx 256000; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/stealth/crux-alpha:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Crux Alpha, ctx 1048576; free only until 00:00 UTC 2026-01-05 (daily diff treats expiry as a normal diff; T584/#775)"
         }
       ]
     },
     "cheap": {
-      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). Inactive fallback metadata lives in fallback_entries below.",
+      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go) + T584/#775 owner pin of ONLY commandcode/z-ai/glm-5.3-flash from Command Code (no flashx, no other Command Code paid model). Inactive fallback metadata lives in fallback_entries below.",
       "entries": [
         {
           "model": "opencode-go/hy4-flash",
@@ -105,6 +146,16 @@
           "status": "active",
           "source_url": "vercel provider catalog (all=true)",
           "note": "cheapest vercel deepseek entry; #none thinking default"
+        },
+        {
+          "model": "commandcode/z-ai/glm-5.3-flash",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0.15,
+          "cost_output_per_1m": 0.5,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "SOLE Command Code CHEAP pin (owner directive T584/#775): GLM-5.3 Flash, ctx 1048576, $0.03 cache read per 1M, GOAT boosted allowance $100; /chat/completions + /messages; no thinking variants exposed; do NOT add z-ai/glm-5.3-flashx or other Command Code paid models"
         }
       ],
       "fallback_entries": [
