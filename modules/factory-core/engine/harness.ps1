@@ -271,7 +271,20 @@ function Write-OwnerState {
     $tmp = "$path.tmp-$PID-$([guid]::NewGuid().ToString('N'))"
     try {
         [System.IO.File]::WriteAllText($tmp, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-        [System.IO.File]::Move($tmp, $path, $true)
+        # Windows PowerShell 5.1 (.NET Framework) has no 3-argument File.Move
+        # overload; use File.Replace for the atomic overwrite there (T569: every
+        # board mutation now writes the lease, so this must work under PS5.1).
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [System.IO.File]::Move($tmp, $path, $true)
+        }
+        elseif (Test-Path -LiteralPath $path) {
+            $bak = "$path.bak-$PID"
+            try { [System.IO.File]::Replace($tmp, $path, $bak) }
+            finally { if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue } }
+        }
+        else {
+            [System.IO.File]::Move($tmp, $path)
+        }
     }
     finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }

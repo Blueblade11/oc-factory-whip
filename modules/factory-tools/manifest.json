@@ -169,7 +169,7 @@
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
       "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "2C1DC2C145A68E2EF44F92EACEF933E164562D3FC71293ED0ECD31885A028DB3"
+      "sha256": "68868F2C11D944A21EDAAC1D86D8F9205AFCFADB0683A10DC5310866CDECEDD7"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",

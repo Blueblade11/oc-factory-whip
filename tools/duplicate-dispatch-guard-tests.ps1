@@ -31,6 +31,10 @@ function BudgetState([string]$p) {
 
 $tmp = Join-Path $env:TEMP "ddg-$(Get-Random)"
 New-Item -ItemType Directory -Path $tmp | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the engine CLI mutation below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'duplicate-dispatch-guard-tests-suite'
 $fixture = Join-Path $tmp 'gate-go.json'
 @{ verdict='GO'; reason='hermetic T548 fixture' } | ConvertTo-Json | Set-Content $fixture
 $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $fixture
@@ -179,6 +183,7 @@ try {
     Write-Host "RESULTS: $pass passed, $fail failed"
     if ($fail -gt 0) { exit 1 }
 } finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item Env:\AGENT_BUDGET_GATE_VERDICT_FIXTURE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
