@@ -313,9 +313,11 @@ function Test-SyntaxGuardMojibake {
     .SYNOPSIS
         S12: mojibake regression guard for shipped .md and .ps1 files.
     .DESCRIPTION
-        Flags the known section-sign mojibake signature and common CP437/850/CP1252
-        artifact sequences (UTF-8 bytes mis-decoded as 8-bit code pages).
-        Applied to .md and .ps1 files only.
+        Flags the known section-sign mojibake signatures (box-drawing + superscript
+        heading artifact U+252C U+00BA, and the older Gamma-odieresis-frac14-box
+        sequence) and common CP437/850/CP1252 artifact sequences (UTF-8 bytes
+        mis-decoded as 8-bit code pages). Applied to .md and .ps1 files only.
+        Proper section sign U+00A7 is valid text and is not flagged.
     #>
     [CmdletBinding()]
     param(
@@ -333,12 +335,17 @@ function Test-SyntaxGuardMojibake {
     $errs = @()
 
     # Known mojibake signatures (built from codepoints so this script stays ASCII-only).
+    # Box-drawing U+252C + masculine ordinal U+00BA: the section-sign (U+00A7,
+    # UTF-8 C2 A7) artifact produced when the heading byte pair is decoded through
+    # a CP437/UTF-8 mismatch (T902/#804: 31 headings in harness-rules/SKILL.md).
+    $sigSectionBox = [string][char]0x252C + [string][char]0x00BA
     $sigGamma = [string][char]0x0393 + [string][char]0x00F6 + [string][char]0x00BC + [string][char]0x252C + [string][char]0x2551
     $sigAElig = [string][char]0x00E2 + [string][char]0x20AC
     $sigAtilde = [string][char]0x00C3
     $sigAcirc = [string][char]0x00C2
 
     $patterns = @(
+        @{ Name = 'mojibake-section-sign-box-superscript'; Value = $sigSectionBox },
         @{ Name = 'mojibake-signature-Gamma-odieresis-frac14-box'; Value = $sigGamma },
         @{ Name = 'mojibake-cp1252-aeuro'; Value = $sigAElig },
         @{ Name = 'mojibake-cp1252-Atilde'; Value = $sigAtilde },
