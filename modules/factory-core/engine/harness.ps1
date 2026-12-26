@@ -156,6 +156,12 @@ function Resolve-HarnessDir {
     if (-not (Test-Path $ProjectPath)) { throw "Project path not found: $ProjectPath" }
     $item = Get-Item $ProjectPath
     if (-not $item.PSIsContainer) { throw "Project path is not a directory: $ProjectPath" }
+    # T563 (#674): -StateRoot overrides the mutable harness state directory for
+    # this process, isolating tasks.json / journal.jsonl / owner.json / state.lock
+    # (and derived pause/evidence paths) from concurrent verifiers/suites.
+    if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+        return ([System.IO.Path]::GetFullPath($StateRoot))
+    }
     return (Join-Path $item.FullName '.harness')
 }
 
@@ -1042,6 +1048,9 @@ function Enter-HarnessLock {
             $TimeoutSec = [int]$parsedLong
         }
     }
+    if (-not (Test-Path -LiteralPath $HarnessDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $HarnessDir | Out-Null
+    }
     $lockPath = Join-Path $HarnessDir 'state.lock'
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
@@ -1173,7 +1182,7 @@ function Init-Harness {
 
     # Seed agent-owned docs only when missing (never clobber authored content).
     foreach ($name in @('PROJECT.md', 'DECISIONS.md', 'TEST_RESULTS.md', 'CHANGELOG.md')) {
-        $dest = Join-Path $projectRoot ".harness\$name"
+        $dest = Join-Path $harnessDir $name
         $src = Join-Path $templateDir $name
         if (-not (Test-Path $dest) -and (Test-Path $src)) { Copy-Item $src $dest }
     }
@@ -2815,6 +2824,11 @@ function Assert-TaskScopeBoard {
 function Get-GlobalPauseStatePath {
     param([string]$Override)
     if ($Override) { return $Override }
+    # T563 (#674): isolated state root owns its own global-pause.json + lock so
+    # concurrent suites cannot collide on the shared pause state (Mode 5 / T497).
+    if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+        return (Join-Path ([System.IO.Path]::GetFullPath($StateRoot)) 'global-pause.json')
+    }
     # Default: beside the engine's orchestration dir -> orchestration/state/global-pause.json
     return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\global-pause.json')
 }
