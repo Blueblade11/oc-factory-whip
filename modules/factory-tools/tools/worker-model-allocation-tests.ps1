@@ -624,6 +624,8 @@ $bucketFileText = [System.IO.File]::ReadAllText((Join-Path $shippedRegDir 'model
 $cheapShipped = @($bucketShipped.buckets.cheap.entries | ForEach-Object { $_.model })
 $localShipped = @($bucketShipped.buckets.local.entries | ForEach-Object { $_.model })
 $freeShipped = @($bucketShipped.buckets.free.entries | ForEach-Object { $_.model })
+Assert 'T576 CHEAP bucket fallback_entries retains standalone deepseek/* as INACTIVE fallback metadata' (@($bucketShipped.buckets.cheap.fallback_entries).Count -ge 1 -and (@($bucketShipped.buckets.cheap.fallback_entries | Where-Object { $_.model -eq 'deepseek/deepseek-flash' -and $_.active -eq $false -and $_.role -eq 'fallback' -and $_.default_variant -eq 'none' }).Count -eq 1))
+Assert 'T576 CHEAP active entries never include standalone deepseek/*' (@(@($cheapShipped) | Where-Object { $_ -match '^deepseek/' }).Count -eq 0)
 Assert 'T576 shipped bucket file has free/cheap/local buckets' ($null -ne $bucketShipped.buckets.free -and $null -ne $bucketShipped.buckets.cheap -and $null -ne $bucketShipped.buckets.local)
 Assert 'T576 CHEAP bucket contains hy4-flash + vercel deepseek catalog entries' (($cheapShipped -contains 'opencode-go/hy4-flash') -and ($cheapShipped -contains 'vercel/deepseek/deepseek-v4.1-flash') -and ($cheapShipped -contains 'vercel/deepseek/deepseek-v4.1-flash-1214') -and ($cheapShipped -contains 'vercel/deepseek/deepseek-v4-flash')) "got=$($cheapShipped -join ',')"
 Assert 'T576 CHEAP bucket routes ALL deepseek through vercel only (no opencode-go/deepseek, no standalone deepseek/*)' (-not ($bucketFileText -match 'opencode-go/deepseek')) -and (@(@($cheapShipped) | Where-Object { $_ -match 'deepseek' -and $_ -notmatch '^vercel/deepseek/' }).Count -eq 0) "got=$($cheapShipped -join ',')"
@@ -644,8 +646,11 @@ Assert 'T576 depth1 chain order free -> local -> cheap' ($catChain -eq 'opencode
 Assert 'T576 depth1 chain never contains an opencode/* model' (-not ($catChain -match '(^|,)opencode/'))
 Assert 'T576 depth1 chain routes deepseek through vercel only' (-not ($catChain -match 'opencode-go/deepseek')) -and (-not ($catChain -match '(^|,)deepseek/')) -and (@(@($selCat.fallback_chain) | Where-Object { $_ -match 'deepseek' -and $_ -notmatch '^vercel/deepseek/' }).Count -eq 0)
 Assert 'T576 depth1 rejected umbrella opencode entry with reason' ((@($selCat.reasons) -join ' ') -match "opencode/hy4-flash-free omitted from rotation: umbrella provider 'opencode/'")
-Assert 'T576 depth1 rejected opencode-go deepseek rotation entry (owner vercel rule)' ((@($selCat.reasons) -join ' ') -match 'opencode-go/deepseek-v4.1-flash omitted from rotation: DeepSeek must route through provider vercel')
+Assert 'T576 depth1 rejected opencode-go deepseek rotation entry (owner vercel rule)' ((@($selCat.reasons) -join ' ') -match 'opencode-go/deepseek-v4.1-flash omitted from rotation: active DeepSeek must route through provider vercel')
 Assert 'T576 depth1 never emits standalone deepseek provider or opencode-go/deepseek candidates' (-not ($catChain -match 'opencode-go/deepseek') -and -not ($catChain -match '(^|,)deepseek/'))
+Assert 'T576 default depth1 selected_model/fallback_chain exclude inactive standalone deepseek/*' (-not ((@($selCat.fallback_chain) -join ',') -match 'deepseek/deepseek-flash') -and $selCat.selected_model -notmatch '^deepseek/')
+Assert 'T576 inactive fallback reported as metadata + reason' ((@($selCat.category_buckets.inactive_fallbacks) -contains 'deepseek/deepseek-flash#none') -and ((@($selCat.reasons) -join ' ') -match 'inactive fallback entry not emitted: deepseek/deepseek-flash#none'))
+Assert 'T576 category_buckets.cheap excludes inactive standalone deepseek/* by default' (-not ((@($selCat.category_buckets.cheap) -join ',') -match '^deepseek/|,deepseek/'))
 Assert 'T576 depth1 candidates carry category labels' ((@($selCat.candidates | Where-Object { -not $_.category }).Count -eq 0) -and @($selCat.candidates).Count -eq 10) "count=$(@($selCat.candidates).Count)"
 $candByModel = @{}; foreach ($c in @($selCat.candidates)) { $candByModel[$c.model] = $c }
 Assert 'T576 cheap candidates labeled cheap' ($candByModel['vercel/deepseek/deepseek-v4.1-flash#none'].category -eq 'cheap' -and $candByModel['vercel/deepseek/deepseek-v4-flash#none'].category -eq 'cheap')
@@ -740,10 +745,20 @@ $customBuckets = Join-Path $work 'custom-buckets.json'
 '@)
 $selCatCustom = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -CategoryBucketsPath $customBuckets -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-custom.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-custom.json') -LocalModelsFixturePath $localHealthy -Depth 2 | ConvertFrom-Json)
 Assert 'T576 custom bucket file order cheap -> local is honoured' ((@($selCatCustom.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash#none,vercel/deepseek/deepseek-v4.1-flash#max,basalt/qwen4-local') "got=$((@($selCatCustom.fallback_chain) -join ','))"
-Assert 'T576 custom bucket opencode-go/deepseek entry dropped by owner vercel rule' ((@($selCatCustom.reasons) -join ' ') -match 'opencode-go/deepseek-v4.1-flash#low excluded: DeepSeek must route through provider vercel')
+Assert 'T576 custom bucket opencode-go/deepseek entry dropped by owner vercel rule' ((@($selCatCustom.reasons) -join ' ') -match 'opencode-go/deepseek-v4.1-flash#low excluded: active DeepSeek must route through provider vercel')
 Assert 'T576 category_buckets reports custom order' ((@($selCatCustom.category_buckets.order) -join ',') -eq 'free,cheap,local')
 # explicit inline variant in bucket data is carried through
 Assert 'T576 bucket entry explicit #variant preserved' ($selCatCustom.selected_model -eq 'opencode-go/hy4-flash#none' -and (@($selCatCustom.fallback_chain) -contains 'vercel/deepseek/deepseek-v4.1-flash#max'))
+
+# inactive standalone deepseek/* fallback activates ONLY with explicit -AllowStandaloneDeepseek opt-in
+$selCatOptIn = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance -AllowStandaloneDeepseek | ConvertFrom-Json)
+$optInChain = @($selCatOptIn.fallback_chain) -join ','
+Assert 'T576 opt-in keeps active vercel deepseek path and appends standalone under it' ($optInChain -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,deepseek/deepseek-flash#none') "got=$optInChain"
+Assert 'T576 opt-in never lets standalone deepseek lead selection' ($selCatOptIn.selected_model -eq 'opencode-go/beam-contributor#low' -and $selCatOptIn.selected_category -eq 'free')
+Assert 'T576 opt-in never emits opencode-go/deepseek' (-not ($optInChain -match 'opencode-go/deepseek'))
+Assert 'T576 opt-in cheap bucket metadata includes standalone fallback' (@($selCatOptIn.category_buckets.cheap) -contains 'deepseek/deepseek-flash#none' -and @($selCatOptIn.category_buckets.inactive_fallbacks) -contains 'deepseek/deepseek-flash#none')
+$selCatOptInD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin-d2.json') -LocalModelsFixturePath $localHealthy -Depth 2 -AllowStandaloneDeepseek | ConvertFrom-Json)
+Assert 'T576 opt-in depth2 tail is standalone deepseek fallback, local still selected' ($selCatOptInD2.selected_model -eq 'basalt/qwen4-local' -and (@($selCatOptInD2.fallback_chain)[-1] -eq 'deepseek/deepseek-flash#none') -and (@($selCatOptInD2.fallback_chain) -contains 'vercel/deepseek/deepseek-v4.1-flash#none')) "got=$((@($selCatOptInD2.fallback_chain) -join ','))"
 
 # corrupt bucket file degrades to legacy host chains (never hard-fails dispatch on bucket data)
 $badBuckets = Join-Path $work 'bad-buckets.json'

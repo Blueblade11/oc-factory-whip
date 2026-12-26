@@ -18,7 +18,7 @@
   "hard_environment_facts": [
     "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
     "FREE = opencode-go free models ONLY (beam-contributor, iceman-contributor-free, hy4-flash free).",
-    "OWNER PROVIDER RULE (2026-12-25 correction, issue #756): ALL DeepSeek model calls MUST route through the `vercel` provider - NEVER through opencode-go and NEVER through a standalone `deepseek` provider. The selector defensively drops any bucket-routed DeepSeek candidate whose provider is not `vercel`, so future catalog syncs cannot reintroduce routing through another provider. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
+    "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
   ],
   "thinking_policy": {
     "paid": "LOW or NONE where the model exposes the variant",
@@ -62,7 +62,7 @@
       ]
     },
     "cheap": {
-      "approved": "owner-approved now: hy4-flash via opencode-go + ALL deepseek via provider vercel (owner directive 2026-12-25: deepseek NEVER routes through opencode-go or a standalone deepseek provider)",
+      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). Inactive fallback metadata lives in fallback_entries below.",
       "entries": [
         {
           "model": "opencode-go/hy4-flash",
@@ -105,6 +105,20 @@
           "status": "active",
           "source_url": "vercel provider catalog (all=true)",
           "note": "cheapest vercel deepseek entry; #none thinking default"
+        }
+      ],
+      "fallback_entries": [
+        {
+          "model": "deepseek/deepseek-flash",
+          "provider": "deepseek",
+          "active": false,
+          "role": "fallback",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.15,
+          "cost_output_per_1m": 0.6,
+          "source_url": "provider deepseek catalog",
+          "note": "STANDALONE FALLBACK ONLY (NOT ACTIVE, owner clarification 2026-12-26): retained for emergency use only; never emitted in the default depth-1/2 selected_model/fallback_chain unless -AllowStandaloneDeepseek is passed. Active deepseek path is provider vercel; deepseek never routes through opencode-go."
         }
       ]
     },

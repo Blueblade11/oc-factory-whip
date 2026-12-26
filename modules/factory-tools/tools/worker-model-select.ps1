@@ -127,12 +127,14 @@
     in this environment ("OpenCode Go is active..."). They are NEVER emitted in
     any bucket and are defensively dropped at selection time.
 
-    Owner provider rule (issue #756 correction, 2026-12-25): ALL DeepSeek model
-    calls route through the `vercel` provider - never through the paid provider
-    and never through a standalone provider. Bucket-routed DeepSeek candidates
-    from any other provider are defensively dropped with an explicit reason so
-    future catalog syncs cannot reintroduce another route; primary cheap
-    DeepSeek is vercel/deepseek/deepseek-v4.1-flash with thinking #none.
+    Owner provider rule (issue #756 correction 2026-12-25 + clarification
+    2026-12-26): the ACTIVE DeepSeek path is the `vercel` provider ONLY - DeepSeek
+    never routes through the paid provider (paid-provider DeepSeek candidates
+    are removed and defensively dropped). Standalone `deepseek/*` entries are retained as
+    INACTIVE fallback metadata in the bucket file (emergency use only) and are
+    emitted only when the caller passes -AllowStandaloneDeepseek; by default
+    they are never selected nor placed in fallback_chain. Primary cheap DeepSeek
+    is vercel/deepseek/deepseek-v4.1-flash with thinking #none.
 
     Output JSON adds (additive; selected_model + fallback_chain unchanged):
       selected_category     - category label of selected_model (or null)
@@ -167,7 +169,8 @@ param(
     [int]$TransportFailureStatus = 0,               # HTTP status (5xx opens circuit; 429 never does)
     [string[]]$ExcludeModel = @(),
     [string]$CategoryBucketsPath = '',              # category buckets JSON (default: <RegistryDir>/model-category-buckets.json)
-    [switch]$NoCategoryBuckets                      # legacy mode: no category buckets, no thinking-variant rewrite
+    [switch]$NoCategoryBuckets,                     # legacy mode: no category buckets, no thinking-variant rewrite
+    [switch]$AllowStandaloneDeepseek                # opt-in: activate standalone deepseek/* fallback entries (inactive by default)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -526,7 +529,7 @@ function Get-BucketEntries {
         if ($e -is [string]) {
             $mid = [string]$e
             if ($mid) {
-                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = $null })
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = $null; active = $true })
             }
         } else {
             $mid = [string](Get-JsonPropertyValue $e 'model')
@@ -538,6 +541,30 @@ function Get-BucketEntries {
                 default_variant = $dv
                 variants        = @(Get-JsonPropertyValue $e 'variants')
                 note            = (Get-JsonPropertyValue $e 'note')
+                active          = $true
+            })
+        }
+    }
+    # documented inactive fallback entries (e.g. standalone deepseek/*): kept as
+    # metadata; emitted only with the explicit -AllowStandaloneDeepseek opt-in.
+    foreach ($e in @(Get-JsonPropertyValue $bucket 'fallback_entries')) {
+        if ($null -eq $e) { continue }
+        if ($e -is [string]) {
+            $mid = [string]$e
+            if ($mid) {
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'fallback'; active = $false })
+            }
+        } else {
+            $mid = [string](Get-JsonPropertyValue $e 'model')
+            if (-not $mid) { continue }
+            $dv = [string](Get-JsonPropertyValue $e 'default_variant')
+            if (-not $dv) { $dv = [string](Get-VariantOfModel $mid) }
+            $out.Add([pscustomobject]@{
+                model           = (Get-BaseModelId $mid)
+                default_variant = $dv
+                variants        = @(Get-JsonPropertyValue $e 'variants')
+                note            = (Get-JsonPropertyValue $e 'note')
+                active          = $false
             })
         }
     }
@@ -549,7 +576,7 @@ function Get-BucketEntries {
             if (-not $item) { continue }
             $mid = [string]$item
             if ($mid) {
-                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'host-profile' })
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'host-profile'; active = $true })
             }
         }
     }
@@ -948,9 +975,11 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
             $reasons.Add("$id omitted from rotation: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
             continue
         }
-        # owner provider rule (#756 correction): DeepSeek routes through vercel only
+        # owner provider rule (#756 correction + clarification): the active
+        # DeepSeek path is provider vercel only; standalone deepseek/* is
+        # fallback-only metadata (never emitted without -AllowStandaloneDeepseek)
         if ($categoryBucketsEnabled -and (Test-DeepSeekModelId $id) -and ((Get-ProviderKeyFromModel $id) -ne 'vercel')) {
-            $reasons.Add("$id omitted from rotation: DeepSeek must route through provider vercel (#756 owner directive)")
+            $reasons.Add("$id omitted from rotation: active DeepSeek must route through provider vercel (#756 owner directive); standalone deepseek/* is fallback-only")
             continue
         }
         if ($categoryBucketsEnabled) {
@@ -1045,12 +1074,20 @@ function Add-ChainCandidate {
         $reasons.Add("$ModelId excluded: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
         return
     }
-    # Owner provider rule (#756 correction 2026-12-25): ALL DeepSeek model calls
-    # route through provider vercel; bucket-routed DeepSeek candidates from any
-    # other provider are dropped even if a future catalog sync adds them.
-    if ($categoryBucketsEnabled -and (@('free', 'cheap', 'local') -contains $Category) -and (Test-DeepSeekModelId $base) -and ((Get-ProviderKeyFromModel $base) -ne 'vercel')) {
-        $reasons.Add("$ModelId excluded: DeepSeek must route through provider vercel (#756 owner directive); got provider '$((Get-ProviderKeyFromModel $base))'")
-        return
+    # OWNER PROVIDER RULE STOP
+    # Owner provider rule (#756 correction 2026-12-25 + clarification 2026-12-26):
+    # the active DeepSeek path is provider vercel; paid-provider DeepSeek names
+    # are never allowed, and standalone deepseek/* is fallback-only (emitted
+    # only through the explicit -AllowStandaloneDeepseek opt-in). Bucket-routed
+    # DeepSeek candidates from any other provider are dropped even if a future
+    # catalog sync adds them.
+    if ($categoryBucketsEnabled -and (@('free', 'cheap', 'local') -contains $Category) -and (Test-DeepSeekModelId $base)) {
+        $deepseekProv = Get-ProviderKeyFromModel $base
+        $standaloneAllowed = ($AllowStandaloneDeepseek -and $deepseekProv -eq 'deepseek' -and $Category -eq 'cheap')
+        if ($deepseekProv -ne 'vercel' -and -not $standaloneAllowed) {
+            $reasons.Add("$ModelId excluded: active DeepSeek must route through provider vercel (#756 owner directive); standalone deepseek/* is fallback-only (-AllowStandaloneDeepseek); got provider '$deepseekProv'")
+            return
+        }
     }
     if (($ExcludeModel -contains $ModelId) -or ($ExcludeModel -contains $base)) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
     if ($ExcludeLocalModels -and ((Test-LocalModelId $ModelId) -or $Category -eq 'local')) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
@@ -1101,6 +1138,15 @@ function Add-BucketCandidates {
             continue
         }
         foreach ($e in (Get-BucketEntries $cat)) {
+            if (-not $e.active) {
+                if (-not $AllowStandaloneDeepseek) {
+                    $fi = Format-BucketCandidate $e.model $e.default_variant
+                    if (-not ($reasons -contains "inactive fallback entry not emitted: $fi (pass -AllowStandaloneDeepseek to activate)")) {
+                        $reasons.Add("inactive fallback entry not emitted: $fi (pass -AllowStandaloneDeepseek to activate)")
+                    }
+                    continue
+                }
+            }
             Add-ChainCandidate (Format-BucketCandidate $e.model $e.default_variant) -Category $cat
         }
     }
@@ -1205,12 +1251,13 @@ function Get-CategoryOutput {
 }
 function Get-CategoryBucketSummary {
     $summary = [ordered]@{
-        enabled = [bool]$categoryBucketsEnabled
-        path    = $categoryBucketsResolvedPath
-        order   = @($categoryOrder)
-        free    = @()
-        cheap   = @()
-        local   = @()
+        enabled           = [bool]$categoryBucketsEnabled
+        path              = $categoryBucketsResolvedPath
+        order             = @($categoryOrder)
+        free              = @()
+        cheap             = @()
+        local             = @()
+        inactive_fallbacks = @()
     }
     if ($categoryBucketsEnabled) {
         $summary.free = @($freeCandidates.ToArray())
@@ -1218,7 +1265,12 @@ function Get-CategoryBucketSummary {
             $list = New-Object System.Collections.Generic.List[string]
             foreach ($e in (Get-BucketEntries $cat)) {
                 $emitted = Format-BucketCandidate $e.model $e.default_variant
-                if (-not ($list -contains $emitted) -and -not (Test-UmbrellaOpencodeModel $emitted)) { $list.Add($emitted) }
+                if (Test-UmbrellaOpencodeModel $emitted) { continue }
+                if (-not $e.active) {
+                    if (-not ($summary.inactive_fallbacks -contains $emitted)) { $summary.inactive_fallbacks += $emitted }
+                    if (-not $AllowStandaloneDeepseek) { continue }
+                }
+                if (-not ($list -contains $emitted)) { $list.Add($emitted) }
             }
             $summary[$cat] = @($list.ToArray())
         }
