@@ -85,7 +85,7 @@ try {
     New-Item -ItemType Directory -Path $hDir | Out-Null
     @{ T1='Ready'; T2='Ready' } | ConvertTo-Json | Set-Content (Join-Path $hDir 'tasks.json')
     $err = 'ECONNREFUSED 127.0.0.1:8090'
-    $hdrArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\worker-dispatch-retry.ps1",
+    $hdrArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
                  '-HarnessDir',$hDir,'-FailureText',$err,'-Task','T1','-SessionID','ses-live',
                  '-DuplicateGuardStatePath',$sp,'-DuplicateGuardScriptPath',"$PSScriptRoot\duplicate-dispatch-guard.ps1",
                  '-EvidenceDir',(Join-Path $tmp 'ev'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
@@ -101,6 +101,28 @@ try {
     $wOut2 = & $ps @hdrArgs2 2>&1
     $wCode2 = $LASTEXITCODE
     Assert 'real dispatch path refuses duplicate T1 via guard' ($wCode2 -eq 0 -and ($wOut2 -join "`n") -match '"action"\s*:\s*"duplicate-refused"') ("code=$($wCode2); out=$wOut2")
+
+    # (g) UNGATED PRODUCTION-FORM E2E: no -DuplicateGuardStatePath at all.
+    # Derives default guard state sibling of RetryStatePath + real agent-budget slot.
+    $uDir = Join-Path $tmp 'ungated'; New-Item -ItemType Directory -Path $uDir | Out-Null
+    @{ T1='Ready'; T2='Ready' } | ConvertTo-Json | Set-Content (Join-Path $uDir 'tasks.json')
+    [System.IO.File]::WriteAllText((Join-Path $uDir 'journal.jsonl'), '')
+    $uCommon = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
+                 '-HarnessDir',$uDir,'-FailureText','ECONNREFUSED 127.0.0.1:8090',
+                 '-EvidenceDir',(Join-Path $tmp 'ev-u'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
+    $u1 = & $ps (@($uCommon) + @('-Task','T1')) 2>&1 | Out-String | ConvertFrom-Json
+    $uState = Join-Path $uDir 'dispatch-inflight.json'
+    $uBudget = Join-Path $uDir 'agent-budget.json'
+    Assert 'UNGATED production-form first dispatch allowed' ($u1.actions[0].action -eq 'requeued')
+    Assert 'UNGATED default in-flight state file created' (Test-Path -LiteralPath $uState)
+    Assert 'UNGATED real agent-budget slot acquired' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots).Count -eq 1)
+    $slotBefore = @((Get-Content $uBudget -Raw | ConvertFrom-Json).slots).Count
+    $u2 = & $ps (@($uCommon) + @('-Task','T1')) 2>&1 | Out-String | ConvertFrom-Json
+    Assert 'UNGATED duplicate T1 refused' ($u2.actions[0].action -eq 'duplicate-refused' -and $u2.actions[0].reason -eq 'duplicate-in-flight-dispatch')
+    Assert 'UNGATED refusal consumes no budget slot' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots).Count -eq $slotBefore)
+    $u3 = & $ps (@($uCommon) + @('-Task','T2')) 2>&1 | Out-String | ConvertFrom-Json
+    Assert 'UNGATED different task T2 allowed' ($u3.actions[0].action -eq 'requeued')
+    Assert 'UNGATED two tasks hold two real slots' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots).Count -eq 2)
 
     Write-Host "RESULTS: $pass passed, $fail failed"
     if ($fail -gt 0) { exit 1 }

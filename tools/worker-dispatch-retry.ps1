@@ -85,6 +85,7 @@ param(
     [string]$RotationStatePath = $null,
     [string]$DuplicateGuardStatePath = $null,
     [string]$DuplicateGuardScriptPath = $null,
+    [string]$DuplicateGuardGateVerdictFixture = $null,
     [int]$Depth = 1,
     [int]$MaxRetries = 5,
     [switch]$ExcludeLocalModels
@@ -762,16 +763,22 @@ try {
             continue
         }
 
-        # D-224 / T548: deterministic duplicate-dispatch guard at the real
-        # re-queue acquisition point. Refuses (exit 2) a duplicate in-flight
-        # dispatch of the same task; allowed acquisitions consume one real
-        # agent-budget slot via the guard. Opt-in parameters keep hermetic
-        # existing tests isolated from machine-local guard state.
+        # D-224 / T578: deterministic duplicate-dispatch guard at the real
+        # re-queue acquisition point — UNCONDITIONAL on every non-read-only
+        # dispatch acquisition. -DuplicateGuardStatePath / -DuplicateGuardScriptPath
+        # are OVERRIDES for hermetic tests, never an enable switch. Default state
+        # path is derived from the active retry/harness state directory so a
+        # production-form invocation (no guard params) still has concrete paths.
         $guardScript = if ($DuplicateGuardScriptPath) { $DuplicateGuardScriptPath } else { Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1' }
-        if ((Test-Path -LiteralPath $guardScript) -and -not $readOnly -and $DuplicateGuardStatePath) {
-            $guardState = if ($DuplicateGuardStatePath) { $DuplicateGuardStatePath } else { Join-Path (Split-Path -Parent $RetryStatePath) 'dispatch-inflight.json' }
+        $guardState = if ($DuplicateGuardStatePath) { $DuplicateGuardStatePath } else { Join-Path (Split-Path -Parent $RetryStatePath) 'dispatch-inflight.json' }
+        $guardBudgetState = if ($HarnessDir) { Join-Path (Split-Path -Parent $RetryStatePath) 'agent-budget.json' } else { $null }
+        if ($DuplicateGuardStatePath) { $guardBudgetState = Join-Path (Split-Path -Parent $DuplicateGuardStatePath) 'agent-budget.json' }
+        if (-not $readOnly) {
             $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$taskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState)
             if ($ev.session) { $gArgs += @('-SessionId',[string]$ev.session) }
+            if ($guardBudgetState) { $gArgs += @('-BudgetStatePath',$guardBudgetState) }
+            $gateFixture = if ($DuplicateGuardGateVerdictFixture) { $DuplicateGuardGateVerdictFixture } else { $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE }
+            if ($gateFixture) { $gArgs += @('-GateVerdictFixture',$gateFixture) }
             $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
             $go = [System.IO.Path]::GetTempFileName()
             $ge = [System.IO.Path]::GetTempFileName()

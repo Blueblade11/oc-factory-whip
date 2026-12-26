@@ -36,6 +36,8 @@ $infReg = '{ "schema_version":"1.0","retrieved_at":"' + $now0 + '","max_age_days
     '{ "model_id":"free-b","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now0 + '" } ] }'
 [System.IO.File]::WriteAllText((Join-Path $regDir 'infinite-quota-registry.json'), $infReg)
 [System.IO.File]::WriteAllText((Join-Path $regDir 'cheaper-models-audit.json'), '{ "schema_version":"1.0","audit_at":"' + $now0 + '","max_age_days":7,"top_three":[] }')
+# Hermetic dispatch-gate verdict fixture for the always-on D-224 guard's budget acquire (T503/T541 pattern)
+[System.IO.File]::WriteAllText((Join-Path $work 'gate-go.json'), '{ "verdict":"GO","reason":"hermetic T578 guard budget fixture" }')
 
 function New-HarnessFixture([string]$Name) {
     $dir = Join-Path $work $Name
@@ -67,6 +69,8 @@ function Base-Params([string]$Harness, [string]$Now, [string]$Prefix) {
         RegistryDir       = $regDir
         CooldownStatePath = (Join-Path $Harness 'worker-model-cooldown.json')
         RotationStatePath = (Join-Path $Harness 'worker-model-rotation.json')
+        DuplicateGuardStatePath = (Join-Path $Harness "guard-$Prefix" 'dispatch-inflight.json')
+        DuplicateGuardGateVerdictFixture = (Join-Path $work 'gate-go.json')
     }
 }
 
@@ -139,11 +143,11 @@ Assert 'evidence file written' (Test-Path -LiteralPath $a3.evidence)
 $evObj = Read-Json $a3.evidence
 Assert 'evidence contains classification + selection' ($evObj.decision.classification -eq 'provider.transport' -and $evObj.decision.selected_model -eq $a3.selected_model)
 
-# idempotent repeat of the exact same failure
+# idempotent repeat of the exact same failure (same in-flight dispatch -> guard refuses duplicate)
 $r3b = & $retryScript @p3 -FailureText $econn -FailedModel 'llama-local/qwen3.5-4b' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
 $queue3b = Read-Json $p3['RetryStatePath']
 $journal3b = @(Get-Content -LiteralPath (Join-Path $h3 'journal.jsonl') -Encoding UTF8)
-Assert 'repeat failure is idempotent (already-queued)' (@($r3b.actions)[0].action -eq 'already-queued')
+Assert 'repeat failure is idempotent (guard duplicate-refused or already-queued)' (@($r3b.actions)[0].action -in @('duplicate-refused','already-queued'))
 Assert 'no duplicate queue entry' (@($queue3b.entries).Count -eq 1)
 Assert 'no duplicate journal audit line' ($journal3b.Count -eq 2)
 

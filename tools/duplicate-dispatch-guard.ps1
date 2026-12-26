@@ -11,6 +11,7 @@ param(
     [string]$SessionId = '',
     [string]$StatePath = 'tools/dispatch-inflight.json',
     [string]$BudgetStatePath = '',
+    [string]$GateVerdictFixture = '',
     [switch]$Release,
     [switch]$Status,
     [int]$TtlSec = 600
@@ -24,6 +25,7 @@ $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershel
 function Invoke-Budget([string[]]$Arguments) {
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$abShim) + $Arguments
     if ($BudgetStatePath) { $argList += @('-StatePath',$BudgetStatePath) }
+    if ($GateVerdictFixture) { $argList += @('-GateVerdictFixture',$GateVerdictFixture) }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
     try {
         $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -43,11 +45,16 @@ function Write-Registry([string]$p, $obj) {
     $dir = Split-Path -Parent $p
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = ($obj | ConvertTo-Json -Depth 8)
-    [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))
+    $tmpReg = "$p.tmp.$PID"
+    [System.IO.File]::WriteAllText($tmpReg, $json, (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+    Move-Item -LiteralPath $tmpReg -Destination $p -Force
 }
 
 # Per-task lock serializes concurrent guard invocations
 $lockPath = "$StatePath.$($TaskId -replace '[^A-Za-z0-9_-]','_').lock"
+$lockDir = Split-Path -Parent $lockPath
+if ($lockDir -and -not (Test-Path -LiteralPath $lockDir)) { New-Item -ItemType Directory -Path $lockDir -Force | Out-Null }
 $lockFile = $null; $deadline = (Get-Date).AddSeconds(30)
 while ($true) {
     try { $lockFile = [System.IO.File]::Open($lockPath,[System.IO.FileMode]::OpenOrCreate,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None); break }
@@ -128,7 +135,8 @@ try {
             } catch {}
         }
         $inFlight = @($inFlight | Where-Object { -not ($_.taskId -eq $TaskId -and $_.owner -eq $Owner) })
-        $state.inFlight = @($inFlight); Write-Registry $StatePath $state
+        $state.inFlight = @($inFlight)
+        Write-Registry $StatePath $state
         Write-Host "released:$TaskId"; exit 0
     }
 
