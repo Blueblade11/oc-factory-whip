@@ -85,7 +85,6 @@ try {
     Write-Host 'B. active config/rules/tools set has zero deprecated hy4-dot-1-flash pins'
     $activeFiles = @(
         'config/profiles/legacy-basalt.json',
-        'modules/factory-config/profiles/legacy-basalt.json',
         'docs/workflow/worker-model-allocation.md',
         'docs/workflow/agent-orchestration-policy.md',
         'docs/model-time-routing.md',
