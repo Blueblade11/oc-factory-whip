@@ -68,7 +68,9 @@ param(
     [string]$Manifest,      # verify-batch: JSON manifest (file path or inline object) of stage verdicts
     [string]$Note,
     [string]$Reason,
-    [string]$Kind,           # failure kind annotation: transient | permanent (optional)
+    [string]$Kind,           # failure kind annotation: transient | permanent (optional); T566/#735 adds
+                             #   pre-existing | flake | contention-suspect (non-regression classification,
+                             #   verify only: requires -Evidence, never fails the task or burns an attempt)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
     [switch]$Keep,           # migrate -Check: keep the temp db
     [string]$Evidence,
@@ -93,6 +95,14 @@ param(
     #   'AC1=harness-tests.ps1 13/0;AC2=.harness/evidence/checkpoints/T001/manifest.json'
     # Validated fail closed at impl-done (see Get-AcceptanceChecklist).
     [string]$AcceptanceChecklist,
+    # T566 (issue #735): machine-readable clean-base control verdict for a failure
+    # classification (pre-existing / out-of-scope / flake / contention) declared in
+    # -Failures. Inline verdict JSON or a path to the verdict JSON file produced by
+    # the project's classify_failure tool. MANDATORY whenever -Failures carries a
+    # classification claim (refused fail closed otherwise); validated + recorded on
+    # the handoff + checkpoint manifest (see Get-FailureVerdict). Never auto-passes
+    # anything - the failures stay documented for the independent verifier.
+    [string]$FailureVerdict,
     [string]$By,
     # FR-09 telemetry (complete/verify tokens, event verb)
     [string]$Tokens,
@@ -150,7 +160,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.7'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done
+$script:EngineVersion = '2.2.8'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done; 2.2.8 = T566 (issue #735) failure-classification enforcement: clean-base verdict gate at impl-done + classified non-regression verify kinds
+# T566 (issue #735): failure kinds that classify a verification failure as NOT
+# caused by the task (non-regression). Engine contract (enforced, not prose):
+# each requires -Evidence pointing at the documented clean-base control verdict
+# (machine-readable classify_failure verdict JSON / control artifact); a
+# classified stage verdict is recorded AS A FAIL (never auto-passed) WITHOUT
+# failing the task or burning an attempt - the failure is recorded distinctly
+# as a non-regression instead. An UNCLASSIFIED failure stays a regression
+# (default fail path unchanged, fail closed).
+$script:FailureClassKinds = @('pre-existing', 'flake', 'contention-suspect')
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
 # T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
 # completion/failure/block/reap so the task is immediately redispatchable.
@@ -537,9 +556,12 @@ function Add-RebuiltVerifyRecord {
     # for the stage is removed, the new record is appended. FR-10 verifier
     # identity (by) and FR-09 token telemetry (usage) are restored from the
     # journal detail so the rebuilt record matches the live record shape.
-    param($Task, [int]$Stage, [string]$Result, [string]$Note, [string]$Evidence, [string]$By, [string]$Tokens, [string]$At)
+    # T566 (issue #735): -Kind restores a non-regression classification kind on
+    # the rebuilt record (classification kinds only - default live records carry
+    # no kind, so an empty/default Kind keeps the record shape unchanged).
+    param($Task, [int]$Stage, [string]$Result, [string]$Note, [string]$Evidence, [string]$By, [string]$Tokens, [string]$At, [string]$Kind = '')
     $recs = @($Task['verification'] | Where-Object { [int]$_['stage'] -ne $Stage })
-    $recs += ,[ordered]@{
+    $rec = [ordered]@{
         stage    = $Stage
         result   = $Result
         note     = $Note
@@ -548,6 +570,8 @@ function Add-RebuiltVerifyRecord {
         usage    = $(if ($Tokens) { $Tokens } else { $null })
         at       = $At
     }
+    if ($Kind) { $rec['kind'] = $Kind }   # T566: classified non-regression kind, recorded distinctly
+    $recs += ,$rec
     $Task['verification'] = $recs
 }
 
@@ -773,16 +797,32 @@ function Repair-StateFromJournal {
                 #      by=5 tokens=6 kind=7; the body read 3..8, so every field came
                 #      back shifted and lastFailureKind was always null - latent while
                 #      the regex could never match, exposed by fix 1).
-                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*?)'(?: tokens='(.*?)')? kind='(transient|permanent|)?'$")
+                # T566 (issue #735): the kind set widens to the non-regression
+                # classification kinds (pre-existing | flake | contention-suspect).
+                $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*)' evidence='(.*)' by='(.*?)'(?: tokens='(.*?)')? kind='(transient|permanent|pre-existing|flake|contention-suspect|)?'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'verify-fail' journal event for '$id': $detail" }
-                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[2].Value -Note $m.Groups[3].Value -Evidence $m.Groups[4].Value -By $m.Groups[5].Value -Tokens $m.Groups[6].Value -At $at
                 $kind = $m.Groups[7].Value
                 if (-not $kind) { $kind = $null }
-                $t['attempts'] = [int]$t['attempts'] + 1
-                $t['failedAt'] = $at
-                $t['lastFailureKind'] = $kind
-                $t['status'] = 'Failed'
-                $t['updatedAt'] = $at
+                # T566: the classification kind is preserved on the rebuilt record
+                # (distinctly recorded); default kinds are not (live default records
+                # carry no kind - replay shape must match the live shape).
+                $recKind = $(if ($kind -in $script:FailureClassKinds) { $kind } else { '' })
+                Add-RebuiltVerifyRecord -Task $t -Stage ([int]$m.Groups[1].Value) -Result $m.Groups[2].Value -Note $m.Groups[3].Value -Evidence $m.Groups[4].Value -By $m.Groups[5].Value -Tokens $m.Groups[6].Value -At $at -Kind $recKind
+                if ($kind -in $script:FailureClassKinds) {
+                    # T566 (issue #735): classified NON-REGRESSION verify-fail - replay
+                    # mirrors the live semantics exactly: the failure is NOT counted
+                    # against the task (no attempt burned, status NOT Failed), the
+                    # stage verdict stays a recorded fail (never auto-passed).
+                    $t['lastFailureKind'] = $kind
+                    $t['updatedAt'] = $at
+                }
+                else {
+                    $t['attempts'] = [int]$t['attempts'] + 1
+                    $t['failedAt'] = $at
+                    $t['lastFailureKind'] = $kind
+                    $t['status'] = 'Failed'
+                    $t['updatedAt'] = $at
+                }
             }
             'verify-batch' {
                 # T238 (issue #330): ONE event carries the whole batch as
@@ -956,7 +996,7 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -964,6 +1004,9 @@ function Repair-StateFromJournal {
                 # audit note; T032/#84 'receipt' events ARE the receipt store -
                 # verdicts are derived from the journal at impl-done/complete,
                 # and 'receipt-gate' records a refused completion claim).
+                # T565/#731 'acceptance-gate' + T566/#735 'failure-class-gate':
+                # impl-done refusal records (audit evidence only; the refusal
+                # threw before any state write, so there is nothing to replay).
                 # T500/#645 owner-* events: owner lease lives in owner.json (not
                 # tasks.json); journal records are audit evidence only.
                 # A second 'init' is also a no-op (base state comes from the
@@ -4560,6 +4603,75 @@ function Get-AcceptanceChecklist {
     return (@($entries | ForEach-Object { "$($_.key)=$($_.artifact)" }) -join ';')
 }
 
+function Get-FailureVerdict {
+    # T566 (issue #735): parse + validate the impl-done failure-classification
+    # enforcement contract. Returns $null when -Failures carries NO classification
+    # and no -FailureVerdict was supplied (default behavior unchanged). Throws
+    # (fail closed, before any state/journal/manifest write; the caller journals
+    # the refusal as 'failure-class-gate') when:
+    #   1. -Failures carries a classification marker (pre-existing / out-of-scope /
+    #      flake / contention - the exact wording class T820/#897 enforced
+    #      project-side) WITHOUT -FailureVerdict: the machine-readable clean-base
+    #      control verdict from the project's classify_failure tool is MANDATORY
+    #      evidence. This is the E5a/E5b failure class (T780/#852): a claimed
+    #      'pre-existing' was DISPROVED by a clean-main control, and a contention-
+    #      degraded control sweep could NOT certify failures - docs alone rely on
+    #      agent compliance, the engine refuses.
+    #   2. -FailureVerdict is supplied but is not a machine-readable verdict JSON
+    #      (inline object, or a path to a verdict JSON file) carrying:
+    #        verdict  - a classify_failure verdict: 'pre-existing' |
+    #                   'inconclusive-contention' | 'inconclusive-error' |
+    #                   'both-pass' | 'mixed' | 'base-regression-or-flake' |
+    #                   '<task>-caused';
+    #        evidence - a non-empty documented justification / control artifact
+    #                   reference (a classification without documented evidence
+    #                   is refused).
+    # A valid verdict is returned as a normalized record (verdict | evidence |
+    # tool | source) that the caller records on the handoff + checkpoint manifest
+    # and journals. It NEVER auto-passes anything - the failures stay documented
+    # in the handoff for the independent verifier.
+    param([string]$VerdictText, [string]$Failures, [string]$TaskId)
+    $classified = $false
+    if (-not [string]::IsNullOrWhiteSpace($Failures) -and
+        $Failures -match '(?i)pre-?existing|out-?of-?scope|flake|contention') { $classified = $true }
+    if ([string]::IsNullOrWhiteSpace($VerdictText)) {
+        if ($classified) {
+            throw "impl-done for '$TaskId': -Failures carries a failure classification (pre-existing / out-of-scope / flake / contention) WITHOUT the machine-readable clean-base control verdict (T566/#735). Supply -FailureVerdict <inline verdict JSON or path to the classify_failure verdict JSON file> carrying the control verdict + evidence, or reword -Failures without a classification claim. Unclassified failure stays a regression (fail closed)."
+        }
+        return $null
+    }
+    $raw = $VerdictText.Trim()
+    $json = $null
+    try { $json = $raw | ConvertFrom-Json } catch { $json = $null }
+    $isFile = $false
+    if (-not $json) {
+        try { $isFile = [bool](Test-Path -LiteralPath $raw -PathType Leaf) } catch { $isFile = $false }
+        if ($isFile) {
+            try { $json = Get-Content -LiteralPath $raw -Raw | ConvertFrom-Json } catch { $json = $null }
+        }
+    }
+    if (-not $json -or $json -isnot [System.Management.Automation.PSCustomObject]) {
+        throw "impl-done for '$TaskId': -FailureVerdict must be inline verdict JSON or a path to a verdict JSON file (parse failed; T566/#735)."
+    }
+    if (-not $json.PSObject.Properties['verdict'] -or $json.verdict -isnot [string] -or -not $json.verdict.Trim()) {
+        throw "impl-done for '$TaskId': -FailureVerdict JSON is missing field 'verdict' (string; T566/#735)."
+    }
+    $v = $json.verdict.Trim().ToLowerInvariant()
+    $fixedVerdicts = @('pre-existing', 'inconclusive-contention', 'inconclusive-error', 'both-pass', 'mixed', 'base-regression-or-flake')
+    if ($v -notin $fixedVerdicts -and $v -notmatch '^[a-z0-9._-]+-caused$') {
+        throw "impl-done for '$TaskId': -FailureVerdict verdict '$($json.verdict)' is not a classify_failure verdict (expected: pre-existing | inconclusive-contention | inconclusive-error | both-pass | mixed | base-regression-or-flake | <task>-caused; T566/#735)."
+    }
+    if (-not $json.PSObject.Properties['evidence'] -or $json.evidence -isnot [string] -or -not $json.evidence.Trim()) {
+        throw "impl-done for '$TaskId': -FailureVerdict JSON is missing a non-empty 'evidence' field (the documented clean-base control justification/artifact; a classification without documented evidence is refused - fail closed; T566/#735)."
+    }
+    return [ordered]@{
+        verdict  = $v
+        evidence = $json.evidence.Trim()
+        tool     = $(if ($json.PSObject.Properties['tool'] -and $json.tool -is [string] -and $json.tool.Trim()) { $json.tool.Trim() } else { $null })
+        source   = $(if ($isFile) { "file:$raw" } else { 'inline' })
+    }
+}
+
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -4621,6 +4733,23 @@ function Complete-Impl {
     }
     $hasAcceptCriteria = -not [string]::IsNullOrWhiteSpace([string]$t.accept)
     $acceptChecklist = if ($checklistNormalized) { $checklistNormalized } elseif ($hasAcceptCriteria) { 'unmapped' } else { $null }
+    # T566 (issue #735): FAILURE-CLASSIFICATION ENFORCEMENT gate. A handoff whose
+    # -Failures text classifies failures as pre-existing / out-of-scope / flake /
+    # contention MUST carry the machine-readable clean-base control verdict
+    # (-FailureVerdict, from the project's classify_failure tool); a classification
+    # claim without one is refused (fail closed) BEFORE any state/journal/manifest
+    # write, mirroring the acceptance-gate refusal contract (refusal journalled as
+    # 'failure-class-gate'). A valid verdict is recorded on the handoff + checkpoint
+    # manifest (failureVerdict) and journalled with the handoff - it NEVER auto-passes
+    # anything; the failures stay documented for the independent verifier. Default
+    # behavior (no classification wording, no verdict) is unchanged.
+    $failureVerdictRecord = $null
+    try {
+        $failureVerdictRecord = Get-FailureVerdict -VerdictText $FailureVerdict -Failures $Failures -TaskId $Id
+    } catch {
+        Write-Journal $harnessDir 'failure-class-gate' $Id "impl-done refused; $($_.Exception.Message)"
+        throw
+    }
     # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
     # recorded BEFORE integration - -Ref <branch> when given (resolved repo-wide,
     # hard error when unresolvable), else a best-effort probe of the project's
@@ -4660,11 +4789,18 @@ function Complete-Impl {
         commit      = $identity.commit   # (Write-Checkpoint's probe is project-level, unlinked)
         receipts    = $(if ($rOps) { "COMPLETED ($($rOps.Count) op receipt-verified)" } else { $null })   # T032/#84
         acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
+        failureVerdict = $(if ($failureVerdictRecord) { $failureVerdictRecord } else { $null })   # T566/#735: clean-base control verdict | $null
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
     $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
     if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
     if ($acceptChecklist) { $hd += " acceptChecklist='$acceptChecklist'" }   # T565/#731
+    if ($failureVerdictRecord) {
+        # T566/#735: the verdict + a quote-stripped evidence reference (single-line
+        # detail; the full evidence lives on the handoff + checkpoint manifest).
+        $evFlat = (([string]$failureVerdictRecord.evidence) -replace "'", '') -replace '\s+', ' '
+        $hd += " failureVerdict='$($failureVerdictRecord.verdict)' failureVerdictEvidence='$evFlat'"
+    }
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
     # I85E (B): the per-task checkpoint manifest - the DURABLE artifact joining
@@ -4686,6 +4822,7 @@ function Complete-Impl {
         changedFiles  = @(Normalize-FileList -List $Files)
         engineVersion = $script:EngineVersion
         acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
+        failureVerdict = $(if ($failureVerdictRecord) { $failureVerdictRecord } else { $null })   # T566/#735: clean-base control verdict | $null
         createdAt     = $manifestAt
         updatedAt     = $manifestAt
         merge         = $null     # stamped by the linkage paths: `event -Type merge`, merge-admission ACCEPT
@@ -4896,7 +5033,36 @@ function Record-Verify {
     if ($Tokens) { $detail += " tokens='$Tokens'" }
 
     if ($Result -eq 'fail') {
-        if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
+        if ($Kind -and $Kind -notin (@('transient', 'permanent') + $script:FailureClassKinds)) { throw "-Kind must be transient|permanent|pre-existing|flake|contention-suspect" }
+        if ($Kind -in $script:FailureClassKinds) {
+            # T566 (issue #735): classified NON-REGRESSION failure. The verifier is
+            # stating this failure is NOT caused by the task (pre-existing / flake /
+            # contention-suspect). Enforced contract:
+            #   - -Evidence is MANDATORY (the documented clean-base control verdict -
+            #     machine-readable classify_failure verdict JSON / control artifact);
+            #     a classification without documented evidence is refused (fail closed);
+            #   - the stage verdict is recorded AS A FAIL (never auto-passed), with the
+            #     classification kind recorded distinctly on the verification record;
+            #   - the task is NOT failed and attempts are NOT incremented (the failure
+            #     is not counted as a regression against the task); lastFailureKind
+            #     carries the classification;
+            #   - the stage stays UNRESOLVED: the task cannot reach Verified until the
+            #     stage is re-verified (a later verdict supersedes, replace-on-rerun).
+            if (-not $Evidence) {
+                throw "verify refused for '$Id': -Kind '$Kind' is a non-regression failure classification (T566/#735) and REQUIRES -Evidence pointing at the documented clean-base control verdict (machine-readable classify_failure verdict JSON or the control artifact). A classification without documented evidence is refused (fail closed); without the classification the failure stays a regression."
+            }
+            $rec['kind'] = $Kind   # recorded distinctly on the verification record
+            $t.lastFailureKind = $Kind
+            $detail = "stage=$Stage result=fail note='$Note' evidence='$Evidence' by='$By'"
+            if ($Tokens) { $detail += " tokens='$Tokens'" }
+            # P008 (issue #5): journal-first ordering, then state.
+            Write-Journal $harnessDir 'verify-fail' $Id "$detail kind='$Kind'"
+            Write-State $State $harnessDir
+            Write-Output "${Id}: stage $Stage fail recorded as classified non-regression (kind=$Kind; evidence recorded; attempts unchanged=$([int]$t.attempts)). Task remains $($t.status); the stage is NOT auto-passed - re-verify the stage to supersede this verdict."
+            return
+        }
+        # Default (unclassified | transient | permanent): a REAL regression - fail
+        # closed exactly as before (T566 did not change this path).
         # T538 (#705): propagate status to GitHub before local mutation (fail closed).
         $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note "verify-fail stage=$Stage"
         $t.attempts = [int]$t.attempts + 1
@@ -6079,9 +6245,16 @@ function Get-IssueCommentTransitions {
         }
         elseif ($isVerifyFail) {
             $eventName = 'verify-fail'
-            $statusLine = 'Failed (verification)'
+            $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*?)' evidence='(.*?)' by='(.*?)'(?: tokens='(.*?)')?(?: kind='(transient|permanent|pre-existing|flake|contention-suspect|)?')?")
+            $vKind = ''
+            if ($m.Success) { $vKind = $m.Groups[7].Value }
+            # T566 (issue #735): a classified non-regression verify-fail did NOT fail
+            # the task - the comment must not claim 'Failed (verification)'.
+            if ($vKind -in $script:FailureClassKinds) {
+                $statusLine = "Verification stage failed (classified non-regression, kind=$vKind); task NOT failed, stage unresolved (never auto-passed)"
+            }
+            else { $statusLine = 'Failed (verification)' }
             $extraLines += "- Status: $statusLine"
-            $m = [regex]::Match($detail, "^stage=(\d+) result=(pass|fail|skip) note='(.*?)' evidence='(.*?)' by='(.*?)'(?: tokens='(.*?)')?(?: kind='(transient|permanent|)?')?")
             if ($m.Success) {
                 $stage = $m.Groups[1].Value; $result = $m.Groups[2].Value; $note = $m.Groups[3].Value; $evidence = $m.Groups[4].Value; $by = $m.Groups[5].Value; $kind = $m.Groups[7].Value
                 $extraLines += "- Verification: stage=$stage result=$result"
@@ -7246,7 +7419,8 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
             [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
-            [-AcceptanceChecklist AC1=<artifact>;AC2=<artifact>]  InProgress -> AwaitingVerification
+            [-AcceptanceChecklist AC1=<artifact>;AC2=<artifact>]
+            [-FailureVerdict <inline JSON|verdict.json file>]  InProgress -> AwaitingVerification
              T565/#731: acceptance-criteria-to-artifact checklist - binds every
               acceptance criterion of the task's 'accept' field (split on ';',
               indexed AC1..ACn) to the artifact/evidence proving it. When the
@@ -7259,6 +7433,20 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
               (acceptChecklist). When no checklist is supplied and the task
               declares criteria, impl-done still proceeds but records the
               explicit 'unmapped' marker so the gap stays auditable.
+             T566/#735: FAILURE-CLASSIFICATION ENFORCEMENT - when -Failures
+              carries a classification claim (pre-existing / out-of-scope /
+              flake / contention wording), a machine-readable clean-base
+              control verdict from the project's classify_failure tool is
+              MANDATORY via -FailureVerdict (inline verdict JSON or a path to
+              the verdict JSON file; verdict field must be pre-existing |
+              inconclusive-contention | inconclusive-error | both-pass | mixed
+              | base-regression-or-flake | <task>-caused, evidence field
+              non-empty). A classification WITHOUT the verdict is REFUSED
+              (fail closed, journalled as 'failure-class-gate'); a valid
+              verdict is recorded on the handoff + checkpoint manifest
+              (failureVerdict) and journalled with the handoff. Default
+              behavior (no classification, no verdict) unchanged; a verdict
+              never auto-passes anything.
   doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
             [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
             T242/#334: orchestrator direct prose edit on an allowlisted prose-only
@@ -7277,7 +7465,17 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
              :verify ops) for EVERY declared op, derived from the receipt journal;
              missing/error/ambiguous receipts are refused (UNVERIFIED is never
              completed); narration is never evidence)
-  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..] [-Kind transient|permanent] -By <verifier> (required)
+  verify    -Project <path> -Id .. -Stage 1..6 -Result pass|fail|skip [-Note ..] [-Evidence ..]
+            [-Kind transient|permanent|pre-existing|flake|contention-suspect] -By <verifier> (required)
+             T566/#735: the classification kinds (pre-existing | flake |
+              contention-suspect) mark a verification failure as NOT caused by
+              the task: -Evidence is MANDATORY (the documented clean-base
+              control verdict; a classification without evidence is refused,
+              fail closed), the stage verdict is recorded AS A FAIL (never
+              auto-passed) with the kind recorded distinctly, the task is NOT
+              failed and attempts are NOT burned (non-regression). Default
+              kinds (transient | permanent | none) unchanged: fail = real
+              regression -> task Failed, attempt burned.
   verify-batch -Project <path> -Manifest <file|inline JSON> [-Id ..]
                                                         T238/#330: record a batch of stage verdicts for
                                                         ONE task in ONE journalled call (one journal
