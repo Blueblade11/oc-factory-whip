@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
+  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults. T915 (#832) owner directive 2026-12-26: ALL model classes (paid / cheap / free / local) default to LOW or NONE reasoning where the provider exposes the variant; raise to high/xhigh only when the owner explicitly directs.",
   "approved_at": "2026-12-25",
   "order": ["free", "local", "cheap"],
   "order_note": "Bucket order is data-driven; FREE rotation always leads depth-1 selection. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority.",
@@ -22,9 +22,11 @@
     "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
   ],
   "thinking_policy": {
+    "owner_directive": "2026-12-26 (T915 / #832): all models should be low or none reasoning where possible; high reasoning only when the owner explicitly directs",
+    "rule": "Every model class defaults to LOW or NONE where the provider exposes the variant; raise only when owner-directed. Entries whose provider exposes no thinking variants keep default_variant null and are emitted as-is. The selector defensively coerces any stale high/xhigh/max/medium default to none/low (or drops it when no none/low variant exists).",
     "paid": "LOW or NONE where the model exposes the variant",
     "free": "LOW or NONE where the model exposes the variant",
-    "local": "keep provider default thinking (owner did not constrain local); default_variant is null so no '#variant' suffix is emitted"
+    "local": "LOW or NONE where the model exposes the variant (T915/#832: local now defaults to 'low' -> '#low' suffix; previously kept provider default thinking)"
   },
   "buckets": {
     "free": {
@@ -180,34 +182,34 @@
           "model": "basalt/qwen4-local",
           "provider": "basalt",
           "variants": ["low", "medium", "high"],
-          "default_variant": null,
+          "default_variant": "low",
           "source_url": "local basalt catalog",
-          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+          "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
         },
         {
           "model": "basalt/qwen4-workers",
           "provider": "basalt",
           "variants": ["low", "medium", "high"],
-          "default_variant": null,
+          "default_variant": "low",
           "source_url": "local basalt catalog",
-          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+          "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
         },
         {
           "model": "llama-local/qwen3.5-4b",
           "provider": "llama-local",
           "variants": ["low", "medium", "high"],
-          "default_variant": null,
+          "default_variant": "low",
           "source_url": "local llama.cpp / llama-swap /v1/models",
-          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
           "gpu_local": true
         },
         {
           "model": "llama-local/qwen3.5-9b",
           "provider": "llama-local",
           "variants": ["low", "medium", "high"],
-          "default_variant": null,
+          "default_variant": "low",
           "source_url": "local llama.cpp / llama-swap /v1/models",
-          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
           "gpu_local": true
         }
       ]

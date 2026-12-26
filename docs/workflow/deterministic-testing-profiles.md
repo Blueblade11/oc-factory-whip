@@ -24,15 +24,21 @@ OpenAI-compatible local provider). It accompanies the partial config snippet
 
 | Profile | Intent | Effort | Temperature | Seed | When to use |
 |---|---|---:|---:|---:|---|
-| `default` | Normal dispatch behaviour (model/provider default). | model default (`high` on current qwen4-local server default) | provider/model default | none | General work; no determinism requirement. |
+| `default` | Normal dispatch behaviour (`low` per T915/#832 owner directive 2026-12-26; raise only when the owner explicitly directs). | `low` (snippet sets `agents.orchestrator.variant: "low"`; dispatched workers use the selector's `#low` suffix) | provider/model default | none | General work; no determinism requirement. |
 | `deterministic` | Bitwise-stable, low-variance runs for deterministic testing. | `none` | `0` | fixed (`3407`, documented) | Reproducible benchmark/calibration runs, regression checks, schema/parse-sensitive machine-consumed calls. |
-| `deep` | Maximum reasoning for hard engineering work. | `xhigh` (highest available) | provider/model default | none | Hard debugging/design where quality dominates token/latency cost. |
+| `deep` | Maximum reasoning for hard engineering work (opt-in / owner-directed only). | `xhigh` (highest available) | provider/model default | none | Hard debugging/design where quality dominates token/latency cost. |
 
 Notes:
 - `none/low/high/xhigh` name the reasoning-effort tiers exposed by Basalt-Ada for
   Qwen4 (`/v1/models` reports `supported_efforts = [xhigh, high, low, none]`,
   `default_effort = high`). The OpenCode generic `medium` tier is **not** used here
   because Basalt-Ada maps `medium` to `high` (not a distinct tier).
+- **Reasoning-effort policy (T915 / #832, owner directive 2026-12-26):** all models
+  default to `low` or `none` where the provider exposes the variant; `high`/`xhigh`
+  (the `deep` profile) only when the owner explicitly directs. Basalt-Ada's server
+  default is still `high`, so the snippet sets `agents.orchestrator.variant: "low"`
+  and the worker selector emits `basalt/qwen4-local#low` — never rely on the server
+  default.
 - The `deterministic` variant is the only variant that sets sampling fields; it is
   intentionally opt-in and never a global default.
 
@@ -56,8 +62,9 @@ reproducibility consequence:
 ## Variant snippet (reference)
 
 `config/local/basalt-effort-variants.json` is a **partial** OpenCode config containing
-only the `provider.basalt.models.qwen4-local.capabilities.reasoning` flag and the
-`variants` block (no secrets, no agent entries, no other models). Variant names:
+the `provider.basalt.models.qwen4-local.capabilities.reasoning` flag, the `variants`
+block, and the default-selection pin `agents.orchestrator.variant: "low"` (T915/#832
+owner directive 2026-12-26; no secrets, no model pins, no other models). Variant names:
 
 - `none` -> `reasoningEffort: "none"`
 - `low` -> `reasoningEffort: "low"`
