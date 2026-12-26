@@ -24,7 +24,11 @@ function Write-JsonFile {
     [System.IO.File]::WriteAllText($Path, $Json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-$work = Join-Path $env:TEMP ('woa-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# Canonicalize TEMP: bare CI runners expose an 8.3 short path
+# (C:\Users\RUNNER~1\AppData\Local\Temp) while PowerShell resolves -File script
+# paths to the long form, so the expected default health state path must use
+# the same canonical long prefix as the child scripts' $PSScriptRoot.
+$work = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP ('woa-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $statePath = Join-Path $work 'state\worker-outage-alert.json'
 $evidenceDir = Join-Path $work 'evidence'
