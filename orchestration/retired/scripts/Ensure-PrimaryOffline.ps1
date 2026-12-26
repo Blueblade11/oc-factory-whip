@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Specialist-side guard: make sure the primary model is NOT resident during
     the delegation window.

@@ -1,6 +1,6 @@
 {
   "name": "factory-core",
-  "version": "2.2.5",
+  "version": "2.2.7",
   "schema": 1,
   "kind": "core",
   "install": {
@@ -9,24 +9,24 @@
   "requires": [],
   "files": [
     {
+      "src": "engine/templates/TEST_RESULTS.md",
+      "dest": "orchestration/harness/templates/TEST_RESULTS.md",
+      "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
+    },
+    {
+      "src": "engine/templates/PROJECT.md",
+      "dest": "orchestration/harness/templates/PROJECT.md",
+      "sha256": "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
+    },
+    {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "92AAF74F1FDCEAD60081A699E9D3826DF24B4B43804419E60F6178E61530BDFA"
+      "sha256": "87A81BCB62444C34FBEC5FBC2F26CD705427B1F698EC2759D5C518B799CAC108"
     },
     {
-      "src": "engine/harness.ps1",
-      "dest": "orchestration/harness/harness.ps1",
-      "sha256": "AFFB292833527A92BC75F1358D85067E0B1E43E0995297120DD953C70CD264A6"
-    },
-    {
-      "src": "engine/README.md",
-      "dest": "orchestration/harness/README.md",
-      "sha256": "3CD68FCA8AE68A536B76A7842BB2054BEC1A891CBD1A843040D3CE3E3F5292C4"
-    },
-    {
-      "src": "engine/SKILLS.md",
-      "dest": "orchestration/harness/SKILLS.md",
-      "sha256": "E24A3DFDBC86EFB352BFE76624F04258FBE0FAFF40628655357EC858F738FC62"
+      "src": "engine/templates/context.md",
+      "dest": "orchestration/harness/templates/context.md",
+      "sha256": "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
     },
     {
       "src": "engine/templates/CHANGELOG.md",
@@ -39,14 +39,14 @@
       "sha256": "BC098153F48E9801F79E2F9F5FC152196BACCA7D748A688640A478B1D7D50029"
     },
     {
-      "src": "engine/templates/context.md",
-      "dest": "orchestration/harness/templates/context.md",
-      "sha256": "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
+      "src": "engine/harness.ps1",
+      "dest": "orchestration/harness/harness.ps1",
+      "sha256": "3906592C845EEB1A57801A8B57F4D350C97D86A941A47FD0D0220B02595A27DC"
     },
     {
-      "src": "engine/templates/decision-question.md",
-      "dest": "orchestration/harness/templates/decision-question.md",
-      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
+      "src": "engine/README.md",
+      "dest": "orchestration/harness/README.md",
+      "sha256": "0400BD161ADFEB6E4F542BDFEF466C28B27461410A05F0D6C7E0ABC4927A6882"
     },
     {
       "src": "engine/templates/DECISIONS.md",
@@ -54,24 +54,24 @@
       "sha256": "7F0F5F2BF5DCA198EEE21294C8CDB7F123BAA77385E8F344DB48EAAF1550C686"
     },
     {
-      "src": "engine/templates/PROJECT.md",
-      "dest": "orchestration/harness/templates/PROJECT.md",
-      "sha256": "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
-    },
-    {
       "src": "engine/templates/task-brief.md",
       "dest": "orchestration/harness/templates/task-brief.md",
       "sha256": "67495FC0D8D9020927AA1D5CE562C11C1562C64CC0BEA8A1550AC096A15C92A8"
     },
     {
-      "src": "engine/templates/TEST_RESULTS.md",
-      "dest": "orchestration/harness/templates/TEST_RESULTS.md",
-      "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
-    },
-    {
       "src": "engine/state_index.py",
       "dest": "orchestration/harness/state_index.py",
-      "sha256": "D49FAE25045EB7CF7BC4FE6DF6AAC56F3F0ED8267E14F765F951F1EB0F84F279"
+      "sha256": "286C1D3B8C972E622EDD62BD6DA508EBBA83D3ED4CB04346921BA60BD3D3AAE7"
+    },
+    {
+      "src": "engine/SKILLS.md",
+      "dest": "orchestration/harness/SKILLS.md",
+      "sha256": "F6CAF5239524F280BD28177EBDC99635A6108ABD4862F2AAF8E49A4C003B06E8"
+    },
+    {
+      "src": "engine/templates/decision-question.md",
+      "dest": "orchestration/harness/templates/decision-question.md",
+      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
     }
   ]
 }

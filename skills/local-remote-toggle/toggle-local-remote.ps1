@@ -1,14 +1,18 @@
-<#
+﻿<#
 .SYNOPSIS
-    Local/remote orchestrator toggle (#314): flips ONLY the top-level `model`
-    and `agents.orchestrator.model` fields of an OpenCode config.
+    Local/remote orchestrator toggle: flips ONLY the top-level `model` and
+    `agents.orchestrator.model` fields of an OpenCode config.
 
 .DESCRIPTION
-    One command to move the orchestrator between the remote default and the
-    local Basalt-Ada model:
+    One command to move the orchestrator between the two models named by a
+    host adapter (opt-in - see .PARAMETER AdapterPath):
 
-        Remote : model = agents.orchestrator.model = opencode-go/hy4-flash
-        Local  : model = agents.orchestrator.model = basalt/qwen4-local
+        Remote : model = agents.orchestrator.model = <adapter remoteModel>
+        Local  : model = agents.orchestrator.model = <adapter localModel>
+
+    This shipped skill is host-agnostic: it names no provider, model, endpoint,
+    key path or user path. Host identity enters only through the adapter JSON
+    installed on the host (or passed with -AdapterPath).
 
     Modes:
         -Mode Status   read-only report of the current mode and both values (default)
@@ -44,9 +48,19 @@
     Status (default), Remote, Local or Toggle.
 
 .PARAMETER ConfigPath
-    OpenCode config file. Default: <home>\.config\opencode\opencode.json
-    (the live config on this machine). Tests MUST pass a fixture copy here and
-    never the live file.
+    OpenCode config file. Default: <home>/.config/opencode/opencode.json.
+    Tests MUST pass a fixture copy here and never a live user config.
+
+.PARAMETER AdapterPath
+    Host adapter JSON naming the two managed models:
+
+        { "remoteModel": "<provider>/<model>", "localModel": "<provider>/<model>" }
+
+    Resolution order: -AdapterPath, then $env:OPENCODE_LOCAL_REMOTE_ADAPTER,
+    then local-remote-toggle.json beside the config file. A path given
+    explicitly (parameter or environment) must exist; the beside-config file is
+    optional. Without an adapter the write modes refuse to run, while
+    -Mode Status still reports the raw config values.
 
 .PARAMETER BackupDir
     Backup base directory. Default:
@@ -56,15 +70,15 @@
 
 .EXAMPLE
     # What mode am I in? (read-only)
-    pwsh modules\factory-skills\skills\local-remote-toggle\toggle-local-remote.ps1 -Mode Status
+    pwsh toggle-local-remote.ps1 -Mode Status
 
 .EXAMPLE
-    # Switch the orchestrator to the local Basalt-Ada model:
-    pwsh modules\factory-skills\skills\local-remote-toggle\toggle-local-remote.ps1 -Mode Local
+    # Move the orchestrator to the local managed model:
+    pwsh toggle-local-remote.ps1 -Mode Local
 
 .EXAMPLE
     # Flip whichever mode is active:
-    pwsh modules\factory-skills\skills\local-remote-toggle\toggle-local-remote.ps1 -Mode Toggle
+    pwsh toggle-local-remote.ps1 -Mode Toggle
 
 .OUTPUTS
     Exit codes: 0 = success (status printed, mode applied, or already in the
@@ -72,24 +86,32 @@
     backup).
 
 .NOTES
-    Issue #314 (board task T227). Deterministic helper of the
-    `local-remote-toggle` skill. Tests (hermetic fixtures only, the live config
-    is never written): toggle-local-remote-tests.ps1 beside this file.
-    Usage/trigger phrases: SKILL.md beside this file.
+    Deterministic helper of the `local-remote-toggle` skill. Tests (hermetic
+    fixtures only, a live config is never written):
+    toggle-local-remote-tests.ps1 beside this file. Usage/trigger phrases:
+    SKILL.md beside this file.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('Status', 'Remote', 'Local', 'Toggle')]
     [string]$Mode = 'Status',
-    [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
+    [string]$ConfigPath,
+    [string]$AdapterPath,
     [string]$BackupDir
 )
 
 $ErrorActionPreference = 'Stop'
 
-$script:RemoteModel = 'opencode-go/hy4-flash'
-$script:LocalModel = 'basalt/qwen4-local'
-$script:ManagedModels = @($script:RemoteModel, $script:LocalModel)
+if ([string]::IsNullOrEmpty($ConfigPath)) {
+    $homeDir = $HOME
+    if ([string]::IsNullOrEmpty($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
+    $ConfigPath = Join-Path $homeDir '.config/opencode/opencode.json'
+}
+
+# Managed model pair; filled from the host adapter (see Read-HostAdapter).
+$script:RemoteModel = $null
+$script:LocalModel = $null
+$script:ManagedModels = @()
 
 function Fail {
     param([string]$Message)
@@ -100,6 +122,46 @@ function Fail {
 function Write-Info {
     param([string]$Message)
     Write-Output "[local-remote] $Message"
+}
+
+function Resolve-HostAdapterPath {
+    # Adapter resolution: explicit parameter, environment override, then the
+    # optional file beside the OpenCode config. Explicit sources are required
+    # (missing -> error); the beside-config file is optional (opt-in adapter).
+    param([string]$ExplicitPath, [string]$ConfigFile)
+    if (-not [string]::IsNullOrEmpty($ExplicitPath)) { return @{ Path = $ExplicitPath; Required = $true } }
+    if (-not [string]::IsNullOrEmpty($env:OPENCODE_LOCAL_REMOTE_ADAPTER)) {
+        return @{ Path = $env:OPENCODE_LOCAL_REMOTE_ADAPTER; Required = $true }
+    }
+    $configDir = Split-Path -Parent $ConfigFile
+    if ([string]::IsNullOrEmpty($configDir)) { $configDir = '.' }
+    return @{ Path = (Join-Path $configDir 'local-remote-toggle.json'); Required = $false }
+}
+
+function Read-HostAdapter {
+    # Parses and validates the adapter JSON. Returns @{ Remote; Local }, or
+    # $null when the optional default adapter is not installed. Fails closed
+    # on an unreadable, malformed or incomplete adapter.
+    param([string]$Path, [bool]$Required)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        if ($Required) { Fail "host adapter not found: $Path" }
+        return $null
+    }
+    try { $text = [System.IO.File]::ReadAllText($Path) }
+    catch { Fail "cannot read host adapter '$Path': $($_.Exception.Message)" }
+    try { $adapter = $text | ConvertFrom-Json }
+    catch { Fail "host adapter is not valid JSON '$Path': $($_.Exception.Message)" }
+    if ($null -eq $adapter -or $adapter -isnot [pscustomobject]) { Fail "host adapter must be a JSON object: $Path" }
+    $remoteProp = $adapter.PSObject.Properties['remoteModel']
+    $localProp = $adapter.PSObject.Properties['localModel']
+    if (-not $remoteProp -or -not $localProp) { Fail "host adapter must define 'remoteModel' and 'localModel': $Path" }
+    $remote = [string]$remoteProp.Value
+    $local = [string]$localProp.Value
+    if ([string]::IsNullOrWhiteSpace($remote) -or [string]::IsNullOrWhiteSpace($local)) {
+        Fail "host adapter models must be non-empty strings: $Path"
+    }
+    if ($remote -eq $local) { Fail "host adapter remoteModel and localModel must differ: $Path" }
+    return @{ Remote = $remote; Local = $local }
 }
 
 function Read-JsonText {
@@ -229,6 +291,7 @@ function Get-ManagedValues {
 function Get-ManagedMode {
     # Remote/Local only when BOTH fields hold the same managed model.
     param($Values)
+    if ($script:ManagedModels.Count -eq 0) { return 'Unmanaged' }
     if ($null -eq $Values.Top -or $null -eq $Values.Orchestrator) { return 'Incomplete' }
     if ($Values.Top -eq $script:RemoteModel -and $Values.Orchestrator -eq $script:RemoteModel) { return 'Remote' }
     if ($Values.Top -eq $script:LocalModel -and $Values.Orchestrator -eq $script:LocalModel) { return 'Local' }
@@ -272,6 +335,15 @@ if ($null -eq $originalObj -or $originalObj -isnot [pscustomobject]) {
     Fail "config must parse to a JSON object: $ConfigPath"
 }
 
+# Host adapter: the only place the managed model pair comes from.
+$adapterInfo = Resolve-HostAdapterPath -ExplicitPath $AdapterPath -ConfigFile $ConfigPath
+$adapter = Read-HostAdapter -Path $adapterInfo.Path -Required $adapterInfo.Required
+if ($null -ne $adapter) {
+    $script:RemoteModel = $adapter.Remote
+    $script:LocalModel = $adapter.Local
+    $script:ManagedModels = @($script:RemoteModel, $script:LocalModel)
+}
+
 $values = Get-ManagedValues $originalObj
 $currentMode = Get-ManagedMode $values
 
@@ -279,16 +351,27 @@ $currentMode = Get-ManagedMode $values
 
 if ($Mode -eq 'Status') {
     Write-Info "config                    : $ConfigPath"
+    if ($null -ne $adapter) { Write-Info "adapter                   : $($adapterInfo.Path)" }
+    else { Write-Info 'adapter                   : (none - host adapter not installed)' }
     Write-Info "mode                      : $currentMode"
     Write-Info "model                     : $(Format-ManagedValue $values.Top)"
     Write-Info "agents.orchestrator.model : $(Format-ManagedValue $values.Orchestrator)"
-    if ($currentMode -notin @('Remote', 'Local')) {
+    if ($null -eq $adapter) {
+        Write-Info 'note                      : no host adapter - write modes are unavailable (see SKILL.md)'
+    }
+    elseif ($currentMode -notin @('Remote', 'Local')) {
         Write-Info 'note                      : write modes refuse this state (both fields must hold the same managed model)'
     }
     exit 0
 }
 
 # ------------------------------------------------------------ write path ------
+
+if ($null -eq $adapter) {
+    Fail ('no host adapter installed - this shipped skill is host-agnostic. Provide the two managed models ' +
+        'in a JSON adapter: { "remoteModel": "<provider/model>", "localModel": "<provider/model>" }. ' +
+        'Pass -AdapterPath <file>, set OPENCODE_LOCAL_REMOTE_ADAPTER, or place local-remote-toggle.json beside the OpenCode config.')
+}
 
 if ($currentMode -notin @('Remote', 'Local')) {
     Fail ("unexpected current values (model='$(Format-ManagedValue $values.Top)', " +

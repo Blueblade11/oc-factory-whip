@@ -1,14 +1,37 @@
-<#
+﻿<#
 .SYNOPSIS
     Static boundary check: factory-agents / factory-core carry no inference identity.
 
 .DESCRIPTION
     Enforces the component-boundary rule from
-    docs/investigation/oc-factory-restructure-investigation/02-component-boundaries.md (§4)
-    and A4-coupling-checklist.md (§3, §9):
+    docs/investigation/oc-factory-restructure-investigation/02-component-boundaries.md (section4)
+    and A4-coupling-checklist.md (section3, section9):
 
       * no `model:` frontmatter key in agent definitions;
-      * no provider/model/endpoint/key-path identifier in agent or core text.
+      * no inference-identity identifier in agent or core text.
+
+    Host-agnostic by design: the shipped identifier defaults are generic and
+    name no provider, model, endpoint host, port, key path or user path.
+    Host-specific identifiers enter only through a host profile at run time:
+
+      {
+        "schema": 1,
+        "identifierRules": [
+          { "label": "<report label>", "pattern": "<.NET regex>" }
+        ]
+      }
+
+    Profile rules EXTEND the generic defaults (generic rules first, then the
+    profile rules in file order). Host profile resolution (first match wins):
+      * -HostProfilePath <file>              explicit; the file must exist
+      * $env:OPENCODE_BOUNDARY_HOST_PROFILE  explicit; the file must exist
+      * <home>/.config/opencode/adapters/boundary-host-profile.json
+        (optional: not installed = generic defaults only)
+    -NoHostProfile skips host profile discovery entirely (it cannot be
+    combined with an explicit -HostProfilePath).
+    An installed profile that is unreadable, malformed, has unknown keys,
+    wrong value types or an invalid regex fails closed (exit 2): it is never
+    silently half-applied.
 
     Default targets under -Root:
       * agents/*.md (top-level Markdown only) when agents/ exists;
@@ -23,12 +46,12 @@
     extensions). Everything else is treated as binary/unsupported and skipped.
     Files under a .git/ directory are ignored. Module manifest.json files are
     installer metadata and are skipped too (tools/factory-modules.ps1 verifies
-    them; their src paths name agent identities like qwen35-worker.md, which is
-    a role name, not an inference-identity claim). A skipped file is never a
-    failure.
+    them; their src paths name agent roles, which are role names, not
+    inference-identity claims). A skipped file is never a failure.
 
-    Fail-closed: a missing root, a missing explicit target path, or an
-    unreadable file is an IO error (exit 2), not a silent pass.
+    Fail-closed: a missing root, a missing explicit target path, an unusable
+    host profile or an unreadable file is an IO error (exit 2), not a silent
+    pass.
 
     -Paths <relative paths...> replaces the default target set (each path must
     exist; directories are scanned recursively for text files).
@@ -44,11 +67,18 @@
 
 .EXAMPLE
     pwsh tools/boundary-check.ps1 -Root . -Paths modules/factory-agents/agents/orchestrator.md
+
+.EXAMPLE
+    # Host identity from an explicitly installed profile (a host supplies its
+    # own provider/model/endpoint rules this way; the shipped defaults stay generic):
+    pwsh tools/boundary-check.ps1 -HostProfilePath ~/.config/opencode/adapters/boundary-host-profile.json
 #>
 [CmdletBinding()]
 param(
     [string]$Root,
-    [string[]]$Paths
+    [string[]]$Paths,
+    [string]$HostProfilePath,
+    [switch]$NoHostProfile
 )
 
 # Captured at load time: doctor dot-sources this file, so $PSScriptRoot inside
@@ -56,27 +86,96 @@ param(
 $script:BoundaryToolsDir = $PSScriptRoot
 
 function Get-BoundaryIdentifierRules {
-    # Canonical, case-insensitive identifier rules; the order is the report order.
-    # Keep in sync with 02-component-boundaries.md §4 / A4-coupling-checklist.md §3.
+    # Generic, host-agnostic identifier rules; the order is the report order.
+    # Nothing here names a provider, model, endpoint host, port, key path or
+    # user path: host-specific rules are supplied at run time by a host
+    # profile (Import-BoundaryHostProfile), never by a shipped default.
     return @(
-        [pscustomobject]@{ Label = 'basalt';      Pattern = '(?i)basalt' },
-        [pscustomobject]@{ Label = 'qwen4';       Pattern = '(?i)qwen4' },
-        [pscustomobject]@{ Label = 'qwen3';       Pattern = '(?i)qwen3' },
-        [pscustomobject]@{ Label = 'qwen35';      Pattern = '(?i)qwen35' },
-        [pscustomobject]@{ Label = 'kimi-k3';     Pattern = '(?i)kimi-k3' },
-        [pscustomobject]@{ Label = 'opencode-go'; Pattern = '(?i)opencode-go' },
-        [pscustomobject]@{ Label = 'deepseek';    Pattern = '(?i)deepseek' },
-        [pscustomobject]@{ Label = 'llama-local'; Pattern = '(?i)llama-local' },
-        [pscustomobject]@{ Label = 'llama-server'; Pattern = '(?i)llama-server' },
-        [pscustomobject]@{ Label = 'llama.cpp';   Pattern = '(?i)llama\.cpp' },
-        [pscustomobject]@{ Label = '127.0.0.1';   Pattern = '127\.0\.0\.1' },
-        [pscustomobject]@{ Label = '10.0.0.';     Pattern = '10\.0\.0\.' },
-        [pscustomobject]@{ Label = ':8080';       Pattern = ':8080' },
-        [pscustomobject]@{ Label = ':8081';       Pattern = ':8081' },
-        [pscustomobject]@{ Label = ':8791';       Pattern = ':8791' },
-        [pscustomobject]@{ Label = ':8090';       Pattern = ':8090' },
-        [pscustomobject]@{ Label = 'api-key';     Pattern = '(?i)api-key' }
+        [pscustomobject]@{ Label = 'api-key';      Pattern = '(?i)api-key' },
+        [pscustomobject]@{ Label = 'loopback';     Pattern = '127\.0\.0\.1' },
+        [pscustomobject]@{ Label = 'private-ipv4'; Pattern = '\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b' }
     )
+}
+
+function Resolve-BoundaryHostProfilePath {
+    # Host profile resolution: explicit parameter, environment override, then
+    # the optional adapter beside the OpenCode config. Explicit sources are
+    # required (missing -> fail closed); the beside-config file is optional.
+    # -NoHostProfile disables every source (generic defaults only).
+    param([string]$ExplicitPath, [bool]$NoHostProfile)
+    if ($NoHostProfile) { return @{ Path = $null; Required = $false } }
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) { return @{ Path = $ExplicitPath; Required = $true } }
+    if (-not [string]::IsNullOrWhiteSpace($env:OPENCODE_BOUNDARY_HOST_PROFILE)) {
+        return @{ Path = $env:OPENCODE_BOUNDARY_HOST_PROFILE; Required = $true }
+    }
+    $homeDir = $HOME
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { return @{ Path = $null; Required = $false } }
+    return @{ Path = (Join-Path $homeDir '.config\opencode\adapters\boundary-host-profile.json'); Required = $false }
+}
+
+function Import-BoundaryHostProfile {
+    # Reads and validates a host profile JSON:
+    #   { "schema": 1, "identifierRules": [ { "label": "...", "pattern": "..." } ] }
+    # Returns @{ Path = <file>; Rules = @( @{ Label; Pattern } ) } or $null when
+    # the (optional) adapter is not installed. Throws on an unreadable,
+    # malformed or invalid profile: an installed profile is never silently
+    # half-applied (the caller fails closed).
+    param([string]$Path, [bool]$Required)
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        if ($Required) { throw "host profile not found: $Path" }
+        return $null
+    }
+    try { $raw = [System.IO.File]::ReadAllText($Path) }
+    catch { throw "cannot read host profile '$Path': $($_.Exception.Message)" }
+    if ([string]::IsNullOrWhiteSpace($raw)) { throw "host profile is empty: $Path" }
+    $raw = $raw.TrimStart([char]0xFEFF)
+    # A JSON array document unrolls to its first element through the pipeline
+    # (both editions), so reject it by its first character before parsing.
+    if ($raw.TrimStart().StartsWith('[')) { throw "host profile must be a JSON object: $Path" }
+    try { $doc = $raw | ConvertFrom-Json }
+    catch { throw "host profile is not valid JSON ($Path): $($_.Exception.Message)" }
+    if ($null -eq $doc -or $doc -isnot [pscustomobject]) { throw "host profile must be a JSON object: $Path" }
+
+    $allowedKeys = @('schema', 'identifierRules')
+    foreach ($prop in $doc.PSObject.Properties) {
+        if ($allowedKeys -notcontains $prop.Name) {
+            throw "host profile has unknown key '$($prop.Name)' (allowed: $($allowedKeys -join ', ')): $Path"
+        }
+    }
+    if ($null -ne $doc.PSObject.Properties['schema']) {
+        $schema = [string]$doc.schema
+        if ($schema -ne '1') { throw "host profile schema '$schema' is not supported (expected 1): $Path" }
+    }
+    if ($null -eq $doc.PSObject.Properties['identifierRules']) {
+        throw "host profile must define 'identifierRules': $Path"
+    }
+    $ruleList = @($doc.identifierRules)
+    if ($ruleList.Count -eq 0) { throw "host profile 'identifierRules' must contain at least one rule: $Path" }
+    $rules = @()
+    foreach ($rule in $ruleList) {
+        if ($null -eq $rule -or $rule -isnot [pscustomobject]) {
+            throw "host profile identifier rules must be JSON objects: $Path"
+        }
+        foreach ($prop in $rule.PSObject.Properties) {
+            if (@('label', 'pattern') -notcontains $prop.Name) {
+                throw "host profile rule has unknown key '$($prop.Name)' (allowed: label, pattern): $Path"
+            }
+        }
+        $label = $rule.label
+        $pattern = $rule.pattern
+        if ($null -eq $label -or $label -isnot [string] -or [string]::IsNullOrWhiteSpace($label)) {
+            throw "host profile rule 'label' must be a non-empty string: $Path"
+        }
+        if ($null -eq $pattern -or $pattern -isnot [string] -or [string]::IsNullOrWhiteSpace($pattern)) {
+            throw "host profile rule 'pattern' must be a non-empty string: $Path"
+        }
+        try { $null = [regex]$pattern }
+        catch { throw "host profile rule '$label' has an invalid regex pattern: $($_.Exception.Message)" }
+        $rules += [pscustomobject]@{ Label = $label; Pattern = $pattern }
+    }
+    return @{ Path = $Path; Rules = $rules }
 }
 
 function Get-BoundaryTextExtensions {
@@ -135,8 +234,7 @@ function Get-BoundaryFilesFromTarget {
             if (Test-BoundaryIgnoredPath -RelativePath $rel) { $skipped += $rel; continue }
             # Module manifest.json is installer metadata, not instruction/code content:
             # it is verified by tools/factory-modules.ps1 instead. (Its src paths name
-            # agent identities such as qwen35-worker.md - a role name, not an
-            # inference-identity claim.)
+            # agent roles - role names, not inference-identity claims.)
             if ($rel -match '(^|/)modules/[^/]+/manifest\.json$') { $skipped += $rel; continue }
             if ($MarkdownOnly -and ($it.Extension.ToLowerInvariant() -ne '.md')) { $skipped += $rel; continue }
             if (-not (Test-BoundaryTextFile -Path $it.FullName)) { $skipped += $rel; continue }
@@ -160,15 +258,16 @@ function Get-BoundaryFilesFromTarget {
 
 function Find-BoundaryFindings {
     # Scan one text file; returns finding objects @{ Path; Line; Pattern }.
+    # -Rules is the identifier rule set (generic defaults when omitted).
     # Throws on an unreadable file (the caller turns that into an IO error).
     [CmdletBinding()]
-    param([string]$Path, [string]$DisplayPath)
+    param([string]$Path, [string]$DisplayPath, [object[]]$Rules)
 
     $lines = @()
     try { $lines = [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8) }
     catch { throw "cannot read ${DisplayPath}: $($_.Exception.Message)" }
 
-    $rules = @(Get-BoundaryIdentifierRules)
+    if ($null -eq $Rules) { $Rules = @(Get-BoundaryIdentifierRules) }
     $modelRule = '^\s*model\s*:'
     $out = @()
     for ($i = 0; $i -lt $lines.Length; $i++) {
@@ -177,7 +276,7 @@ function Find-BoundaryFindings {
         if ($line -match $modelRule) {
             $out += [pscustomobject]@{ Path = $DisplayPath; Line = $lineNo; Pattern = 'model:' }
         }
-        foreach ($rule in $rules) {
+        foreach ($rule in $Rules) {
             if ([regex]::IsMatch($line, $rule.Pattern)) {
                 $out += [pscustomobject]@{ Path = $DisplayPath; Line = $lineNo; Pattern = $rule.Label }
             }
@@ -211,6 +310,7 @@ function Invoke-BoundaryCheck {
     # Run the boundary check. Returns an object:
     #   ExitCode     0 clean / 1 violations / 2 usage or IO error
     #   Root         resolved root path
+    #   HostProfile  host profile file used for extra identifier rules ($null = generic defaults only)
     #   ScannedFiles relative paths of scanned files (sorted, unique)
     #   SkippedFiles relative paths skipped as binary/unsupported/ignored
     #   Findings     @{ Path; Line; Pattern }
@@ -218,13 +318,35 @@ function Invoke-BoundaryCheck {
     [CmdletBinding()]
     param(
         [string]$Root,
-        [string[]]$Paths
+        [string[]]$Paths,
+        [string]$HostProfilePath,
+        [switch]$NoHostProfile
     )
 
     $errors = @()
     $findings = @()
     $scanned = @()
     $skipped = @()
+    $rules = @(Get-BoundaryIdentifierRules)
+    $hostProfile = $null
+
+    # Host profile: the only source of host-specific identifier rules.
+    # Explicit sources (-HostProfilePath / env) must exist; the beside-config
+    # adapter is optional. A malformed profile fails closed (exit 2).
+    if ($NoHostProfile -and -not [string]::IsNullOrWhiteSpace($HostProfilePath)) {
+        $errors += '-NoHostProfile cannot be combined with -HostProfilePath'
+    }
+    else {
+        $profileInfo = Resolve-BoundaryHostProfilePath -ExplicitPath $HostProfilePath -NoHostProfile ([bool]$NoHostProfile)
+        try {
+            $loadedProfile = Import-BoundaryHostProfile -Path $profileInfo.Path -Required $profileInfo.Required
+            if ($null -ne $loadedProfile) {
+                $hostProfile = $loadedProfile.Path
+                foreach ($rule in @($loadedProfile.Rules)) { $rules += $rule }
+            }
+        }
+        catch { $errors += $_.Exception.Message }
+    }
 
     if (-not $Root) {
         # Default root: discovered from the script location, so the check behaves
@@ -289,7 +411,7 @@ function Invoke-BoundaryCheck {
         foreach ($f in @($fileMap.Keys | Sort-Object)) {
             $rel = Get-BoundaryRelativePath -Path $f -RootFull $rootFull
             $scanned += $rel
-            try { $findings += @(Find-BoundaryFindings -Path $f -DisplayPath $rel) }
+            try { $findings += @(Find-BoundaryFindings -Path $f -DisplayPath $rel -Rules $rules) }
             catch { $errors += $_.Exception.Message }
         }
     }
@@ -301,6 +423,7 @@ function Invoke-BoundaryCheck {
     return [pscustomobject]@{
         ExitCode     = $exitCode
         Root         = $rootFull
+        HostProfile  = $hostProfile
         ScannedFiles = @($scanned)
         SkippedFiles = @($skipped | Sort-Object -Unique)
         Findings     = @($findings)
@@ -311,9 +434,11 @@ function Invoke-BoundaryCheck {
 # --- CLI (skipped when dot-sourced) ----------------------------------------------
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $result = Invoke-BoundaryCheck -Root $Root -Paths $Paths
+    $result = Invoke-BoundaryCheck -Root $Root -Paths $Paths -HostProfilePath $HostProfilePath -NoHostProfile:$NoHostProfile
     Write-Host '[boundary] factory-agents / factory-core inference-identity check'
     if ($result.Root) { Write-Host ("[boundary] root: {0}" -f $result.Root) }
+    if ($result.HostProfile) { Write-Host ("[boundary] host profile: {0}" -f $result.HostProfile) }
+    else { Write-Host '[boundary] host profile: none (generic identifier defaults only)' }
     foreach ($e in @($result.Errors)) {
         Write-Host ("[boundary] ERROR: {0}" -f $e) -ForegroundColor Red
     }

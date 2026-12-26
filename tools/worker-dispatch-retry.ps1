@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Transport-failure recovery for worker dispatch (T332 / #400, Q2 recommendation
     #2 from T330/#398): classify dispatch failures, record provider transport
@@ -83,6 +83,9 @@ param(
     [string]$RegistryDir = $null,
     [string]$CooldownStatePath = $null,
     [string]$RotationStatePath = $null,
+    [string]$DuplicateGuardStatePath = $null,
+    [string]$DuplicateGuardScriptPath = $null,
+    [string]$DuplicateGuardGateVerdictFixture = $null,
     [int]$Depth = 1,
     [int]$MaxRetries = 5,
     [switch]$ExcludeLocalModels
@@ -123,7 +126,7 @@ function Sanitize-Text {
     $s = [regex]::Replace($s, '(?i)([a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@', '$1[REDACTED]@')
     $s = [regex]::Replace($s, '(?i)((?:api[_-]?key|token|authorization|password)\s*[=:]\s*)\S+', '$1[REDACTED]')
     $s = $s -replace "`r?`n", ' '
-    if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '…' }
+    if ($s.Length -gt 600) { $s = $s.Substring(0, 600) + '...' }
     return $s
 }
 function Sha-Short {
@@ -264,9 +267,30 @@ function Classify-Failure {
     if ($status -eq '429' -or $type -match 'rate.?limit' -or $corpus -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') {
         $classification = 'provider.rate-limit'
         $reason = 'HTTP 429 / quota signal (existing cooldown path; no provider circuit)'
+        try {
+            . (Join-Path $PSScriptRoot 'worker-429-detect.ps1')
+            if (Test-Worker429Response -Response $Err -Body $corpus) {
+                $m = [string](Get-AnyField $Err 'model')
+                Record-Worker429Event -TaskId '' -SessionId '' -Model $m -Worktree '' -Source 'worker-dispatch-retry' | Out-Null
+                # Sanctioned swap-model path (D-224): rotate away from the failing model.
+                try {
+                    $selectorPath = if ($env:WORKER_SWAP_SELECTOR) { $env:WORKER_SWAP_SELECTOR } else { Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+                    $selArgs = @('-ExcludeModel', $m)
+                    if ($env:WORKER_ROTATION_STATE_PATH) { $selArgs += @('-RotationStatePath', $env:WORKER_ROTATION_STATE_PATH) }
+                    $selOut = & $selectorPath @selArgs 2>&1
+                    $rotated = $null
+                    try {
+                        $parsed = ($selOut | Out-String) | ConvertFrom-Json
+                        if ($parsed.selected_model) { $rotated = [string]$parsed.selected_model }
+                    } catch { }
+                    if (-not $rotated) { $rotated = ($selOut | Out-String).Trim() }
+                    Record-Worker429Event -TaskId '' -SessionId '' -Model $rotated -Worktree '' -Source 'swap-model' | Out-Null
+                } catch { }
+            }
+        } catch { }
     } elseif ($corpus -match '(?i)aborterror|client.?abort|request.?aborted|\bcancelled\b|\bcanceled\b|econnaborted|err_canceled|promptaborted|operation was canceled') {
         $classification = 'client.abort'
-        $reason = 'client/用户 cancellation or abort'
+        $reason = 'client/user cancellation or abort'
     } elseif ($corpus -match '(?i)econnrefused|enotfound|eai_again|econnreset|epipe|ehostunreach|enetunreach|provider\.transport|fetch failed|socket hang up|getaddrinfo|connection refused|bad gateway|service unavailable|gateway timeout|internal server error|upstream connect error|\b5\d{2}\b') {
         $classification = 'provider.transport'
         $reason = 'connection-level / 5xx transport failure'
@@ -737,6 +761,46 @@ try {
             $notes.Add("session $($ev.session) is active; no duplicate dispatch for $taskId")
             $actionLog.Add($decision)
             continue
+        }
+
+        # D-224 / T578: deterministic duplicate-dispatch guard at the real
+        # re-queue acquisition point - UNCONDITIONAL on every non-read-only
+        # dispatch acquisition. -DuplicateGuardStatePath / -DuplicateGuardScriptPath
+        # are OVERRIDES for hermetic tests, never an enable switch. Default state
+        # path is derived from the active retry/harness state directory so a
+        # production-form invocation (no guard params) still has concrete paths.
+        $guardScript = if ($DuplicateGuardScriptPath) { $DuplicateGuardScriptPath } else { Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1' }
+        $guardState = if ($DuplicateGuardStatePath) { $DuplicateGuardStatePath } else { Join-Path (Split-Path -Parent $RetryStatePath) 'dispatch-inflight.json' }
+        $guardBudgetState = if ($HarnessDir) { Join-Path (Split-Path -Parent $RetryStatePath) 'agent-budget.json' } else { $null }
+        if ($DuplicateGuardStatePath) { $guardBudgetState = Join-Path (Split-Path -Parent $DuplicateGuardStatePath) 'agent-budget.json' }
+        if (-not $readOnly) {
+            $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$taskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState)
+            if ($ev.session) { $gArgs += @('-SessionId',[string]$ev.session) }
+            if ($guardBudgetState) { $gArgs += @('-BudgetStatePath',$guardBudgetState) }
+            $gateFixture = if ($DuplicateGuardGateVerdictFixture) { $DuplicateGuardGateVerdictFixture } else { $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE }
+            if ($gateFixture) { $gArgs += @('-GateVerdictFixture',$gateFixture) }
+            $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+            $go = [System.IO.Path]::GetTempFileName()
+            $ge = [System.IO.Path]::GetTempFileName()
+            try {
+                $gProc = Start-Process -FilePath $psExeGuard -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $go -RedirectStandardError $ge
+            } finally {
+                Remove-Item -LiteralPath $go,$ge -Force -ErrorAction SilentlyContinue
+            }
+            if ($gProc.ExitCode -eq 2) {
+                $decision.action = 'duplicate-refused'
+                $decision.reason = 'duplicate-in-flight-dispatch'
+                $notes.Add("task $taskId duplicate in-flight dispatch refused by D-224 guard; no slot consumed")
+                $actionLog.Add($decision)
+                continue
+            }
+            if ($gProc.ExitCode -ne 0) {
+                $decision.action = 'guard-error'
+                $decision.reason = "duplicate-guard-exit-$($gProc.ExitCode)"
+                $notes.Add("task $taskId D-224 guard failed closed (exit $($gProc.ExitCode)); no re-queue")
+                $actionLog.Add($decision)
+                continue
+            }
         }
 
         $existing = @($queue | Where-Object { $_.task -eq $taskId -and $_.state -eq 'queued' })

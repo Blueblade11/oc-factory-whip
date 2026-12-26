@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Daily availability probe for the free opencode-go worker models (T229, #316).
 

@@ -1,4 +1,4 @@
-# harness.ps1 - OpenCode project execution harness: task board engine.
+﻿# harness.ps1 - OpenCode project execution harness: task board engine.
 #
 # Deterministic state machine for autonomous project execution:
 #   statuses: Pending -> Ready -> Assigned -> InProgress -> AwaitingVerification
@@ -78,12 +78,21 @@ param(
     [switch]$Json,
     [switch]$Paused,
     [string]$Objective,
+    [switch]$Dispatch,
+    [switch]$DryRun,
+    [switch]$StrictAutoDispatch,
     # FR-10 handoff contract (impl-done) + verifier identity (verify)
     [string]$Commands,
     [string]$Tests,
     [string]$Failures,
     [string]$Assumptions,
     [string]$VerifyNeeds,
+    # T565 (issue #731): acceptance-criteria-to-artifact checklist - binds every
+    # acceptance criterion of the task to the artifact/evidence proving it.
+    # Format: ';' separated 'AC<index>=<artifact>' entries, e.g.
+    #   'AC1=harness-tests.ps1 13/0;AC2=.harness/evidence/checkpoints/T001/manifest.json'
+    # Validated fail closed at impl-done (see Get-AcceptanceChecklist).
+    [string]$AcceptanceChecklist,
     [string]$By,
     # FR-09 telemetry (complete/verify tokens, event verb)
     [string]$Tokens,
@@ -94,12 +103,16 @@ param(
     [string]$Source,
     [string]$TargetDir,
     [switch]$Check,
+    [switch]$VerifyMirror,  # migrate: verify .harness\state.db against the legacy files (T325/#389; no writes)
     # I85C merge admission (issue #85 batch 2)
     [string]$Ref,             # diff reference label (branch name / diff id) - required by merge-admission;
                               # impl-done (I85E): optional explicit integration branch (resolved repo-wide,
                               # so a kept worktree branch resolves from the board's repo)
     [string]$Base,            # git base ref - diff derivation for merge-admission
     [string]$Head,            # git head ref - diff derivation for merge-admission
+    [string]$RepairReason,    # merge-admission (T564/#727): MANDATORY documented reason
+                              # for the post-Verified missing-handoff repair path (never
+                              # valid for unverified work; recorded + journalled on ACCEPT)
     # T032 (issue #84): tool-execution receipts (authoritative runtime evidence)
     [string]$ReceiptOps,      # add: expected tool operations (comma-separated;
                               #   each <name>[:verify][~artifact(|artifact)...]; :verify =
@@ -112,13 +125,55 @@ param(
     [switch]$All,
     # T239 (issue #331): GitHub issue linkage on tasks + derived issue comments
     [int]$Issue = 0,
-    [string]$Since = ''
+    [string]$IssueRepo,      # T361 (#442): repository the linked issue belongs to (scope-guard validation)
+    [string]$Since = '',
+    # T361 (issue #442): canonical harness source (project root, .harness dir,
+    # tasks.json or 'owner/repo') for the task-scope isolation guard.
+    [string]$CanonicalSource,
+    # T500 (#645): deterministic single-session project-board owner lease.
+    [string]$SessionID,       # caller session identity (owner lease + claim records)
+    [string]$OwnerHost,       # host override (default: local machine name)
+    [int]$OwnerTtlMinutes = 15, # stale-owner TTL (heartbeat age or dead PID)
+    [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover
+    # T449 (#558): issue-first enforcement (tracker config + auto-issue + sync --issues)
+    [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
+    [int]$IssueNumber = 0,    # add: alias for -Issue (explicit issue number)
+    [switch]$AutoIssue,       # add: auto-create a GitHub issue when -Issue is not supplied
+    [switch]$NoIssueCheck,    # add: explicit override - bypass the fail-closed "no tracker configured" refusal
+    [switch]$SyncIssues,      # sync: reconcile board <-> issue tracker (create missing issues, report mismatches)
+    [string]$GhExe = 'gh',    # gh CLI executable (test seam; override with a mock script in tests)
+    # T538 (#705): GitHub = source of truth for claim/status; local tasks.json = mirror.
+    [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
+    [switch]$SyncFromGitHub,   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
+    [string]$StateRoot = ''      # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
 )
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget
+$script:EngineVersion = '2.2.7'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
+# T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
+# completion/failure/block/reap so the task is immediately redispatchable.
+# T579 corrective (#513): robust repo-root resolution (source layout:
+# <repo>/modules/factory-core/engine -> <repo>; installed single-file layout:
+# <root>/orchestration/harness -> <root>). Never rely on a fragile single hop.
+function Resolve-TaskCompleteGuardScript {
+    # Module forwarder is the FIRST choice (installed layouts ship it); repo-root
+    # tools\ is the fallback so a missing forwarder never silently disables release.
+    $candidates = @(
+        (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'task-complete-guard.ps1')
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return [System.IO.Path]::GetFullPath($c) } }
+    return $null
+}
+$script:TaskCompleteGuardScript = Resolve-TaskCompleteGuardScript
+# T449 (#558): gh CLI seam (overridable for hermetic tests). Never call real gh in tests.
+$script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
+# T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
+$script:LocalOnlyClaim = [bool]$LocalOnlyClaim
+$script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1')
 
 # ---------------------------------------------------------------- utilities
 
@@ -127,11 +182,167 @@ function Resolve-HarnessDir {
     if (-not (Test-Path $ProjectPath)) { throw "Project path not found: $ProjectPath" }
     $item = Get-Item $ProjectPath
     if (-not $item.PSIsContainer) { throw "Project path is not a directory: $ProjectPath" }
+    # T563 (#674): -StateRoot overrides the mutable harness state directory for
+    # this process, isolating tasks.json / journal.jsonl / owner.json / state.lock
+    # (and derived pause/evidence paths) from concurrent verifiers/suites.
+    if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+        return ([System.IO.Path]::GetFullPath($StateRoot))
+    }
     return (Join-Path $item.FullName '.harness')
 }
 
 function Get-StatePath { param([string]$HarnessDir) Join-Path $HarnessDir 'tasks.json' }
 function Get-JournalPath { param([string]$HarnessDir) Join-Path $HarnessDir 'journal.jsonl' }
+function Get-OwnerPath { param([string]$HarnessDir) Join-Path $HarnessDir 'owner.json' }
+
+function Resolve-OwnerHost {
+    param([string]$ExplicitHost)
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitHost)) { return $ExplicitHost.Trim() }
+    return [System.Environment]::MachineName
+}
+
+function ConvertTo-OwnerIsoString {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [DateTimeOffset]) { return $Value.ToUniversalTime().ToString('o') }
+    if ($Value -is [DateTime]) { return ([DateTimeOffset]$Value).ToUniversalTime().ToString('o') }
+    return [string]$Value
+}
+
+function Read-OwnerState {
+    param([string]$HarnessDir)
+    $path = Get-OwnerPath $HarnessDir
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+    try {
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Owner lease file is corrupt/unreadable: $path. Refusing to guess ownership (fail closed). $($_.Exception.Message)"
+    }
+    if ($null -eq $obj) { return $null }
+    # Normalize PS7 DateTime parsing of ISO strings back to stable ISO strings.
+    foreach ($k in @('acquiredAt','heartbeatAt')) {
+        $p = $obj.PSObject.Properties[$k]
+        if ($null -ne $p) { $p.Value = ConvertTo-OwnerIsoString $p.Value }
+    }
+    return $obj
+}
+
+function Write-OwnerState {
+    param([string]$HarnessDir, $OwnerObj)
+    $path = Get-OwnerPath $HarnessDir
+    $json = $OwnerObj | ConvertTo-Json -Depth 6
+    $tmp = "$path.tmp-$PID-$([guid]::NewGuid().ToString('N'))"
+    try {
+        [System.IO.File]::WriteAllText($tmp, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::Move($tmp, $path, $true)
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Remove-OwnerState {
+    param([string]$HarnessDir)
+    $path = Get-OwnerPath $HarnessDir
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+}
+
+function Get-OwnerField {
+    param($OwnerObj, [string]$Name)
+    if ($null -eq $OwnerObj) { return $null }
+    $p = $OwnerObj.PSObject.Properties[$Name]
+    if ($null -eq $p) { return $null }
+    return $p.Value
+}
+
+function Test-OwnerPidAlive {
+    param([int]$OwnerPid)
+    if ($OwnerPid -le 0) { return $false }
+    $p = Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue
+    return $null -ne $p
+}
+
+function Get-OwnerStaleness {
+    # Returns @{ stale=[bool]; reason=[string] }.
+    param($OwnerObj, [int]$TtlMinutes = 15)
+    if ($null -eq $OwnerObj) { return @{ stale = $true; reason = 'no-owner' } }
+    $ownerPid = 0
+    try { $ownerPid = [int](Get-OwnerField $OwnerObj 'pid') } catch { $ownerPid = 0 }
+    $heartbeatAt = [string](Get-OwnerField $OwnerObj 'heartbeatAt')
+    $hbAgeMin = $null
+    if (-not [string]::IsNullOrWhiteSpace($heartbeatAt)) {
+        try {
+            $hb = [DateTimeOffset]::Parse($heartbeatAt)
+            $hbAgeMin = ([DateTimeOffset]::UtcNow - $hb).TotalMinutes
+        } catch { $hbAgeMin = $null }
+    }
+    # pid<=0 means not tracked (CLI default) - heartbeat TTL is the liveness signal.
+    if ($ownerPid -gt 0) {
+        $pidAlive = Test-OwnerPidAlive -OwnerPid $ownerPid
+        if (-not $pidAlive) {
+            return @{ stale = $true; reason = "owner PID $ownerPid is not alive (stale)" }
+        }
+    }
+    if ($null -eq $hbAgeMin) {
+        return @{ stale = $true; reason = 'owner heartbeat is missing or unparseable' }
+    }
+    if ($hbAgeMin -gt $TtlMinutes) {
+        $age = [Math]::Round($hbAgeMin, 2)
+        return @{ stale = $true; reason = "owner heartbeat is stale (${age}m > ${TtlMinutes}m TTL)" }
+    }
+    return @{ stale = $false; reason = 'owner is live' }
+}
+
+function Format-OwnerLabel {
+    param($OwnerObj)
+    if ($null -eq $OwnerObj) { return '(none)' }
+    $sid = [string](Get-OwnerField $OwnerObj 'sessionID')
+    $ownerHost = [string](Get-OwnerField $OwnerObj 'host')
+    $ownerPid = [string](Get-OwnerField $OwnerObj 'pid')
+    $hb = [string](Get-OwnerField $OwnerObj 'heartbeatAt')
+    return "sessionID='$sid' host='$ownerHost' pid='$ownerPid' heartbeatAt='$hb'"
+}
+
+function Assert-HarnessOwner {
+    # Fail closed when a different LIVE owner holds the project board.
+    # No owner file / stale owner => no block (caller may proceed; acquire is explicit).
+    # Anonymous caller (no -SessionID) is refused when a live owner exists, because
+    # we cannot prove it is the same session (fail-closed against cross-session races).
+    param(
+        [string]$HarnessDir,
+        [string]$CallerSessionID,
+        [int]$TtlMinutes = 15,
+        [string]$Operation = 'mutate'
+    )
+    $owner = Read-OwnerState -HarnessDir $HarnessDir
+    if ($null -eq $owner) { return $null }
+    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $TtlMinutes
+    if ($staleness.stale) { return $null } # stale/expired owner: do not block; owner command can re-acquire
+    $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+    $ownerHost = [string](Get-OwnerField $owner 'host')
+    $label = Format-OwnerLabel $owner
+    if ([string]::IsNullOrWhiteSpace($CallerSessionID)) {
+        throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label). Pass -SessionID '$ownerSid' if this is the owning session, or run: harness.ps1 owner -Project <path> -Action heartbeat -SessionID <id> (if same owner) / -Action takeover -SessionID <id> -Reason '<why>' (if stale owner takeover required)."
+    }
+    if ($CallerSessionID.Trim() -ne $ownerSid.Trim()) {
+        throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label); caller sessionID='$CallerSessionID'. Stand down (DECISION-REQUIRED) or coordinate takeover with: harness.ps1 owner -Project <path> -Action takeover -SessionID '$CallerSessionID' -Reason '<why>' (only when the owner is stale/dead)."
+    }
+    # Same session but different host is suspicious; fail closed to avoid ambiguous ownership.
+    $callerHost = Resolve-OwnerHost -ExplicitHost $script:OwnerHost
+    if (-not [string]::IsNullOrWhiteSpace($ownerHost) -and -not [string]::IsNullOrWhiteSpace($callerHost) -and ($ownerHost.Trim() -ne $callerHost.Trim())) {
+        throw "OWNER-CONFLICT: cannot ${Operation}: owner sessionID matches ('$ownerSid') but host differs (owner host='$ownerHost', caller host='$callerHost'). Refusing ambiguous ownership."
+    }
+    return $owner
+}
+
+function Assert-HarnessOwnerForMutation {
+    param([string]$HarnessDir, [string]$Operation)
+    $sid = $script:SessionID
+    if ($null -eq $sid) { $sid = '' }
+    return (Assert-HarnessOwner -HarnessDir $HarnessDir -CallerSessionID $sid -TtlMinutes $script:OwnerTtlMinutes -Operation $Operation)
+}
 
 function Convert-JsonToHashtable {
     # PS 5.1 fallback: ConvertFrom-Json -AsHashtable does not exist before PS 6.
@@ -242,10 +453,11 @@ function New-RebuiltTask {
     #   [ correctiveOf=ID ]   (T236/#328: corrective link, NO hard dep edge)
     #   [ taskKind=KIND ]     (T236/#328: task kind preset, e.g. doc-only)
     #   [ issue=#N ]          (T239/#331: linked GitHub issue number)
+    #   [ issueRepo=owner/repo ] (T449/#558: tracker repo the issue belongs to)
     # Legacy format (pre-IMP-005): title='..' deps=[..] files=[..] verify=[..]
     #   (agent/priority/desc/outcome/accept fall back to the engine defaults).
     param([string]$Id, [string]$Detail, [string]$At)
-    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?$")
+    $full = [regex]::Match($Detail, "^title='(.*)' deps=\[(.*?)\] files=\[(.*?)\] verify=\[(.*?)\] agent=(\S+) priority=(\d+) desc='(.*)' outcome='(.*)' accept='(.*?)'(?: receiptOps=\[(.*?)\])?(?: correctiveOf=(\S+))?(?: taskKind=(\S+))?(?: issue=#(\d+))?(?: issueRepo=(\S+))?$")
     if ($full.Success) {
         $agent = $full.Groups[5].Value
         $priority = [int]$full.Groups[6].Value
@@ -284,6 +496,9 @@ function New-RebuiltTask {
     # T239 (#331): linked GitHub issue number (optional trailing group).
     $issue = $null
     if ($full.Groups.Count -ge 14 -and $full.Groups[13].Value) { $issue = [int]$full.Groups[13].Value }
+    # T449 (#558): linked issue repo (optional trailing group).
+    $issueRepo = $null
+    if ($full.Groups.Count -ge 15 -and $full.Groups[14].Value) { $issueRepo = $full.Groups[14].Value }
     return [ordered]@{
         id           = $Id
         title        = $title
@@ -309,6 +524,9 @@ function New-RebuiltTask {
         correctiveOf = $correctiveOf # T236 (#328): corrective link (no hard dep edge)
         taskKind     = $taskKind     # T236 (#328): task kind preset (e.g. doc-only)
         issue        = $issue        # T239 (#331): linked GitHub issue number (null = none)
+        issueRepo    = $issueRepo    # T449 (#558): tracker repo the issue belongs to (null = none/legacy)
+        sessionID    = $null         # T500 (#645): claiming session identity (null on legacy records)
+        host         = $null         # T500 (#645): claiming host (null on legacy records)
         createdAt    = $At
         updatedAt    = $At
     }
@@ -446,6 +664,31 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^project='(.*)' registry='(.*)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'register' journal event detail: $detail" }
             }
+            'sync-issues' {
+                # T449 (#558): board<->tracker reconciliation. The event records repo and
+                # created mappings (T001=#123,...). Replay applies the mappings so a
+                # crash after journal write but before state write is recoverable.
+                $m = [regex]::Match($detail, '^repo=(\S+)\s+created=\[(.*?)\]')
+                if (-not $m.Success) { throw "Recovery refused: unparseable 'sync-issues' journal event detail: $detail" }
+                $repo = $m.Groups[1].Value
+                $pairsRaw = $m.Groups[2].Value
+                if ($pairsRaw) {
+                    foreach ($pair in @($pairsRaw -split ',')) {
+                        if ($pair -match '^(T\d+)=#(\d+)$') {
+                            $tid = $Matches[1]; $inum = [int]$Matches[2]
+                            if (-not $byId.ContainsKey($tid)) { throw "Recovery refused: sync-issues references unknown task '$tid' ($detail)" }
+                            $tt = $byId[$tid]
+                            $tt['issue'] = $inum
+                            $tt['issueRepo'] = $repo
+                            $tag = "Issue: $repo#$inum"
+                            $curDesc = [string]$tt['description']
+                            if (-not $curDesc) { $tt['description'] = $tag }
+                            elseif ($curDesc -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $tt['description'] = "$curDesc`n$tag" }
+                            $tt['updatedAt'] = $at
+                        }
+                    }
+                }
+            }
             'add' {
                 if ($byId.ContainsKey($id)) { throw "Recovery refused: duplicate 'add' for task '$id' while tasks.json is corrupted ($CorruptReason). Refusing to guess state." }
                 $task = New-RebuiltTask -Id $id -Detail $detail -At $at
@@ -457,13 +700,18 @@ function Repair-StateFromJournal {
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'claim' journal event for '$id': $detail" }
                 $t['status'] = 'Assigned'
                 $t['assignedAgent'] = $m.Groups[1].Value
-                $t['agentSlot'] = if ($m.Groups[3].Success) { $m.Groups[3].Value } else { $null }
+                $t['agentSlot'] = if ($m.Groups[3].Success -and $m.Groups[3].Value) { $m.Groups[3].Value } else { $null }
                 $t['claimedAt'] = $at
                 $pid0 = [int]$m.Groups[2].Value
                 if ($pid0 -gt 0) { $t['workerPid'] = $pid0 } else { $t['workerPid'] = $null }
                 # A past process start time is not recoverable from the journal;
                 # reap treats a missing start time fail-safe (hold), so null is safe.
                 $t['workerPidStart'] = $null
+                # T500 (#645): session identity (backward-compatible with legacy claims).
+                $msid = [regex]::Match($detail, " sessionID='([^']*)'")
+                $mhost = [regex]::Match($detail, " host='([^']*)'")
+                $t['sessionID'] = if ($msid.Success -and $msid.Groups[1].Value) { $msid.Groups[1].Value } else { $null }
+                $t['host'] = if ($mhost.Success -and $mhost.Groups[1].Value) { $mhost.Groups[1].Value } else { $null }
                 $t['updatedAt'] = $at
             }
             'start' { $t['status'] = 'InProgress'; $t['updatedAt'] = $at }
@@ -653,6 +901,14 @@ function Repair-StateFromJournal {
             'unblock' { $t['blockReason'] = $null; $t['status'] = 'Ready'; $t['updatedAt'] = $at }
             'pause' { $t['paused'] = $true; $t['updatedAt'] = $at }
             'resume' { $t['paused'] = $false; $t['updatedAt'] = $at }
+            'reassign' {
+                # T456 (issue #574): wrong-identity recovery. Only assignedAgent
+                # changes; status, verification records and attempts are preserved.
+                $m = [regex]::Match($detail, "^old='((?:[^']|'')*)' new='((?:[^']|'')*)'(?: note='([\s\S]*)')?$")
+                if (-not $m.Success -or -not $m.Groups[2].Value) { throw "Recovery refused: unparseable 'reassign' journal event for '$id': $detail" }
+                $t['assignedAgent'] = $m.Groups[2].Value -replace "''", "'"
+                $t['updatedAt'] = $at
+            }
             'retitle' {
                 # T308 (issue #341): title/description update. Fixed detail order
                 # (engine-written): oldTitle='..' newTitle='..' [ oldDesc='..' newDesc='..' ].
@@ -700,7 +956,7 @@ function Repair-StateFromJournal {
                 $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -708,6 +964,8 @@ function Repair-StateFromJournal {
                 # audit note; T032/#84 'receipt' events ARE the receipt store -
                 # verdicts are derived from the journal at impl-done/complete,
                 # and 'receipt-gate' records a refused completion claim).
+                # T500/#645 owner-* events: owner lease lives in owner.json (not
+                # tasks.json); journal records are audit evidence only.
                 # A second 'init' is also a no-op (base state comes from the
                 # first init event; re-init preserves existing tasks).
                 break
@@ -739,15 +997,22 @@ function Repair-StateFromJournal {
     catch { throw "Recovery failed: could not preserve the corrupt snapshot as '$backupPath': $($_.Exception.Message)" }
 
     # ---- 6. Atomic write of the rebuilt snapshot (temp + rename).
-    Write-State $state $HarnessDir
+    # T325/#389: -MirrorRebase reimports the rebuilt board into the SQLite mirror
+    Write-State $state $HarnessDir -MirrorRebase
 
     # ---- 7. Notify on stderr; the invoking command continues on the rebuilt board.
     [Console]::Error.WriteLine("[harness] tasks.json corrupted ($CorruptReason) - rebuilt from journal.jsonl ($($events.Count) event(s), $($tasks.Count) task(s)). Corrupt snapshot preserved at: $backupPath")
     return $state
 }
 
+
+
 function Write-State {
-    param($State, [string]$HarnessDir)
+    param($State, [string]$HarnessDir, [switch]$MirrorRebase)
+    # T325/#389: the SQLite mirror is a second write target. Capture the legacy
+    # hashes BEFORE the write so the sync can prove the mirror was in step.
+    $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
+    $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
     $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
     $json = $State | ConvertTo-Json -Depth 25
     $final = Get-StatePath $HarnessDir
@@ -763,10 +1028,18 @@ function Write-State {
         Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
         throw "Atomic state write failed for '$final': $($_.Exception.Message)"
     }
+    if ($mirrorActive) {
+        Sync-StateMirror -HarnessDir $HarnessDir -Rebase:$MirrorRebase -ExpectTasks $mirrorPre.Tasks -ExpectJournal $mirrorPre.Journal
+    }
 }
 
 function Write-Journal {
     param([string]$HarnessDir, [string]$Cmd, [string]$TaskId, [string]$Detail)
+    # T325/#389: dual-write hook (see Write-State). Evidence artifacts are written
+    # around impl-done/restore/merge-admission events, so their index is reindexed
+    # on those journal writes.
+    $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
+    $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
     $entry = [ordered]@{
         at   = (Get-Date).ToUniversalTime().ToString('o')
         cmd  = $Cmd
@@ -774,6 +1047,10 @@ function Write-Journal {
         detail = $Detail
     }
     Add-Content -Path (Get-JournalPath $HarnessDir) -Value ($entry | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+    if ($mirrorActive) {
+        $evidence = $Cmd -in @('impl-done', 'restore', 'merge-admission')
+        Sync-StateMirror -HarnessDir $HarnessDir -ExpectTasks $mirrorPre.Tasks -ExpectJournal $mirrorPre.Journal -Evidence:$evidence
+    }
 }
 
 # ---------------------------------------------------------------- single-writer lock
@@ -786,6 +1063,20 @@ $script:LockStream = $null
 
 function Enter-HarnessLock {
     param([string]$HarnessDir, [int]$TimeoutSec = 10)
+    # Test injection (T-85t1 / #687): allow a deterministic short timeout without
+    # changing the production default. Env var wins when set to a positive integer.
+    # #697: guard against [int] overflow on a very long all-digit value (clamp).
+    $envOverride = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
+    if ($null -ne $envOverride -and $envOverride -match '^\d+$') {
+        $parsedLong = 0L
+        if ([long]::TryParse($envOverride, [ref]$parsedLong) -and $parsedLong -gt 0) {
+            if ($parsedLong -gt [int]::MaxValue) { $parsedLong = [int]::MaxValue }
+            $TimeoutSec = [int]$parsedLong
+        }
+    }
+    if (-not (Test-Path -LiteralPath $HarnessDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $HarnessDir | Out-Null
+    }
     $lockPath = Join-Path $HarnessDir 'state.lock'
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
@@ -917,9 +1208,30 @@ function Init-Harness {
 
     # Seed agent-owned docs only when missing (never clobber authored content).
     foreach ($name in @('PROJECT.md', 'DECISIONS.md', 'TEST_RESULTS.md', 'CHANGELOG.md')) {
-        $dest = Join-Path $projectRoot ".harness\$name"
+        $dest = Join-Path $harnessDir $name
         $src = Join-Path $templateDir $name
         if (-not (Test-Path $dest) -and (Test-Path $src)) { Copy-Item $src $dest }
+    }
+
+    # T449 (#558): issue tracker config. Record in PROJECT.md when -IssueRepo is
+    # supplied (or when a configured tracker already exists, preserve it). Non-
+    # interactive by default; never prompts in tests/automation.
+    $trackerRepo = $IssueRepo
+    $trackerVis = $IssueVisibility
+    if ($trackerRepo) {
+        $written = Write-IssueTrackerConfig -ProjectPath $projectRoot -Repo $trackerRepo -Visibility $trackerVis
+        Write-Output "Issue tracker: $($written.repo) (visibility=$($written.visibility))"
+    }
+    else {
+        $existingTracker = Read-IssueTrackerConfig -ProjectPath $projectRoot
+        if ($existingTracker) {
+            Write-Output "Issue tracker: $($existingTracker.repo) (configured)"
+        }
+        else {
+            # No prompt in non-interactive contexts; loud warning so the operator knows
+            # add/sync --issues will refuse until configured.
+            Write-Warning "No issue tracker configured. Re-run init with -IssueRepo <owner/repo> [-IssueVisibility public|private] or edit .harness/PROJECT.md '## Issue Tracker'. 'add' will refuse without -NoIssueCheck until a tracker is configured (T449/#558)."
+        }
     }
 
     if (-not (Test-Path (Get-StatePath $harnessDir))) {
@@ -937,6 +1249,9 @@ function Init-Harness {
         # recreates the state (the journal already carries the init event).
         Write-Journal $harnessDir 'init' '' "initialized harness (maxParallel=$MaxParallel)"
         $state | ConvertTo-Json -Depth 10 | Set-Content (Get-StatePath $harnessDir) -Encoding utf8
+        # T325/#389: init writes the base snapshot directly; rebase the mirror on
+        # it when one exists (legacy state is authoritative).
+        Sync-StateMirror -HarnessDir $harnessDir -Rebase
     }
 
     # Optional health-aware admission (opt-in; absent = unchanged legacy behavior).
@@ -998,10 +1313,114 @@ function Init-Harness {
     Write-Output "Harness initialized: $harnessDir"
 }
 
+function Assert-NotOneOffProject {
+    # T430 (#530): shift-left one-off project guard. A project marked oneOff=true
+    # in the central projects registry must NEVER create board tasks or issues
+    # through the factory engine. Deterministic (canonical registry by default,
+    # env override for tests) and fail-closed on a corrupt registry.
+    param([string]$ProjectPath)
+    $regPath = $env:OPENCODE_FACTORY_PROJECT_REGISTRY
+    if (-not $regPath) {
+        $default = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json'
+        if (-not (Test-Path -LiteralPath $default)) { return }
+        $regPath = $default
+    }
+    if (-not (Test-Path -LiteralPath $regPath)) { return }
+    try { $reg = Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json }
+    catch {
+        throw "ONE-OFF PROJECT GUARD: central registry is corrupt or unreadable ($regPath): $($_.Exception.Message). Restore or fix the registry; board operations are blocked fail-closed."
+    }
+    if ($null -eq $reg -or $null -eq $reg.projects) {
+        throw "ONE-OFF PROJECT GUARD: central registry invalid (missing projects): $regPath"
+    }
+    $n = ([System.IO.Path]::GetFullPath($ProjectPath)).TrimEnd('\','/')
+    foreach ($p in @($reg.projects | Where-Object { $_ })) {
+        $pp = ([System.IO.Path]::GetFullPath([string]$p.path)).TrimEnd('\','/')
+        if ($pp -ieq $n -and $null -ne $p.PSObject.Properties['oneOff'] -and [bool]$p.oneOff -eq $true) {
+            throw "ONE-OFF PROJECT REFUSAL: '$n' is marked oneOff=true in the project registry ($regPath). Refusing to add/claim/start board tasks through the factory engine. Use the project's own local .harness/ board with a project-local harness copy (T361 task-scope isolation)."
+        }
+    }
+}
+function Resolve-ProjectBase {
+    # T448 (#553): maps a workspace path to its base project. A worktree path
+    # <base>.worktrees\<name> resolves to <base>; anything else normalizes to itself.
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    $full = ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\','/')
+    $idx = $full.LastIndexOf('.worktrees\', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($idx -gt 0) {
+        $base = $full.Substring(0, $idx)
+        if ($base) { return $base }
+    }
+    return $full
+}
+function Get-CallerProjectBase {
+    # T448 (#553): the caller's base project. OPENCODE_FACTORY_CALLER (hermetic
+    # tests / explicit dispatch only) overrides the working directory.
+    $caller = $env:OPENCODE_FACTORY_CALLER
+    if (-not $caller) { $caller = (Get-Location).Path }
+    return Resolve-ProjectBase $caller
+}
+function Assert-BoardIsolation {
+    # T448 (#553): caller-context board isolation - default-deny (owner directive
+    # #553: new projects/one-offs must NEVER add tasks to the factory board; a new
+    # workspace stays local). The engine repo's own board (the factory board) is
+    # guarded registry-independently via the engine self-root: only a factory-scoped
+    # caller (inside <engineRoot> or its .worktrees) may mutate it. Registered
+    # non-engine boards require caller base == target base (board isolation).
+    # Unregistered targets (project-local boards, hermetic fixtures) stay permissive.
+    param([string]$ProjectPath)
+    $target = Resolve-ProjectBase $ProjectPath
+    $engineRoot = $null
+    $dir = $PSScriptRoot
+    for ($i = 0; $i -lt 6 -and $dir; $i++) {
+        if (Test-Path -LiteralPath (Join-Path $dir '.git')) { $engineRoot = $dir; break }
+        $parent = Split-Path -Parent $dir
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+    if ($engineRoot) {
+        $engineBase = Resolve-ProjectBase $engineRoot
+        if ($target -ieq $engineBase) {
+            $callerBase = Get-CallerProjectBase
+            if ($callerBase -ine $engineBase) {
+                throw "BOARD ISOLATION REFUSAL: '$ProjectPath' is the engine repo board ($engineBase). Caller project '$callerBase' is not factory-scoped. New projects/one-offs must NEVER add tasks to the factory board - a new workspace stays local (project-local .harness/ board, T361). Factory-board tasks require a caller inside $engineBase (or its .worktrees)."
+            }
+            return
+        }
+    }
+    $regPath = $env:OPENCODE_FACTORY_PROJECT_REGISTRY
+    if (-not $regPath) {
+        $default = Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json'
+        if (-not (Test-Path -LiteralPath $default)) { return }
+        $regPath = $default
+    }
+    if (-not (Test-Path -LiteralPath $regPath)) { return }
+    $reg = $null
+    try { $reg = Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json }
+    catch {
+        throw "BOARD ISOLATION GUARD: central registry is corrupt or unreadable ($regPath): $($_.Exception.Message). Board operations are blocked fail-closed."
+    }
+    if ($null -eq $reg -or $null -eq $reg.projects) { return }
+    $entry = $null
+    foreach ($p in @($reg.projects | Where-Object { $_ })) {
+        $pp = Resolve-ProjectBase ([string]$p.path)
+        if ($pp -ieq $target) { $entry = $p; break }
+    }
+    if ($null -eq $entry) { return }
+    $callerBase = Get-CallerProjectBase
+    if ($callerBase -ine $target) {
+        throw "BOARD ISOLATION REFUSAL: '$ProjectPath' is a registered project board ($([string]$entry.path)); caller project '$callerBase' may not mutate it. Each project's board is mutated only from within that project (or its .worktrees). New workspaces stay local."
+    }
+}
 function Add-Task {
     param([string]$ProjectPath)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'add' | Out-Null
     $State = Read-State $harnessDir
 
     $nextNum = 1
@@ -1017,6 +1436,58 @@ function Add-Task {
         } while ($State.tasks | Where-Object { $_.id -eq $taskId })
     }
     if ($State.tasks | Where-Object { $_.id -eq $taskId }) { throw "Task id already exists: $taskId" }
+
+    # T449 (#558): resolve issue number (supports -Issue and -IssueNumber alias).
+    $effectiveIssue = 0
+    if ($Issue -gt 0 -and $IssueNumber -gt 0 -and $Issue -ne $IssueNumber) {
+        throw "Conflicting issue numbers: -Issue $Issue vs -IssueNumber $IssueNumber"
+    }
+    if ($Issue -gt 0) { $effectiveIssue = [int]$Issue }
+    elseif ($IssueNumber -gt 0) { $effectiveIssue = [int]$IssueNumber }
+
+    # T449 (#558): issue-first enforcement. Determine tracker; auto-create when requested.
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    if ($effectiveIssue -le 0 -and $AutoIssue) {
+        if (-not $tracker) {
+            throw "Cannot auto-create issue: no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo. (T449/#558)"
+        }
+        $issueTitle = "${taskId}: $Title"
+        $issueBody = @(
+            "Task: $taskId"
+            "Title: $Title"
+            $(if ($Desc) { "Description: $Desc" } else { "Description: (none)" })
+            $(if ($Outcome) { "Outcome: $Outcome" } else { "Outcome: (none)" })
+            $(if ($Accept) { "Acceptance: $Accept" } else { "Acceptance: (none)" })
+            ''
+            '_Created by harness.ps1 add -AutoIssue (T449/#558)._'
+        ) -join "`n"
+        $createdIssue = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
+        $effectiveIssue = [int]$createdIssue
+        # When auto-creating, bind the issue to the tracker repo unless caller specified -IssueRepo.
+        if (-not $IssueRepo) { $IssueRepo = $tracker.repo }
+        Write-Output "Auto-created issue #$effectiveIssue in $($tracker.repo) for $taskId"
+    }
+
+    # Fail-closed / loud warning when no issue linkage (T449/#558).
+    # Backward compat: existing projects without a configured tracker are allowed
+    # but warned loudly (they can pass -NoIssueCheck to silence). Projects WITH a
+    # configured tracker are fail-closed to prevent the unlinked-task gap (T001-T017).
+    if ($effectiveIssue -le 0 -and -not $AutoIssue -and -not $NoIssueCheck) {
+        $configured = Read-IssueTrackerConfig -ProjectPath $ProjectPath
+        if ($configured) {
+            # Tracker is configured but caller didn't provide issue/auto-issue. Fail closed.
+            throw "Issue-first enforcement (T449/#558): tracker '$($configured.repo)' is configured but no issue was linked. Pass -AutoIssue to create an issue automatically, or -Issue/-IssueNumber to link an existing issue, or -NoIssueCheck to override explicitly."
+        }
+        # No tracker configured: loud warning (backward compat for legacy projects).
+        Write-Warning "Issue-first enforcement (T449/#558): no issue tracker configured and task '$taskId' has no linked issue. Configure tracker via 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -NoIssueCheck to silence. This task will be created WITHOUT issue linkage."
+    }
+
+    # T361 (issue #442): task-scope isolation - a project-local harness copy
+    # must not create harness/factory tasks or canonical-repo issue links.
+    if ($IssueRepo -and $effectiveIssue -le 0) { throw '-IssueRepo requires -Issue/-IssueNumber (or -AutoIssue)' }
+    $scopeIssue = ''
+    if ($effectiveIssue -gt 0) { $scopeIssue = $(if ($IssueRepo) { "$IssueRepo#$effectiveIssue" } else { "#$effectiveIssue" }) }
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $taskId -IssueTarget $scopeIssue
 
     $depList = @(ConvertTo-NameList -Value $Deps -Name 'Deps')
     foreach ($d in $depList) {
@@ -1061,10 +1532,11 @@ function Add-Task {
     # T239 (issue #331): optional GitHub issue linkage (opt-in). Validate and
     # fail closed on duplicate mapping against other open/ready (non-terminal)
     # tasks so one issue number never maps to two active tasks.
+    # T449 (#558): uses $effectiveIssue (resolved from -Issue/-IssueNumber/-AutoIssue).
     $issueNum = 0
-    if ($Issue -ne 0) {
-        if ($Issue -lt 0) { throw "Issue number must be a positive integer: $Issue" }
-        $issueNum = [int]$Issue
+    if ($effectiveIssue -ne 0) {
+        if ($effectiveIssue -lt 0) { throw "Issue number must be a positive integer: $effectiveIssue" }
+        $issueNum = [int]$effectiveIssue
         $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
         if ($dup.Count -gt 0) {
             $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
@@ -1072,10 +1544,20 @@ function Add-Task {
         }
     }
 
+    # T449 (#558): record issue linkage in description (acceptance: "writes the issue
+    # number into the task description") without clobbering existing description.
+    $descOut = $Desc
+    if ($issueNum -gt 0) {
+        $issueTag = "Issue: #$issueNum"
+        if ($IssueRepo) { $issueTag = "Issue: $IssueRepo#$issueNum" }
+        if (-not $descOut) { $descOut = $issueTag }
+        elseif ($descOut -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $descOut = "$descOut`n$issueTag" }
+    }
+
     $task = [ordered]@{
         id           = $taskId
         title        = $Title
-        description  = $Desc
+        description  = $descOut
         outcome      = $Outcome
         accept       = $Accept
         agent        = $(if ($Agent) { $Agent } else { 'implementer' })
@@ -1097,6 +1579,7 @@ function Add-Task {
         correctiveOf = $correctiveOfId    # T236: corrective link (no hard dep edge)
         taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
         issue        = $(if ($issueNum -gt 0) { $issueNum } else { $null }) # T239 (#331): linked GitHub issue (null = none)
+        issueRepo    = $(if ($issueNum -gt 0 -and $IssueRepo) { $IssueRepo } else { $null }) # T449 (#558): tracker/repo the issue belongs to
         createdAt    = (Get-Date).ToUniversalTime().ToString('o')
         updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
     }
@@ -1111,6 +1594,7 @@ function Add-Task {
     if ($correctiveOfId) { $addDetail += " correctiveOf=$correctiveOfId" }
     if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
     if ($issueNum -gt 0) { $addDetail += " issue=#$issueNum" }
+    if ($issueNum -gt 0 -and $IssueRepo) { $addDetail += " issueRepo=$IssueRepo" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -1122,8 +1606,109 @@ function Add-Task {
 function Sync-Only {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): board-wide mutation - refuse a project-local board
+    # carrying canonical harness task ids.
+    Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+}
+
+function Sync-Issues {
+    # T449 (#558): reconcile board <-> issue tracker.
+    # - tasks missing issues: create issues (with mandatory Tnnn: title prefix) and link them
+    # - closed/open mismatches: report
+    # Hermetic in tests via -GhExe mock seam.
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-TaskScopeBoard -ProjectPath $ProjectPath
+    $State = Read-State $harnessDir
+    Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    $State = Read-State $harnessDir
+
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    if (-not $tracker) {
+        throw "sync -SyncIssues (T449/#558): no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo."
+    }
+
+    $issues = @(Get-HarnessIssueList -Repo $tracker.repo)
+    $byNumber = @{}
+    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[[int]$it.number] = $it } }
+
+    $created = New-Object System.Collections.Generic.List[object]
+    $mismatches = New-Object System.Collections.Generic.List[string]
+    $missing = New-Object System.Collections.Generic.List[string]
+    $dirty = $false
+
+    foreach ($t in @($State.tasks)) {
+        $tid = [string]$t.id
+        $issueNum = 0
+        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = [int]$t.issue }
+
+        if ($issueNum -le 0) {
+            $missing.Add($tid) | Out-Null
+            # Create missing issue (T449 acceptance: "tasks missing issues get created").
+            $issueTitle = "${tid}: $($t.title)"
+            $issueBody = @(
+                "Task: $tid"
+                "Title: $($t.title)"
+                "Status: $($t.status)"
+                $(if ($t.description) { "Description: $($t.description)" } else { "Description: (none)" })
+                ''
+                '_Created by harness.ps1 sync -SyncIssues (T449/#558)._'
+            ) -join "`n"
+            $newNum = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
+            $t.issue = [int]$newNum
+            if (-not $t.PSObject.Properties['issueRepo']) {
+                $t | Add-Member -NotePropertyName issueRepo -NotePropertyValue $tracker.repo -Force
+            } else { $t.issueRepo = $tracker.repo }
+            # Also annotate description
+            $tag = "Issue: $($tracker.repo)#$newNum"
+            if (-not $t.description) { $t.description = $tag }
+            elseif ([string]$t.description -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $t.description = "$($t.description)`n$tag" }
+            $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+            $created.Add([pscustomobject]@{ task = $tid; issue = [int]$newNum }) | Out-Null
+            $byNumber[[int]$newNum] = @{ number = [int]$newNum; state = 'open'; title = $issueTitle }
+            $dirty = $true
+            continue
+        }
+
+        # Reconcile existing linked issue.
+        if ($byNumber.ContainsKey($issueNum)) {
+            $iss = $byNumber[$issueNum]
+            $istate = ([string]$iss.state).ToLowerInvariant()
+            $tstatus = [string]$t.status
+            $isClosed = $istate -in @('closed','completed')
+            $taskDone = $tstatus -in @('Completed','Failed')
+            $taskActive = $tstatus -in @('Pending','Ready','Assigned','InProgress','AwaitingVerification','Verified','Blocked')
+            if ($isClosed -and $taskActive) {
+                $mismatches.Add("MISMATCH: ${tid} -> issue #$issueNum is $istate but task status is $tstatus") | Out-Null
+            }
+            elseif (-not $isClosed -and $tstatus -eq 'Completed') {
+                $mismatches.Add("MISMATCH: ${tid} -> issue #$issueNum is $istate but task status is Completed") | Out-Null
+            }
+        }
+        else {
+            # Linked issue not found in tracker list (may be in another repo or deleted). Report only.
+            $mismatches.Add("MISSING-ISSUE: ${tid} links issue #$issueNum but it was not found in $($tracker.repo)") | Out-Null
+        }
+    }
+
+    if ($dirty) {
+        # Journal-first (P008): record the sync-issues mutation before writing state.
+        $createdPairs = ($created | ForEach-Object { "$($_.task)=#$($_.issue)" }) -join ','
+        Write-Journal $harnessDir 'sync-issues' '' "repo=$($tracker.repo) created=[$createdPairs] missing=$($missing.Count) mismatches=$($mismatches.Count)"
+        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        Write-State $State $harnessDir
+    }
+
+    # Report
+    Write-Output "sync-issues: repo=$($tracker.repo) tasks=$(@($State.tasks).Count) missing=$($missing.Count) created=$($created.Count) mismatches=$($mismatches.Count)"
+    if ($missing.Count -gt 0) {
+        Write-Output "Missing issue links (T001-T017-style gap): $($missing -join ',')"
+    }
+    foreach ($c in $created) { Write-Output "CREATED: $($c.task) -> #$($c.issue) ($($tracker.repo))" }
+    foreach ($m in $mismatches) { Write-Output $m }
+    if ($missing.Count -eq 0 -and $mismatches.Count -eq 0) { Write-Output 'OK: all tasks linked and no state mismatches detected.' }
 }
 
 function List-Tasks {
@@ -1282,11 +1867,994 @@ function Get-EnginePinViolation {
     return "engine-pin format not recognised: '$pin' (use '>=X.Y[.Z]' or exact 'X.Y[.Z]') - refusing dispatch (fail-safe)"
 }
 
+# ---------------------------------------------------------------- T361 (issue #442): task-scope isolation guard
+# A session whose active project is a project-local copy of the harness must
+# never create, claim, start, verify or complete harness/factory tasks (Tnnn
+# ids owned by the canonical harness board) nor target the canonical repo's
+# issues/PRs. Project-local boards hold only that project's own tasks, scoped
+# to that project's own issue tracker.
+#
+# The decision is deterministic and hermetic: every environmental input is a
+# parameter (project path, git remote, engine-pin, factory manifest,
+# canonical-source marker, canonical board ids, target task/issue). No network,
+# no gh, no clock - identical inputs always produce the identical result. The
+# canonical source is detected by MARKER (git remote slug / canonical-source
+# config / explicit -CanonicalSource), never by a hardcoded machine path.
+
+$script:CanonicalHarnessSlug = 'Blueblade11/oc-factory-whip'
+
+function ConvertTo-GitRemoteSlug {
+    # 'owner/repo' from a git remote URL (https/ssh/scp-like) or from an
+    # already-normalised slug. $null when the value is not recognisable.
+    param([string]$Remote)
+    if (-not $Remote) { return $null }
+    $r = ($Remote.Trim() -replace '\\', '/')
+    if (-not $r) { return $null }
+    if ($r -match '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$') { return $r }
+    $r = $r -replace '^git@[^:]+:', ''
+    $r = $r -replace '^[A-Za-z][A-Za-z0-9+.-]*://[^/]+/', ''
+    $r = $r -replace '\.git$', ''
+    $r = $r.Trim('/')
+    if ($r -match '^(?<owner>[A-Za-z0-9][A-Za-z0-9-]*)/(?<repo>[A-Za-z0-9_.-]+)$') { return "$($Matches.owner)/$($Matches.repo)" }
+    return $null
+}
+
+function Get-ProjectGitRemoteSlug {
+    # Origin remote of the project checkout as 'owner/repo'; $null when git is
+    # unavailable, the path is not a repository, or there is no origin remote.
+    # Read-only, no network. The cheap .git existence check keeps non-repo
+    # projects (ordinary boards) from spawning git at all.
+    param([string]$ProjectRoot)
+    if (-not $ProjectRoot) { return $null }
+    if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot '.git'))) { return $null }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
+    try {
+        $out = & git -C $ProjectRoot remote get-url origin 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+        return (ConvertTo-GitRemoteSlug ([string](@($out)[0])))
+    }
+    catch { return $null }
+}
+
+# ---------------------------------------------------------------- T449 (#558): issue-first enforcement helpers
+# Tracker config is recorded in .harness/PROJECT.md as a small machine-readable
+# block. The gh CLI is invoked only through Invoke-HarnessGh so tests can swap the
+# executable (-GhExe) for a hermetic mock (no real GitHub API calls in tests).
+
+function Get-HarnessProjectDocPath {
+    param([string]$ProjectPath)
+    return (Join-Path $ProjectPath '.harness\PROJECT.md')
+}
+
+function Read-IssueTrackerConfig {
+    # Returns @{ repo=<string>; visibility=<string> } or $null when not configured.
+    param([string]$ProjectPath)
+    $doc = Get-HarnessProjectDocPath -ProjectPath $ProjectPath
+    if (-not (Test-Path -LiteralPath $doc)) { return $null }
+    $raw = Get-Content -LiteralPath $doc -Raw -Encoding UTF8
+    $repo = $null
+    $vis = $null
+    # Accept lines like "- Repo: owner/repo" or "Repo: owner/repo" (case-insensitive).
+    $mRepo = [regex]::Match($raw, '(?im)^\s*-?\s*Repo\s*:\s*([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)\s*$')
+    if ($mRepo.Success) { $repo = $mRepo.Groups[1].Value.Trim() }
+    $mVis = [regex]::Match($raw, '(?im)^\s*-?\s*Visibility\s*:\s*(public|private|internal)\s*$')
+    if ($mVis.Success) { $vis = $mVis.Groups[1].Value.Trim().ToLowerInvariant() }
+    if (-not $repo) { return $null }
+    return @{ repo = $repo; visibility = $vis }
+}
+
+function Write-IssueTrackerConfig {
+    # Idempotently writes/updates the "## Issue Tracker" section in PROJECT.md.
+    param([string]$ProjectPath, [string]$Repo, [string]$Visibility)
+    if (-not $Repo) { throw 'Issue tracker repo is required (owner/repo).' }
+    $slug = ConvertTo-GitRemoteSlug $Repo
+    if (-not $slug) { throw "Invalid issue tracker repo slug: '$Repo' (expected owner/repo)." }
+    $visNorm = $null
+    if ($Visibility) {
+        $v = $Visibility.Trim().ToLowerInvariant()
+        if ($v -notin @('public','private','internal')) { throw "Invalid -IssueVisibility '$Visibility' (expected public|private|internal)." }
+        $visNorm = $v
+    }
+    $doc = Get-HarnessProjectDocPath -ProjectPath $ProjectPath
+    $dir = Split-Path -Parent $doc
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $content = ''
+    if (Test-Path -LiteralPath $doc) { $content = Get-Content -LiteralPath $doc -Raw -Encoding UTF8 }
+    $block = @(
+        '## Issue Tracker',
+        '',
+        "- Repo: $slug",
+        "- Visibility: $(if ($visNorm) { $visNorm } else { 'unknown' })",
+        '',
+        '<!-- T449 (#558): issue-first enforcement. `harness.ps1 add` auto-links issues against this tracker; `sync -SyncIssues` reconciles board <-> tracker. -->'
+    ) -join "`n"
+    $pattern = '(?ms)^## Issue Tracker\s*$.*?(?=^## |\z)'
+    if ($content -match $pattern) {
+        $content = [regex]::Replace($content, $pattern, ($block + "`n"))
+    }
+    else {
+        if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
+        $content += "`n" + $block + "`n"
+    }
+    Set-Content -LiteralPath $doc -Value $content -Encoding UTF8
+    return @{ repo = $slug; visibility = $(if ($visNorm) { $visNorm } else { 'unknown' }) }
+}
+
+function Invoke-HarnessGh {
+    # Single gh seam. Returns @{ Exit=<int>; Out=<string>; Err=<string> }.
+    # Never throws on non-zero exit; callers decide. $script:GhExe is set from -GhExe.
+    param([string[]]$GhArgs, [string]$WorkDir)
+    $exe = $script:GhExe
+    if (-not $exe) { $exe = 'gh' }
+    $out = ''
+    $err = ''
+    $exit = 0
+    try {
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            # Support mock as a .ps1 script (run via pwsh -File) or as an executable/command name.
+            if ($exe -match '(?i)\.ps1$') {
+                $result = & pwsh -NoProfile -File $exe @GhArgs 2>&1
+            }
+            else {
+                $result = & $exe @GhArgs 2>&1
+            }
+            $exit = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = $prevEAP }
+        $out = ($result | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+        $err = ($result | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+        if (-not $out -and $result) { $out = ($result | ForEach-Object { "$_" }) -join "`n" }
+    }
+    catch {
+        $exit = if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }
+        $err = $_.Exception.Message
+    }
+    return @{ Exit = $exit; Out = $out; Err = $err }
+}
+
+function Resolve-IssueTracker {
+    # Resolves the tracker for a project. Returns @{ repo; visibility; source } or $null.
+    param([string]$ProjectPath, [string]$ExplicitRepo)
+    if ($ExplicitRepo) {
+        $slug = ConvertTo-GitRemoteSlug $ExplicitRepo
+        if (-not $slug) { throw "Invalid -IssueRepo '$ExplicitRepo' (expected owner/repo)." }
+        return @{ repo = $slug; visibility = $null; source = 'param' }
+    }
+    $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath
+    if ($cfg) { return @{ repo = $cfg.repo; visibility = $cfg.visibility; source = 'project' } }
+    # Fallback: git origin (convenience) - but only as a hint, not a configured tracker.
+    return $null
+}
+
+function New-HarnessIssue {
+    # Creates a GitHub issue and returns the issue number (int). Throws on failure.
+    param([string]$Repo, [string]$Title, [string]$Body)
+    $ghArgs = @('issue','create','--repo', $Repo, '--title', $Title, '--body', $Body)
+    $r = Invoke-HarnessGh -GhArgs $ghArgs
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "gh issue create failed (exit $($r.Exit)) for '$Repo': $msg"
+    }
+    # Parse issue number from URL or output (e.g. https://github.com/owner/repo/issues/123)
+    $text = (($r.Out | Out-String) + "`n" + ($r.Err | Out-String)).Trim()
+    $m = [regex]::Match($text, '/issues/(\d+)')
+    if (-not $m.Success) { $m = [regex]::Match($text, '(?m)#(\d+)\s*$') }
+    if (-not $m.Success) { $m = [regex]::Match($text, '(?<!\d)(\d+)(?!\d)') }
+    if (-not $m.Success) { throw "gh issue create returned no parseable issue number for '$Repo'. Output: $text" }
+    return [int]$m.Groups[1].Value
+}
+
+function Get-HarnessIssueList {
+    # Returns an array of @{ number=<int>; state=<string>; title=<string> } for the repo.
+    param([string]$Repo)
+    $r = Invoke-HarnessGh -GhArgs @('issue','list','--repo', $Repo, '--state', 'all', '--limit', '500', '--json', 'number,state,title')
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "gh issue list failed (exit $($r.Exit)) for '$Repo': $msg"
+    }
+    $raw = ($r.Out | Out-String).Trim()
+    if (-not $raw) { return @() }
+    $items = $raw | ConvertFrom-Json
+    $out = @()
+    foreach ($it in @($items)) {
+        if ($null -eq $it) { continue }
+        $out += @{ number = [int]$it.number; state = [string]$it.state; title = [string]$it.title }
+    }
+    return ,$out
+}
+
+# ---------------------------------------------------------------- T538 (#705): GitHub source-of-truth helpers
+# GitHub Issues are the authority for claim/assignment and status. Local tasks.json
+# is a mirror. All gh calls go through Invoke-HarnessGh (hermetic mock seam).
+
+function Get-HarnessGhAuthoritative {
+    return ($script:SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1'))
+}
+
+function Resolve-TaskIssueNumber {
+    # Returns positive int issue number, or 0 when none.
+    param([object]$Task)
+    if ($null -ne $Task) {
+        $ip = $Task.PSObject.Properties['issue']
+        if ($ip -and $null -ne $ip.Value -and [string]$ip.Value -ne '') {
+            $n = 0
+            try { $n = [int]$ip.Value } catch { $n = 0 }
+            if ($n -gt 0) { return $n }
+        }
+        $desc = [string]$Task.description
+        if ($desc) {
+            $m = [regex]::Match($desc, '(?im)(?:^|\s)Issue:\s*(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(\d+)')
+            if ($m.Success) { return [int]$m.Groups[1].Value }
+        }
+    }
+    return 0
+}
+
+function Resolve-TaskIssueRepo {
+    # Resolve repo slug for a task. Priority: task.issueRepo, explicit -IssueRepo, project tracker, git origin.
+    param([string]$ProjectPath, [object]$Task)
+    if ($null -ne $Task) {
+        $rp = $Task.PSObject.Properties['issueRepo']
+        if ($rp -and $rp.Value) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+            if ($slug) { return $slug }
+        }
+    }
+    $tracker = $null
+    try { $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo } catch { $tracker = $null }
+    if ($tracker -and $tracker.repo) { return [string]$tracker.repo }
+    # Fallback: try reading config directly
+    $cfg = $null
+    try { $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath } catch { $cfg = $null }
+    if ($cfg -and $cfg.repo) { return [string]$cfg.repo }
+    return $null
+}
+
+function Test-IsTaskIssueBacked {
+    # A task is issue-backed when the project declares a tracker (GH-source-of-truth mode)
+    # OR the task carries an explicit issueRepo. A bare legacy issue number without a
+    # resolvable repo/tracker is treated as local-only link metadata (backward compat).
+    param([string]$ProjectPath, [object]$Task)
+    $tracker = $null
+    try { $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo } catch { $tracker = $null }
+    if ($tracker) { return $true }
+    $cfg = $null
+    try { $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath } catch { $cfg = $null }
+    if ($cfg) { return $true }
+    if ($null -ne $Task) {
+        $rp = $Task.PSObject.Properties['issueRepo']
+        if ($rp -and $rp.Value) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+            if ($slug) { return $true }
+        }
+        # Explicit issue number is issue-backed only when a repo is resolvable.
+        $n = Resolve-TaskIssueNumber -Task $Task
+        if ($n -gt 0) {
+            $resolved = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $Task
+            if ($resolved) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-GitHubAgentLabel {
+    param([string]$Agent)
+    if (-not $Agent) { return 'agent:unknown' }
+    # Sanitize for GitHub label (max 50 chars, safe chars only)
+    $s = ($Agent.ToLowerInvariant() -replace '[^a-z0-9._-]', '-').Trim('-')
+    if (-not $s) { $s = 'unknown' }
+    if ($s.Length -gt 40) { $s = $s.Substring(0, 40).Trim('-') }
+    return "agent:$s"
+}
+
+function Invoke-HarnessGhChecked {
+    # Throws on non-zero exit. Returns stdout text.
+    param([string[]]$GhArgs, [string]$Context)
+    $r = Invoke-HarnessGh -GhArgs $GhArgs
+    if ($r.Exit -ne 0) {
+        $msg = if ($r.Err) { $r.Err } else { $r.Out }
+        throw "GitHub propagation failed ($Context, exit $($r.Exit)): $msg"
+    }
+    return (($r.Out | Out-String).Trim())
+}
+
+function Ensure-GitHubLabel {
+    # Idempotent label upsert. --force updates existing label.
+    param([string]$Repo, [string]$Name, [string]$Color = 'ededed', [string]$Description = '')
+    $ghArgs = @('label','create', $Name, '--repo', $Repo, '--color', $Color, '--force')
+    if ($Description) { $ghArgs += @('--description', $Description) }
+    [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "label create $Name")
+}
+
+function Get-GitHubIssueCommentsJson {
+    # Returns raw JSON array string of comments (or '[]').
+    param([string]$Repo, [int]$IssueNumber)
+    $out = Invoke-HarnessGhChecked -GhArgs @('issue','view', "$IssueNumber", '--repo', $Repo, '--json', 'comments,assignees,labels,state,number,title') -Context "issue view #$IssueNumber"
+    if (-not $out) { return '{}' }
+    return $out
+}
+
+function Get-GitHubIssueState {
+    # Returns a hashtable with state/assignees/labels/comments for an issue.
+    param([string]$Repo, [int]$IssueNumber)
+    $raw = Get-GitHubIssueCommentsJson -Repo $Repo -IssueNumber $IssueNumber
+    $obj = $null
+    try { $obj = $raw | ConvertFrom-Json } catch { throw "GitHub propagation failed (issue view #$IssueNumber): unparseable JSON: $raw" }
+    return $obj
+}
+
+function Set-GitHubIssueCommentMarker {
+    # Idempotent comment upsert by marker. If a comment containing $Marker exists, skip when body matches,
+    # otherwise post a new comment (we do not delete/edit to avoid extra API surface; marker is task-scoped).
+    # To avoid spam on repeated identical calls, we skip when an identical marker+body is already present.
+    param([string]$Repo, [int]$IssueNumber, [string]$Marker, [string]$Body)
+    $issue = Get-GitHubIssueState -Repo $Repo -IssueNumber $IssueNumber
+    $comments = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['comments'] -and $null -ne $issue.comments) { $comments = @($issue.comments) }
+    foreach ($c in $comments) {
+        $b = [string]$c.body
+        if ($b -and $b.Contains($Marker)) {
+            # Already present. If same logical body, skip (idempotent no-spam). If different, post an update comment
+            # with the same marker (latest wins; reconciliation reads latest marker comment).
+            if ($b.Trim() -eq $Body.Trim()) { return @{ action = 'skipped'; reason = 'identical' } }
+            # Post updated comment (marker repeated; latest-wins by createdAt). This is explicit, not spammy for state changes.
+            [void](Invoke-HarnessGhChecked -GhArgs @('issue','comment', "$IssueNumber", '--repo', $Repo, '--body', $Body) -Context "issue comment #$IssueNumber update $Marker")
+            return @{ action = 'updated'; reason = 'body-changed' }
+        }
+    }
+    [void](Invoke-HarnessGhChecked -GhArgs @('issue','comment', "$IssueNumber", '--repo', $Repo, '--body', $Body) -Context "issue comment #$IssueNumber create $Marker")
+    return @{ action = 'created'; reason = 'missing' }
+}
+
+function Get-GitHubOwnerLogin {
+    param([string]$Repo)
+    if (-not $Repo) { return $null }
+    $parts = $Repo.Split('/')
+    if ($parts.Count -lt 1) { return $null }
+    return $parts[0]
+}
+
+function Assert-GitHubIssueBackedClaim {
+    # Fail closed when the task is issue-backed but missing a resolvable issue number/repo.
+    param([string]$ProjectPath, [object]$Task)
+    $issueNum = Resolve-TaskIssueNumber -Task $Task
+    $repo = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $Task
+    $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
+    if (-not $backed) { return @{ backed = $false; issue = 0; repo = $null } }
+    if ($issueNum -le 0) {
+        throw "Claim refused (T538/#705): task '$($Task.id)' is issue-backed but has no linked GitHub issue number. Link the issue (harness.ps1 link-issue / sync -SyncIssues) or pass -LocalOnlyClaim for explicit offline maintenance only."
+    }
+    if (-not $repo) {
+        throw "Claim refused (T538/#705): task '$($Task.id)' issue #$issueNum has no resolvable GitHub repo (set issueRepo, configure tracker in .harness/PROJECT.md, or pass -LocalOnlyClaim for explicit offline maintenance only)."
+    }
+    return @{ backed = $true; issue = $issueNum; repo = $repo }
+}
+
+function Set-GitHubIssueClaim {
+    # Propagates claim to GitHub (fail closed). Returns info hashtable.
+    param([string]$ProjectPath, [object]$Task, [string]$Agent, [string]$SessionId)
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $owner = Get-GitHubOwnerLogin -Repo $repo
+    $agentLabel = Get-GitHubAgentLabel -Agent $Agent
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+
+    # Ensure labels exist (idempotent)
+    Ensure-GitHubLabel -Repo $repo -Name 'harness:claimed' -Color '0e8a16' -Description 'Harness: task claimed by an agent'
+    Ensure-GitHubLabel -Repo $repo -Name $agentLabel -Color '1d76db' -Description "Harness: claimed by agent $Agent"
+
+    # Assign to repo owner if unassigned (idempotent). Owner must be a real GitHub login.
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $assignees = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['assignees'] -and $null -ne $issue.assignees) {
+        $assignees = @($issue.assignees | ForEach-Object { [string]$_.login } | Where-Object { $_ })
+    }
+    if ($owner -and ($assignees.Count -eq 0)) {
+        [void](Invoke-HarnessGhChecked -GhArgs @('issue','edit', "$issueNum", '--repo', $repo, '--add-assignee', $owner) -Context "issue edit #$issueNum add-assignee $owner")
+    }
+
+    # Add claim labels (idempotent)
+    [void](Invoke-HarnessGhChecked -GhArgs @('issue','edit', "$issueNum", '--repo', $repo, '--add-label', 'harness:claimed', '--add-label', $agentLabel) -Context "issue edit #$issueNum add-label claim")
+
+    # Structured claim comment (idempotent by marker+body)
+    $marker = "<!-- harness-claim:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness claim (T538/#705)"
+        "- task: $($Task.id)"
+        "- agent: $Agent"
+        "- timestamp: $ts"
+        "- state: Assigned"
+        "- sessionID: $SessionId"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 claim (GitHub source-of-truth mode)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; assignee = $owner; agentLabel = $agentLabel; comment = $commentResult.action }
+}
+
+function Clear-GitHubIssueClaim {
+    # Clears claim labels on GitHub (fail closed for issue-backed tasks unless local-only). Used by reap/reassign.
+    param([string]$ProjectPath, [object]$Task, [string]$Agent = '', [string]$Reason = 'reap')
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $agentLabel = if ($Agent) { Get-GitHubAgentLabel -Agent $Agent } else { $null }
+
+    # Remove labels (idempotent: gh issue edit --remove-label fails if label absent; treat as non-fatal by checking)
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $labels = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) {
+        $labels = @($issue.labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    }
+    $toRemove = New-Object System.Collections.Generic.List[string]
+    if ($labels -contains 'harness:claimed') { $toRemove.Add('harness:claimed') | Out-Null }
+    if ($agentLabel -and ($labels -contains $agentLabel)) { $toRemove.Add($agentLabel) | Out-Null }
+    # also remove any agent:* labels (stale)
+    foreach ($l in $labels) { if ($l -like 'agent:*' -and $l -ne $agentLabel) { $toRemove.Add($l) | Out-Null } }
+    $toRemove = @($toRemove | Select-Object -Unique)
+    if ($toRemove.Count -gt 0) {
+        $ghArgs = @('issue','edit', "$issueNum", '--repo', $repo)
+        foreach ($l in $toRemove) { $ghArgs += @('--remove-label', $l) }
+        [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "issue edit #$issueNum remove claim labels")
+    }
+
+    # Structured status comment
+    $marker = "<!-- harness-claim:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness claim cleared (T538/#705)"
+        "- task: $($Task.id)"
+        "- timestamp: $ts"
+        "- state: Ready"
+        "- reason: $Reason"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 (GitHub source-of-truth mode)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; removed = $toRemove; comment = $commentResult.action }
+}
+
+function Invoke-GitHubStatusPropagation {
+    # T538 (#705): fail-closed status propagation wrapper. Skips when not issue-backed.
+    # -LocalOnlyClaim is explicit offline maintenance bypass (warns).
+    param([string]$ProjectPath, [object]$Task, [string]$Status, [string]$Agent = '', [string]$Note = '', [switch]$ClearClaim)
+    if ($script:LocalOnlyClaim) {
+        Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$($Task.id)' status '$Status' - GitHub propagation SKIPPED."
+        return $null
+    }
+    $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
+    if (-not $backed) { return $null }
+    if ($ClearClaim) {
+        $null = Clear-GitHubIssueClaim -ProjectPath $ProjectPath -Task $Task -Agent $Agent -Reason $Note
+    }
+    return (Set-GitHubIssueStatus -ProjectPath $ProjectPath -Task $Task -Status $Status -Agent $Agent -Note $Note)
+}
+
+function Set-GitHubIssueStatus {
+    # Propagate task status to GitHub labels/comment. Never closes issues.
+    param([string]$ProjectPath, [object]$Task, [string]$Status, [string]$Agent = '', [string]$Note = '')
+    $ctx = Assert-GitHubIssueBackedClaim -ProjectPath $ProjectPath -Task $Task
+    if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
+    $repo = [string]$ctx.repo
+    $issueNum = [int]$ctx.issue
+    $ts = (Get-Date).ToUniversalTime().ToString('o')
+
+    $statusLabelMap = @{
+        'Ready' = 'harness:ready'
+        'Assigned' = 'harness:claimed'
+        'InProgress' = 'harness:in-progress'
+        'AwaitingVerification' = 'harness:awaiting-verification'
+        'Verified' = 'harness:verified'
+        'Completed' = 'harness:completed'
+        'Failed' = 'harness:failed'
+        'Blocked' = 'harness:blocked'
+    }
+    $allStatusLabels = @($statusLabelMap.Values | Select-Object -Unique)
+    $desired = $statusLabelMap[$Status]
+    if (-not $desired) { $desired = "harness:status-$($Status.ToLowerInvariant())" }
+
+    # Ensure desired label exists
+    $color = switch ($Status) {
+        'Ready' { 'c5def5' }
+        'Assigned' { '0e8a16' }
+        'InProgress' { 'fbca04' }
+        'AwaitingVerification' { 'd4c5f9' }
+        'Verified' { '0e8a16' }
+        'Completed' { '1d76db' }
+        'Failed' { 'b60205' }
+        'Blocked' { '5319e7' }
+        default { 'ededed' }
+    }
+    Ensure-GitHubLabel -Repo $repo -Name $desired -Color $color -Description "Harness status: $Status"
+
+    # Read current labels
+    $issue = Get-GitHubIssueState -Repo $repo -IssueNumber $issueNum
+    $labels = @()
+    if ($null -ne $issue -and $issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) {
+        $labels = @($issue.labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    }
+
+    # Remove other harness status labels (idempotent)
+    $toRemove = @($allStatusLabels | Where-Object { $_ -ne $desired -and $labels -contains $_ })
+    # On reap/ready, also clear claim labels
+    if ($Status -in @('Ready','Failed','Blocked','Completed')) {
+        if ($labels -contains 'harness:claimed' -and $desired -ne 'harness:claimed') { $toRemove += 'harness:claimed' }
+        foreach ($l in $labels) { if ($l -like 'agent:*') { $toRemove += $l } }
+    }
+    $toRemove = @($toRemove | Select-Object -Unique)
+
+    $ghArgs = @('issue','edit', "$issueNum", '--repo', $repo, '--add-label', $desired)
+    foreach ($l in $toRemove) { $ghArgs += @('--remove-label', $l) }
+    [void](Invoke-HarnessGhChecked -GhArgs $ghArgs -Context "issue edit #$issueNum status $Status")
+
+    # Structured status comment marker (one per task, latest-wins)
+    $marker = "<!-- harness-status:$($Task.id) -->"
+    $body = @(
+        $marker
+        "## Harness status (T538/#705)"
+        "- task: $($Task.id)"
+        "- status: $Status"
+        "- agent: $Agent"
+        "- timestamp: $ts"
+        "- note: $Note"
+        "- repo: $repo"
+        ''
+        '_Propagated by harness.ps1 (GitHub source-of-truth mode; issue not auto-closed)._'
+    ) -join "`n"
+    $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
+    return @{ propagated = $true; repo = $repo; issue = $issueNum; status = $Status; label = $desired; removed = $toRemove; comment = $commentResult.action }
+}
+
+function Get-GitHubStatusFromLabels {
+    param([object[]]$Labels)
+    $names = @($Labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    # Priority: more advanced/specific states first where unambiguous
+    if ($names -contains 'harness:completed') { return 'Completed' }
+    if ($names -contains 'harness:verified') { return 'Verified' }
+    if ($names -contains 'harness:awaiting-verification') { return 'AwaitingVerification' }
+    if ($names -contains 'harness:in-progress') { return 'InProgress' }
+    if ($names -contains 'harness:claimed') { return 'Assigned' }
+    if ($names -contains 'harness:failed') { return 'Failed' }
+    if ($names -contains 'harness:blocked') { return 'Blocked' }
+    if ($names -contains 'harness:ready') { return 'Ready' }
+    return $null
+}
+
+function Get-GitHubAgentFromLabelsOrComments {
+    param([object[]]$Labels, [object[]]$Comments, [string]$TaskId)
+    $names = @($Labels | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    $agentLabel = @($names | Where-Object { $_ -like 'agent:*' } | Select-Object -First 1)
+    if ($agentLabel.Count -gt 0) {
+        # label is agent:<sanitized>; prefer structured claim comment for exact agent name
+    }
+    # Prefer exact agent from structured claim comment (latest wins)
+    $exact = $null
+    foreach ($c in @($Comments)) {
+        $b = [string]$c.body
+        if (-not $b) { continue }
+        if ($b.Contains("<!-- harness-claim:$TaskId -->")) {
+            $m = [regex]::Match($b, '(?m)^- agent:\s*(.+?)\s*$')
+            if ($m.Success) { $exact = $m.Groups[1].Value.Trim() }
+        }
+    }
+    if ($exact) { return $exact }
+    if ($agentLabel.Count -gt 0) {
+        $v = [string]$agentLabel[0]
+        return $v.Substring('agent:'.Length)
+    }
+    return $null
+}
+
+function Sync-FromGitHub {
+    # T538 (#705): reconcile local mirror from GitHub issue state/labels/comments.
+    # Conflict-safe: never overwrite a locally Verified task with a stale GH label;
+    # report divergences explicitly. Local is mirror/cache; GitHub is source of truth.
+    param([string]$ProjectPath, [switch]$Quiet)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $State = Read-State $harnessDir
+    $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    $repo = $null
+    if ($tracker -and $tracker.repo) { $repo = [string]$tracker.repo }
+    $dirty = $false
+    $changes = New-Object System.Collections.Generic.List[string]
+    $divergences = New-Object System.Collections.Generic.List[string]
+
+    foreach ($t in @($State.tasks)) {
+        $issueNum = Resolve-TaskIssueNumber -Task $t
+        if ($issueNum -le 0) { continue }
+        $taskRepo = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $t
+        if (-not $taskRepo) { $taskRepo = $repo }
+        if (-not $taskRepo) {
+            $divergences.Add("DIVERGENCE $($t.id): issue #$issueNum has no resolvable repo; skipped") | Out-Null
+            continue
+        }
+        $issue = $null
+        try {
+            $issue = Get-GitHubIssueState -Repo $taskRepo -IssueNumber $issueNum
+        }
+        catch {
+            $divergences.Add("DIVERGENCE $($t.id): failed to read ${taskRepo}#$issueNum - $($_.Exception.Message)") | Out-Null
+            continue
+        }
+        $labels = @()
+        $comments = @()
+        $ghState = ''
+        if ($null -ne $issue) {
+            if ($issue.PSObject.Properties['labels'] -and $null -ne $issue.labels) { $labels = @($issue.labels) }
+            if ($issue.PSObject.Properties['comments'] -and $null -ne $issue.comments) { $comments = @($issue.comments) }
+            if ($issue.PSObject.Properties['state']) { $ghState = [string]$issue.state }
+        }
+        $ghStatus = Get-GitHubStatusFromLabels -Labels $labels
+        $ghAgent = Get-GitHubAgentFromLabelsOrComments -Labels $labels -Comments $comments -TaskId ([string]$t.id)
+        $localStatus = [string]$t.status
+
+        # Closed issue divergence (never auto-complete local; strict merge proof owns completion)
+        if ($ghState -eq 'closed' -and $localStatus -ne 'Completed') {
+            $divergences.Add("DIVERGENCE $($t.id): GH ${taskRepo}#$issueNum is closed but local status is $localStatus (no auto-complete; merge proof required)") | Out-Null
+        }
+
+        if (-not $ghStatus) {
+            # No harness status label - only report if labels exist but no harness label
+            continue
+        }
+
+        if ($localStatus -eq $ghStatus) {
+            # Still refresh agent mirror when missing locally but GH has it
+            if ($ghAgent -and -not $t.assignedAgent -and $ghStatus -in @('Assigned','InProgress','AwaitingVerification')) {
+                $t.assignedAgent = $ghAgent
+                $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+                $dirty = $true
+                $changes.Add("$($t.id): assignedAgent <- $ghAgent (from GH mirror)") | Out-Null
+            }
+            continue
+        }
+
+        # Conflict-safe rules
+        if ($localStatus -eq 'Verified' -and $ghStatus -in @('Ready','Assigned','InProgress','AwaitingVerification','Failed','Blocked')) {
+            $divergences.Add("DIVERGENCE $($t.id): local=Verified but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local Verified)") | Out-Null
+            continue
+        }
+        if ($localStatus -eq 'Completed' -and $ghStatus -ne 'Completed') {
+            $divergences.Add("DIVERGENCE $($t.id): local=Completed but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local Completed)") | Out-Null
+            continue
+        }
+        if ($localStatus -in @('InProgress','AwaitingVerification') -and $ghStatus -in @('Ready')) {
+            # GH says ready but local is actively in-flight - report divergence, do not regress silently
+            $divergences.Add("DIVERGENCE $($t.id): local=$localStatus but GH=${taskRepo}#$issueNum suggests $ghStatus (kept local; may need reap/reconcile)") | Out-Null
+            continue
+        }
+        if ($ghStatus -eq 'Completed' -and $localStatus -ne 'Completed') {
+            # Mirror completion state only as a mirror field update; do not bypass gates.
+            # We record the divergence and only update if local is already Verified.
+            if ($localStatus -eq 'Verified') {
+                $divergences.Add("DIVERGENCE $($t.id): GH=${taskRepo}#$issueNum says Completed but local is Verified (kept local Verified; use complete with merge proof)") | Out-Null
+            } else {
+                $divergences.Add("DIVERGENCE $($t.id): GH=${taskRepo}#$issueNum says Completed but local is $localStatus (kept local; no gate bypass)") | Out-Null
+            }
+            continue
+        }
+
+        # Safe mirror updates
+        $old = $localStatus
+        $t.status = $ghStatus
+        if ($ghAgent -and $ghStatus -in @('Assigned','InProgress','AwaitingVerification')) { $t.assignedAgent = $ghAgent }
+        if ($ghStatus -in @('Ready','Failed','Blocked') -and -not $ghAgent) {
+            # don't erase agent blindly; only clear when GH clearly indicates unclaimed/ready
+            if ($ghStatus -eq 'Ready') { $t.assignedAgent = $null; $t.claimedAt = $null }
+        }
+        $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $dirty = $true
+        $changes.Add("$($t.id): status $old -> $ghStatus (from GH ${taskRepo}#$issueNum)") | Out-Null
+        Write-Journal $harnessDir 'sync-from-github' $t.id "repo=$taskRepo issue=#$issueNum local=$old gh=$ghStatus agent='$ghAgent'"
+    }
+
+    if ($dirty) {
+        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        Write-State $State $harnessDir
+    }
+
+    if (-not $Quiet) {
+        Write-Output "sync-from-github: scanned mapped tasks (T538/#705)."
+        foreach ($c in $changes) { Write-Output "  CHANGE: $c" }
+        foreach ($d in $divergences) { Write-Output "  $d" }
+        if ($changes.Count -eq 0 -and $divergences.Count -eq 0) { Write-Output "  no changes, no divergences." }
+    }
+    return @{ changes = @($changes); divergences = @($divergences) }
+}
+
+function ConvertTo-ScopeFullPath {
+    # Absolute path with no trailing separator; $null on an invalid path.
+    param([string]$Path, [string]$Base)
+    if (-not $Path) { return $null }
+    try {
+        $p = $Path
+        if ($Base -and -not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $Base $p }
+        return ([System.IO.Path]::GetFullPath($p).TrimEnd('\', '/'))
+    }
+    catch { return $null }
+}
+
+function ConvertTo-CanonicalRoot {
+    # Accepts a project root, a .harness directory or a tasks.json path and
+    # returns the project root.
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    $p = $Path.TrimEnd('\', '/')
+    if ($p -match '[\\/]tasks\.json$') { $p = Split-Path -Parent $p }
+    if ((Split-Path -Leaf $p) -eq '.harness') { $p = Split-Path -Parent $p }
+    return $p
+}
+
+function Read-ScopeText {
+    # Raw text of an optional file; $null when absent.
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    return [string](Get-Content -LiteralPath $Path -Raw -ErrorAction Stop)
+}
+
+function ConvertTo-IssueTarget {
+    # Normalises a GitHub issue reference to an ordered @{ Repo; Number }.
+    # Accepted: '442', '#442', 'owner/repo#442',
+    #           'https://github.com/owner/repo/issues/442'.
+    param([string]$Target)
+    $res = [ordered]@{ Repo = ''; Number = 0 }
+    if (-not $Target) { return $res }
+    $t = $Target.Trim()
+    if ($t -match 'github\.com/(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/(?<num>\d+)') {
+        $res.Repo = [string]$Matches['repo']; $res.Number = [int]$Matches['num']; return $res
+    }
+    if ($t -match '^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<num>\d+)$') {
+        $res.Repo = [string]$Matches['repo']; $res.Number = [int]$Matches['num']; return $res
+    }
+    if ($t -match '^#?(?<num>\d+)$') { $res.Number = [int]$Matches['num'] }
+    return $res
+}
+
+function Get-TaskScopeDecision {
+    # T361 (issue #442): deterministic task-scope decision for one mutation.
+    #
+    # Classification of the project:
+    #   canonical     - it IS the canonical harness source: git remote is the
+    #                   canonical slug, .harness\canonical-source says
+    #                   'canonical'/'true'/'self', or -CanonicalSource resolves
+    #                   to this project path (the last only when no marker points
+    #                   elsewhere - an explicit value never downgrades a marker).
+    #   project-local - not canonical and harness-coupled: a .factory\factory.json
+    #                   layer exists, a .harness\canonical-source pointer exists,
+    #                   or .harness\engine-pin exists while a canonical source is
+    #                   resolvable. Its board must not carry canonical Tnnn ids.
+    #   ordinary      - a plain project board: never compared to the canonical
+    #                   board (its own T001 numbering is untouched).
+    #
+    # Refusals (project-local only, fail closed):
+    #   harness-task-id          target id exists on the canonical board
+    #   canonical-issue-target   issue target belongs to the canonical repo (or
+    #                            is a bare number linked to a canonical task)
+    #   cross-project-board      .factory\factory.json records another project path
+    #   canonical-board-unreadable  a canonical pointer exists but its board is
+    #                            missing, empty or unreadable - scope cannot be
+    #                            decided
+    #
+    # Pure: injectable inputs, no network/gh/clock; canonical board id and issue
+    # sets are sorted, so identical inputs produce identical output.
+    param(
+        [string]$ProjectPath = '',
+        [string]$GitRemote,
+        [string]$EnginePin,
+        [string]$FactoryManifestJson,
+        [string]$CanonicalSourceMarker,
+        [string]$CanonicalSource,
+        [string]$TaskId,
+        [string]$IssueTarget,
+        [string[]]$CanonicalTaskIds,
+        [int[]]$CanonicalIssueNumbers,
+        [string]$CanonicalSlug = $script:CanonicalHarnessSlug
+    )
+    $bound = $PSBoundParameters
+    $projFull = ConvertTo-ScopeFullPath -Path $ProjectPath -Base (Get-Location).Path
+
+    # Injectable inputs: a bound value wins; otherwise read the project's files.
+    if (-not $bound.ContainsKey('GitRemote')) {
+        $GitRemote = $(if ($projFull) { Get-ProjectGitRemoteSlug -ProjectRoot $projFull } else { $null })
+    }
+    if (-not $bound.ContainsKey('EnginePin')) {
+        $EnginePin = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.harness\engine-pin') } else { $null })
+    }
+    if (-not $bound.ContainsKey('FactoryManifestJson')) {
+        $FactoryManifestJson = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.factory\factory.json') } else { $null })
+    }
+    if (-not $bound.ContainsKey('CanonicalSourceMarker')) {
+        $CanonicalSourceMarker = $(if ($projFull) { Read-ScopeText -Path (Join-Path $projFull '.harness\canonical-source') } else { $null })
+    }
+
+    $slug = ConvertTo-GitRemoteSlug -Remote $CanonicalSlug
+    if (-not $slug) { $slug = $script:CanonicalHarnessSlug }
+
+    $marker = $null
+    if ($null -ne $CanonicalSourceMarker) { $marker = ([string]$CanonicalSourceMarker).Trim() }
+    $markerIsSelf = ($marker -in @('canonical', 'true', 'self'))
+    $markerPointsElsewhere = ($marker -and (-not $markerIsSelf))
+
+    # Canonical source pointers in precedence order: explicit -CanonicalSource,
+    # then the .harness\canonical-source marker. A pointer is either a repo slug
+    # (identity only) or a local path (board source). The explicit value never
+    # DOWNGRADES the marker: when it is a slug or an unusable path, the marker's
+    # local board remains the board source.
+    $slugPointers = @()
+    $rootPointers = @()
+    $explicitPointer = $null
+    if ($CanonicalSource) { $explicitPointer = $CanonicalSource.Trim() }
+    foreach ($ptr in @($explicitPointer, $(if ($markerPointsElsewhere) { $marker } else { $null }))) {
+        if (-not $ptr) { continue }
+        $ptrSlug = ConvertTo-GitRemoteSlug -Remote $ptr
+        if ($ptrSlug) { $slugPointers += $ptrSlug }
+        else {
+            $ptrRoot = ConvertTo-CanonicalRoot -Path (ConvertTo-ScopeFullPath -Path $ptr -Base $projFull)
+            if ($ptrRoot) { $rootPointers += $ptrRoot }
+        }
+    }
+    if ($slugPointers.Count) { $slug = $slugPointers[0] }
+
+    $remoteSlug = ConvertTo-GitRemoteSlug -Remote $GitRemote
+    $isCanonical = $markerIsSelf
+    if ($remoteSlug -and ($remoteSlug -eq $slug)) { $isCanonical = $true }
+    if ((-not $markerPointsElsewhere) -and $projFull) {
+        foreach ($rp in $rootPointers) {
+            if ((ConvertTo-ScopeFullPath -Path $rp -Base '') -eq $projFull) { $isCanonical = $true; break }
+        }
+    }
+
+    $hasFactory = -not [string]::IsNullOrWhiteSpace([string]$FactoryManifestJson)
+    $factoryProjectPath = $null
+    if ($hasFactory) {
+        try {
+            $factoryObj = ([string]$FactoryManifestJson) | ConvertFrom-Json
+            if ($factoryObj -and $factoryObj.PSObject.Properties['project'] -and $factoryObj.project.PSObject.Properties['path']) {
+                $factoryProjectPath = ConvertTo-ScopeFullPath -Path ([string]$factoryObj.project.path) -Base ''
+            }
+        }
+        catch { $factoryProjectPath = $null }
+    }
+    $hasPin = -not [string]::IsNullOrWhiteSpace([string]$EnginePin)
+    $hasMarker = [bool]$marker
+    $canonicalResolvable = ($rootPointers.Count -gt 0) -or $bound.ContainsKey('CanonicalTaskIds')
+
+    $class = 'ordinary'
+    if ($isCanonical) { $class = 'canonical' }
+    elseif ($hasFactory -or $hasMarker -or ($hasPin -and $canonicalResolvable)) { $class = 'project-local' }
+
+    # Canonical board id + linked-issue sets (only needed for a project-local copy).
+    # Fail closed: a designated canonical board that is missing, empty or
+    # unreadable refuses the mutation - scope cannot be decided.
+    $boardIds = @()
+    $issueNums = @()
+    $boardKnown = $false
+    $boardError = $null
+    $canonRoot = $null
+    if ($class -eq 'project-local') {
+        if ($bound.ContainsKey('CanonicalTaskIds')) {
+            $boardKnown = $true
+            $boardIds = @($CanonicalTaskIds | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            if ($bound.ContainsKey('CanonicalIssueNumbers')) { $issueNums = @($CanonicalIssueNumbers | ForEach-Object { [int]$_ } | Sort-Object -Unique) }
+            if (-not $boardIds.Count) { $boardError = 'canonical board id set is empty' }
+        }
+        else {
+            $tried = @()
+            $bad = @()
+            foreach ($rp in @($rootPointers | Select-Object -Unique)) {
+                $boardPath = Join-Path $rp '.harness\tasks.json'
+                $tried += $boardPath
+                if (-not (Test-Path -LiteralPath $boardPath)) { continue }
+                try {
+                    $board = (Get-Content -LiteralPath $boardPath -Raw -Encoding UTF8) | ConvertFrom-Json
+                    $ids = @($board.tasks | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
+                    if (-not $ids.Count) { $bad += "$boardPath (empty board)"; continue }
+                    $boardKnown = $true
+                    $boardIds = $ids
+                    $issueNums = @($board.tasks | Where-Object { $null -ne $_ -and $null -ne $_.issue -and ([string]$_.issue) -match '^\d+$' } | ForEach-Object { [int]$_.issue } | Sort-Object -Unique)
+                    $canonRoot = $rp
+                    break
+                }
+                catch { $bad += "$boardPath ($($_.Exception.Message))" }
+            }
+            if (-not $boardKnown -and $tried.Count) {
+                if ($bad.Count) { $boardError = "canonical board is unreadable or empty: $($bad -join '; ')" }
+                else { $boardError = "canonical board not found: $($tried -join ', ')" }
+            }
+        }
+    }
+
+    $task = ''
+    if ($TaskId) { $task = ([string]$TaskId).Trim() }
+    $code = 'ok'
+    $reason = ''
+
+    if ($class -eq 'project-local') {
+        $target = ConvertTo-IssueTarget -Target $IssueTarget
+        if ($boardError) {
+            $code = 'canonical-board-unreadable'
+            $reason = "T361 task-scope guard: refusing '$task' for '$projFull': $boardError. This project is a project-local harness copy and its canonical source is configured but unreadable, so task scope cannot be decided (fail closed). Fix or remove .harness\canonical-source / -CanonicalSource."
+        }
+        elseif ($task -and $boardKnown -and ($boardIds -ccontains $task)) {
+            $code = 'harness-task-id'
+            $reason = "T361 task-scope guard: refusing '$task' in project-local harness copy '$projFull': '$task' is a canonical harness board task ID. Sessions in projects using a copy of the harness must never create, claim, start, verify or complete harness/factory tasks, and project-local boards hold only this project's own tasks. Use a project-unique ID (e.g. '<PROJECT>-001') or work in the canonical harness source repository."
+        }
+        elseif ($target.Repo -and ($target.Repo -eq $slug)) {
+            $code = 'canonical-issue-target'
+            $reason = "T361 task-scope guard: refusing GitHub target '$IssueTarget' in project-local harness copy '$projFull': it belongs to the canonical harness repository ($slug). Harness issues/PRs are filed and commented on only from the canonical harness source repository; use this project's own issue tracker here."
+        }
+        elseif (($target.Number -gt 0) -and (-not $target.Repo) -and $boardKnown -and ($issueNums -ccontains $target.Number)) {
+            $code = 'canonical-issue-target'
+            $reason = "T361 task-scope guard: refusing bare issue number '#$($target.Number)' in project-local harness copy '$projFull': that number is linked to a canonical harness task and cannot be distinguished from $slug's tracker. Reference this project's own issue unambiguously ('owner/repo#N') or use a number the canonical board does not use."
+        }
+        if (($code -eq 'ok') -and $factoryProjectPath -and $projFull -and ($factoryProjectPath -ne $projFull)) {
+            $code = 'cross-project-board'
+            $reason = "T361 task-scope guard: refusing board mutation at '$projFull': the Factory layer (.factory\factory.json) records project path '$factoryProjectPath'. Board path and Factory layer disagree (moved or copied project), so this board path crosses projects. Reinstall the layer for this path (factory.ps1 install -Project '$projFull' -Force) or run against the recorded project."
+        }
+    }
+
+    return [pscustomobject]@{
+        Class                 = $class
+        Allowed               = ($code -eq 'ok')
+        Code                  = $code
+        Reason                = $reason
+        CanonicalSlug         = $slug
+        CanonicalRoot         = [string]$canonRoot
+        CanonicalTaskIds      = @($boardIds)
+        CanonicalIssueNumbers = @($issueNums)
+        TaskId                = $task
+        IssueTarget           = [string]$IssueTarget
+    }
+}
+
+function Assert-TaskScope {
+    # T361 (issue #442): refuse harness/factory task work in a project-local
+    # harness copy. Called by mutation verbs BEFORE any state or journal write,
+    # so a refusal is side-effect free.
+    param([string]$ProjectPath, [string]$TaskId, [string]$IssueTarget)
+    $decision = Get-TaskScopeDecision -ProjectPath $ProjectPath -TaskId $TaskId -IssueTarget $IssueTarget -CanonicalSource $CanonicalSource
+    if (-not $decision.Allowed) { throw $decision.Reason }
+}
+
+function Assert-TaskScopeBoard {
+    # T361 (issue #442): board-wide mutation guard for verbs without a single
+    # -Id (sync, reap). In a project-local harness copy, refuse the whole
+    # board-wide operation when the board carries canonical harness task ids,
+    # or when the designated canonical board cannot be read (fail closed).
+    param([string]$ProjectPath)
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    if (-not (Test-Path -LiteralPath (Join-Path $harnessDir 'tasks.json'))) { return }
+    $decision = Get-TaskScopeDecision -ProjectPath $ProjectPath -CanonicalSource $CanonicalSource
+    if ($decision.Class -ne 'project-local') { return }
+    if (-not $decision.Allowed) { throw $decision.Reason }
+    $State = Read-State $harnessDir
+    $hits = @($State.tasks | ForEach-Object { [string]$_.id } | Where-Object { @($decision.CanonicalTaskIds) -ccontains $_ } | Sort-Object -Unique)
+    if ($hits.Count) {
+        throw "T361 task-scope guard: refusing board-wide operation on project-local harness copy '$ProjectPath': the board contains canonical harness task id(s): $($hits -join ', '). Project-local boards hold only this project's tasks - remove/rename them, or work in the canonical harness source repository."
+    }
+}
+
 # ---------------------------------------------------------------- T030 (issue #82): global pause state (authoritative, shared)
 
 function Get-GlobalPauseStatePath {
     param([string]$Override)
     if ($Override) { return $Override }
+    # T563 (#674): isolated state root owns its own global-pause.json + lock so
+    # concurrent suites cannot collide on the shared pause state (Mode 5 / T497).
+    if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+        return (Join-Path ([System.IO.Path]::GetFullPath($StateRoot)) 'global-pause.json')
+    }
     # Default: beside the engine's orchestration dir -> orchestration/state/global-pause.json
     return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\global-pause.json')
 }
@@ -1384,6 +2952,7 @@ $script:OperationRiskTable = [ordered]@{
     'verify-batch'  = 'ordinary write'   # T238/#330: batched stage verdicts, ONE journal event + ONE state write
     'complete'      = 'ordinary write'
     'reopen'        = 'ordinary write'
+    'reassign'      = 'ordinary write'   # T456/#574: wrong-identity recovery, journal-first
     'unblock'       = 'ordinary write'
     'pause'         = 'ordinary write'
     'resume'        = 'ordinary write'
@@ -1495,10 +3064,16 @@ function Get-AdmissionChangedFiles {
     if (-not $Base -or -not $Head) {
         throw 'merge-admission needs a diff source: -Files <list>, or -Base <ref> -Head <ref> (git diff). Refusing (fail closed).'
     }
+    # EAP Continue around native git call: PS5.1 turns stderr 2>&1 into terminating
+    # ErrorRecord under EAP Stop (C4/T509). Preserve fail-closed semantics.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try { $out = @(git -C $ProjectRoot diff --name-status -M "$Base...$Head" 2>&1) }
-    catch { throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
-    if ($LASTEXITCODE -ne 0) {
-        throw "merge-admission: git diff '$Base...$Head' failed (exit $LASTEXITCODE): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
+    catch { $ErrorActionPreference = $prevEap; throw "merge-admission: git unavailable for diff '$Base...$Head': $($_.Exception.Message). Refusing (fail closed)." }
+    $gitExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($gitExit -ne 0) {
+        throw "merge-admission: git diff '$Base...$Head' failed (exit $gitExit): $(@($out | ForEach-Object { "$_" }) -join ' '). Refusing (fail closed)."
     }
     $result = @()
     foreach ($line in $out) {
@@ -1530,6 +3105,15 @@ function Invoke-MergeAdmission {
     #      paths; dependency manifests) - advisory, recorded on the record;
     #   3. test-coverage evidence: the owning task's impl-done handoff must
     #      carry 'tests' (missing = hard reject); 'commands' absence is a flag.
+    #      T564 (issue #727) repair path: a task that is ALREADY Verified (or
+    #      Completed) whose handoff was lost/incomplete (e.g. a journal rebuild
+    #      never reconstructs the handoff block) can be admitted through the
+    #      DOCUMENTED repair path - mandatory non-empty -RepairReason, a
+    #      post-Verified status, and surviving external verification records on
+    #      the task. The repair is recorded on the admission record and
+    #      journalled; every other missing-handoff case (never-verified /
+    #      in-progress / no reason) still hard-rejects, and repair NEVER
+    #      overrides other reject reasons (overlap, flags are unaffected).
     # Verdict ACCEPT/REJECT with reasons is persisted under
     # .harness\evidence\admission\<id>-<ref>\record.json (linked to task + ref,
     # independently reviewable). REJECT: record persisted (the refusal artifact),
@@ -1539,6 +3123,8 @@ function Invoke-MergeAdmission {
     if (-not $Id) { throw 'merge-admission requires -Id (the owning board task the admission record is linked to).' }
     if (-not $Ref) { throw 'merge-admission requires -Ref (the diff reference: branch name or diff id).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
@@ -1578,8 +3164,32 @@ function Invoke-MergeAdmission {
     }
 
     # 3. Test-coverage evidence on the owning task (impl-done handoff, FR-10).
+    #    T564 (issue #727): the repair path is eligible ONLY when the task is
+    #    post-Verified, carries external verification records, AND a mandatory
+    #    non-empty -RepairReason is supplied; anything ambiguous fails closed
+    #    into the normal coverage rejection (a supplied-but-ineligible repair
+    #    attempt is documented on the record, never silently ignored).
     $handoff = $t.handoff
-    if (-not ($handoff -and $handoff.tests)) { $reasons += 'coverage:missing-tests' }
+    $repair = $null
+    $repairAttempted = $false
+    if (-not ($handoff -and $handoff.tests)) {
+        $repairEligible = (
+            $t.status -in @('Verified', 'Completed') -and
+            @($t.verification).Count -gt 0 -and
+            -not [string]::IsNullOrWhiteSpace($RepairReason)
+        )
+        if ($repairEligible) {
+            $repair = [ordered]@{
+                reason         = (([string]$RepairReason).Trim() -replace '\s+', ' ')
+                taskStatus     = [string]$t.status
+                verifiedStages = @(@($t.verification | ForEach-Object { [int]$_['stage'] }) | Sort-Object -Unique)
+            }
+        }
+        else {
+            $reasons += 'coverage:missing-tests'
+            if (-not [string]::IsNullOrWhiteSpace($RepairReason)) { $repairAttempted = $true }
+        }
+    }
     if (-not ($handoff -and $handoff.commands)) { $flags += 'coverage:no-commands-recorded' }
 
     # Verdict + persisted record (the artifact - written for BOTH outcomes so a
@@ -1605,6 +3215,8 @@ function Invoke-MergeAdmission {
             tests    = $(if ($handoff) { [string]$handoff.tests } else { $null })
             commands = $(if ($handoff) { [string]$handoff.commands } else { $null })
         }
+        repair        = $(if ($repair) { $repair } else { $null })          # T564/#727: documented repair evidence (null = none)
+        repairAttempted = $repairAttempted                                 # T564/#727: -RepairReason supplied but ineligible (fail closed)
         reasons       = $reasons
         recordPath    = $recordRel
     }
@@ -1616,7 +3228,12 @@ function Invoke-MergeAdmission {
         throw "merge-admission REJECTED for task '$Id' ref '$Ref' (record: $recordRel): $($reasons -join '; '). Resolve the reasons and re-run."
     }
     # ACCEPT: journal the reference (FR-09 'event' pattern) - the only journal write.
-    Write-Journal $harnessDir 'event' $Id "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    # T564 (issue #727): a repair-path acceptance is auditable in the same event
+    # (repair=yes + the documented reason; quotes stripped, whitespace collapsed
+    # so the reason cannot forge journal structure).
+    $admEvt = "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    if ($repair) { $admEvt += " repair=yes repairReason='$(([string]$repair.reason) -replace "'", '')'" }
+    Write-Journal $harnessDir 'event' $Id $admEvt
     # I85E (4.4): link the admission record to the task's checkpoint manifest when
     # one exists (task <-> admission <-> checkpoint linkage). Additive; journal-
     # first - the event above is the authoritative record, the manifest the derived
@@ -1973,6 +3590,8 @@ function Restore-TaskChanges {
     param([string]$ProjectPath)
     if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
     $State = Read-State $harnessDir
     $null = Find-Task $State $Id          # unknown task -> throw (the board stays authoritative)
@@ -2369,6 +3988,8 @@ function Record-Receipt {
         return
     }
     # ---- record mode ----
+    # T361 (issue #442): task-scope isolation guard (read mode above stays read-only).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $t.id
     if (-not $Kind) { throw 'Missing -Kind (invoke|result|verify)' }
     if ($Kind -notin @('invoke', 'result', 'verify')) { throw "-Kind must be invoke|result|verify" }
     if ($Kind -eq 'invoke') {
@@ -2435,6 +4056,22 @@ function Invoke-AgentBudget {
     return @{ Output = $out; ExitCode = $code }
 }
 
+function Release-TaskCompleteGuard {
+    param([string]$HarnessDir, [string]$TaskId)
+    if (-not $TaskId) { return }
+    $guardScript = $script:TaskCompleteGuardScript
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) {
+        $guardScript = Resolve-TaskCompleteGuardScript
+    }
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
+    $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
+    if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }
+    finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+}
+
 function Acquire-AgentBudgetSlot {
     param([string]$HarnessDir, [string]$Kind, [string]$Owner, [string]$TaskId, [string]$ParentSlot)
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
@@ -2453,12 +4090,181 @@ function Release-AgentBudgetSlot {
     Invoke-AgentBudget -Arguments $args | Out-Null
 }
 
-function Claim-Task {
+function Assert-D224NoDuplicateSession {
+    # T409 (#513): fail-closed D-224 guard. If the canonical 429-swap ledger has
+    # an active/swapped session for this task, refuse to claim/start a duplicate
+    # worker; the orchestrator must resume that sessionID with the next model.
+    param([string]$TaskId, [string]$HarnessDir)
+    $ledgerPath = Join-Path $HarnessDir 'agent-fallback-ledger.json'
+    if (-not (Test-Path -LiteralPath $ledgerPath)) { return }
+    try { $ledger = Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json } catch { return }
+    if ($null -eq $ledger -or $null -eq $ledger.entries) { return }
+    $entryProp = $ledger.entries.PSObject.Properties[$TaskId]
+    $e = if ($null -ne $entryProp) { $entryProp.Value } else { $null }
+    if ($null -eq $e -or $e.status -notin @('active','swapped')) { return }
+    $next = if ($e.nextModel) { $e.nextModel } else { $e.originalModel }
+    throw "D-224 refusal: task '$TaskId' already has active session '$($e.sessionId)' (status=$($e.status), next_model=$next). Resume that sessionID with the next fallback_chain model instead of spawning a duplicate worker; close the session ledger entry only after terminal completion."
+}
+function Invoke-OwnerCommand {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    $act = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action.Trim().ToLowerInvariant() }
+    $sid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
+    $hostName = Resolve-OwnerHost -ExplicitHost $OwnerHost
+    $ttl = [int]$OwnerTtlMinutes
+    if ($ttl -lt 1) { throw "OwnerTtlMinutes must be >= 1 (got $ttl)." }
+    $owner = Read-OwnerState -HarnessDir $harnessDir
+    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
+    $label = Format-OwnerLabel $owner
+
+    switch ($act) {
+        'status' {
+            $live = $false
+            $reason = 'no-owner'
+            if ($null -ne $owner) { $live = -not $staleness.stale; $reason = $staleness.reason }
+            Write-Output "owner.exists=$([bool]($null -ne $owner))"
+            Write-Output "owner.live=$live"
+            Write-Output "owner.reason=$reason"
+            Write-Output "owner.ttlMinutes=$ttl"
+            if ($null -ne $owner) {
+                Write-Output "owner.sessionID=$([string](Get-OwnerField $owner 'sessionID'))"
+                Write-Output "owner.host=$([string](Get-OwnerField $owner 'host'))"
+                Write-Output "owner.pid=$([string](Get-OwnerField $owner 'pid'))"
+                Write-Output "owner.acquiredAt=$([string](Get-OwnerField $owner 'acquiredAt'))"
+                Write-Output "owner.heartbeatAt=$([string](Get-OwnerField $owner 'heartbeatAt'))"
+            }
+            return
+        }
+        'acquire' {
+            if (-not $sid) { throw "owner acquire requires -SessionID." }
+            if ($null -ne $owner -and -not $staleness.stale) {
+                $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+                if ($ownerSid.Trim() -eq $sid) {
+                    # Idempotent re-acquire/heartbeat for same live owner.
+                    $now = (Get-Date).ToUniversalTime().ToString('o')
+                    $updated = [ordered]@{
+                        sessionID = $ownerSid
+                        host = $hostName
+                        pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+                        acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
+                        heartbeatAt = $now
+                    }
+                    Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
+                    Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent"
+                    Write-Output "OWNER-ACQUIRED: idempotent (same live session) sessionID='$sid' host='$hostName' pid=$PID"
+                    return
+                }
+                throw "OWNER-CONFLICT: cannot acquire: project board is owned by a different live session ($label). Stand down or use -Action takeover -SessionID '$sid' -Reason '<why>' only after the owner is stale/dead."
+            }
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $obj = [ordered]@{
+                sessionID = $sid
+                host = $hostName
+                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+                acquiredAt = $now
+                heartbeatAt = $now
+            }
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $obj
+            $prev = if ($null -eq $owner) { 'none' } else { "stale:$($staleness.reason)" }
+            Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prev'"
+            Write-Output "OWNER-ACQUIRED: sessionID='$sid' host='$hostName' pid=$PID ttlMinutes=$ttl"
+            return
+        }
+        'heartbeat' {
+            if (-not $sid) { throw "owner heartbeat requires -SessionID." }
+            if ($null -eq $owner) { throw "OWNER-CONFLICT: cannot heartbeat: no owner lease exists. Use -Action acquire -SessionID '$sid'." }
+            $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+            if ($ownerSid.Trim() -ne $sid) {
+                if (-not $staleness.stale) {
+                    throw "OWNER-CONFLICT: cannot heartbeat: project board is owned by a different live session ($label). Caller sessionID='$sid'."
+                }
+                throw "OWNER-CONFLICT: cannot heartbeat stale lease owned by a different session ($label). Use -Action takeover -SessionID '$sid' -Reason '<why>'."
+            }
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $updated = [ordered]@{
+                sessionID = $ownerSid
+                host = $hostName
+                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+                acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
+                heartbeatAt = $now
+            }
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
+            Write-Journal $harnessDir 'owner-heartbeat' '' "sessionID='$sid' host='$hostName' pid=$PID"
+            Write-Output "OWNER-HEARTBEAT: sessionID='$sid' host='$hostName' pid=$PID at=$now"
+            return
+        }
+        'release' {
+            if (-not $sid) { throw "owner release requires -SessionID." }
+            if ($null -eq $owner) {
+                Write-Output "OWNER-RELEASED: no owner lease present (idempotent)."
+                return
+            }
+            $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+            if ($ownerSid.Trim() -ne $sid) {
+                if (-not $staleness.stale) {
+                    throw "OWNER-CONFLICT: cannot release: project board is owned by a different live session ($label). Caller sessionID='$sid'."
+                }
+                throw "OWNER-CONFLICT: cannot release stale lease owned by a different session ($label). Use -Action takeover with -Reason if takeover is intended."
+            }
+            Remove-OwnerState -HarnessDir $harnessDir
+            Write-Journal $harnessDir 'owner-release' '' "sessionID='$sid' host='$hostName' pid=$PID"
+            Write-Output "OWNER-RELEASED: sessionID='$sid' host='$hostName'"
+            return
+        }
+        'takeover' {
+            if (-not $sid) { throw "owner takeover requires -SessionID." }
+            if (-not $Reason) { throw "owner takeover requires -Reason (destructive/bypass class; justification is mandatory)." }
+            if ($null -ne $owner -and -not $staleness.stale) {
+                $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+                if ($ownerSid.Trim() -eq $sid) {
+                    # Same live owner: treat as heartbeat/idempotent acquire.
+                    $now = (Get-Date).ToUniversalTime().ToString('o')
+                    $updated = [ordered]@{
+                        sessionID = $ownerSid
+                        host = $hostName
+                        pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+                        acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
+                        heartbeatAt = $now
+                    }
+                    Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
+                    Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent reason='$Reason'"
+                    Write-Output "OWNER-TAKEOVER: idempotent (same live session) sessionID='$sid' host='$hostName'"
+                    return
+                }
+                throw "OWNER-CONFLICT: cannot takeover: project board is owned by a different LIVE session ($label). Takeover is allowed only when the owner is stale/dead. Stop the owning session or wait for TTL expiry."
+            }
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $prev = if ($null -eq $owner) { 'none' } else { $label }
+            $obj = [ordered]@{
+                sessionID = $sid
+                host = $hostName
+                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+                acquiredAt = $now
+                heartbeatAt = $now
+            }
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $obj
+            Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prev' reason='$Reason'"
+            Write-Output "OWNER-TAKEOVER: sessionID='$sid' host='$hostName' pid=$PID previous=[$prev] reason='$Reason'"
+            return
+        }
+        default {
+            throw "Unknown owner -Action '$Action'. Supported: status, acquire, heartbeat, release, takeover."
+        }
+    }
+}
+
+function Claim-Task {
+    param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'claim' | Out-Null
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
+    # T361 (issue #442): task-scope isolation guard (before any state/budget write).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     # T030 (issue #82): global pause gate.
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
@@ -2466,7 +4272,28 @@ function Claim-Task {
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
+    # T500 (#645): reject cross-session claim when task is already in-flight under a
+    # different LIVE sessionID (owner lease liveness is the signal).
+    $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
+    $callerHost = Resolve-OwnerHost -ExplicitHost $OwnerHost
+    $taskSid = ''
+    if ($null -ne $t.sessionID) { $taskSid = [string]$t.sessionID }
+    $ownerState = Read-OwnerState -HarnessDir $harnessDir
+    $ownerLive = $false
+    $ownerSid = ''
+    if ($null -ne $ownerState) {
+        $ownerSid = [string](Get-OwnerField $ownerState 'sessionID')
+        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $OwnerTtlMinutes
+        $ownerLive = -not $st.stale
+    }
+    if ($t.status -in @('Assigned', 'InProgress', 'AwaitingVerification') -and -not [string]::IsNullOrWhiteSpace($taskSid) -and $taskSid -ne $callerSid) {
+        $taskSessionLive = $ownerLive -and ($ownerSid.Trim() -eq $taskSid.Trim())
+        if ($taskSessionLive) {
+            throw "Cannot claim task '$Id': task is $($t.status) under a different live sessionID '$taskSid' (host='$($t.host)'). Caller sessionID='$callerSid'. Stand down or coordinate takeover."
+        }
+    }
     if ($t.status -ne 'Ready') { throw "Cannot claim task '$Id' in status $($t.status); must be Ready." }
+    Assert-D224NoDuplicateSession -TaskId $Id -HarnessDir $harnessDir
     if (-not $Agent) { throw 'Missing -Agent' }
     $conflicts = Test-FileConflict $State $t
     if ($conflicts.Count -gt 0 -and -not $Force) {
@@ -2478,12 +4305,29 @@ function Claim-Task {
         # ANY state change and ANY journal write.
         throw "claim -Force on '$Id' requires -Reason: conflict-bypass is a destructive/bypass operation and must be justified."
     }
+    # T538 (#705): GitHub is source of truth for claims. Propagate to GH BEFORE any
+    # local mutation/budget-slot acquisition. Fail closed for issue-backed tasks when
+    # gh is unavailable/fails or issue linkage is missing. -LocalOnlyClaim is an
+    # explicit offline-maintenance bypass (warning, never default).
+    $ghClaim = $null
+    if ($script:LocalOnlyClaim) {
+        Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$Id' - GitHub claim propagation SKIPPED (local-only maintenance mode)."
+    }
+    else {
+        $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
+        if ($isBacked) {
+            $ghClaim = Set-GitHubIssueClaim -ProjectPath $ProjectPath -Task $t -Agent $Agent -SessionId $callerSid
+        }
+    }
     # T076 (#168): acquire a global active-agent budget slot before claim (after validations).
     $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.agentSlot = $slotId
     $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
+    # T500 (#645): session identity on claim (backward-compatible; null/empty on legacy claims).
+    $t.sessionID = $(if ([string]::IsNullOrWhiteSpace($callerSid)) { $null } else { $callerSid })
+    $t.host = $(if ([string]::IsNullOrWhiteSpace($callerHost)) { $null } else { $callerHost })
     if ($WorkerPid -gt 0) {
         $t.workerPid = $WorkerPid
         # Record process identity (pid + start time) so reap can distinguish the
@@ -2501,26 +4345,228 @@ function Claim-Task {
     # I85B (issue #85 batch 1): a forced claim's reason is journalled alongside
     # the conflicts detail (destructive/bypass class - justification is evidence).
     $forcePart = if ($Force -and $Reason) { " forceReason='$Reason'" } else { '' }
-    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart"
+    $sessionPart = if ([string]::IsNullOrWhiteSpace($callerSid)) { '' } else { " sessionID='$callerSid' host='$callerHost'" }
+    $ghPart = ''
+    if ($null -ne $ghClaim -and $ghClaim.propagated) { $ghPart = " ghIssue=#$($ghClaim.issue) ghRepo=$($ghClaim.repo)" }
+    elseif ($script:LocalOnlyClaim) { $ghPart = " ghLocalOnly=true" }
+    Write-Journal $harnessDir 'claim' $Id "agent=$Agent pid=$WorkerPid slot=$slotId conflicts=[$($conflicts -join ';')]$forcePart$sessionPart$ghPart"
     Write-State $State $harnessDir
-    Write-Output "$Id -> Assigned ($Agent)"
+    $ghMsg = ''
+    if ($null -ne $ghClaim -and $ghClaim.propagated) { $ghMsg = " [gh: $($ghClaim.repo)#$($ghClaim.issue) label=$($ghClaim.agentLabel)]" }
+    elseif ($script:LocalOnlyClaim) { $ghMsg = ' [gh: local-only-bypass]' }
+    Write-Output "$Id -> Assigned ($Agent)$ghMsg"
 }
 
 function Start-Task {
     param([string]$ProjectPath)
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'start' | Out-Null
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
+    Assert-D224NoDuplicateSession -TaskId $Id -HarnessDir $harnessDir
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'InProgress' -Agent ([string]$t.assignedAgent) -Note 'start'
     Set-TaskStatus $State $t 'InProgress' $harnessDir 'start' "started by $($t.assignedAgent)"
     Write-Output "$Id -> InProgress"
+}
+
+function Get-PsParseErrors {
+    # T370 (#457): self-contained PowerShell AST parse for the impl-done syntax
+    # gate. Deliberately reimplemented INSIDE the engine (same
+    # [System.Management.Automation.Language.Parser]::ParseFile contract as
+    # tools/syntax-guard.ps1) so the engine never depends on a tools/ shim path:
+    # engine files install standalone into an orchestration/harness tree.
+    # ParseFile only reads the file - the target script is NEVER executed.
+    # Returns @() of @{ File; Line; Column; Message } for every parse error.
+    param([string]$FilePath)
+    $errs = @()
+    if ([string]::IsNullOrWhiteSpace($FilePath)) { return $errs }
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $errs }
+    $resolved = (Resolve-Path -LiteralPath $FilePath).Path
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($resolved, [ref]$tokens, [ref]$parseErrors)
+    foreach ($e in @($parseErrors)) {
+        if ($null -eq $e) { continue }
+        $line = 0
+        $col = 0
+        if ($null -ne $e.Extent) { $line = [int]$e.Extent.StartLineNumber; $col = [int]$e.Extent.StartColumnNumber }
+        $errs += [PSCustomObject]@{ File = $resolved; Line = $line; Column = $col; Message = [string]$e.Message }
+    }
+    return $errs
+}
+
+function Test-ImplDoneSyntaxFullTree {
+    # T370 (#457): full-tree parse trigger - any changed path is an engine or
+    # tool path (source or installed layout: engine, harness install dir,
+    # tools/, factory-tools module).
+    param([string[]]$ChangedFiles)
+    foreach ($f in @($ChangedFiles)) {
+        $norm = ([string]$f).Replace('\', '/').ToLowerInvariant()
+        while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+        if ($norm.StartsWith('modules/factory-core/engine/') -or
+            $norm.StartsWith('orchestration/harness/') -or
+            $norm.StartsWith('tools/') -or
+            $norm.StartsWith('modules/factory-tools/')) { return $true }
+    }
+    return $false
+}
+
+function Get-ImplDoneSyntaxTargets {
+    # T370 (#457): which .ps1 files impl-done must parse.
+    #   changed-file mode: every changed .ps1 that still exists on disk (a
+    #                      deleted file has nothing to parse);
+    #   FULL-TREE mode   : when any changed path is an engine/tool path, the
+    #                      whole project tree is parsed - a syntax error
+    #                      anywhere would ship with the change.
+    # Deterministic: Get-ChildItem order, no duplicates.
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = [System.Collections.Generic.List[string]]::new()
+    $fullTree = Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles
+    if ($fullTree) {
+        $rootResolved = (Resolve-Path -LiteralPath $ProjectRoot).Path
+        # Same skip set as tools/syntax-guard.ps1 defaults (no generated/VCS trees).
+        $skipDirs = @('.git', '.harness', 'node_modules', 'worktrees')
+        $items = @(Get-ChildItem -LiteralPath $rootResolved -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { [System.IO.Path]::GetExtension($_.Name) -ieq '.ps1' })
+        foreach ($item in $items) {
+            $full = [string]$item.FullName
+            $rel = $full
+            if ($full.StartsWith($rootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $rel = $full.Substring($rootResolved.Length).TrimStart('\', '/')
+            }
+            $skip = $false
+            foreach ($seg in @($rel -split '[\\/]')) {
+                if ($skipDirs -contains $seg) { $skip = $true; break }
+            }
+            if ($skip) { continue }
+            if (-not $targets.Contains($full)) { $targets.Add($full) }
+        }
+    }
+    else {
+        foreach ($f in @($ChangedFiles)) {
+            $rel = ([string]$f).Replace('\', '/')
+            if ([System.IO.Path]::GetExtension($rel) -ine '.ps1') { continue }
+            $full = Join-Path $ProjectRoot ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+                if (-not $targets.Contains($full)) { $targets.Add($full) }
+            }
+        }
+    }
+    return @($targets.ToArray())
+}
+
+function Assert-ImplDoneSyntax {
+    # T370 (#457): refuse impl-done when a .ps1 in scope does not parse.
+    # Runs BEFORE any state/journal/checkpoint mutation: a refusal leaves the
+    # board, the journal and the checkpoint manifest untouched (fail closed).
+    param([string]$ProjectRoot, [string[]]$ChangedFiles)
+    $targets = @(Get-ImplDoneSyntaxTargets -ProjectRoot $ProjectRoot -ChangedFiles $ChangedFiles)
+    $lines = @()
+    foreach ($path in $targets) {
+        foreach ($e in @(Get-PsParseErrors -FilePath $path)) {
+            $lines += ('{0}:{1}:{2}: {3}' -f $e.File, $e.Line, $e.Column, $e.Message)
+        }
+    }
+    if ($lines.Count -gt 0) {
+        $mode = 'changed .ps1'
+        if (Test-ImplDoneSyntaxFullTree -ChangedFiles $ChangedFiles) { $mode = 'full tree (engine/tool change)' }
+        throw ("impl-done refused: syntax error ({0} parse error(s) in {1} file(s) checked, {2} mode):`n{3}" -f $lines.Count, $targets.Count, $mode, ($lines -join [Environment]::NewLine))
+    }
+}
+
+function Get-AcceptanceChecklist {
+    # T565 (issue #731): parse + validate the impl-done acceptance-criteria-to-
+    # artifact checklist (-AcceptanceChecklist). Returns the NORMALIZED
+    # 'AC<index>=<artifact>' string (';' separated), or $null when no checklist
+    # was supplied. Throws on any malformed/uncovering input (fail closed, before
+    # any state/journal/manifest write; the caller journals the refusal).
+    #
+    # Semantics (the exact contract this engine implements):
+    #   1. Criteria source: the task's free-text `accept` field (declared at
+    #      `add -Accept`), split on ';' - trimmed, non-empty fragments are the
+    #      task's acceptance criteria, indexed AC1..ACn in order. A task with no
+    #      `accept` text declares NO criteria.
+    #   2. When criteria ARE declared, a supplied checklist MUST map every one:
+    #      keys are exactly AC1..ACn (each exactly once, none missing, no
+    #      extras; matching is case-insensitive) and every artifact must be
+    #      non-empty. An unmapped criterion is a REFUSAL whose diagnostic names
+    #      the missing key(s) - fail closed.
+    #   3. When NO criteria are declared, a supplied checklist is recorded
+    #      verbatim (free-form, unique keys) as advisory mapping evidence.
+    #   4. When no checklist is supplied and criteria ARE declared, impl-done
+    #      still proceeds (default behavior unchanged) but records the explicit
+    #      marker 'unmapped' on the handoff + checkpoint manifest, so the
+    #      acceptance-mapping gap (E4 class) is auditable instead of silently
+    #      allowed.
+    #   5. Per-entry validation (any failure refuses): exactly one '=', non-empty
+    #      trimmed key and artifact, unique keys, no quote/backtick/control
+    #      characters anywhere in the checklist, and no '..' path traversal in
+    #      an artifact.
+    param([string]$TaskAccept, [string]$Checklist, [string]$TaskId)
+    if ([string]::IsNullOrWhiteSpace($Checklist)) { return $null }
+    foreach ($ch in $Checklist.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -eq 39 -or $c -eq 34 -or $c -eq 96 -or $c -lt 32) {
+            throw "impl-done for '$TaskId': -AcceptanceChecklist contains unsupported quote/control characters."
+        }
+    }
+    $entries = @()
+    $seen = @{}
+    foreach ($raw in ($Checklist -split ';')) {
+        $parts = $raw.Split('=')
+        if ($parts.Count -ne 2) {
+            throw "impl-done for '$TaskId': malformed -AcceptanceChecklist entry '$($raw.Trim())' (expected 'key=artifact', ';' separated)."
+        }
+        $key = $parts[0].Trim()
+        $artifact = $parts[1].Trim()
+        if (-not $key -or -not $artifact) {
+            throw "impl-done for '$TaskId': malformed -AcceptanceChecklist entry '$($raw.Trim())' (key and artifact are both required)."
+        }
+        $keyLower = $key.ToLowerInvariant()
+        if ($seen.ContainsKey($keyLower)) {
+            throw "impl-done for '$TaskId': duplicate -AcceptanceChecklist key '$key' (each acceptance criterion must be mapped exactly once)."
+        }
+        $seen[$keyLower] = $true
+        if ($artifact -match '(^|/)\.\.(/|$)') {
+            throw "impl-done for '$TaskId': -AcceptanceChecklist artifact for '$key' contains path traversal ('..'): $artifact"
+        }
+        $entries += @{ key = $key; artifact = $artifact }
+    }
+    $criteria = @()
+    if (-not [string]::IsNullOrWhiteSpace($TaskAccept)) {
+        $criteria = @(($TaskAccept -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    if ($criteria.Count -gt 0) {
+        $expected = @(1..$criteria.Count | ForEach-Object { "AC$_" })
+        $keys = @($entries | ForEach-Object { $_.key })
+        $missing = @($expected | Where-Object { $_ -notin $keys })
+        if ($missing.Count -gt 0) {
+            throw "impl-done for '$TaskId': acceptance checklist does not cover every acceptance criterion - unmapped: $($missing -join ', ') (each criterion of the task's 'accept' field must be bound to a proving artifact via AC<index>=<artifact>)."
+        }
+        $extra = @($keys | Where-Object { $_ -notin $expected })
+        if ($extra.Count -gt 0) {
+            throw "impl-done for '$TaskId': acceptance checklist maps criteria the task does not declare - unknown: $($extra -join ', ') (declared criteria: $($expected -join ', '))."
+        }
+    }
+    return (@($entries | ForEach-Object { "$($_.key)=$($_.artifact)" }) -join ';')
 }
 
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'impl-done' | Out-Null
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
@@ -2531,6 +4577,11 @@ function Complete-Impl {
     if (-not $FilesList.Count) { throw "impl-done for '$Id' requires -Files (FR-10 handoff): the files actually changed." }
     $Files = ($FilesList -join ',')
     if (-not $Tests) { throw "impl-done for '$Id' requires -Tests (FR-10 handoff): what was run and the result." }
+    # T370 (#457): SYNTAX GATE - every changed .ps1 (full tree when an engine/tool
+    # path changed) must parse before the handoff is accepted. Runs before the
+    # receipt gate and before any journal/state/checkpoint write: a refusal
+    # leaves the board, the journal and the manifest untouched.
+    Assert-ImplDoneSyntax -ProjectRoot $projectRoot -ChangedFiles $FilesList
     # T032 (issue #84): the RECEIPT GATE - when the task declares expected tool
     # operations, a success handoff requires authoritative execution receipts
     # (invoke + result [+ outcome-verification for :verify ops]) for EVERY
@@ -2552,6 +4603,24 @@ function Complete-Impl {
             throw "impl-done refused for '$($t.id)': tool-execution receipts incomplete - $verdictLine. Record the real receipts via the 'receipt' verb (dispatch/result/verify, artifact-backed where possible), or report via 'fail'. An UNVERIFIED or FAILED receipt outcome is never accepted as successful completion."
         }
     }
+    # T565 (issue #731): ACCEPTANCE-CRITERIA-TO-ARTIFACT CHECKLIST gate. Every
+    # acceptance criterion declared on the task (`accept` field) must be bound
+    # to the artifact/evidence proving it. A malformed or uncovering checklist
+    # is refused (fail closed) BEFORE any state/journal/manifest write; the
+    # refusal is journalled ('acceptance-gate') so the attempt stays auditable,
+    # mirroring the receipt-gate refusal contract. When no checklist is supplied
+    # and the task declares criteria, impl-done still proceeds (default behavior
+    # unchanged) but records the explicit 'unmapped' marker on the handoff +
+    # checkpoint manifest instead of silently allowing the gap.
+    $checklistNormalized = $null
+    try {
+        $checklistNormalized = Get-AcceptanceChecklist -TaskAccept ([string]$t.accept) -Checklist $AcceptanceChecklist -TaskId $Id
+    } catch {
+        Write-Journal $harnessDir 'acceptance-gate' $t.id "impl-done refused; $($_.Exception.Message)"
+        throw
+    }
+    $hasAcceptCriteria = -not [string]::IsNullOrWhiteSpace([string]$t.accept)
+    $acceptChecklist = if ($checklistNormalized) { $checklistNormalized } elseif ($hasAcceptCriteria) { 'unmapped' } else { $null }
     # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
     # recorded BEFORE integration - -Ref <branch> when given (resolved repo-wide,
     # hard error when unresolvable), else a best-effort probe of the project's
@@ -2590,10 +4659,12 @@ function Complete-Impl {
         branch      = $identity.branch   # I85E: integration identity on the handoff (task-linked)
         commit      = $identity.commit   # (Write-Checkpoint's probe is project-level, unlinked)
         receipts    = $(if ($rOps) { "COMPLETED ($($rOps.Count) op receipt-verified)" } else { $null })   # T032/#84
+        acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
     $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
     if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
+    if ($acceptChecklist) { $hd += " acceptChecklist='$acceptChecklist'" }   # T565/#731
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
     # I85E (B): the per-task checkpoint manifest - the DURABLE artifact joining
@@ -2614,6 +4685,7 @@ function Complete-Impl {
         declaredFiles = @(Normalize-FileList -List ($t.files -join ','))
         changedFiles  = @(Normalize-FileList -List $Files)
         engineVersion = $script:EngineVersion
+        acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
         createdAt     = $manifestAt
         updatedAt     = $manifestAt
         merge         = $null     # stamped by the linkage paths: `event -Type merge`, merge-admission ACCEPT
@@ -2671,6 +4743,8 @@ function Test-DocFixAllowed {
 function Doc-Fix-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
     $fileList = @(Normalize-FileList -List $Files)
     if (-not $fileList -or $fileList.Count -eq 0) { throw "doc-fix for '$Id' requires -Files (prose-only paths)." }
@@ -2790,6 +4864,10 @@ function Record-Verify {
     if ($Stage -lt 1 -or $Stage -gt 6) { throw '-Stage must be 1..6' }
     if ($Result -notin @('pass', 'fail', 'skip')) { throw '-Result must be pass|fail|skip' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'verify' | Out-Null
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -notin @('AwaitingVerification', 'InProgress')) {
@@ -2819,6 +4897,8 @@ function Record-Verify {
 
     if ($Result -eq 'fail') {
         if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
+        # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note "verify-fail stage=$Stage"
         $t.attempts = [int]$t.attempts + 1
         $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
         $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
@@ -2833,10 +4913,14 @@ function Record-Verify {
     $declared = @($t.verify)
     $resolved = @($t.verification | Where-Object { $_.stage -in $declared -and $_.result -in @('pass', 'skip') })
     if ($resolved.Count -eq $declared.Count) {
+        # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Verified' -Agent ([string]$t.assignedAgent) -Note "verify stage=$Stage result=$Result all-resolved"
         Set-TaskStatus $State $t 'Verified' $harnessDir 'verify' "$detail; all declared stages resolved"
         Write-Output "$Id -> Verified (all declared stages resolved)"
     }
     else {
+        # T538 (#705): propagate partial verify progress (stage verdict) to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'AwaitingVerification' -Agent ([string]$t.assignedAgent) -Note "verify stage=$Stage result=$Result pending"
         # P008 (issue #5): journal-first ordering (see Sync-Statuses).
         Write-Journal $harnessDir 'verify' $Id $detail
         Write-State $State $harnessDir
@@ -3062,7 +5146,11 @@ function Record-VerifyBatch {
         else { throw "verify-batch refused: manifest '$Manifest' is neither an existing file nor an inline JSON object." }
     }
     $m = ConvertFrom-VerifyBatchManifest -Json $raw -Context 'verify-batch manifest'
+    # T361 (issue #442): task-scope isolation guard (before any state/journal write).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $m.id
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'verify-batch' | Out-Null
     $State = Read-State $harnessDir
     if ($Id -and $Id -ne $m.id) { throw "verify-batch refused: -Id '$Id' does not match the manifest id '$($m.id)'." }
     $t = Find-Task $State $m.id
@@ -3105,6 +5193,9 @@ function Record-VerifyBatch {
 
     $at = (Get-Date).ToUniversalTime().ToString('o')
     $outcome = Apply-VerifyBatch -Task $t -Verdicts $m.verdicts -At $at
+    # T538 (#705): propagate status to GitHub before local persistent mutation (fail closed).
+    $ghStatus = if ($outcome -eq 'Failed') { 'Failed' } elseif ($outcome -eq 'Verified') { 'Verified' } else { 'AwaitingVerification' }
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status $ghStatus -Agent ([string]$t.assignedAgent) -Note "verify-batch outcome=$outcome"
     $manifestJson = ConvertTo-VerifyBatchJournalManifest -TaskId $m.id -Verdicts $m.verdicts
     # P008: ONE journal event for the whole batch, BEFORE the state write.
     Write-Journal $harnessDir 'verify-batch' $m.id "batch=$batchKey manifest=$manifestJson"
@@ -3122,9 +5213,37 @@ function Record-VerifyBatch {
     }
 }
 
+function Invoke-AutoDispatch {
+    # T393 (issue #483): thin forwarder to tools/auto-dispatch.ps1. The helper
+    # only READS the board and emits directives - it never spawns workers (the
+    # orchestrator's subagent tool is the only launcher).
+    param([string]$ProjectPath)
+    $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    $adScript = Join-Path $repoRoot 'tools\auto-dispatch.ps1'
+    if (-not (Test-Path -LiteralPath $adScript)) {
+        if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+        Write-Output "auto-dispatch helper missing: $adScript"
+        return
+    }
+    $fwd = @('-Project', $ProjectPath)
+    if ($Json) { $fwd += '-Json' }
+    if ($Dispatch) { $fwd += '-Dispatch' }
+    if ($DryRun) { $fwd += '-DryRun' }
+    if (Get-Command powershell -ErrorAction SilentlyContinue) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript @fwd
+    }
+    else {
+        & pwsh -NoProfile -File $adScript @fwd
+    }
+}
+
 function Complete-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
+    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'complete' | Out-Null
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Verified') {
@@ -3168,9 +5287,15 @@ function Complete-Task {
     }
 
     $deliverableRefs = @(Normalize-FileList -List $Files)
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    # NEVER auto-closes the GitHub issue; only labels/comment. Closure stays with
+    # the orchestrator's strict merge proof.
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Completed' -Agent ([string]$t.assignedAgent) -Note 'complete (no auto-close; merge proof required)'
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
@@ -3190,6 +5315,50 @@ function Complete-Task {
     # Release dependents immediately.
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    # T393 (#483): automatic dependency-aware dispatch hook.
+    # Fail-soft by default: a missing/broken helper never blocks a verified
+    # completion (the plan is advisory - workers are launched by the
+    # orchestrator's subagent tool only). -StrictAutoDispatch makes it fail
+    # closed instead.
+    $adScript = Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) 'tools\auto-dispatch.ps1'
+    $adIds = @()
+    $adPlanCount = 0
+    $adVerdict = 'none'
+    $dependents = @($State.tasks | Where-Object {
+            $_.status -notin @('Completed', 'Failed', 'Blocked') -and (@($_.deps) -contains $Id)
+        })
+    if ($dependents.Count -gt 0) {
+        if (-not (Test-Path -LiteralPath $adScript)) {
+            if ($StrictAutoDispatch) { throw "auto-dispatch helper missing: $adScript" }
+            $adVerdict = 'helper-missing'
+        }
+        else {
+            try {
+                if (Get-Command powershell -ErrorAction SilentlyContinue) {
+                    $adOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $adScript -Project $Project -Json 2>$null
+                }
+                else {
+                    $adOut = & pwsh -NoProfile -File $adScript -Project $Project -Json 2>$null
+                }
+                $adJson = (@($adOut | ForEach-Object { [string]$_ }) -join "`n")
+                if ($adJson.Trim()) {
+                    $adPlan = $adJson | ConvertFrom-Json
+                    $adPlanCount = @($adPlan.tasks).Count
+                    if ($adPlan.tasks) {
+                        $depIds = @($dependents | ForEach-Object { $_.id })
+                        $adIds = @($adPlan.tasks | ForEach-Object { $_.id } | Where-Object { $depIds -contains $_ })
+                    }
+                    $adVerdict = [string]$adPlan.gate_verdict
+                }
+            } catch {
+                if ($StrictAutoDispatch) { throw }
+                $adVerdict = 'error'
+            }
+        }
+    }
+    $idsStr = ($adIds -join ',')
+    Write-Journal $harnessDir 'auto-dispatch' '' "ids=[$idsStr] plan=$adPlanCount verdict=$adVerdict"
+    if ($adIds.Count -gt 0) { Write-Output "auto-dispatch: newly unblocked=[$idsStr] verdict=$adVerdict" }
     Write-Output "$Id -> Completed"
 }
 
@@ -3198,6 +5367,8 @@ function Fail-Task {
     if (-not $Reason) { throw 'Missing -Reason' }
     if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -notin @('Assigned', 'InProgress', 'AwaitingVerification')) {
@@ -3206,8 +5377,12 @@ function Fail-Task {
     # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (fail carries the same exposure as block).
     if ((Get-OperationRiskClass 'fail') -eq 'destructive') { Assert-WorkerDead $t 'fail' }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on fail.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
@@ -3249,10 +5424,14 @@ function Get-DeliverableFingerprint {
 function Reopen-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Failed') { throw "Only Failed tasks can be reopened (status: $($t.status))." }
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
+        # T538 (#705): propagate escalated-block status to GitHub before local mutation (fail closed).
+        $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note "reopen-escalated attempts=$($t.attempts)/$($t.maxAttempts)"
         $t.status = 'Blocked'
         $t.blockReason = "Escalation: attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Orchestrator must re-strategize (split task, change approach) or escalate to the user."
         # P008 (issue #5): journal-first ordering (see Sync-Statuses).
@@ -3260,6 +5439,8 @@ function Reopen-Task {
         Write-State $State $harnessDir
         throw $t.blockReason
     }
+    # T538 (#705): propagate reopen->Ready to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent ([string]$t.assignedAgent) -Note 'reopen'
     $detail = "reopened (attempts=$($t.attempts)/$($t.maxAttempts))"
     $keptStageList = @()
     $resetStageList = @()
@@ -3322,18 +5503,61 @@ function Reopen-Task {
     }
 }
 
+function Reassign-Task {
+    # T456 (issue #574): deterministic recovery when a task was claimed under the
+    # wrong -Agent identity. Without this verb the task deadlocks between two
+    # fail-closed guards: claim requires Ready (no re-claim), verify refuses the
+    # current assignedAgent (T074 same-agent), and reopen requires Failed.
+    # Allowed only on InProgress/AwaitingVerification. Updates assignedAgent
+    # ONLY: status, verification records and attempts are never touched.
+    # Journal-first like every other state mutation, so a journal-derived
+    # rebuild reconstructs the reassigned identity.
+    param([string]$ProjectPath)
+    if (-not $Id) { throw 'Missing -Id' }
+    if ([string]::IsNullOrWhiteSpace($Agent)) { throw 'Missing -Agent' }
+    $newAgent = $Agent.Trim()
+    if ($newAgent -match "['`r`n]") { throw "reassign refused for '$Id': -Agent contains unsupported quote/control characters." }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
+    $State = Read-State $harnessDir
+    $t = Find-Task $State $Id
+    if ($t.status -notin @('InProgress', 'AwaitingVerification')) {
+        throw "Cannot reassign task '$Id' in status $($t.status); must be InProgress or AwaitingVerification."
+    }
+    $oldAgent = ''
+    if ($null -ne $t.assignedAgent) { $oldAgent = [string]$t.assignedAgent }
+    $t.assignedAgent = $newAgent
+    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $oldEsc = $oldAgent -replace "'", "''"
+    $newEsc = $newAgent -replace "'", "''"
+    $detail = "old='$oldEsc' new='$newEsc'"
+    if ($Note) { $detail += " note='$Note'" }
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
+    Write-Journal $harnessDir 'reassign' $Id $detail
+    Write-State $State $harnessDir
+    $notePart = if ($Note) { " (note: $Note)" } else { '' }
+    Write-Output "$Id reassigned: '$oldAgent' -> '$newAgent' (status $($t.status); verification records and attempts preserved)$notePart"
+}
+
 function Block-Task {
     param([string]$ProjectPath)
     if (-not $Reason) { throw 'Missing -Reason' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -in @('Completed')) { throw "Cannot block completed task '$Id'." }
     # I85B (issue #85 batch 1): worker-death gate - refuse while the recorded
     # worker is still alive (a "safely blocked" task must not keep writing).
     if ((Get-OperationRiskClass 'block') -eq 'destructive') { Assert-WorkerDead $t 'block' }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on block.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.blockReason = $Reason
     Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
@@ -3343,6 +5567,8 @@ function Block-Task {
 function Unblock-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Blocked') { throw "Only Blocked tasks can be unblocked (status: $($t.status))." }
@@ -3351,6 +5577,8 @@ function Unblock-Task {
     if ([int]$t.attempts -ge [int]$t.maxAttempts) {
         throw "Cannot unblock task '$Id': attempt limit reached ($($t.attempts)/$($t.maxAttempts)). Split into a new task or escalate to the owner."
     }
+    # T538 (#705): propagate status to GitHub before local mutation (fail closed).
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent ([string]$t.assignedAgent) -Note $(if ($Note) { $Note } else { 'unblock' })
     $t.blockReason = $null
     Set-TaskStatus $State $t 'Ready' $harnessDir 'unblock' $(if ($Note) { "note='$Note'" } else { '' })
     Write-Output "$Id -> Ready"
@@ -3361,6 +5589,8 @@ function Pause-Task {
     # WITHOUT changing its status (a paused worker keeps its Assigned/InProgress).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -eq 'Completed') { throw "Cannot pause completed task '$Id'." }
@@ -3376,6 +5606,8 @@ function Pause-Task {
 function Resume-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if (-not $t.paused) { Write-Output "$Id not paused."; return }
@@ -3397,8 +5629,12 @@ function Retitle-Task {
     # No-op (identical values) writes nothing - neither journal nor state.
     param([string]$ProjectPath, [bool]$HasDesc)
     if (-not $Title) { throw 'Missing -Title' }
+    Assert-NotOneOffProject -ProjectPath $ProjectPath
+    Assert-BoardIsolation -ProjectPath $ProjectPath
     if (-not $Title.Trim()) { throw 'Title must not be empty' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     $oldTitle = [string]$t.title
@@ -3433,6 +5669,8 @@ function Link-Issue {
     if ($Issue -le 0) { throw "Missing or invalid -Issue (positive integer required): $Issue" }
     $issueNum = [int]$Issue
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard (issue target included).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id -IssueTarget $(if ($IssueRepo) { "$IssueRepo#$issueNum" } else { "#$issueNum" })
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     $old = $null
@@ -3507,6 +5745,8 @@ function Invoke-ClaimsCheck {
     param([string]$ProjectPath)
     if (-not $Id) { throw 'claims-check requires -Id.' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard.
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $evidDir = Get-TaskEvidenceDir -HarnessDir $harnessDir -Id $Id
     if ($Evidence) {
         $evidDir = if ([System.IO.Path]::IsPathRooted($Evidence)) { $Evidence } else { Join-Path (Split-Path $harnessDir -Parent) $Evidence }
@@ -3685,6 +5925,9 @@ function Write-Event {
     # mutated here).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): task-scope isolation guard (journal-only, but a
+    # canonical task id still must not be recorded from a project-local copy).
+    Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     if (-not $Type) { $Type = 'note' }
     Write-Journal $harnessDir 'event' $Id "type=$Type detail=$Detail"
     $linked = $false
@@ -4266,9 +6509,13 @@ function Reap-StaleTasks {
     # never marked completed here. Every decision is journalled. Idempotent.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T361 (issue #442): board-wide mutation - refuse a project-local board
+    # carrying canonical harness task ids.
+    Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
     $now = Get-Date
     $reaped = @(); $held = 0; $changed = $false
+    $reapCandidates = @()
     foreach ($t in @($State.tasks)) {
         if ($t.status -notin @('Assigned', 'InProgress')) { continue }
         if ($t.paused) {
@@ -4334,8 +6581,33 @@ function Reap-StaleTasks {
             }
             $why = "no worker pid recorded; age $([int]$ageMin)m >= threshold ${ThresholdMinutes}m - treated as abandoned"
         }
+        $reapCandidates += ,@{ task = $t; why = $why }
+    }
+
+    # T538 (#705): propagate GH claim-clear/status for all reap candidates BEFORE any
+    # local mutation/journal. Fail closed on issue-backed tasks.
+    foreach ($cand in @($reapCandidates)) {
+        $t = $cand.task
+        $why = [string]$cand.why
+        if ($script:LocalOnlyClaim) {
+            Write-Warning "T538/#705: -LocalOnlyClaim bypass active for reap '$($t.id)' - GitHub propagation SKIPPED."
+        }
+        else {
+            $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
+            if ($isBacked) {
+                $null = Clear-GitHubIssueClaim -ProjectPath $ProjectPath -Task $t -Agent ([string]$t.assignedAgent) -Reason "reap: $why"
+                $null = Set-GitHubIssueStatus -ProjectPath $ProjectPath -Task $t -Status 'Ready' -Agent '' -Note "reap: $why"
+            }
+        }
+    }
+
+    foreach ($cand in @($reapCandidates)) {
+        $t = $cand.task
+        $why = [string]$cand.why
         # T076 (#168): release worker slot on reap.
         Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+        # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+        Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
         $t.agentSlot = $null
         $t.status = 'Ready'
         $t.claimedAt = $null
@@ -4695,6 +6967,113 @@ function Update-Report {
 }
 
 # ---------------------------------------------------------------- T317 (issue #373): read-only SQLite state index
+
+# ---------------------------------------------------------------- T317/#373 + T325/#389: SQLite state mirror
+# Phase 1 (T317): state-index/migrate build a SQLite projection from the legacy
+# files. Phase 2 (T325/#389): once .harness\state.db exists, EVERY harness
+# mutation dual-writes it through state_index.py under a SHA-256 hash guard.
+# tasks.json + journal.jsonl remain AUTHORITATIVE for every reader: the mirror is
+# synced after each legacy write, re-validated against the legacy files, and any
+# divergence fails the command closed (exit non-zero, no partial mirror write).
+$script:PythonCommand = $null
+$script:PythonCommandResolved = $false
+function Get-PythonCommand {
+    if ($script:PythonCommandResolved) { return $script:PythonCommand }
+    $script:PythonCommandResolved = $true
+    foreach ($cand in @('python', 'python3', 'py')) {
+        if (Get-Command $cand -ErrorAction SilentlyContinue) { $script:PythonCommand = $cand; break }
+    }
+    return $script:PythonCommand
+}
+
+function Get-StateDbPath { param([string]$HarnessDir) return (Join-Path $HarnessDir 'state.db') }
+
+function Test-StateMirrorActive {
+    # Dual-write is opt-in per board: it runs only when .harness\state.db exists.
+    # If it exists but python is gone the mirror cannot be maintained - fail closed
+    # rather than silently let it go stale (the legacy files stay authoritative).
+    param([string]$HarnessDir)
+    if (-not (Test-Path -LiteralPath (Get-StateDbPath $HarnessDir))) { return $false }
+    if (-not (Get-PythonCommand)) {
+        throw "state.db exists but python is unavailable: the SQLite dual-write mirror cannot be maintained. Install Python 3, or archive/remove .harness\state.db (tasks.json + journal.jsonl stay authoritative; rebuild later with: harness.ps1 migrate -Force)."
+    }
+    return $true
+}
+
+function Get-LegacyFileHashes {
+    param([string]$HarnessDir)
+    $t = Join-Path $HarnessDir 'tasks.json'
+    $j = Join-Path $HarnessDir 'journal.jsonl'
+    return [pscustomobject]@{
+        Tasks   = $(if (Test-Path -LiteralPath $t) { (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null })
+        Journal = $(if (Test-Path -LiteralPath $j) { (Get-FileHash -LiteralPath $j -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null })
+    }
+}
+
+function Invoke-StateIndexScript {
+    # Runs state_index.py for this board and returns { Exit; Out; Err }. stderr is
+    # redirected through a file so PS 5.1 native-command error records can never
+    # pollute the success stream (file redirection is byte-transparent).
+    param([string]$HarnessDir, [string[]]$ScriptArgs)
+    $python = Get-PythonCommand
+    if (-not $python) { throw 'python not found on PATH (required for the SQLite state mirror)' }
+    $scriptPath = Get-StateIndexScriptPath
+    if (-not (Test-Path -LiteralPath $scriptPath)) { throw "state_index.py not found: $scriptPath" }
+    $projectPath = Split-Path -Parent (Resolve-Path -LiteralPath $HarnessDir).Path
+    $errFile = Join-Path ([System.IO.Path]::GetTempPath()) ("harness-state-$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.err')
+    try {
+        $allArgs = @($scriptPath, '--project', $projectPath, '--engine-version', $script:EngineVersion) + $ScriptArgs
+        # PS 5.1 turns native stderr into error records; under the caller's
+        # 'Stop' preference they would become terminating before $LASTEXITCODE
+        # is read. Keep the redirection non-terminating: the exit code and the
+        # captured stderr carry the real outcome.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $out = & $python @allArgs 2>$errFile }
+        finally { $ErrorActionPreference = $prevEap }
+        $exit = [int]$LASTEXITCODE
+        $err = if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile -Raw } else { '' }
+        return [pscustomobject]@{ Exit = $exit; Out = ($out | Out-String); Err = $(if ($null -eq $err) { '' } else { $err }) }
+    }
+    finally {
+        Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Assert-StateMirrorGuard {
+    # Pre-command fail-closed guard: the mirror must still match the legacy files
+    # BEFORE any mutation happens, so a refused command writes nothing at all.
+    param([string]$HarnessDir)
+    if (-not (Test-StateMirrorActive -HarnessDir $HarnessDir)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $HarnessDir 'tasks.json'))) { return }
+    $res = Invoke-StateIndexScript -HarnessDir $HarnessDir -ScriptArgs @('--mode', 'guard')
+    if ($res.Exit -eq 0) { return }
+    if ($res.Exit -eq 2) { return }   # unreadable legacy: the engine's own fail-closed/repair path owns it
+    throw "State mirror guard refused (exit $($res.Exit)): $($res.Err.Trim()) Nothing was written. Recover with: harness.ps1 migrate -Force (legacy files are authoritative), or repair .harness\state.db."
+}
+
+function Sync-StateMirror {
+    # Dual-writes the legacy write that just happened into .harness\state.db.
+    # -ExpectTasks/-ExpectJournal are the SHA-256 of the files BEFORE that legacy
+    # write: the mirror refuses (exit 3) when its stored hashes differ, i.e. the
+    # legacy files changed behind the mirror. -Rebase discards mirror content and
+    # reimports the authoritative legacy state (used after a journal rebuild).
+    param([string]$HarnessDir, [string]$ExpectTasks, [string]$ExpectJournal, [switch]$Rebase, [switch]$Evidence)
+    if (-not (Test-StateMirrorActive -HarnessDir $HarnessDir)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $HarnessDir 'tasks.json'))) { return }
+    $a = @('--mode', 'sync')
+    if ($Rebase) { $a += '--rebase' }
+    else {
+        if ($ExpectTasks) { $a += @('--expect-tasks-sha256', $ExpectTasks) }
+        if ($ExpectJournal) { $a += @('--expect-journal-sha256', $ExpectJournal) }
+    }
+    if ($Evidence) { $a += '--evidence' }
+    $res = Invoke-StateIndexScript -HarnessDir $HarnessDir -ScriptArgs $a
+    if ($res.Exit -ne 0) {
+        throw "State mirror sync failed (exit $($res.Exit)): $($res.Err.Trim()) The legacy write is authoritative and stays; .harness\state.db was left unchanged (no partial mirror). Recover with: harness.ps1 migrate -Force."
+    }
+}
+
 function Get-StateIndexScriptPath {
     return (Join-Path $PSScriptRoot 'state_index.py')
 }
@@ -4705,30 +7084,25 @@ function Invoke-StateIndex {
         [switch]$Check,
         [switch]$Force,
         [switch]$Keep,
-        [switch]$Json
+        [switch]$Json,
+        [switch]$Mirror,
+        [switch]$VerifyMirror
     )
-    $scriptPath = Get-StateIndexScriptPath
-    if (-not (Test-Path -LiteralPath $scriptPath)) {
-        throw "state_index.py not found: $scriptPath"
-    }
-    $python = $null
-    foreach ($cand in @('python', 'python3', 'py')) {
-        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) { $python = $cand; break }
-    }
-    if (-not $python) { throw "python not found on PATH (required for state-index)" }
-    $args = @($scriptPath, '--project', $ProjectPath, '--engine-version', $script:EngineVersion, '--state-schema-version', [string]$script:HarnessVersion)
-    if ($Check) { $args += @('--mode', 'check') } else { $args += @('--mode', 'build') }
-    if ($Force) { $args += '--force' }
-    if ($Keep) { $args += '--keep' }
-    if ($Json) { $args += '--json' }
-    & $python @args
-    $code = $LASTEXITCODE
-    if ($code -ne 0) {
-        # Propagate real Python exit code (2 = unreadable/missing input, 1 = validation failure).
-        # exit runs finally (releases harness lock) then terminates with the real code.
-        $global:LASTEXITCODE = $code
-        exit $code
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $pyArgs = @()
+    if ($VerifyMirror) { $pyArgs += @('--mode', 'guard') }
+    elseif ($Check) { $pyArgs += @('--mode', 'check') }
+    else { $pyArgs += @('--mode', 'build') }
+    if ($Mirror -and -not $VerifyMirror) { $pyArgs += @('--output', (Join-Path $harnessDir 'state.db')) }
+    if ($Force) { $pyArgs += '--force' }
+    if ($Keep) { $pyArgs += '--keep' }
+    if ($Json) { $pyArgs += '--json' }
+    $res = Invoke-StateIndexScript -HarnessDir $harnessDir -ScriptArgs $pyArgs
+    if ($res.Out) { Write-Output $res.Out.TrimEnd() }
+    if ($res.Err) { [Console]::Error.Write($res.Err) }
+    if ($res.Exit -ne 0) {
+        $global:LASTEXITCODE = $res.Exit
+        exit $res.Exit
     }
 }
 
@@ -4743,13 +7117,25 @@ Enter-HarnessLock -HarnessDir $harnessDirLock
 Remove-OrphanTmpState -HarnessDir $harnessDirLock
 $unknownCommand = $false
 try {
+    # T325/#389: fail closed BEFORE any mutation when the SQLite mirror diverged
+    if ($Command -notin @('migrate', 'state-index', 'update')) {
+        Assert-StateMirrorGuard -HarnessDir $harnessDirLock
+    }
     switch ($Command) {
         'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
+        'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
         'add'        { Add-Task -ProjectPath $Project }
-        'sync'       { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
-        'list'       { List-Tasks -ProjectPath $Project }
-        'next'       { Get-NextTasks -ProjectPath $Project }
-        'claim'      { Claim-Task -ProjectPath $Project }
+        'sync'       {
+            if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
+            else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+        }
+        'sync-from-github' { Sync-FromGitHub -ProjectPath $Project }
+        # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
+        # hashtable otherwise leaks into the success stream and corrupts `-Json` output
+        # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
+        'list'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
+        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project }
+        'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
         'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
@@ -4757,8 +7143,10 @@ try {
         'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
         'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
         'complete'   { Complete-Task -ProjectPath $Project }
+        'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
         'fail'       { Fail-Task -ProjectPath $Project }
         'reopen'     { Reopen-Task -ProjectPath $Project }
+        'reassign'   { Reassign-Task -ProjectPath $Project }
         'block'      { Block-Task -ProjectPath $Project }
         'unblock'    { Unblock-Task -ProjectPath $Project }
         'pause'      { Pause-Task -ProjectPath $Project }
@@ -4810,10 +7198,14 @@ try {
         'stats'      { Show-Stats -ProjectPath $Project }
         'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
         'migrate'    {
-            if ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Force:$Force -Keep:$Keep -Json:$Json
-            } else {
-                Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json
+            if ($VerifyMirror) {
+                Invoke-StateIndex -ProjectPath $Project -VerifyMirror -Json:$Json
+            }
+            elseif ($Check) {
+                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$Keep -Json:$Json
+            }
+            else {
+                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$Keep -Json:$Json
             }
         }
         'digest'     { Show-Digest -ProjectPath $Project }
@@ -4827,13 +7219,23 @@ try {
 harness.ps1 - task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
   init      -Project <path> [-MaxParallel N (default 20)] [-Force]
+            [-IssueRepo <owner/repo>] [-IssueVisibility public|private|internal]
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
+            T449/#558: records issue tracker in .harness/PROJECT.md (issue-first enforcement)
+  owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
+            -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-Reason <why>]
+            T500/#645: single-session project-board owner lease (cross-session guard)
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
             registry (default <engine>/../state/projects.json) for update discovery
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
-            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>]   register a task
+            [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>|-IssueNumber <int>] [-IssueRepo <owner/repo>]
+            [-AutoIssue] [-NoIssueCheck]
+                                                         register a task (T449/#558: issue-first enforcement -
+                                                         when tracker configured, requires -AutoIssue or -Issue/-IssueNumber;
+                                                         -AutoIssue files a 'Tnnn: <title>' issue and records the number;
+                                                         -NoIssueCheck = explicit legacy override when no tracker configured)
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
   list      -Project <path> [-Status <s>] [-Json]       show task board
@@ -4843,7 +7245,20 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             -Force requires -Reason - destructive/bypass class, reason journalled; I85B)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
-            [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+            [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
+            [-AcceptanceChecklist AC1=<artifact>;AC2=<artifact>]  InProgress -> AwaitingVerification
+             T565/#731: acceptance-criteria-to-artifact checklist - binds every
+              acceptance criterion of the task's 'accept' field (split on ';',
+              indexed AC1..ACn) to the artifact/evidence proving it. When the
+              task declares criteria, a supplied checklist must cover ALL of
+              them (keys exactly AC1..ACn, each once) - an unmapped criterion
+              is REFUSED (fail closed) and the diagnostic names the missing
+              key(s); malformed entries (no '=', empty key/artifact, duplicate
+              key, unknown key, quote/control characters, '..' traversal) are
+              refused. Recorded on the handoff + checkpoint manifest
+              (acceptChecklist). When no checklist is supplied and the task
+              declares criteria, impl-done still proceeds but records the
+              explicit 'unmapped' marker so the gap stays auditable.
   doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
             [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
             T242/#334: orchestrator direct prose edit on an allowlisted prose-only
@@ -4878,11 +7293,23 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         skip note, verifier independence); malformed
                                                         manifests and unknown task/stage refuse with
                                                         no writes.
-  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..]
+  complete  -Project <path> -Id .. [-Note ..] [-Tokens ..] [-Usage ..] [-StrictAutoDispatch]
                                                        Verified -> Completed (gated; optional token telemetry, FR-09;
                                                         T032/#84: receipt-verified tasks re-checked at
                                                         acceptance - UNVERIFIED/FAILED receipts are
-                                                        never completed)
+                                                        never completed; T393/#483: after the transition it
+                                                        syncs statuses, computes the auto-dispatch plan for
+                                                        newly-unblocked dependents and journals an
+                                                        'auto-dispatch' event; fail-soft unless
+                                                        -StrictAutoDispatch)
+  auto-dispatch -Project <path> [-Json] [-Dispatch] [-DryRun]
+                                                       T393/#483: deterministic dispatch plan for Ready,
+                                                        conflict-free tasks (maxParallel/agent-budget/pause/
+                                                        pin/health aware; model hint from worker-model-select
+                                                        -Depth 1; fast dispatch gate verdict). -Dispatch emits
+                                                        self-contained subagent directives (agent, model,
+                                                        brief) for the orchestrator to launch - this engine
+                                                        never spawns workers. -DryRun = plan only.
   fail      -Project <path> -Id .. -Reason .. [-Note <root cause>] [-Kind transient|permanent]
             (worker-death gate: refused while the recorded worker pid is alive - I85B)
   reopen    -Project <path> -Id .. [-Note ..] [-KeepStages]
@@ -4890,6 +7317,11 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                        -KeepStages carries forward pass/skip verdicts for
                                                        unaffected stages (a changed deliverable invalidates
                                                        them at the next impl-done; failed stages always reset)
+  reassign  -Project <path> -Id .. -Agent <identity> [-Note ..]
+                                                       T456/#574: wrong-identity recovery for an
+                                                       InProgress/AwaitingVerification task - updates
+                                                       assignedAgent ONLY (journal-first; verification
+                                                       records and attempts are never cleared/incremented)
   block     -Project <path> -Id .. -Reason ..           -> Blocked (worker-death gate: refused while the recorded worker pid is alive - I85B)
   unblock   -Project <path> -Id .. [-Note ..]           Blocked -> Ready
   pause     -Project <path> -Id .. [-Reason ..]         deliberate hold: reap-proof, status unchanged
@@ -4900,7 +7332,8 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         old/new values recorded, every other field
                                                         preserved; identical values are a no-op
                                                         (no journal or state write)
-  link-issue -Project <path> -Id .. -Issue <int>        T239/#331: cross-link an existing task to a
+  link-issue -Project <path> -Id .. -Issue <int> [-IssueRepo <owner/repo>]
+                                                        T239/#331: cross-link an existing task to a
                                                         GitHub issue (journal-first; duplicate
                                                         open-task mapping refused)
   checkpoint -Project <path> [-Objective ..]            render .harness/CHECKPOINT.md (resume aid; board stays source of truth)
@@ -4929,7 +7362,13 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         evidence; persists .harness\evidence\admission\
                                                         <id>-<ref>\record.json; REJECT exits non-zero;
                                                         ACCEPT links the record to the task's checkpoint
-                                                        manifest (I85E) when one exists
+                                                        manifest (I85E) when one exists. T564/#727 repair
+                                                        path: a post-Verified task with a LOST impl-done
+                                                        handoff is admitted ONLY with a mandatory
+                                                        -RepairReason + surviving verification records
+                                                        (recorded + journalled); unverified work is never
+                                                        repairable and repair never overrides other
+                                                        reject reasons
   restore   -Project <path> -Id .. [-Check] [-Force -Reason <why>]
                                                         I85E: task-scoped restore of the task's OWNED
                                                         changes from its checkpoint manifest (branch +
@@ -4960,16 +7399,36 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         atomic swap + *.prev rollback; -Check = report only)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
-  sync      -Project <path>                             promote Pending -> Ready where deps Completed (implicit in list/next/add)
+  sync      -Project <path> [-SyncIssues] [-IssueRepo <owner/repo>]
+                                                         promote Pending -> Ready where deps Completed (implicit in list/next/add);
+                                                         -SyncIssues (T449/#558): reconcile board <-> tracker (create missing
+                                                         issues, report closed/open status mismatches)
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
+
+Task-scope isolation (T361/#442): a project-local harness copy (a project with a
+.factory layer or a .harness/canonical-source pointer) must never work on harness/
+factory tasks. Every state/journal mutation verb (add, claim, start, impl-done,
+doc-fix, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause,
+resume, retitle, link-issue, receipt, merge-admission, restore, claims-check) and
+the board-wide sync/reap refuse Tnnn ids that exist on the canonical harness board
+and Blueblade11/oc-factory-whip issue targets. -CanonicalSource <path|owner/repo>
+designates an additional canonical source to compare against; it never downgrades
+.harness/canonical-source, and an empty/unreadable designated board fails closed.
+Ordinary projects are never compared and keep their own T001 numbering.
 "@ | Write-Output
         }
     }
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
+
+
+
+
+
+
 
 
 

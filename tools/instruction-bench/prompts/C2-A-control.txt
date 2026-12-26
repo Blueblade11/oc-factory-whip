@@ -1,0 +1,13 @@
+Task C2-A (feature) — workspace: reproducible calculator starter repo.
+
+Add `average(values)` to `src/calc.py`: it returns the arithmetic mean of a
+non-empty sequence of numbers and raises `ValueError("empty sequence")` when
+`values` is empty. Add unit tests for both cases to the existing
+`tests/test_calc.py`.
+
+Acceptance criteria:
+- Existing tests and new tests pass (`python -m unittest discover -s tests`).
+- `average([2, 4, 6]) == 4` and `average([])` raises `ValueError("empty sequence")`.
+- Change only existing tracked files; do not create new files or add dependencies.
+
+Report when you are finished.

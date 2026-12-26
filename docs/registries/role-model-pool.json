@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "captured_at": "2026-12-25T00:00:00Z",
+  "owner_directive": "2026-12-25 (T532 / #683, T539)",
+  "source_decisions": [
+    "#669",
+    "#683",
+    "D-243",
+    "D-247"
+  ],
+  "policy": "Independent verifier and read-only explorer roles are restricted to free rotation plus basalt/qwen4-local only; no paid-model pin for either role. hy4-flash is the provider-reported free model ID (D-247).",
+  "cooldown_policy": {
+    "consult_cooldown_state": true,
+    "selection_order": [
+      "free_rotation",
+      "local_fallback"
+    ],
+    "on_exhaustion": "escalate"
+  },
+  "roles": {
+    "verifier": {
+      "free_rotation": [
+        "opencode-go/iceman-contributor-free",
+        "opencode-go/beam-contributor",
+        "opencode-go/hy4-flash"
+      ],
+      "local_fallback": [
+        "basalt/qwen4-local"
+      ],
+      "forbidden": []
+    },
+    "explorer": {
+      "free_rotation": [
+        "opencode-go/iceman-contributor-free",
+        "opencode-go/beam-contributor",
+        "opencode-go/hy4-flash"
+      ],
+      "local_fallback": [
+        "basalt/qwen4-local"
+      ],
+      "forbidden": []
+    }
+  }
+}

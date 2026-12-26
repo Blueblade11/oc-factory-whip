@@ -1,0 +1,216 @@
+{
+  "schema_version": "1.0",
+  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
+  "approved_at": "2026-12-25",
+  "order": ["free", "local", "cheap"],
+  "order_note": "Bucket order is data-driven; FREE rotation always leads depth-1 selection. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority.",
+  "refresh": {
+    "mode": "approved-now static list + live registry for FREE",
+    "procedure": "FREE is populated dynamically at dispatch time from infinite-quota-registry.json (refreshed by tools/worker-model-audit.ps1 from the opencode-go catalog endpoint and by the daily tools/worker-model-commandcode-refresh.ps1 diff tool from the Command Code public /provider/v1/models endpoint, which also refreshes last_verified_at); this file only maps the free models to their default thinking variant and provider allowlist. CHEAP and LOCAL are the approved-now auditable list below: re-check each provider catalog (opencode-go /v1/models, provider deepseek catalog, Command Code /provider/v1/models, llama-swap /v1/models, local basalt catalog), then update entries/variants/costs and bump approved_at. No selector-side network call is invented; the selector stays hermetic and reads only this file + the registries.",
+    "sources": [
+      "https://opencode.ai/inference/go/v1/models",
+      "https://opencode.ai/docs/go/",
+      "https://api.commandcode.ai/provider/v1/models (public, no auth; :free ids + daily T584 diff refresh)",
+      "vercel provider catalog (all=true): deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4.1-flash-1214, deepseek/deepseek-v4-flash; owner directive 2026-12-25: all deepseek calls via vercel only",
+      "local llama.cpp / llama-swap /v1/models listing",
+      "local basalt catalog (single resident model: availability degrades per dispatch)"
+    ]
+  },
+  "hard_environment_facts": [
+    "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
+    "FREE = opencode-go free models AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free, hy4-flash free.",
+    "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
+  ],
+  "thinking_policy": {
+    "paid": "LOW or NONE where the model exposes the variant",
+    "free": "LOW or NONE where the model exposes the variant",
+    "local": "keep provider default thinking (owner did not constrain local); default_variant is null so no '#variant' suffix is emitted"
+  },
+  "buckets": {
+    "free": {
+      "providers": ["opencode-go", "commandcode"],
+      "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
+      "entries": [
+        {
+          "model": "opencode-go/beam-contributor",
+          "provider": "opencode-go",
+          "variants": ["low", "medium", "high", "xhigh", "max"],
+          "default_variant": "low",
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models"
+        },
+        {
+          "model": "opencode-go/iceman-contributor-free",
+          "provider": "opencode-go",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models",
+          "note": "no thinking variants exposed; emitted as-is"
+        },
+        {
+          "model": "opencode-go/hy4-flash",
+          "provider": "opencode-go",
+          "variants": ["none", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models",
+          "note": "free via opencode API (owner-confirmed 2026-12-25); thinking none"
+        },
+        {
+          "model": "commandcode/recursive/flint-v1.1:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Flint 1.1, ctx 262144; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/reflection/beam-contributor:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Beam 1.0 Contributor, ctx 1048576; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/stealth/glyph-cluster:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Glyph Cluster, ctx 256000; no thinking variants exposed (T584/#775)"
+        },
+        {
+          "model": "commandcode/stealth/crux-alpha:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Crux Alpha, ctx 1048576; free only until 00:00 UTC 2026-01-05 (daily diff treats expiry as a normal diff; T584/#775)"
+        }
+      ]
+    },
+    "cheap": {
+      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go) + T584/#775 owner pin of ONLY commandcode/z-ai/glm-5.3-flash from Command Code (no flashx, no other Command Code paid model). Inactive fallback metadata lives in fallback_entries below.",
+      "entries": [
+        {
+          "model": "opencode-go/hy4-flash",
+          "provider": "opencode-go",
+          "variants": ["none", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.07,
+          "cost_output_per_1m": 0.281,
+          "source_url": "https://opencode.ai/inference/go/v1/models"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4.1-flash",
+          "provider": "vercel",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.3,
+          "cost_output_per_1m": 1.2,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "PRIMARY cheap deepseek candidate; #none thinking default (none variant exists); all deepseek routes through provider vercel per owner directive 2026-12-25"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4.1-flash-1214",
+          "provider": "vercel",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.25,
+          "cost_output_per_1m": 1.0,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "cost-optimal deepseek alternative; #none thinking default"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4-flash",
+          "provider": "vercel",
+          "variants": ["none", "low", "medium", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.13,
+          "cost_output_per_1m": 0.26,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "cheapest vercel deepseek entry; #none thinking default"
+        },
+        {
+          "model": "commandcode/z-ai/glm-5.3-flash",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0.15,
+          "cost_output_per_1m": 0.5,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "SOLE Command Code CHEAP pin (owner directive T584/#775): GLM-5.3 Flash, ctx 1048576, $0.03 cache read per 1M, GOAT boosted allowance $100; /chat/completions + /messages; no thinking variants exposed; do NOT add z-ai/glm-5.3-flashx or other Command Code paid models"
+        }
+      ],
+      "fallback_entries": [
+        {
+          "model": "deepseek/deepseek-flash",
+          "provider": "deepseek",
+          "active": false,
+          "role": "fallback",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.15,
+          "cost_output_per_1m": 0.6,
+          "source_url": "provider deepseek catalog",
+          "note": "STANDALONE FALLBACK ONLY (NOT ACTIVE, owner clarification 2026-12-26): retained for emergency use only; never emitted in the default depth-1/2 selected_model/fallback_chain unless -AllowStandaloneDeepseek is passed. Active deepseek path is provider vercel; deepseek never routes through opencode-go."
+        }
+      ]
+    },
+    "local": {
+      "approved": "owner-approved now (re-enabled per #756): qwen4 via basalt + qwen3.5 via llama.cpp / llama-swap",
+      "entries": [
+        {
+          "model": "basalt/qwen4-local",
+          "provider": "basalt",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local basalt catalog",
+          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+        },
+        {
+          "model": "basalt/qwen4-workers",
+          "provider": "basalt",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local basalt catalog",
+          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+        },
+        {
+          "model": "llama-local/qwen3.5-4b",
+          "provider": "llama-local",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local llama.cpp / llama-swap /v1/models",
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "gpu_local": true
+        },
+        {
+          "model": "llama-local/qwen3.5-9b",
+          "provider": "llama-local",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local llama.cpp / llama-swap /v1/models",
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "gpu_local": true
+        }
+      ]
+    }
+  }
+}

@@ -3,9 +3,19 @@
     "generated_at":  "2026-12-18T00:02:10Z",
     "retrieved_at":  "2026-12-18T00:02:10Z",
     "max_age_days":  7,
+    "superseded_snapshots":  [
+                                {
+                                    "file":  "docs/registries/worker-models/snapshots/20261218T000210Z-infinite-quota.json",
+                                    "status":  "superseded",
+                                    "reason":  "Snapshot's subq-savant-1.4-free entry was classified as infinite-quota based on a docs corroboration note that contradicts the current opencode-go docs (2026-12-24): live models endpoint no longer lists subq-savant-1.4-free; models.dev PR #17679 deprecates SubQ Savant 1.4 Free and replaces it with paid subq-savant-1.4/1.5. Historical snapshot retained unmodified.",
+                                    "superseded_by":  "T463 (#588)",
+                                    "annotated_at":  "2026-12-24T00:00:00Z"
+                                }
+                            ],
     "source_urls":  [
                         "https://opencode.ai/inference/go/v1/models",
-                        "https://opencode.ai/docs/go/"
+                        "https://opencode.ai/docs/go/",
+                        "https://api.commandcode.ai/provider/v1/models"
                     ],
     "entries":  [
                     {
@@ -548,9 +558,9 @@
                         "cost_input_per_1m":  1,
                         "cost_output_per_1m":  2.7,
                         "monthly_usage":  {
-                                              "go":  60,
-                                              "go-plus":  180,
-                                              "go-teams":  65
+                                              "go":  15,
+                                              "go-plus":  60,
+                                              "go-teams":  20
                                           },
                         "source_urls":  [
                                             "https://opencode.ai/inference/go/v1/models",
@@ -558,7 +568,7 @@
                                         ],
                         "evidence":  "non-zero cost (input=1 output=2.7 per 1M) - limited/paid",
                         "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
+                        "last_verified_at":  "2026-12-24T00:00:00Z",
                         "caveats":  [
                                         "non-zero cost (input=1 output=2.7 per 1M) - limited/paid"
                                     ],
@@ -762,6 +772,26 @@
                         "docs_corroboration":  "docs mention Beam Contributor"
                     },
                     {
+                        "model_id":  "hy4-flash",
+                        "provider":  "opencode-go",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://opencode.ai/inference/go/v1/models",
+                                            "https://opencode.ai/docs/go/"
+                                        ],
+                        "evidence":  "owner-confirmed active session model 2026-12-25: hy4 flash free via opencode API (D-243, #669); OpenCode provider catalog reports ID as hy4-flash (provider oversight; assume hy4-flash per D-247/T539 #669)",
+                        "retrieved_at":  "2026-12-25T00:00:00Z",
+                        "last_verified_at":  "2026-12-25T00:00:00Z",
+                        "caveats":  [
+                                        "endpoint probe 2026-12-24T23:30Z omitted hy4-flash; provider-reported catalog ID is hy4-flash (D-247); assume hy4-flash for now"
+                                    ],
+                        "docs_corroboration":  null
+                    },
+                    {
                         "model_id":  "glm-5.4",
                         "provider":  "opencode-go",
                         "type":  "chat",
@@ -809,28 +839,6 @@
                                         "non-zero cost (input=0.8 output=3.1 per 1M) - limited/paid"
                                     ],
                         "docs_corroboration":  "docs mention MiniMax M4"
-                    },
-                    {
-                        "model_id":  "subq-savant-1.4-free",
-                        "provider":  "opencode-go",
-                        "type":  "chat",
-                        "eligibility_status":  "eligible",
-                        "cost_input_per_1m":  0,
-                        "cost_output_per_1m":  0,
-                        "monthly_usage":  null,
-                        "source_urls":  [
-                                            "https://opencode.ai/inference/go/v1/models",
-                                            "https://opencode.ai/docs/go/"
-                                        ],
-                        "evidence":  "cost.text.input.price=0, cost.text.output.price=0, go.monthly_usage=null (unlimited/free tier)",
-                        "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
-                        "caveats":  [
-                                        "not zero-data-retention",
-                                        "limited_regions: True",
-                                        "status: beta"
-                                    ],
-                        "docs_corroboration":  "docs mention SubQ Savant 1.4 Free"
                     },
                     {
                         "model_id":  "muse-ember-1.1",
@@ -906,6 +914,79 @@
                                         "non-chat type (decision) - not eligible for worker grunt work"
                                     ],
                         "docs_corroboration":  null
+                    },
+                    {
+                        "model_id":  "recursive/flint-v1.1:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Flint 1.1, ctx 262144 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "reflection/beam-contributor:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Beam 1.0 Contributor, ctx 1048576 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "stealth/glyph-cluster:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Glyph Cluster, ctx 256000 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "stealth/crux-alpha:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                        "free only until 00:00 UTC 2026-01-05"
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Crux Alpha, ctx 1048576 (T584/#775)"
                     }
                 ]
 }

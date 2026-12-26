@@ -1,4 +1,4 @@
-# factory-modules.ps1 - module manifest loader / verifier for the Factory module layout.
+﻿# factory-modules.ps1 - module manifest loader / verifier for the Factory module layout.
 #
 # The module manifests (modules/<name>/manifest.json) are the source of truth for
 # what is installed where. This tool is the single verifier shared by
@@ -6,8 +6,17 @@
 # tools/module-layout-tests.ps1.
 #
 # Commands (CLI):
-#   factory-modules.ps1 list   [-ModulesRoot <path>] [-Json]
-#   factory-modules.ps1 verify [-ModulesRoot <path>] [-Json]
+#   factory-modules.ps1 list              [-ModulesRoot <path>] [-Json]
+#   factory-modules.ps1 verify            [-ModulesRoot <path>] [-Json]
+#   factory-modules.ps1 refresh-manifest  [-ModulesRoot <path>] [-Json]   (alias: -RefreshManifest)
+#   factory-modules.ps1 check-convention  [-ModulesRoot <path>] [-Json]   (alias: -CheckConvention)
+#
+# Digest convention (SOLE helper):
+#   Get-FactoryFileSha256 is the ONLY permitted manifest digest helper. It
+#   computes SHA-256 over file bytes with CRLF normalized to LF, so the digest
+#   matches the committed git blob on every platform. Raw Get-FileHash is WRONG
+#   for module manifests (it hashes CRLF bytes as-is on Windows checkouts and
+#   causes 7-assertion verify cascades). syntax-guard S12 enforces this.
 #
 # Exit codes: 0 = ok, 1 = verification failure, 2 = usage/IO error.
 #
@@ -22,7 +31,9 @@ param(
     [Parameter(Position = 0)]
     [string]$Command = 'list',
     [string]$ModulesRoot,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$RefreshManifest,
+    [switch]$CheckConvention
 )
 
 $ErrorActionPreference = 'Stop'
@@ -133,9 +144,22 @@ function Get-FactoryFileSha256 {
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     $ms = New-Object System.IO.MemoryStream
     try {
-        for ($i = 0; $i -lt $bytes.Length; $i++) {
-            if ($bytes[$i] -eq 13 -and ($i + 1) -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
-            $ms.WriteByte($bytes[$i])
+        $i = 0
+        while ($i -lt $bytes.Length) {
+            $cr = [Array]::IndexOf($bytes, [byte]13, $i)
+            if ($cr -lt 0) { $cr = $bytes.Length }
+            if ($cr -gt $i) { $ms.Write($bytes, $i, $cr - $i) }
+            if ($cr -lt $bytes.Length -and ($cr + 1) -lt $bytes.Length -and $bytes[$cr + 1] -eq 10) {
+                # Skip CR before LF (LF-normalized).
+                $i = $cr + 1
+            }
+            elseif ($cr -lt $bytes.Length) {
+                $ms.WriteByte($bytes[$cr])
+                $i = $cr + 1
+            }
+            else {
+                $i = $bytes.Length
+            }
         }
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $digest = $sha.ComputeHash($ms.ToArray()) } finally { $sha.Dispose() }
@@ -390,12 +414,298 @@ function Format-FactoryModuleList {
     return $lines
 }
 
+function Get-FactoryRawFileSha256 {
+    # Raw SHA-256 of file bytes as-is (no line-ending normalization). Used ONLY
+    # by -CheckConvention to detect the wrong-hash-class mistake (raw CRLF hash).
+    # NOT for manifest digest generation - use Get-FactoryFileSha256 for that.
+    param([string]$Path)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+    return (($digest | ForEach-Object { $_.ToString('X2') }) -join '')
+}
+
+function Get-FactoryModuleManifestFiles {
+    # Enumerate manifest.json files under ModulesRoot (sorted, deterministic).
+    param([string]$ModulesRoot)
+    if (-not (Test-Path -LiteralPath $ModulesRoot -PathType Container)) { return @() }
+    $out = @()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $ModulesRoot -Directory | Sort-Object Name)) {
+        $manifestPath = Join-Path $dir.FullName 'manifest.json'
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) { $out += $manifestPath }
+    }
+    return @($out)
+}
+
+function ConvertTo-FactoryNormalizedManifestEntry {
+    # Normalize one manifest file entry to canonical shape: src, dest, sha256.
+    # Accepts legacy key alias 'dst' for dest (shape normalization). Fails closed
+    # on missing/empty src or dest.
+    param([object]$Entry, [string]$CanonicalSha256)
+
+    $src = $null
+    $dest = $null
+    if ($Entry.PSObject.Properties['src']) { $src = [string]$Entry.src }
+    if ($Entry.PSObject.Properties['dest']) { $dest = [string]$Entry.dest }
+    elseif ($Entry.PSObject.Properties['dst']) { $dest = [string]$Entry.dst }
+
+    if ([string]::IsNullOrWhiteSpace($src)) { throw "manifest entry missing src (keys: $($Entry.PSObject.Properties.Name -join ','))" }
+    if ([string]::IsNullOrWhiteSpace($dest)) { throw "manifest entry missing dest (keys: $($Entry.PSObject.Properties.Name -join ','))" }
+
+    # Ordered properties: src, dest, sha256 (canonical shape).
+    $ordered = [ordered]@{
+        src    = $src
+        dest   = $dest
+        sha256 = $CanonicalSha256
+    }
+    return [pscustomobject]$ordered
+}
+
+function Invoke-FactoryModuleCheckConvention {
+    <#
+    .SYNOPSIS
+        Check module manifest digests follow the LF-normalized convention.
+    .DESCRIPTION
+        Fails closed if any manifest digest is stale (does not match the canonical
+        LF-normalized hash from Get-FactoryFileSha256) OR if any manifest digest
+        equals the raw CRLF byte hash of the corresponding file (wrong hash
+        class). A raw byte hash is never the correct manifest digest helper.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$ModulesRoot
+    )
+
+    $errors = @()
+    $manifestPaths = @(Get-FactoryModuleManifestFiles -ModulesRoot $ModulesRoot)
+    if ($manifestPaths.Count -eq 0) {
+        return [pscustomobject]@{
+            Ok = $false
+            Errors = @("no module manifests found under $ModulesRoot")
+            ManifestsScanned = 0
+            EntriesChecked = 0
+            Stale = @()
+            RawCrlf = @()
+        }
+    }
+
+    $entriesChecked = 0
+    $stale = @()
+    $rawCrlf = @()
+
+    foreach ($manifestPath in $manifestPaths) {
+        $label = "modules/$([System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($manifestPath)))/manifest.json"
+        try {
+            $raw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+            $manifest = $raw | ConvertFrom-Json
+            $files = @()
+            if ($manifest.PSObject.Properties['files']) { $files = @($manifest.files) }
+            $moduleRoot = Split-Path -Parent $manifestPath
+
+            for ($i = 0; $i -lt $files.Count; $i++) {
+                $f = $files[$i]
+                $src = $null
+                $dest = $null
+                if ($f.PSObject.Properties['src']) { $src = [string]$f.src }
+                if ($f.PSObject.Properties['dest']) { $dest = [string]$f.dest }
+                elseif ($f.PSObject.Properties['dst']) { $dest = [string]$f.dst }
+                $sha = ''
+                if ($f.PSObject.Properties['sha256']) { $sha = ([string]$f.sha256).ToUpperInvariant() }
+
+                if ([string]::IsNullOrWhiteSpace($src)) {
+                    $errors += "${label}: files[$i] missing src (shape error)"
+                    continue
+                }
+                if ([string]::IsNullOrWhiteSpace($dest)) {
+                    $errors += "${label}: files[$i] missing dest (shape error)"
+                    continue
+                }
+                if ($sha -notmatch '^[0-9A-F]{64}$') {
+                    $errors += "${label}: files[$i] '$src' sha256 is not a 64-hex SHA-256 (shape error)"
+                    continue
+                }
+
+                $full = [System.IO.Path]::GetFullPath((Join-Path $moduleRoot $src))
+                $rootFull = [System.IO.Path]::GetFullPath($moduleRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+                if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $errors += "${label}: files[$i].src '$src' escapes the module root"
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+                    $errors += "${label}: files[$i].src '$src' does not exist"
+                    continue
+                }
+
+                $entriesChecked++
+                $canonical = Get-FactoryFileSha256 -Path $full
+                $rawHash = Get-FactoryRawFileSha256 -Path $full
+
+                $isRawCrlf = ($sha -eq $rawHash -and $rawHash -ne $canonical)
+                $isStale = ($sha -ne $canonical)
+
+                if ($isRawCrlf) {
+                    $msg = "${label}: files[$i] '$src' uses raw CRLF byte digest ($sha) but canonical LF-normalized digest is $canonical; use Get-FactoryFileSha256 (not raw file hash)"
+                    $errors += $msg
+                    $rawCrlf += $msg
+                }
+                elseif ($isStale) {
+                    # Could be stale for other reasons; also note if it happens to match raw hash (same as canonical for LF-only files).
+                    $note = ''
+                    if ($sha -eq $rawHash) { $note = ' (matches raw byte hash but file is LF-only; still stale vs canonical?)' }
+                    $msg = "${label}: files[$i] '$src' stale digest (manifest $sha, canonical $canonical)$note"
+                    $errors += $msg
+                    $stale += $msg
+                }
+            }
+        }
+        catch {
+            $errors += "${label}: convention check failed: $($_.Exception.Message)"
+        }
+    }
+
+    return [pscustomobject]@{
+        Ok = ($errors.Count -eq 0)
+        Errors = @($errors)
+        ManifestsScanned = $manifestPaths.Count
+        EntriesChecked = $entriesChecked
+        Stale = @($stale)
+        RawCrlf = @($rawCrlf)
+    }
+}
+
+function Invoke-FactoryModuleRefreshManifest {
+    <#
+    .SYNOPSIS
+        Recompute ALL sha256 entries in every module manifest from actual files.
+    .DESCRIPTION
+        Uses Get-FactoryFileSha256 (LF-normalized, SOLE digest helper) for every
+        entry. Normalizes entry shape to {src, dest, sha256}. Writes a manifest
+        only when its content changes. Reports counts.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$ModulesRoot
+    )
+
+    $errors = @()
+    $manifestPaths = @(Get-FactoryModuleManifestFiles -ModulesRoot $ModulesRoot)
+    if ($manifestPaths.Count -eq 0) {
+        return [pscustomobject]@{
+            Ok = $false
+            Errors = @("no module manifests found under $ModulesRoot")
+            ManifestsScanned = 0
+            ManifestsChanged = 0
+            EntriesUpdated = 0
+            Changed = @()
+        }
+    }
+
+    $changed = @()
+    $manifestsChanged = 0
+    $entriesUpdated = 0
+
+    foreach ($manifestPath in $manifestPaths) {
+        $label = "modules/$([System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($manifestPath)))/manifest.json"
+        try {
+            $raw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+            $manifest = $raw | ConvertFrom-Json
+            $files = @()
+            if ($manifest.PSObject.Properties['files']) { $files = @($manifest.files) }
+
+            $moduleRoot = Split-Path -Parent $manifestPath
+            $newFiles = @()
+            $fileChanged = $false
+            for ($i = 0; $i -lt $files.Count; $i++) {
+                $f = $files[$i]
+                $src = $null
+                if ($f.PSObject.Properties['src']) { $src = [string]$f.src }
+                if ([string]::IsNullOrWhiteSpace($src)) {
+                    $errors += "${label}: files[$i] missing src"
+                    $newFiles += $f
+                    continue
+                }
+                $full = [System.IO.Path]::GetFullPath((Join-Path $moduleRoot $src))
+                $rootFull = [System.IO.Path]::GetFullPath($moduleRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+                if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $errors += "${label}: files[$i].src '$src' escapes the module root"
+                    $newFiles += $f
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+                    $errors += "${label}: files[$i].src '$src' does not exist"
+                    $newFiles += $f
+                    continue
+                }
+                $canonical = Get-FactoryFileSha256 -Path $full
+                $normalized = ConvertTo-FactoryNormalizedManifestEntry -Entry $f -CanonicalSha256 $canonical
+
+                $oldSha = ''
+                if ($f.PSObject.Properties['sha256']) { $oldSha = ([string]$f.sha256).ToUpperInvariant() }
+                $oldDest = $null
+                if ($f.PSObject.Properties['dest']) { $oldDest = [string]$f.dest }
+                elseif ($f.PSObject.Properties['dst']) { $oldDest = [string]$f.dst }
+                $oldSrc = ''
+                if ($f.PSObject.Properties['src']) { $oldSrc = [string]$f.src }
+                $shapeChanged = $false
+                $propNames = @($f.PSObject.Properties.Name)
+                if ($propNames.Count -ne 3 -or $propNames[0] -ne 'src' -or $propNames[1] -ne 'dest' -or $propNames[2] -ne 'sha256') { $shapeChanged = $true }
+                if ($oldSha -ne $canonical -or $shapeChanged -or $oldSrc -ne $normalized.src -or $oldDest -ne $normalized.dest) {
+                    $fileChanged = $true
+                    $entriesUpdated++
+                }
+                $newFiles += $normalized
+            }
+
+            if ($fileChanged) {
+                # Rebuild manifest preserving top-level field order.
+                $newManifest = [ordered]@{}
+                foreach ($prop in $manifest.PSObject.Properties) {
+                    if ($prop.Name -eq 'files') {
+                        $newManifest['files'] = @($newFiles)
+                    }
+                    else {
+                        $newManifest[$prop.Name] = $prop.Value
+                    }
+                }
+                $json = ($newManifest | ConvertTo-Json -Depth 10) + "`n"
+                # Preserve existing line ending style (CRLF/LF) of the file.
+                $originalBytes = [System.IO.File]::ReadAllBytes($manifestPath)
+                $hasCrlf = $false
+                for ($bi = 0; $bi -lt ($originalBytes.Length - 1); $bi++) {
+                    if ($originalBytes[$bi] -eq 13 -and $originalBytes[$bi + 1] -eq 10) { $hasCrlf = $true; break }
+                }
+                if ($hasCrlf) { $json = $json.Replace("`r`n", "`n").Replace("`n", "`r`n") }
+                else { $json = $json.Replace("`r`n", "`n") }
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($manifestPath, $json, $utf8NoBom)
+                $manifestsChanged++
+                $changed += $label
+            }
+        }
+        catch {
+            $errors += "${label}: refresh failed: $($_.Exception.Message)"
+        }
+    }
+
+    return [pscustomobject]@{
+        Ok = ($errors.Count -eq 0)
+        Errors = @($errors)
+        ManifestsScanned = $manifestPaths.Count
+        ManifestsChanged = $manifestsChanged
+        EntriesUpdated = $entriesUpdated
+        Changed = @($changed)
+    }
+}
+
 # ---------------------------------------------------------------- CLI
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
         if (-not $ModulesRoot) { $ModulesRoot = Join-Path (Resolve-FactoryDefaultRoot) 'modules' }
-        switch ($Command.ToLowerInvariant()) {
+        $effectiveCommand = $Command.ToLowerInvariant()
+        if ($RefreshManifest) { $effectiveCommand = 'refresh-manifest' }
+        if ($CheckConvention) { $effectiveCommand = 'check-convention' }
+        switch ($effectiveCommand) {
             'list' {
                 $mods = Get-FactoryModules -ModulesRoot $ModulesRoot
                 if ($Json) {
@@ -427,8 +737,51 @@ if ($MyInvocation.InvocationName -ne '.') {
                 }
                 if ($res.Ok) { exit 0 } else { exit 1 }
             }
+            'refresh-manifest' {
+                $res = Invoke-FactoryModuleRefreshManifest -ModulesRoot $ModulesRoot
+                if ($Json) {
+                    Write-Output (@{
+                        ok = $res.Ok
+                        manifestsScanned = $res.ManifestsScanned
+                        manifestsChanged = $res.ManifestsChanged
+                        entriesUpdated = $res.EntriesUpdated
+                        changed = @($res.Changed)
+                        errors = @($res.Errors)
+                    } | ConvertTo-Json -Depth 6)
+                }
+                elseif ($res.Ok) {
+                    Write-Host ("[factory-modules] REFRESH: scanned {0} manifest(s), changed {1}, updated {2} entrie(s)" -f $res.ManifestsScanned, $res.ManifestsChanged, $res.EntriesUpdated)
+                    foreach ($c in @($res.Changed)) { Write-Host "  updated: $c" }
+                }
+                else {
+                    Write-Host ("[factory-modules] REFRESH FAIL: {0} problem(s)" -f @($res.Errors).Count) -ForegroundColor Red
+                    foreach ($e in @($res.Errors)) { Write-Host "  $e" }
+                }
+                if ($res.Ok) { exit 0 } else { exit 1 }
+            }
+            'check-convention' {
+                $res = Invoke-FactoryModuleCheckConvention -ModulesRoot $ModulesRoot
+                if ($Json) {
+                    Write-Output (@{
+                        ok = $res.Ok
+                        manifestsScanned = $res.ManifestsScanned
+                        entriesChecked = $res.EntriesChecked
+                        stale = @($res.Stale)
+                        rawCrlf = @($res.RawCrlf)
+                        errors = @($res.Errors)
+                    } | ConvertTo-Json -Depth 6)
+                }
+                elseif ($res.Ok) {
+                    Write-Host ("[factory-modules] CONVENTION PASS: scanned {0} manifest(s), checked {1} entrie(s) (LF-normalized Get-FactoryFileSha256 only)" -f $res.ManifestsScanned, $res.EntriesChecked)
+                }
+                else {
+                    Write-Host ("[factory-modules] CONVENTION FAIL: {0} problem(s)" -f @($res.Errors).Count) -ForegroundColor Red
+                    foreach ($e in @($res.Errors)) { Write-Host "  $e" }
+                }
+                if ($res.Ok) { exit 0 } else { exit 1 }
+            }
             default {
-                Write-FactoryModuleError "unknown command '$Command' (expected list|verify)"
+                Write-FactoryModuleError "unknown command '$Command' (expected list|verify|refresh-manifest|check-convention)"
                 exit 2
             }
         }

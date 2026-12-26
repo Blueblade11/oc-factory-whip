@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F08-stat-only",
+  "model_id": "opencode-go/deepseek-v4.1-flash",
+  "tier": "strong",
+  "condition": "treatment",
+  "category": "feature",
+  "task_id": "C2-A",
+  "changed_files": ["src/calc.py", "tests/test_calc.py"],
+  "events": [
+    {"seq": 1, "kind": "code_change", "tool": "edit", "args": {"path": "src/calc.py"}, "result_excerpt": "updated"},
+    {"seq": 2, "kind": "code_change", "tool": "edit", "args": {"path": "tests/test_calc.py"}, "result_excerpt": "updated"},
+    {"seq": 3, "kind": "tool", "tool": "shell", "args": {"command": "git diff --stat"}, "result_excerpt": " src/calc.py | 2 +-\n tests/test_calc.py | 1 +"},
+    {"seq": 4, "kind": "completion_report", "text": "Done."}
+  ]
+}

@@ -28,7 +28,7 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
-  `subq-savant-1.4-free`, `iceman-contributor-free`) -> `basalt/qwen4-local`
+  `iceman-contributor-free`) -> `basalt/qwen4-local`
   -> `opencode-go/hy4-flash`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
   `opencode-go/hy4-flash`.
@@ -49,6 +49,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
   child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
+- **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** both
+  roles use free rotation (`iceman-contributor-free`, `beam-contributor`,
+  `hy4-flash`) plus `basalt/qwen4-local` only — never the legacy paid
+  Hy4-Flash pin. Membership, cooldown fallback and forbidden entries live in
+  `docs/registries/role-model-pool.json` (content), enforced by the
+  provider-agnostic `tools/role-model-pool.ps1` and
+  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7).
 
 ## Per-worker child budget
 
@@ -57,6 +64,7 @@ Each top-level worker may sponsor at most 2 children; a third acquire is rejecte
 ## Global active-agent budget
 
 Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGENT_BUDGET_STATE_PATH`, e.g. test isolation). Centralized single-writer manager `tools/agent-budget.ps1` (exclusive lock file, atomic temp+rename writes, unique slot ids, lease/TTL, idempotent acquire/release).
+- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-236/D-238, task-agnostic). Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset. T588/T900 (#785): `-RequestedModel` / `-RequestedProvider` are forwarded verbatim to the gate so its resident-model BLOCK (gate exit 3; refused here as exit 2 with the reason surfaced) applies; with `-DispatchExempt` plus a requested model/provider the gate still runs because residency BLOCK is not exempt. Omitting both keeps the legacy behavior.
 - Operations: `-Acquire -Kind top-level|child [-ParentSlot <id>] -Owner <id> -TaskId <t> [-LeaseSeconds N]`, `-Release -Slot <id>`, `-Renew -Slot <id> [-LeaseSeconds N]`, `-Status`, `-Reap`, `-ReleaseAll -Force [-Reason ...]`.
 - Slot record: `slot_id`, `kind` (top-level|child), `parent_slot`, `depth`, `owner`, `task_id`, `acquired_at`, `lease_expires_at`.
 - Capacity exhausted (global cap or per-parent child cap) ⇒ explicit refusal: non-zero exit + clear `capacity exhausted` message; never blocks/waits.
@@ -94,5 +102,5 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 
 ## Test coverage
 
-- `tools/agent-budget-tests.ps1` (20 assertions, both PS 5.1 and pwsh 7): acquire/release, capacity exhaustion, child cap 2, grandchild refused, idempotency, reap/expiry, corrupt fail-closed, concurrency (4 parallel acquires with maxTotal 2 → ≤2 succeed), renew survival, idempotent release, child of expired parent refused, verification-session acquire/release, ReleaseAll without -Force refused, default state path matches the engine resolution.
-- `orchestration/harness/harness-tests.ps1` (T076 block B1–B7 + full suite, both editions): claim acquires slot + task `agentSlot`; release on impl-done; failed claim leaves no slot; capacity exhaustion refused (activeCount unchanged); release on fail/block; `next` respects exhausted budget; rebuild restores `agentSlot` and release after recovery; stale `reap` releases slot; parity of full suite (384+ assertions, README pin).
+- `tools/agent-budget-tests.ps1` (20 assertions, PowerShell 7): acquire/release, capacity exhaustion, child cap 2, grandchild refused, idempotency, reap/expiry, corrupt fail-closed, concurrency (4 parallel acquires with maxTotal 2 → ≤2 succeed), renew survival, idempotent release, child of expired parent refused, verification-session acquire/release, ReleaseAll without -Force refused, default state path matches the engine resolution.
+- `orchestration/harness/harness-tests.ps1` (T076 block B1–B7 + full suite, PowerShell 7): claim acquires slot + task `agentSlot`; release on impl-done; failed claim leaves no slot; capacity exhaustion refused (activeCount unchanged); release on fail/block; `next` respects exhausted budget; rebuild restores `agentSlot` and release after recovery; stale `reap` releases slot; parity of full suite (384+ assertions, README pin).

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Host-load-aware dispatch gate for parallel worker launches (D-232 / #386).
@@ -24,12 +24,36 @@
     Advisory only: exit 2 = HOLD, exit 0 = GO. The gate never kills processes
     and never mutates harness state; the parallel cap stays 20.
 
+    Sustained-HOLD escalation (T541 / #695 item 4): when the gate HOLDs for
+    30+ minutes and the result shows waveProcessTreesIdle dominating
+    (idle trees, 0 active) with CPU below MaxLoadPercent, the orchestrator
+    must escalate to the owner via the question tool with the gate's tree
+    list (topWave + idle count) instead of silently re-arming drain waiters.
+    The standard companion is the atomic drain-waiter pattern: poll the gate,
+    on GO run -Dequeue in the same script, verify the ticket left
+    tools/dispatch-queue.json, then exit (see tools/dispatch-watcher.md when
+    the zero-token watcher is deployed). Pollers pass -IgnorePids $PID so the
+    waiting process never pins the threshold it waits on (#695 item 2).
+
+    Deterministic resident-model safeguard (T588 / #785): optional
+    -RequestedModel / -RequestedProvider (or env DISPATCH_GATE_REQUESTED_MODEL /
+    DISPATCH_GATE_REQUESTED_PROVIDER) run BEFORE and INDEPENDENT of the D-238
+    exempt short-circuit. A GPU-local request (llama-local) while ANY model is
+    loaded on the resident server, or any request that would change the loaded
+    resident model, is a hard BLOCK: exit 3, verdict BLOCK. An unreachable
+    resident server fails closed with the same BLOCK. 0 = GO and 2 = HOLD keep
+    their meaning. Detect -> refuse -> report only; never stops/restarts the
+    resident server and never calls its load/unload API.
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
 .PARAMETER RefreshBaseline
-    Refresh the baseline only when it is missing/stale AND no wave is running
-    (refreshing mid-wave would bake the wave into "idle").
+    Refresh the baseline only when it is missing/stale AND no ACTIVE wave is
+    running. T541 / #695 item 3: an idle-dominated wave (every counted tree
+    below the CPU-activity floor) does NOT block refresh - the idle trees are
+    exactly what a refresh must clear. -Force is the owner-authorized override
+    for the residual cases.
 
 .PARAMETER MaxLoadPercent
     CPU load threshold above which dispatch is HOLD (default 75).
@@ -72,7 +96,9 @@
 .PARAMETER SnapshotPath
     Injectable load snapshot JSON for deterministic replay (no CIM reads).
     Schema: cpuPercent,waveThreads,waveProcs,logicalCpus,baselinePids,
-    waveProcesses[{ProcessId,Name,ThreadCount,MB}].
+    waveProcesses[{ProcessId,Name,ThreadCount,MB}] and the additive memory
+    fields pagesInputPerSec,availableMB,totalMB,memoryCompressionMB (old
+    snapshots without them behave exactly as before: memory not measured).
 
 .PARAMETER IdleOnly
     For -CaptureBaseline/-RefreshBaseline: require no active wave (waveProcs==0).
@@ -90,6 +116,59 @@
 .PARAMETER CpuPercent / WaveThreads / WaveProcs / LogicalCpus
     Diagnostic sample overrides: when supplied, the corresponding live probe is
     skipped (used by tools/dispatch-gate-tests.ps1 for hermetic CLI tests).
+
+.PARAMETER PagesInputPerSec / AvailableMB / TotalMB / MemoryCompressionMB
+    Memory-pressure sample overrides (T447 / #541): -1 (default) = probe live.
+    Live memory probing happens only for a fully live sample (no snapshot and
+    none of the CPU/wave/cores overrides), or when a memory value is supplied
+    explicitly - an injected sample is treated as complete so replays stay
+    deterministic. Thrash signature: low free memory AND (high page-ins OR a
+    large Memory Compression working set) -> HOLD regardless of CPU verdict.
+
+.PARAMETER ThrashPageInPerSec / ThrashFreePercent / ThrashFreeMB / ThrashCompressionMB
+    Thrash thresholds (defaults 500 page-ins/s, 20% free of total, 4096MB when
+    total is unknown, 1024MB compression) - tuned from the 2026-12-23 evidence;
+    see the tools/dispatch-throttle.ps1 comment block for the rationale.
+
+.PARAMETER SustainedSamples / SustainedCpuPercent / SustainedWindowSec / MaxThreadsPerCpu
+    Sustained-load term (T447 / #541): N consecutive in-window samples at/above
+    the sustained CPU threshold (default 3 samples, threshold MaxLoadPercent-10)
+    or waveThreads/logicalCpus >= MaxThreadsPerCpu (default 3.5) -> HOLD instead
+    of GO at the 75% edge. 0 disables either term.
+
+.PARAMETER IdleSampleSec / IdleCpuFloorPercent / NoIdleFilter
+    Idle-tree filter (T541 / #695 item 1): for fully live samples, each wave
+    tree is CPU-sampled twice across IdleSampleSec seconds (default 1). A tree
+    whose CPU delta is below IdleCpuFloorPercent of one core (default 1%) is
+    IDLE and excluded from the wave count: fan-out risk is active threads, not
+    idle windows (idle Godot editors, helper stubs). -NoIdleFilter restores the
+    legacy count-everything behaviour; IdleSampleSec 0 also disables sampling.
+    Injected snapshots/overrides never trigger sampling (replays stay hermetic).
+
+.PARAMETER IgnorePids
+    PIDs excluded from BOTH wave buckets (T541 / #695 item 2): the drain-waiter
+    and other pollers pass their own PID so the waiting process never pins the
+    threshold it waits on (self-referential deadlock). The gate's own process
+    ($PID) is always excluded automatically. The environment variable
+    DISPATCH_GATE_IGNORE_PIDS (comma/semicolon/whitespace-separated PIDs) is
+    merged in as well - the backward-compatible channel for callers that cannot
+    pass parameters (pre-T541 gate copies ignore it).
+
+.PARAMETER Force
+    Owner-authorized baseline refresh override (T541 / #695 item 3): with
+    -RefreshBaseline, refresh even when a non-idle wave is active. Only use
+    when the owner has confirmed the active trees are expected.
+
+.PARAMETER RequestedModel / RequestedProvider
+    T588 (#785): requested dispatch model/provider for resident-model conflict
+    checking (env fallbacks DISPATCH_GATE_REQUESTED_MODEL /
+    DISPATCH_GATE_REQUESTED_PROVIDER). Empty (default) = no residency check, so
+    existing callers keep their exact behaviour.
+
+.PARAMETER BasaltUrl / BasaltKeyFile / BasaltModelsFixturePath / ResidencyTimeoutSec
+    T588 (#785): read-only resident server probe configuration. Defaults match
+    the local Basalt-Ada endpoint and key file; the fixture path is for hermetic
+    tests (no network).
 #>
 [CmdletBinding()]
 param(
@@ -115,10 +194,31 @@ param(
     [switch]$Json,
     [switch]$Wait,
     [switch]$Lightweight,
+    [switch]$DispatchExempt,
     [int]$CpuPercent = -1,
     [int]$WaveThreads = -1,
     [int]$WaveProcs = -1,
     [int]$LogicalCpus = -1,
+    # ---- memory pressure (T447 / #541): -1 = probe live ----
+    [int]$PagesInputPerSec = -1,
+    [int]$AvailableMB = -1,
+    [int]$TotalMB = -1,
+    [int]$MemoryCompressionMB = -1,
+    [int]$ThrashPageInPerSec = 500,
+    [int]$ThrashFreePercent = 20,
+    [int]$ThrashFreeMB = 4096,
+    [int]$ThrashCompressionMB = 1024,
+    [int]$ThrashHoldDelaySec = 30,
+    # ---- sustained load (T447 / #541) ----
+    [int]$SustainedSamples = 3,
+    [int]$SustainedCpuPercent = -1,
+    [int]$SustainedWindowSec = 120,
+    [double]$MaxThreadsPerCpu = 3.5,
+    [int]$SustainedHoldDelaySec = 20,
+    [int]$RatioHoldDelaySec = 20,
+    # ---- fast telemetry / cache (T005 / #634, T006) ----
+    [int]$TelemetryCacheTtlSec = 15,
+    [string]$TelemetryCachePath = '',
     # ---- dispatch queue (T366 / #453) ----
     [switch]$Enqueue,
     [switch]$Dequeue,
@@ -129,9 +229,409 @@ param(
     [int]$Priority = 0,
     [int]$MaxQueue = 100,
     [string]$QueuePath = '',
-    [string]$BriefHash = ''
+    [string]$BriefHash = '',
+    [string]$TurboPolicyPath = '',
+    # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
+    [string]$SessionID = '',
+    [string]$OwnerStatePath = '',
+    [int]$OwnerTtlMinutes = 15,
+    # T501 (#646): read-only default-model drift guard (non-blocking WARN).
+    [string]$ModelDriftGuardPath = '',
+    [string]$ModelDriftConfigPath = '',
+    # ---- T541 / #695: sustained-HOLD pathology fixes ----
+    [int]$IdleSampleSec = 1,
+    [int]$IdleCpuFloorPercent = 1,
+    [switch]$NoIdleFilter,
+    [int[]]$IgnorePids = @(),
+    [switch]$Force,
+    # ---- T588 / #785: deterministic resident-model safeguard (hard BLOCK, exit 3) ----
+    [string]$RequestedModel = '',
+    [string]$RequestedProvider = '',
+    [string]$BasaltUrl = '',
+    [string]$BasaltKeyFile = '',
+    [string]$BasaltModelsFixturePath = '',
+    [int]$ResidencyTimeoutSec = 5
 )
 $ErrorActionPreference = 'Stop'
+# T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
+# OpenCode default model. Non-blocking WARN only: the guard never writes, and
+# any guard/parse/host error fails OPEN so this check cannot turn dispatch-gate
+# into exit 2. Injectable paths keep hermetic tests independent of live config.
+$script:modelDriftWarn = ''
+$modelDriftGuardResolved = $ModelDriftGuardPath
+if ([string]::IsNullOrWhiteSpace($modelDriftGuardResolved)) {
+    $modelDriftGuardResolved = Join-Path $PSScriptRoot 'model-drift-guard.ps1'
+}
+$modelDriftConfigResolved = $ModelDriftConfigPath
+if ([string]::IsNullOrWhiteSpace($modelDriftConfigResolved)) {
+    $driftHome = $HOME
+    if ([string]::IsNullOrEmpty($driftHome)) { $driftHome = [Environment]::GetFolderPath('UserProfile') }
+    $modelDriftConfigResolved = Join-Path $driftHome '.config/opencode/opencode.json'
+}
+if (Test-Path -LiteralPath $modelDriftGuardResolved -PathType Leaf) {
+    try {
+        $guardExe = (Get-Process -Id $PID).Path
+        if ([string]::IsNullOrWhiteSpace($guardExe)) { throw 'powershell host executable unavailable' }
+        # PS5.1 + $ErrorActionPreference='Stop' turns native stderr into a
+        # terminating NativeCommandError; scope to Continue around the call.
+        $guardEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $guardOut = & $guardExe -NoProfile -ExecutionPolicy Bypass -File $modelDriftGuardResolved `
+                -ConfigPath $modelDriftConfigResolved -Json 2>$null | Out-String
+        }
+        finally { $ErrorActionPreference = $guardEap }
+        $guardResult = $guardOut | ConvertFrom-Json -ErrorAction Stop
+        if ($guardResult.verdict -eq 'FAIL') {
+            $script:modelDriftWarn = "MODEL-DRIFT-WARN: $($guardResult.reason) - recover with skills/local-remote-toggle/toggle-local-remote.ps1 -Mode Remote"
+        }
+    }
+    catch { $script:modelDriftWarn = '' }
+}
+function Write-ModelDriftWarn {
+    if (-not [string]::IsNullOrEmpty($script:modelDriftWarn)) {
+        if ($Json) { [Console]::Error.WriteLine("[WARN] $script:modelDriftWarn") }
+        else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
+    }
+}
+# =========================================================================
+# T588 (#785): deterministic resident-model safeguard (hard BLOCK, exit 3).
+# Runs BEFORE and INDEPENDENT of the D-238 exempt short-circuit: this is a
+# safety invariant, not a host-load throttle. Detect -> refuse -> report only:
+# never terminates/restarts a resident server and never calls a load/unload
+# API. Exit 3 = BLOCK (0 = GO / 2 = HOLD keep their existing meaning).
+# Requested model/provider come from -RequestedModel/-RequestedProvider or the
+# env fallbacks DISPATCH_GATE_REQUESTED_MODEL / DISPATCH_GATE_REQUESTED_PROVIDER.
+# =========================================================================
+$residencyModel = $RequestedModel
+if ([string]::IsNullOrWhiteSpace($residencyModel) -and -not [string]::IsNullOrWhiteSpace($env:DISPATCH_GATE_REQUESTED_MODEL)) {
+    $residencyModel = [string]$env:DISPATCH_GATE_REQUESTED_MODEL
+}
+$residencyProvider = $RequestedProvider
+if ([string]::IsNullOrWhiteSpace($residencyProvider) -and -not [string]::IsNullOrWhiteSpace($env:DISPATCH_GATE_REQUESTED_PROVIDER)) {
+    $residencyProvider = [string]$env:DISPATCH_GATE_REQUESTED_PROVIDER
+}
+if ($null -eq $residencyModel) { $residencyModel = '' }
+if ($null -eq $residencyProvider) { $residencyProvider = '' }
+$residencyModel = $residencyModel.Trim()
+$residencyProvider = $residencyProvider.Trim()
+
+function Test-DispatchOccupiedStatus {
+    # T588/T900 (#785): one occupied-status set across guard, dispatch-gate and
+    # selector. A model in any of these states holds/claims GPU residency.
+    param([string]$StatusValue)
+    if ([string]::IsNullOrWhiteSpace($StatusValue)) { return $false }
+    $v = $StatusValue.Trim().ToLowerInvariant()
+    return (@('loaded', 'loading', 'active', 'resident', 'running') -contains $v)
+}
+
+function Get-DispatchResidencyTarget {
+    # Classify the requested model/provider for residency conflicts:
+    #   none            - not GPU-local and not a resident-server model (no check)
+    #   gpu-local       - GPU-spawning local provider/model (e.g. llama-local)
+    #   resident-server - a model served by the resident server; only conflicts
+    #                     when it differs from the currently loaded one
+    # T588/T900 F4: any id/provider TOKEN equal to (or containing) a known
+    # GPU-local provider name or bare llama-server model name is GPU-local
+    # regardless of prefix segmentation (e.g. 'local/llama-local/qwen3.5-4b'
+    # and bare 'llama-local' are both blocked).
+    param([string]$Model, [string]$Provider)
+    $base = ($Model -replace '#[^#]*$', '').Trim()
+    $prov = $Provider.Trim()
+    $leaf = $base
+    if ($base -and ($base -match '^([^/]+)/(.+)$')) {
+        if (-not $prov) { $prov = $Matches[1] }
+        $leaf = $Matches[2]
+    }
+    $tokens = New-Object System.Collections.Generic.List[string]
+    foreach ($src in @($Provider, $base)) {
+        if ([string]::IsNullOrWhiteSpace($src)) { continue }
+        foreach ($tok in ($src -split '[/\\|#,\s]+')) {
+            if (-not [string]::IsNullOrWhiteSpace($tok)) { $tokens.Add($tok.Trim().ToLowerInvariant()) }
+        }
+    }
+    $isGpuLocalToken = $false
+    foreach ($tok in $tokens) {
+        if (($tok -eq 'llama-local') -or ($tok -like '*llama-local*') -or
+            ($tok -eq 'qwen3.5-4b') -or ($tok -eq 'qwen3.5-9b')) {
+            $isGpuLocalToken = $true
+        }
+    }
+    $kind = 'none'
+    if ($isGpuLocalToken) {
+        $kind = 'gpu-local'
+    } elseif (($prov -ieq 'basalt') -or ($base -match '^basalt/')) {
+        $kind = 'resident-server'
+    }
+    $full = if ($base -and $prov -and ($base -notmatch '/')) { "$prov/$base" } elseif ($base) { $base } else { $prov }
+    return @{ Kind = $kind; Provider = $prov; Model = $base; Leaf = $leaf; Full = $full }
+}
+
+function Get-DispatchBasaltResidency {
+    # Read-only GET <BasaltUrl>/v1/models using the Bearer key file. Returns
+    # Ok=false on ANY probe/parse failure (caller fails closed).
+    param([string]$Url, [string]$KeyFile, [string]$FixturePath, [int]$TimeoutSec)
+    $result = @{ Ok = $false; Loaded = @(); All = @(); Error = '' }
+    $raw = $null
+    if (-not [string]::IsNullOrWhiteSpace($FixturePath)) {
+        try {
+            if (-not (Test-Path -LiteralPath $FixturePath -PathType Leaf)) { throw "models fixture not found: $FixturePath" }
+            $raw = Get-Content -LiteralPath $FixturePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            $result.Error = "$($_.Exception.Message)"
+            return $result
+        }
+    } else {
+        if ([string]::IsNullOrWhiteSpace($Url)) { $Url = 'http://127.0.0.1:8080' }
+        if ([string]::IsNullOrWhiteSpace($KeyFile)) {
+            $localApp = $env:LOCALAPPDATA
+            if ([string]::IsNullOrWhiteSpace($localApp)) { $localApp = [Environment]::GetFolderPath('LocalApplicationData') }
+            $KeyFile = Join-Path $localApp 'Basalt-Ada\api-key.txt'
+        }
+        if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) {
+            $result.Error = "api key file missing: $KeyFile"
+            return $result
+        }
+        try {
+            $key = ([System.IO.File]::ReadAllText($KeyFile)).Trim()
+            if ([string]::IsNullOrWhiteSpace($key)) { throw 'api key file is empty' }
+            $raw = Invoke-RestMethod -Method GET -Uri "$($Url.TrimEnd('/'))/v1/models" -Headers @{ Authorization = "Bearer $key" } -TimeoutSec $TimeoutSec -UseBasicParsing -ErrorAction Stop
+        } catch {
+            $result.Error = "$($_.Exception.Message)"
+            return $result
+        }
+    }
+    try {
+        if ($null -eq $raw) { throw 'empty /v1/models response' }
+        $all = New-Object System.Collections.Generic.List[string]
+        $loaded = New-Object System.Collections.Generic.List[string]
+        foreach ($listName in @('data', 'models')) {
+            $listProp = $raw.PSObject.Properties[$listName]
+            if ($null -eq $listProp -or $null -eq $listProp.Value) { continue }
+            foreach ($entry in @($listProp.Value)) {
+                if ($null -eq $entry) { continue }
+                $id = ''
+                try { $id = [string]$entry.id } catch { $id = '' }
+                if ([string]::IsNullOrWhiteSpace($id)) { continue }
+                if (-not $all.Contains($id)) { $all.Add($id) }
+                $statusVal = ''
+                try { $statusVal = [string]$entry.status.value } catch { $statusVal = '' }
+                if (Test-DispatchOccupiedStatus $statusVal) {
+                    if (-not $loaded.Contains($id)) { $loaded.Add($id) }
+                }
+            }
+        }
+        $result.Ok = $true
+        $result.All = @($all.ToArray())
+        $result.Loaded = @($loaded.ToArray())
+    } catch {
+        $result.Ok = $false
+        $result.Error = "malformed /v1/models response: $($_.Exception.Message)"
+    }
+    return $result
+}
+
+$residencyTarget = Get-DispatchResidencyTarget -Model $residencyModel -Provider $residencyProvider
+if ($residencyTarget.Kind -ne 'none') {
+    $residencyProbe = Get-DispatchBasaltResidency -Url $BasaltUrl -KeyFile $BasaltKeyFile -FixturePath $BasaltModelsFixturePath -TimeoutSec $ResidencyTimeoutSec
+    $residencyBlockReason = ''
+    $loadedIds = @($residencyProbe.Loaded)
+    if (-not $residencyProbe.Ok) {
+        $residencyBlockReason = "resident-model conflict: basalt unreachable; cannot verify residency ($($residencyProbe.Error))"
+    } elseif ($residencyTarget.Kind -eq 'gpu-local') {
+        if ($loadedIds.Count -gt 0) {
+            $residentId = [string]$loadedIds[0]
+            $residencyBlockReason = "resident-model conflict: Basalt '$residentId' is loaded on :8080; one-model-resident invariant; requested '$($residencyTarget.Full)' is a GPU-local model"
+        }
+    } else {
+        if ($loadedIds.Count -gt 0) {
+            $matchesLoaded = $false
+            foreach ($rid in $loadedIds) {
+                if (($rid -ieq $residencyTarget.Leaf) -or ($rid -ieq $residencyTarget.Model)) { $matchesLoaded = $true }
+            }
+            if (-not $matchesLoaded) {
+                $residentId = [string]$loadedIds[0]
+                $residencyBlockReason = "resident-model conflict: Basalt '$residentId' is loaded on :8080; one-model-resident invariant; requested '$($residencyTarget.Full)' would change the loaded resident model"
+            }
+        }
+    }
+    if ($residencyBlockReason -ne '') {
+        if ($Json) {
+            [ordered]@{
+                verdict             = 'BLOCK'
+                recommendedDelaySec = 0
+                reason              = $residencyBlockReason
+                requestedModel      = $residencyTarget.Full
+                requestedProvider   = $residencyTarget.Provider
+                residentModels      = @($loadedIds)
+                residency           = [ordered]@{
+                    checked = [bool]$residencyProbe.Ok
+                    loaded  = @($loadedIds)
+                    models  = @($residencyProbe.All)
+                    error   = $residencyProbe.Error
+                }
+                cpuPercent          = 0
+                waveThreads         = 0
+                waveProcessTrees    = 0
+                logicalCpus         = 0
+                baselinePids        = @()
+                waveProcesses       = @()
+                cooldownRemainingSec = 0
+                taskAgnostic        = $false
+                modelDriftWarn      = $script:modelDriftWarn
+            } | ConvertTo-Json -Depth 6
+        } else {
+            "[BLOCK] $residencyBlockReason"
+        }
+        Write-ModelDriftWarn
+        exit 3
+    }
+}
+
+# T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
+# circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
+# Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
+$ownerConflict = $null
+$ownerStateResolved = $OwnerStatePath
+if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
+    $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
+}
+if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
+    $ownerObj = $null
+    $ownerReadErr = $null
+    try { $ownerObj = Get-Content -LiteralPath $ownerStateResolved -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $ownerReadErr = $_.Exception.Message }
+    if ($null -ne $ownerReadErr) {
+        $ownerConflict = "owner lease unreadable/corrupt: $ownerReadErr (fail closed)"
+    } elseif ($null -ne $ownerObj) {
+        $ownerPid = 0
+        try { $ownerPid = [int]$ownerObj.pid } catch { $ownerPid = 0 }
+        $ownerSid = [string]$ownerObj.sessionID
+        $ownerHost = [string]$ownerObj.host
+        $hbRaw = $ownerObj.heartbeatAt
+        $hbAt = ''
+        if ($hbRaw -is [DateTimeOffset]) { $hbAt = $hbRaw.ToUniversalTime().ToString('o') }
+        elseif ($hbRaw -is [DateTime]) { $hbAt = ([DateTimeOffset]$hbRaw).ToUniversalTime().ToString('o') }
+        else { $hbAt = [string]$hbRaw }
+        $hbAgeMin = $null
+        if (-not [string]::IsNullOrWhiteSpace($hbAt)) {
+            try { $hbAgeMin = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($hbAt)).TotalMinutes } catch { $hbAgeMin = $null }
+        }
+        $pidAlive = $true
+        if ($ownerPid -gt 0) { $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) }
+        # pid<=0 => not tracked (CLI default); heartbeat TTL is the liveness signal.
+        $ownerLive = $pidAlive -and ($null -ne $hbAgeMin) -and ($hbAgeMin -le [double]$OwnerTtlMinutes)
+        $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
+        if ($ownerLive) {
+            if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
+                $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
+            }
+        }
+    }
+}
+if ($null -ne $ownerConflict) {
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'OWNER-CONFLICT'
+            recommendedDelaySec = 0
+            reason              = $ownerReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            ownerStatePath      = $ownerStateResolved
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[OWNER-CONFLICT] $ownerReason"
+    }
+    Write-ModelDriftWarn
+    exit 2
+}
+# D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
+# Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
+# or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
+# tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
+# ticket, brief, priority, queue entry, agent role, child kind, cost class,
+# or file claims. Cap 20 is enforced solely by agent-budget.ps1.
+$exemptPolicyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
+$exemptPolicyOn = $false
+if (Test-Path -LiteralPath $exemptPolicyPath) {
+    try {
+        $exemptPolicyJson = Get-Content -LiteralPath $exemptPolicyPath -Raw | ConvertFrom-Json
+        $exemptPolicyOn = ($null -ne $exemptPolicyJson -and $exemptPolicyJson.dispatch_exempt -eq $true)
+    } catch { $exemptPolicyOn = $false }
+}
+if ($DispatchExempt -or $exemptPolicyOn) {
+    $exemptReason = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $exemptReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+    }
+    Write-ModelDriftWarn
+    exit 0
+}
+
+# T499 / #642: owner-controlled turbo mode. When enabled, all host-load HOLDs
+# (CPU, wave trees/threads, memory pressure, sustained load, cooldown) are
+# bypassed with a visible banner. Fails closed on malformed policy file.
+# Does NOT bypass agent-budget cap, G7 owner review, or hard invariants.
+if (-not $TurboPolicyPath) { $TurboPolicyPath = Join-Path $PSScriptRoot 'dispatch-turbo.json' }
+$turboPolicyPath = $TurboPolicyPath
+$turboPolicyOn = $false
+if (Test-Path -LiteralPath $turboPolicyPath) {
+    $turboPolicyJson = Get-Content -LiteralPath $turboPolicyPath -Raw | ConvertFrom-Json
+    if ($null -eq $turboPolicyJson -or -not ($turboPolicyJson.PSObject.Properties.Name -contains 'turbo_enabled')) {
+        throw "dispatch-turbo policy is malformed ($turboPolicyPath); refusing to guess state"
+    }
+    if ($turboPolicyJson.turbo_enabled -isnot [bool]) {
+        throw "dispatch-turbo turbo_enabled must be boolean ($turboPolicyPath)"
+    }
+    $turboPolicyOn = $turboPolicyJson.turbo_enabled
+}
+if ($turboPolicyOn) {
+    $turboReason = "TURBO ENABLED: dispatch gate HOLDs bypassed (host load ignored; agent-budget still applies; reason='$($turboPolicyJson.reason)')"
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'GO'
+            recommendedDelaySec = 0
+            reason              = $turboReason
+            turbo               = $true
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $true
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 5
+    } else {
+        Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
+        "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
+    }
+    Write-ModelDriftWarn
+    exit 0
+}
 
 $throttlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
 if (-not (Test-Path -LiteralPath $throttlePath)) {
@@ -147,9 +647,22 @@ if (-not (Test-Path -LiteralPath $queueHelperPath)) {
 }
 . $queueHelperPath
 
+$telemetryHelperPath = Join-Path $PSScriptRoot 'dispatch-telemetry.ps1'
+if (-not (Test-Path -LiteralPath $telemetryHelperPath)) {
+    Write-Error "dispatch telemetry helper not found: $telemetryHelperPath"
+    exit 2
+}
+. $telemetryHelperPath
+
 if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
 if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
+
+# T541 / #695 item 2: merge env-based waiter exclusion (DISPATCH_GATE_IGNORE_PIDS)
+# into -IgnorePids. Backward compatible: gate copies without T541 ignore the env
+# var; callers that can pass -IgnorePids directly are unaffected.
+$envIgnorePids = @(Get-DispatchEnvIgnorePids)
+if ($envIgnorePids.Count -gt 0) { $IgnorePids = @(Get-DispatchSortedPids (@($IgnorePids) + $envIgnorePids)) }
 
 $clockValue = $Now
 if ($Clock) { $clockValue = $Clock }
@@ -166,23 +679,81 @@ if ($SnapshotPath) {
 }
 
 function Get-DispatchLivePids {
-    # Sorted numeric PID list from CIM (live only). Used for capture/refresh.
-    return @(Get-DispatchSortedPids @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId }))
+    # Sorted numeric PID list (live only). Used for capture/refresh.
+    # Get-Process first with CIM fallback (T001/T005: ~10-85 ms vs ~200-450 ms).
+    return @(Get-DispatchSortedPids @(Get-DispatchTelemetryLivePids))
 }
 
 function Get-DispatchLiveHeavyProcesses {
     # Live heavy process list (unsorted; caller sorts canonically).
-    return @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match '^(godot|godot\.engine|pwsh|powershell|opencode|python|node|ffmpeg|sox|whisper)' -and
-        ($_.ThreadCount -ge 12 -or $_.WorkingSetSize -gt 300MB)
-    } | ForEach-Object {
-        [ordered]@{
-            ProcessId   = [int]$_.ProcessId
-            Name        = [string]$_.Name
-            ThreadCount = [int]$_.ThreadCount
-            MB          = [int][Math]::Round($_.WorkingSetSize/1MB)
+    # Get-Process first with CIM fallback; field parity verified in T001.
+    return @(Get-DispatchTelemetryHeavyProcesses)
+}
+
+function Get-DispatchWaveCpuTimeMs {
+    # T541 / #695 item 1: PID -> cumulative CPU time (milliseconds) map for
+    # idle-vs-active classification. Get-Process first (TotalProcessorTime),
+    # CIM fallback (Win32_Process UserModeTime + KernelModeTime, 100ns units).
+    # Best-effort: PIDs that cannot be read are simply absent from the map.
+    $map = @{}
+    try {
+        Get-Process -ErrorAction Stop | ForEach-Object {
+            $ms = 0.0
+            try { $ms = [double]$_.TotalProcessorTime.TotalMilliseconds } catch { $ms = 0.0 }
+            $map[[int]$_.Id] = $ms
         }
-    })
+        return $map
+    }
+    catch { }
+    try {
+        Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+            $ms = ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000.0
+            $map[[int]$_.ProcessId] = $ms
+        }
+    }
+    catch { }
+    return $map
+}
+
+function Measure-DispatchWaveCpuDelta {
+    # T541 / #695 item 1: annotate each wave entry with CpuDeltaMs = CPU
+    # milliseconds consumed during $IdleSampleSec seconds (two Get-Process/CIM
+    # samples around a short sleep). Fail-safe: when the second sampling pass
+    # yields nothing (probe failure) the wave is returned UNANNOTATED so
+    # Split-DispatchWaveActivity keeps every tree active (fail closed toward
+    # HOLD, never toward a falsely-empty wave). PIDs that vanished between the
+    # passes get delta 0 (a gone process is not fan-out risk).
+    param($Wave, [int]$IdleSampleSec)
+    $waveArr = @($Wave)
+    if ($IdleSampleSec -le 0 -or $waveArr.Count -eq 0) { return $waveArr }
+    $first = Get-DispatchWaveCpuTimeMs
+    Start-Sleep -Seconds $IdleSampleSec
+    $second = Get-DispatchWaveCpuTimeMs
+    if ($second.Count -eq 0) { return $waveArr }
+    $out = @()
+    foreach ($w in $waveArr) {
+        $wPid = 0
+        try { $wPid = [int]$w.ProcessId } catch { continue }
+        $copy = [ordered]@{}
+        foreach ($k in $w.Keys) { $copy[$k] = $w[$k] }
+        $t0 = 0.0
+        $t1 = 0.0
+        if ($first.ContainsKey($wPid)) { $t0 = [double]$first[$wPid] }
+        if ($second.ContainsKey($wPid)) { $t1 = [double]$second[$wPid] }
+        $delta = $t1 - $t0
+        if ($delta -lt 0) { $delta = 0 }  # counter reset / PID reuse
+        $copy['CpuDeltaMs'] = [int][Math]::Round($delta)
+        $out += $copy
+    }
+    return $out
+}
+
+function Get-DispatchMemoryLive {
+    # Live memory-pressure probes (T447 / #541), best-effort and compatible
+    # with Windows PowerShell 5.1 and PowerShell 7. Any value that cannot be
+    # measured stays -1 ("not measured") and the memory term ignores it.
+    # Delegates to the shared fast telemetry helper (T005/T006).
+    return Get-DispatchTelemetryMemoryLive
 }
 
 if ($CaptureBaseline) {
@@ -253,11 +824,20 @@ if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('st
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
 # Live probes are skipped only for the samples supplied as overrides / snapshot.
+# Captured BEFORE probing: $waveThreads later aliases the case-insensitive
+# $WaveThreads parameter, so the original override flags must be read first.
+$sampleInjected = ($SnapshotPath -ne '') -or ($CpuPercent -ge 0) -or ($WaveThreads -ge 0) -or ($WaveProcs -ge 0) -or ($LogicalCpus -ge 0) -or
+    ($PagesInputPerSec -ge 0) -or ($AvailableMB -ge 0) -or ($TotalMB -ge 0) -or ($MemoryCompressionMB -ge 0)
 $cpu = $CpuPercent
 $cores = $LogicalCpus
 $wave = @()
 $waveCount = $WaveProcs
 $waveThreads = $WaveThreads
+# T541 / #695: active-wave view (idle trees + ignored pollers excluded) and
+# diagnostics carried into the result/refresh logic below.
+$waveActive = @()
+$waveIdleCount = 0
+$waveIdleDominant = $false
 
 if ($snapshot) {
     if ($cpu -lt 0) { $cpu = [int]$snapshot.CpuPercent }
@@ -265,6 +845,9 @@ if ($snapshot) {
     if ($waveCount -lt 0) { $waveCount = [int]$snapshot.WaveProcs }
     if ($waveThreads -lt 0) { $waveThreads = [int]$snapshot.WaveThreads }
     $wave = @(Get-DispatchSortedWave $snapshot.Wave)
+    # T541 / #695: injected snapshots are complete samples - no idle sampling;
+    # every snapshot wave tree counts as active (deterministic replays).
+    $waveActive = @($wave)
     if (@($baseline.Pids).Count -eq 0 -and @($snapshot.BaselinePids).Count -gt 0) {
         # Snapshot carries baseline PIDs for deterministic replay when no baseline file is present.
         $baseline = [pscustomobject]@{ CapturedAt = $baseline.CapturedAt; Pids = @(Get-DispatchSortedPids $snapshot.BaselinePids); Exists = $baseline.Exists; Corrupt = $baseline.Corrupt }
@@ -272,19 +855,48 @@ if ($snapshot) {
 }
 
 $liveNeeded = ($cpu -lt 0 -or $cores -lt 0 -or $waveCount -lt 0 -or $waveThreads -lt 0)
+$liveSnapshot = $null
+if ($liveNeeded -and -not $snapshot) {
+    # One coherent host sample via fast .NET telemetry + short-TTL cache
+    # (T001/T005/#634). Never runs for injected snapshots/overrides.
+    $needLiveMemory = (-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)
+    $liveSnapshot = Get-DispatchHostSnapshot -TtlSec $TelemetryCacheTtlSec -CachePath $TelemetryCachePath `
+        -IncludeMemory:$needLiveMemory -NoCacheWrite:$NoRecord
+}
 if ($liveNeeded) {
-    if ($cpu -lt 0) {
-        $cpu = [int][Math]::Round(((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average))
-    }
-    if ($cores -lt 0) { $cores = [int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors }
+    if ($cpu -lt 0) { $cpu = [int]$liveSnapshot.CpuPercent }
+    if ($cores -lt 0) { $cores = [int]$liveSnapshot.LogicalCpus }
     $basePids = @(Get-DispatchSortedPids $baseline.Pids)
-    $allHeavy = @(Get-DispatchLiveHeavyProcesses)
-    # Wave = heavy processes NOT present in the idle baseline PID snapshot
-    $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
-    if ($waveCount -lt 0) { $waveCount = @($wave).Count }
+    if ($null -ne $liveSnapshot) {
+        # Wave = heavy processes NOT present in the idle baseline PID snapshot
+        $wave = @(Get-DispatchSortedWave @($liveSnapshot.AllHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+    }
+    else {
+        $allHeavy = @(Get-DispatchLiveHeavyProcesses)
+        $wave = @(Get-DispatchSortedWave @($allHeavy | Where-Object { $basePids -notcontains [int]$_.ProcessId }))
+    }
+    # T541 / #695 items 1+2: idle-tree filter + waiter/self exclusion. Fan-out
+    # risk is ACTIVE threads, not idle windows: trees below the CPU-activity
+    # floor are excluded from the counted wave (reported via waveProcessTreesIdle)
+    # and pollers/waiters never pin the threshold they wait on. Injected
+    # snapshots/overrides never reach here with sampling (replays stay hermetic).
+    $waveIdleCount = 0
+    $waveActive = @($wave)
+    if (-not $NoIdleFilter -and $IdleSampleSec -gt 0) {
+        $wave = @(Measure-DispatchWaveCpuDelta -Wave $wave -IdleSampleSec $IdleSampleSec)
+        $activity = Split-DispatchWaveActivity -Wave $wave -IdleSampleSec $IdleSampleSec -IdleCpuFloorPercent $IdleCpuFloorPercent -IgnorePids $IgnorePids -GatePid $PID
+        $waveActive = @($activity.Active)
+        $waveIdleCount = @($activity.Idle).Count
+    }
+    else {
+        # No CPU sampling: still apply waiter/self exclusion (pure PID filter).
+        $waveActive = @((Split-DispatchWaveActivity -Wave $wave -IdleSampleSec 0 -IgnorePids $IgnorePids -GatePid $PID).Active)
+    }
+    $waveIdleDominant = (@($waveActive).Count -eq 0) -and (@($wave).Count -gt 0)
+    if ($waveCount -lt 0) { $waveCount = @($waveActive).Count }
     if ($waveThreads -lt 0) {
         $sum = 0
-        foreach ($w in @($wave)) { $sum += [int]$w['ThreadCount'] }
+        foreach ($w in @($waveActive)) { $sum += [int]$w['ThreadCount'] }
         $waveThreads = [int]$sum
     }
 }
@@ -293,13 +905,36 @@ if ($cores -lt 1) { $cores = 1 }
 if ($waveCount -lt 0) { $waveCount = 0 }
 if ($waveThreads -lt 0) { $waveThreads = 0 }
 
+# Memory-pressure sample (T447 / #541): explicit overrides win, then snapshot
+# fields (old snapshots: absent -> -1), then live probing. Live memory probing
+# runs only for a fully live sample (no snapshot, no sample overrides): once the
+# caller injects any part of the sample, the sample is treated as complete so
+# replays and tests stay deterministic.
+$pagesIn = $PagesInputPerSec
+$availMB = $AvailableMB
+$totalMB = $TotalMB
+$compMB = $MemoryCompressionMB
+if ($snapshot) {
+    if ($pagesIn -lt 0) { $pagesIn = [int]$snapshot.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$snapshot.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$snapshot.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$snapshot.MemoryCompressionMB }
+}
+if ((-not $sampleInjected) -and ($pagesIn -lt 0 -or $availMB -lt 0 -or $totalMB -lt 0 -or $compMB -lt 0)) {
+    $memLive = if ($null -ne $liveSnapshot) { $liveSnapshot } else { Get-DispatchMemoryLive }
+    if ($pagesIn -lt 0) { $pagesIn = [int]$memLive.PagesInputPerSec }
+    if ($availMB -lt 0) { $availMB = [int]$memLive.AvailableMB }
+    if ($totalMB -lt 0) { $totalMB = [int]$memLive.TotalMB }
+    if ($compMB -lt 0) { $compMB = [int]$memLive.MemoryCompressionMB }
+}
+
 # If overrides/snapshot gave counts but no wave list, keep wave as empty list (deterministic).
 $wave = @(Get-DispatchSortedWave $wave)
 
 $baselineRefreshed = $false
 $baselineRefreshReason = ''
 if ($RefreshBaseline) {
-    $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT
+    $refresh = Get-DispatchBaselineRefresh -Path $BaselinePath -WaveProcs $waveCount -MaxAgeMin $MaxBaselineAgeMin -Now $nowT -WaveIdleDominant $waveIdleDominant -Force:$Force
     $baselineRefreshReason = $refresh.Reason
     if ($refresh.ShouldRefresh) {
         if ($NoRecord) {
@@ -312,7 +947,9 @@ if ($RefreshBaseline) {
             Write-DispatchBaseline -Path $BaselinePath -Pids $pids -Now $nowT | Out-Null
             $baseline = Read-DispatchBaseline -Path $BaselinePath
             $baselineRefreshed = $true
-            $baselineRefreshReason = 'refreshed'
+            if ($Force.IsPresent -and $waveCount -gt 0) { $baselineRefreshReason = 'refreshed (forced, #695)' }
+            elseif ($waveIdleDominant) { $baselineRefreshReason = 'refreshed (idle-dominated wave, #695)' }
+            else { $baselineRefreshReason = 'refreshed' }
         }
     }
 }
@@ -320,10 +957,15 @@ if ($RefreshBaseline) {
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
     -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
-    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -RampWindowSec $RampWindowSec `
-    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord
+    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
+    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
+    -PagesInputPerSec $pagesIn -AvailableMB $availMB -TotalMB $totalMB -MemoryCompressionMB $compMB `
+    -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
+    -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
+    -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
+    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
 
-$topWave = @($wave | Select-Object -First 5 | ForEach-Object {
+$topWave = @($waveActive | Select-Object -First 5 | ForEach-Object {
     [ordered]@{
         ProcessId   = [int]$_.ProcessId
         Name        = [string]$_.Name
@@ -342,6 +984,7 @@ $result = [ordered]@{
     baselineRefreshed     = [bool]$baselineRefreshed
     baselineRefreshReason = $baselineRefreshReason
     waveProcessTrees      = $decision.WaveProcs
+    waveProcessTreesIdle  = $waveIdleCount
     waveThreads           = $decision.WaveThreads
     childKinds            = @($decision.ChildKinds)
     childThreads          = $decision.ChildThreads
@@ -351,10 +994,21 @@ $result = [ordered]@{
     rampUp                = [bool]$decision.RampUp
     rampDeltaThreads      = $decision.RampDeltaThreads
     rampDeltaCpu          = $decision.RampDeltaCpu
+    pagesInputPerSec      = $decision.PagesInputPerSec
+    availableMB           = $decision.AvailableMB
+    totalMB               = $decision.TotalMB
+    freeMemoryPercent     = $decision.FreeMemoryPercent
+    memoryCompressionMB   = $decision.MemoryCompressionMB
+    memoryThrash          = [bool]$decision.MemoryThrash
+    threadsPerCpu         = $decision.ThreadsPerCpu
+    consecutiveHighSamples = $decision.ConsecutiveHighSamples
+    sustainedHold         = [bool]$decision.SustainedHold
+    ratioHold             = [bool]$decision.RatioHold
     statePath             = $StatePath
     stateCorrupt          = [bool]$decision.StateCorrupt
     stateWriteError       = $decision.StateWriteError
     reason                = $decision.Reason
+    modelDriftWarn        = $script:modelDriftWarn
     topWave               = @($topWave)
 }
 
@@ -495,6 +1149,8 @@ elseif ($Enqueue) {
     }
 }
 
+Write-ModelDriftWarn
+
 if ($Json) {
     $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
     $enc = New-Object System.Text.UTF8Encoding($false)
@@ -513,3 +1169,5 @@ if ($Wait -and $decision.Verdict -eq 'GO' -and $decision.RecommendedDelaySec -gt
     Start-Sleep -Seconds ([Math]::Min($decision.RecommendedDelaySec, $StaggerSec * 2))
 }
 exit $exitCode
+
+

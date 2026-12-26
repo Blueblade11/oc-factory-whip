@@ -1,11 +1,24 @@
-# harness-tests.ps1 - deterministic self-tests for harness.ps1.
+﻿# harness-tests.ps1 - deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T595 (#799): the suite is hermetic against the ambient HARNESS_GH_AUTHORITATIVE
+# switch (persisted at User level per the 2026-12-25 owner handoff). It forces
+# GitHub-authoritative auto-sync on claim/next/list; T595a sets it explicitly for
+# its own regression test, then restores the ambient value at suite end.
+$script:PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
+# T503 / #650: isolate the dispatch gate so harness lifecycle tests are hermetic
+# (the real gate probes host load and HOLDs on saturated CI runners). The gate
+# itself is tested in agent-budget-tests.ps1 and dispatch-gate-tests.ps1.
+if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $env:TEMP "harness-agent-budget-gate-go-$PID.json"
+    @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+}
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
 $script:Pass = 0
 $script:Fail = 0
@@ -451,11 +464,12 @@ try {
     Run-H $p @('init', '-HealthUrl', "http://localhost:$upPort/v1/models", '-HealthTtlSec', '1')
     Run-H $p @('add', '-Title', 'admitted work', '-Files', 'a.txt')
     # wait for the listener to actually answer before the first probe (short TTL
-    # keeps any early cached result from poisoning later admissions)
+    # keeps any early cached result from poisoning later admissions). #688: tight
+    # poll (100ms) keeps the same readiness handshake but cuts worst-case wait.
     $up = $false
-    for ($i = 0; $i -lt 20; $i++) {
+    for ($i = 0; $i -lt 30; $i++) {
         try { $null = Invoke-WebRequest "http://localhost:$upPort/v1/models" -TimeoutSec 2 -ErrorAction Stop; $up = $true; break }
-        catch { if ($_.Exception.Response) { $up = $true; break }; Start-Sleep -Milliseconds 500 }
+        catch { if ($_.Exception.Response) { $up = $true; break }; Start-Sleep -Milliseconds 100 }
     }
     if (-not $up) {
         Write-Host "      listener stdout: $(Get-Content $listenerOut -ErrorAction SilentlyContinue)"
@@ -463,10 +477,10 @@ try {
         throw 'test listener never came up'
     }
     $dispatched = $false
-    for ($i = 0; $i -lt 20; $i++) {
+    for ($i = 0; $i -lt 30; $i++) {
         $out = & $script:Harness next -Project $p 2>&1 | Out-String
         if ($out -like '*T001*' -and $out -notlike '*paused*') { $dispatched = $true; break }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 100
     }
     if ($dispatched) { $script:Pass++; Write-Host 'PASS  T-13d reachable service (even 401) -> admission granted' }
     else { $script:Fail++; $script:Failures += 'T-13d'; Write-Host "FAIL  T-13d - $out" }
@@ -1682,6 +1696,89 @@ $toolL = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T001', '-Admi
 if ($toolL.Out -like '*PASS*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85l5 merge-readiness admission gate passes on an ACCEPT record' }
 else { $script:Fail++; $script:Failures += 'T-85l5'; Write-Host "FAIL  T-85l5 - out=$($toolL.Out)" }
 
+# ---------------------------------------------------------------- T-85r (T564 / issue #727): post-Verified missing-handoff repair path
+# A task can reach Verified without a surviving impl-done handoff (e.g. a journal
+# rebuild never reconstructs the handoff block). merge-admission must hard-reject
+# the coverage gap by default, but admit through a DOCUMENTED repair path when
+# the task is post-Verified AND carries external verification records AND a
+# mandatory non-empty -RepairReason is supplied. Unverified work is never
+# repairable; repair never overrides other reject reasons; the repair is recorded
+# on the admission record and journalled.
+# T005 = the post-Verified repair fixture (Verified via the normal impl-done +
+# 6-stage verify path, then the handoff is lost out-of-band - the exact scenario
+# the T897 board patch resolved manually).
+Run-H $p @('add', '-Title', 'verified task, handoff later lost', '-Files', 'src/owner5.txt')   # T005
+Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T005')
+Run-H $p @('impl-done', '-Id', 'T005', '-Files', 'src/owner5.txt', '-Tests', 'suite green')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T005', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+Assert-Status 'T-85r0 repair fixture reached Verified legitimately' $p 'T005' 'Verified'
+# a2: a Verified task with an INTACT handoff is still admitted normally (the
+# normal handoff path is unchanged by the repair path).
+Assert-Ok 'T-85r0b Verified task with intact handoff admitted normally' $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r0', '-Files', 'src/owner5.txt') 'merge-admission ACCEPT'
+# LOSE the handoff (out-of-band tasks.json surgery - the documented loss mode;
+# the engine itself never nulls a handoff).
+$rState = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+foreach ($rt in $rState.tasks) { if ($rt.id -eq 'T005') { $rt.handoff = $null } }
+$rState | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $p '.harness\tasks.json') -Encoding UTF8
+# a: post-Verified + lost handoff WITHOUT -RepairReason -> hard reject (fail closed).
+$hR1 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r1', '-Files', 'src/owner5.txt')
+$recR1 = Get-Content (Join-Path $admissionDir 'T005-t85r1\record.json') -Raw | ConvertFrom-Json
+if ($hR1.Threw -and $recR1.verdict -eq 'REJECT' -and ((@($recR1.reasons) -join ';') -like '*coverage:missing-tests*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r1 post-Verified lost handoff without -RepairReason still hard-rejects'
+}
+else { $script:Fail++; $script:Failures += 'T-85r1'; Write-Host "FAIL  T-85r1 - threw=$($hR1.Threw) verdict=$($recR1.verdict) reasons=$(@($recR1.reasons) -join ';')" }
+# b: the SAME gap with a mandatory documented -RepairReason -> ACCEPT via the
+# repair path; the repair evidence (reason + status + verified stages) is on the
+# record and the journal event names the repair.
+$hR2 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r2', '-Files', 'src/owner5.txt', '-RepairReason', 'handoff lost to journal rebuild (T897 analogue); verifier evidence intact on the task row')
+$recR2 = Get-Content (Join-Path $admissionDir 'T005-t85r2\record.json') -Raw | ConvertFrom-Json
+if (-not $hR2.Threw -and $recR2.verdict -eq 'ACCEPT' -and $recR2.repair -and $recR2.repair.taskStatus -eq 'Verified' -and $recR2.repair.reason) {
+    $script:Pass++; Write-Host 'PASS  T-85r2 post-Verified lost handoff admitted via the documented repair path'
+}
+else { $script:Fail++; $script:Failures += 'T-85r2'; Write-Host "FAIL  T-85r2 - threw=$($hR2.Threw) verdict=$($recR2.verdict) repair=$($recR2.repair | ConvertTo-Json -Compress)" }
+if (@($recR2.repair.verifiedStages).Count -ge 6) { $script:Pass++; Write-Host 'PASS  T-85r2b repair evidence carries the surviving verification stages' }
+else { $script:Fail++; $script:Failures += 'T-85r2b'; Write-Host "FAIL  T-85r2b - stages=$(@($recR2.repair.verifiedStages) -join ',')" }
+$jrnR = @(Get-Content $jrnPath | Where-Object { $_ -like '*"cmd":"event"*' -and $_ -like '*merge-admission*' -and $_ -like '*T005-t85r2*' -and $_ -like '*repair=yes*' })
+if ($jrnR.Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-85r2c repair acceptance journalled with repair=yes' }
+else { $script:Fail++; $script:Failures += 'T-85r2c'; Write-Host 'FAIL  T-85r2c - no repair journal event' }
+$toolR2 = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T005', '-AdmissionRef', 't85r2')
+if ($toolR2.Out -like '*PASS*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85r2d merge-readiness accepts a repair-path ACCEPT record' }
+else { $script:Fail++; $script:Failures += 'T-85r2d'; Write-Host "FAIL  T-85r2d - out=$($toolR2.Out)" }
+# c: a NON-Verified task without a handoff is still hard-rejected even when
+# -RepairReason is supplied (repair evidence never bypasses unverified work;
+# the attempt is documented on the record, not silently ignored).
+$hR3 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T004', '-Ref', 't85r3', '-Base', $base, '-Head', $head, '-RepairReason', 'attempted bypass')
+$recR3 = Get-Content (Join-Path $admissionDir 'T004-t85r3\record.json') -Raw | ConvertFrom-Json
+if ($hR3.Threw -and $recR3.verdict -eq 'REJECT' -and $recR3.repairAttempted -eq $true) {
+    $script:Pass++; Write-Host 'PASS  T-85r3 non-Verified task refused even WITH -RepairReason (attempt documented)'
+}
+else { $script:Fail++; $script:Failures += 'T-85r3'; Write-Host "FAIL  T-85r3 - threw=$($hR3.Threw) verdict=$($recR3.verdict) attempted=$($recR3.repairAttempted)" }
+# d: an in-progress task without a handoff is equally refused (the T897-shaped
+# in-flight claimant can never repair its way to admission).
+$hR4 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T002', '-Ref', 't85r4', '-Files', 'src/owner.txt', '-RepairReason', 'in-flight no handoff')
+$recR4 = Get-Content (Join-Path $admissionDir 'T002-t85r4\record.json') -Raw | ConvertFrom-Json
+if ($hR4.Threw -and $recR4.verdict -eq 'REJECT' -and ((@($recR4.reasons) -join ';') -like '*coverage:missing-tests*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r4 in-progress task without handoff refused via the repair path'
+}
+else { $script:Fail++; $script:Failures += 'T-85r4'; Write-Host "FAIL  T-85r4 - threw=$($hR4.Threw) verdict=$($recR4.verdict)" }
+# e: an empty/whitespace -RepairReason is no reason at all -> hard reject
+# (mandatory means non-empty; no silent empty-evidence bypass).
+$hR5 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r5', '-Files', 'src/owner5.txt', '-RepairReason', '   ')
+$recR5 = Get-Content (Join-Path $admissionDir 'T005-t85r5\record.json') -Raw | ConvertFrom-Json
+if ($hR5.Threw -and $recR5.verdict -eq 'REJECT') {
+    $script:Pass++; Write-Host 'PASS  T-85r5 whitespace-only -RepairReason is refused (mandatory evidence enforced)'
+}
+else { $script:Fail++; $script:Failures += 'T-85r5'; Write-Host "FAIL  T-85r5 - threw=$($hR5.Threw) verdict=$($recR5.verdict)" }
+# f: repair NEVER overrides other reject reasons - an overlapping diff with a
+# valid repair reason still rejects on the overlap.
+$hR6 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r6', '-Files', 'src/a.txt', '-RepairReason', 'handoff lost to journal rebuild')
+$recR6 = Get-Content (Join-Path $admissionDir 'T005-t85r6\record.json') -Raw | ConvertFrom-Json
+if ($hR6.Threw -and $recR6.verdict -eq 'REJECT' -and ((@($recR6.reasons) -join ';') -like '*overlap:T002:src/a.txt*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r6 repair does not override overlap rejection'
+}
+else { $script:Fail++; $script:Failures += 'T-85r6'; Write-Host "FAIL  T-85r6 - threw=$($hR6.Threw) verdict=$($recR6.verdict) reasons=$(@($recR6.reasons) -join ';')" }
+
 # ---------------------------------------------------------------- T-85m journal-first ordering guards, ALL state-changing paths (I85D, issue #85 batch 3)
 # Inventory 3.2/3.3: the three remaining state-first outliers (init base state, the
 # init -HealthUrl config write, the next health-probe cache write) plus the
@@ -2325,17 +2422,22 @@ $pT = New-TestProject 'proj-i85f'
 #     in a clear refusal, never an unbounded hang and never a silent second
 #     writer; the refusal must be side-effect free; the lock frees for the next
 #     command). A separate process holds state.lock exclusively past the
-#     engine's 10s bounded wait; the timed-out command must refuse and touch
+#     injected short bounded wait; the timed-out command must refuse and touch
 #     nothing. (T-17a proves the race serialises; this proves the timeout path.)
+# #687: timeout is injectable via HARNESS_STATE_LOCK_TIMEOUT_SEC (production
+# default 10s unchanged) so this test stays deterministic and fast.
 $lockHolder = @'
-param([string]$LockPath, [int]$HoldSec)
+param([string]$LockPath, [int]$HoldSec, [string]$ReadyPath)
 $ErrorActionPreference = 'Stop'
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
 $s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+# Signal readiness AFTER acquiring the exclusive lock (flushed before sleep).
+if ($ReadyPath) { [System.IO.File]::WriteAllText($ReadyPath, 'ready') }
 Start-Sleep -Seconds $HoldSec
 $s.Dispose()
+if ($ReadyPath -and (Test-Path -LiteralPath $ReadyPath)) { Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue }
 '@
 $holderPs1 = Join-Path $script:TmpRoot 'lock-holder.ps1'
 Set-Content -LiteralPath $holderPs1 -Value $lockHolder -Encoding utf8
@@ -2343,25 +2445,54 @@ Run-H $pT @('init')
 Run-H $pT @('add', '-Title', 'lock timeout target', '-Files', 'a.txt')   # T001 Ready
 $jrnPathT1 = Join-Path $pT '.harness\journal.jsonl'
 $lockPathT1 = Join-Path $pT '.harness\state.lock'
+$readyPathT1 = Join-Path $script:TmpRoot 't85t1-holder.ready'
+Remove-Item -LiteralPath $readyPathT1 -Force -ErrorAction SilentlyContinue
 $jrnCountT1 = @(Get-Content $jrnPathT1).Count
-$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '16') -NoNewWindow -PassThru
+# Hold longer than the injected timeout (1s) but short overall; 5s gives margin.
+$holderArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '5', '-ReadyPath', $readyPathT1)
+# Quote for PS 5.1 ArgumentList joining (matches Invoke-HFile pattern).
+$holderArgList = @($holderArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList -NoNewWindow -PassThru
+$prevLockTimeout = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
 try {
-    Start-Sleep -Seconds 2   # let the holder acquire the exclusive lock
-    $hLock = Invoke-HFile $pT @('list')
-    if ($hLock.Exit -ne 0 -and $hLock.Err -like '*locked by another command*') {
-        $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
+    # #697: bounded poll for holder lock acquisition (cap ~15s) instead of fixed sleep.
+    $holderAcquired = $false
+    $acquireDeadline = (Get-Date).AddSeconds(15)
+    while (-not $holderAcquired -and (Get-Date) -lt $acquireDeadline) {
+        if ($holder.HasExited) { break }
+        if (Test-Path -LiteralPath $readyPathT1) { $holderAcquired = $true; break }
+        Start-Sleep -Milliseconds 100
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$($hLock.Exit) err=$($hLock.Err.Trim())" }
-    if ($hLock.Err -like '*state.lock*') {
-        $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
+    if (-not $holderAcquired -and (Test-Path -LiteralPath $readyPathT1)) { $holderAcquired = $true }
+    if (-not $holderAcquired) {
+        $script:Fail++; $script:Failures += 'T-85t1a'
+        Write-Host 'FAIL  T-85t1a - holder never acquired lock (timeout 15s); holder exited early or failed to start'
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLock.Err.Trim())" }
-    if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
-        $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
+    else {
+        $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
+        $hLock = Invoke-HFile $pT @('list')
+        $hLockExit = if ($null -ne $hLock) { $hLock.Exit } else { -1 }
+        $hLockErr = if ($null -ne $hLock -and $null -ne $hLock.Err) { [string]$hLock.Err } else { '' }
+        if ($hLockExit -ne 0 -and $hLockErr -like '*locked by another command*') {
+            $script:Pass++; Write-Host 'PASS  T-85t1a lock timeout: bounded wait ends in a clear refusal (exit != 0)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1a'; Write-Host "FAIL  T-85t1a - exit=$hLockExit err=$($hLockErr.Trim())" }
+        if ($hLockErr -like '*state.lock*') {
+            $script:Pass++; Write-Host 'PASS  T-85t1b lock timeout refusal names the lock path (actionable error)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1b'; Write-Host "FAIL  T-85t1b - err=$($hLockErr.Trim())" }
+        if (@(Get-Content $jrnPathT1).Count -eq $jrnCountT1) {
+            $script:Pass++; Write-Host 'PASS  T-85t1c lock timeout refusal is side-effect free (journal untouched)'
+        }
+        else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
     }
-    else { $script:Fail++; $script:Failures += 'T-85t1c'; Write-Host 'FAIL  T-85t1c - journal grew during refusal' }
 }
-finally { $holder.WaitForExit() }
+finally {
+    $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = $prevLockTimeout
+    if (Test-Path -LiteralPath $readyPathT1) { Remove-Item -LiteralPath $readyPathT1 -Force -ErrorAction SilentlyContinue }
+    if ($holder -and -not $holder.HasExited) { $holder.Kill() | Out-Null }
+    $holder.WaitForExit()
+}
 Assert-Ok 'T-85t1d lock released: the next command proceeds' $pT @('list') 'T001'
 
 # t2: stage re-run REPLACEMENT on the LIVE path (lifecycle invariant: a stage
@@ -3289,7 +3420,7 @@ if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 $regTmp = Join-Path $script:TmpRoot 'reg.json'
 @{ projects = @($p1) } | ConvertTo-Json | Set-Content $regTmp -Encoding UTF8
 # in-flight exists -> tool should not attempt unload; output mentions in-flight
-$out = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regTmp -DryRun 2>&1 | Out-String
+$out = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regTmp -DryRun 2>&1 | Out-String
 if ($out -match 'In-flight work' -and $out -notmatch 'Would POST') { $script:Pass++; Write-Host 'PASS  T030l unload not attempted while in-flight' } else { $script:Fail++; $script:Failures += 'T030l'; Write-Host "FAIL  T030l out='$out'" }
 # complete the task (reopen? just fail? Actually mark completed via impl-done impossible; reset by removing in-flight via pause? Instead claim a fresh board with no in-flight)
 $p3 = New-TestProject 'gp-idle'
@@ -3300,8 +3431,34 @@ $p3 = New-TestProject 'gp-idle'
 $regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
 @{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
-$out2 = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
-if ($out2 -match 'Would POST') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
+# A lifecycle endpoint is host-supplied: pass one explicitly to exercise the unload path.
+$out2 = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
+if ($out2 -match 'Would POST http://localhost:1/v1/unload') { $script:Pass++; Write-Host 'PASS  T030m unload attempted when idle (dry-run)' } else { $script:Fail++; $script:Failures += 'T030m'; Write-Host "FAIL  T030m out='$out2'" }
+
+# T030p (T346/#427): no lifecycle endpoint configured -> pause state written, zero HTTP intent
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$outP = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-String
+$stPauseP = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outP -notmatch 'Would POST' -and $outP -match 'No inference lifecycle endpoint' -and $stPauseP.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030p no endpoint: state written, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030p'; Write-Host "FAIL  T030p out='$outP'" }
+
+# T030q (T346/#427): full -UnloadUri overrides the base URL/path contract
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+$outQ = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -UnloadUri 'http://localhost:4321/custom/unload' -DryRun 2>&1 | Out-String
+if ($outQ -match 'Would POST http://localhost:4321/custom/unload') { $script:Pass++; Write-Host 'PASS  T030q explicit -UnloadUri honoured' } else { $script:Fail++; $script:Failures += 'T030q'; Write-Host "FAIL  T030q out='$outQ'" }
+
+# T030r (T346/#427): play with no endpoint clears state without any HTTP call
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+$outR = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 2>&1 | Out-String
+$stPlayR = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outR -match 'Global pause CLEARED' -and $outR -match 'No inference lifecycle endpoint' -and $stPlayR.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030r play no endpoint: cleared, no HTTP intent' } else { $script:Fail++; $script:Failures += 'T030r'; Write-Host "FAIL  T030r out='$outR'" }
+
+# T030s (T346/#427): play load failure -> explicit warning, state still cleared
+if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+& "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -DryRun 2>&1 | Out-Null
+$outS = & "$PSScriptRoot\..\..\factory-tools\tools\global-play.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
+$stPlayS = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
+if ($outS -match 'Inference load call failed' -and $stPlayS.paused -eq $false) { $script:Pass++; Write-Host 'PASS  T030s play load failure warned, state cleared' } else { $script:Fail++; $script:Failures += 'T030s'; Write-Host "FAIL  T030s out='$outS'" }
 
 # T030o (#193): C002 object-schema registry entries ({path,registeredAt}) must not crash the tool
 $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
@@ -3315,7 +3472,7 @@ $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 $outObj = ''
 $objThrew = $false
-try { $outObj = & "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regObj -DryRun 2>&1 | Out-String } catch { $objThrew = $true; $outObj = "$_" }
+try { $outObj = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regObj -DryRun 2>&1 | Out-String } catch { $objThrew = $true; $outObj = "$_" }
 # $p1 still holds an in-flight task (claimed in T030l); object entries must be resolved, non-path entries skipped
 if (-not $objThrew -and $outObj -match 'In-flight work' -and $outObj -notmatch 'Cannot find drive') {
     $script:Pass++; Write-Host 'PASS  T030o object-schema registry handled without crash'
@@ -3325,9 +3482,9 @@ else { $script:Fail++; $script:Failures += 'T030o'; Write-Host "FAIL  T030o thre
 # T030n: unload failure -> explicit safe error + pause remains
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # point to unreachable url to force failure
-& "$PSScriptRoot\..\..\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' 2>&1 | Out-Null
+$outN = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -ServiceUrl 'http://localhost:1' *>&1 | Out-String
 $st = Get-Content $gpStatePath2 -Raw | ConvertFrom-Json
-if ($st.paused -eq $true) { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host 'FAIL  T030n' }
+if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:Pass++; Write-Host 'PASS  T030n pause remains recorded after unload failure' } else { $script:Fail++; $script:Failures += 'T030n'; Write-Host "FAIL  T030n out='$outN'" }
 
 # cleanup global state
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
@@ -3636,9 +3793,21 @@ $env:AGENT_BUDGET_STATE_PATH = $budgetState
 # Scope: tools/decision-gate.ps1 (no harness dispatch-path changes; no network).
 $dg = Join-Path $PSScriptRoot '..\..\..\tools\decision-gate.ps1'
 if (-not (Test-Path -LiteralPath $dg)) { $dg = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'tools\decision-gate.ps1' }
+# #688: invoke decision-gate in-process (no pwsh process spawn per case). The real
+# script ends with `exit 0/2` which would terminate the host when invoked in-process,
+# so run a temp patched copy that `return`s instead. Logic/params/output unchanged;
+# the real tools/decision-gate.ps1 is NOT modified.
+$dgPatched = Join-Path $script:TmpRoot 'decision-gate.noprocexit.ps1'
+# Replace all exit statements (standalone or inline) so in-process invocation returns.
+(Get-Content -LiteralPath $dg -Raw) -replace '\bexit\s+[02]\b', 'return' | Set-Content -LiteralPath $dgPatched -Encoding UTF8
+function Invoke-DgJson {
+    param([hashtable]$Params)
+    $dgOutLocal = & $dgPatched @Params 2>&1 | Out-String
+    return $dgOutLocal
+}
 
 # T300a: default OFF => no-op, no network, stable typed result (no -Enabled, no env flag).
-$dgOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'Needs escalation?' -Kind yes_no -Json 2>&1 | Out-String
+$dgOut = Invoke-DgJson @{ Question = 'Needs escalation?'; Kind = 'yes_no'; Json = $true }
 $dgRes = $null; $dgParseOk = $false
 try { $dgRes = $dgOut | ConvertFrom-Json; $dgParseOk = $true } catch { }
 Assert-True 'T300a default-off returns JSON' $dgParseOk
@@ -3649,14 +3818,14 @@ Assert-True 'T300a no status code' ($null -ne $dgRes -and [int]$dgRes.status_cod
 
 # T300b: default OFF even with bogus endpoint/key would not matter (no call) - env flag absent.
 $env:HARNESS_DECISION_GATE = $null
-$dgOut2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -Endpoint 'http://example.invalid/nope' -Json 2>&1 | Out-String
+$dgOut2 = Invoke-DgJson @{ Question = 'q'; Kind = 'yes_no'; Endpoint = 'http://example.invalid/nope'; Json = $true }
 $dgRes2 = $null; try { $dgRes2 = $dgOut2 | ConvertFrom-Json } catch { }
 Assert-True 'T300b default-off ignores endpoint (no network)' ($null -ne $dgRes2 -and $dgRes2.gate_enabled -eq $false -and $dgRes2.fallback_reason -eq 'disabled')
 
 # T300c: enabled + fixture parses typed yes_no decision.
 $fxYes = Join-Path $script:TmpRoot 't300-yes.json'
 '{"id":"dec-1","decision":"yes","confidence":0.91,"usage":{"input_tokens":12,"output_tokens":0}}' | Set-Content -LiteralPath $fxYes -Encoding UTF8
-$dgOut3 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Hard engineering?' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -KeyEnv 'T300_NONEXISTENT_KEY' -Json 2>&1 | Out-String
+$dgOut3 = Invoke-DgJson @{ Enabled = $true; Question = 'Hard engineering?'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; KeyEnv = 'T300_NONEXISTENT_KEY'; Json = $true }
 $dgRes3 = $null; try { $dgRes3 = $dgOut3 | ConvertFrom-Json } catch { }
 Assert-True 'T300c parses yes_no true' ($null -ne $dgRes3 -and $dgRes3.gate_enabled -eq $true -and $dgRes3.decision -eq $true)
 Assert-True 'T300c confidence parsed' ($null -ne $dgRes3 -and [double]$dgRes3.confidence -eq 0.91)
@@ -3666,16 +3835,16 @@ Assert-True 'T300c raw id' ($null -ne $dgRes3 -and $dgRes3.raw_id -eq 'dec-1')
 # T300d: typed choice/score parsing.
 $fxChoice = Join-Path $script:TmpRoot 't300-choice.json'
 '{"result":{"answer":"depth-2","confidence":0.7}}' | Set-Content -LiteralPath $fxChoice -Encoding UTF8
-$dgRes4 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Route?' -Kind choice -Options 'depth-1','depth-2' -FixtureResponsePath $fxChoice -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgRes4 = (Invoke-DgJson @{ Enabled = $true; Question = 'Route?'; Kind = 'choice'; Options = @('depth-1','depth-2'); FixtureResponsePath = $fxChoice; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300d choice parsed' ($dgRes4.decision -eq 'depth-2' -and $dgRes4.kind -eq 'choice')
 $fxScore = Join-Path $script:TmpRoot 't300-score.json'
 '{"decision":"0.42","confidence":"0.8"}' | Set-Content -LiteralPath $fxScore -Encoding UTF8
-$dgRes5 = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'Score?' -Kind score -FixtureResponsePath $fxScore -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgRes5 = (Invoke-DgJson @{ Enabled = $true; Question = 'Score?'; Kind = 'score'; FixtureResponsePath = $fxScore; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300e score normalized to number' ([double]$dgRes5.decision -eq 0.42 -and [double]$dgRes5.confidence -eq 0.8)
 
 # T300f-h: 401/403/429 safe fallbacks.
 foreach ($code in @(401,403,429)) {
-    $r = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureStatusCode $code -FixtureResponsePath $fxYes -Json 2>&1 | Out-String) | ConvertFrom-Json
+    $r = (Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; FixtureStatusCode = $code; FixtureResponsePath = $fxYes; Json = $true }) | ConvertFrom-Json
     Assert-True "T300f http_$code fallback_used" ($r.fallback_used -eq $true -and $r.fallback_reason -eq "http_$code")
     Assert-True "T300f http_$code decision null" ($null -eq $r.decision)
     Assert-True "T300f http_$code status preserved" ([int]$r.status_code -eq $code)
@@ -3683,13 +3852,13 @@ foreach ($code in @(401,403,429)) {
 
 # T300i: missing key on enabled path => safe fallback (fail-open), no secret leak.
 $env:T300_NONEXISTENT_KEY = $null
-$dgResNoKey = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -KeyEnv 'T300_NONEXISTENT_KEY' -KeyFileEnv 'T300_NONEXISTENT_KEY_FILE' -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgResNoKey = (Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; KeyEnv = 'T300_NONEXISTENT_KEY'; KeyFileEnv = 'T300_NONEXISTENT_KEY_FILE'; Json = $true }) | ConvertFrom-Json
 Assert-True 'T300i missing key fallback' ($dgResNoKey.fallback_used -eq $true -and $dgResNoKey.fallback_reason -like 'missing_api_key*')
 Assert-True 'T300i missing key no decision' ($null -eq $dgResNoKey.decision)
 
 # T300j: usage log records redacted/minimal fields (no key).
 $usageLog = Join-Path $script:TmpRoot 't300-usage.jsonl'
-$null = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Enabled -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -UsageLogPath $usageLog -Json 2>&1 | Out-String
+$null = Invoke-DgJson @{ Enabled = $true; Question = 'q'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; UsageLogPath = $usageLog; Json = $true }
 $usageLines = @(Get-Content -LiteralPath $usageLog)
 Assert-True 'T300j usage log written' ($usageLines.Count -ge 1)
 $usageRec = $usageLines[-1] | ConvertFrom-Json
@@ -3698,7 +3867,7 @@ Assert-True 'T300j usage has no key fields' (-not ($usageLines[-1] -match 'Beare
 
 # T300k: env flag enables (explicit opt-in path) with fixture - proves default-off is the only gate.
 $env:HARNESS_DECISION_GATE = '1'
-$dgResEnv = (& pwsh -NoProfile -ExecutionPolicy Bypass -File $dg -Question 'q' -Kind yes_no -FixtureResponsePath $fxYes -FixtureStatusCode 200 -Json 2>&1 | Out-String) | ConvertFrom-Json
+$dgResEnv = (Invoke-DgJson @{ Question = 'q'; Kind = 'yes_no'; FixtureResponsePath = $fxYes; FixtureStatusCode = 200; Json = $true }) | ConvertFrom-Json
 $env:HARNESS_DECISION_GATE = $null
 Assert-True 'T300k env flag opt-in works' ($dgResEnv.gate_enabled -eq $true -and $dgResEnv.decision -eq $true)
 
@@ -3916,6 +4085,62 @@ function New-T313Board {
     return $p
 }
 
+# T313a3 / T313b13 / #696: compare report output using the engine's own
+# normalization contract. Mirror of $script:ReportStampPattern and
+# $script:DigestStampPattern in harness.ps1 (Write-RenderedMemoryFile): the
+# engine re-stamps volatile timestamps on every render and skips the write when
+# normalized content is identical, so raw byte identity is stronger than the
+# engine guarantees and flakes on a stamp-tick boundary.
+$script:T313ReportStampPattern = '_Generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC_'
+$script:T313DigestStampPattern = ' \| at \d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?Z?'
+
+function Get-NormalizedReportContent {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if ($null -eq $raw) { $raw = '' }
+    $n = [regex]::Replace($raw, $script:T313ReportStampPattern, '_Generated: <stamp>_')
+    $n = [regex]::Replace($n, $script:T313DigestStampPattern, ' | at <stamp>')
+    return $n
+}
+
+function Assert-ReportNoOp {
+    # Proves the engine's repeat-report no-op contract (#696): normalized content
+    # (volatile stamps stripped via the engine's ReportStampPattern/DigestStampPattern)
+    # is identical across a repeat report, no new archive events were journalled, and
+    # every live+archive *.md file stays within the T313 size bounds.
+    param(
+        [string]$Name,
+        [string]$ProjectPath,
+        [string[]]$Files
+    )
+    $before = @{}
+    foreach ($f in $Files) { $before[$f] = Get-NormalizedReportContent $f }
+    $archBefore = @(Get-Content (Join-Path $ProjectPath '.harness\journal.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+    Run-H $ProjectPath @('report')
+    $same = $true
+    foreach ($f in $Files) {
+        if ((Get-NormalizedReportContent $f) -ne $before[$f]) { $same = $false; break }
+    }
+    Assert-True $Name $same
+
+    $archAfter = @(Get-Content (Join-Path $ProjectPath '.harness\journal.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*"cmd":"archive"*' }).Count
+    Assert-True "$Name (no new archive events)" ($archAfter -eq $archBefore)
+
+    # Boundedness: every live *.md must stay under 40 KB (T313 cap). Archive
+    # chunk files use the engine's 1 MB chunk cap (ArchiveChunkCapBytes).
+    $bounded = $true
+    $liveMd = @(Get-ChildItem (Join-Path $ProjectPath '.harness') -Filter '*.md' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $liveMd) { if ($f.Length -ge 40960) { $bounded = $false } }
+    $archDir = Join-Path $ProjectPath '.harness\archive'
+    if (Test-Path -LiteralPath $archDir) {
+        foreach ($f in @(Get-ChildItem $archDir -Filter '*.md' -File -ErrorAction SilentlyContinue)) {
+            if ($f.Length -ge 1048576) { $bounded = $false }
+        }
+    }
+    Assert-True "$Name (live+archive files bounded)" $bounded
+}
+
 function Get-T313ArchiveText {
     param([string]$Proj, [string]$Base)
     $txt = ''
@@ -3933,12 +4158,8 @@ Assert-Ok 'T313a report renders on an under-cap board' $pT313a @('report') 'Repo
 Assert-True 'T313a1 under-cap report creates no archive' (-not (Test-Path (Join-Path $pT313a '.harness\archive')))
 $smallTasks = Get-Content (Join-Path $pT313a '.harness\TASKS.md') -Raw
 Assert-True 'T313a2 under-cap TASKS.md still carries the entry' ($smallTasks.Contains('## T001 ') -and $smallTasks.Contains('small task'))
-$fpSmall = @{}
-foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { $fpSmall[$n] = Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md") }
-Run-H $pT313a @('report')
-$smallNoop = $true
-foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if ((Get-FileFingerprint (Join-Path $pT313a ".harness\$n.md")) -ne $fpSmall[$n]) { $smallNoop = $false } }
-Assert-True 'T313a3 under-cap repeat report is a no-op (same live bytes)' $smallNoop
+$smallFiles = @('TASKS', 'DELIVERABLES', 'PROJECT_STATE') | ForEach-Object { Join-Path $pT313a ".harness\$_.md" }
+Assert-ReportNoOp -Name 'T313a3 under-cap repeat report is a no-op (normalized content unchanged)' -ProjectPath $pT313a -Files $smallFiles
 
 # (b) over-cap board: oldest entries rotate verbatim into .harness/archive/,
 # the live files stay bounded with a pointer, and a repeat run is a no-op.
@@ -3973,12 +4194,11 @@ $archEvents = @($journalB | Where-Object { $_ -like '*"cmd":"archive"*' })
 $perFile = $true
 foreach ($n in @('TASKS', 'DELIVERABLES', 'PROJECT_STATE')) { if (@($archEvents | Where-Object { $_ -match "file=$n " }).Count -lt 1) { $perFile = $false } }
 Assert-True 'T313b12 archive event journalled per rotated file' ($archEvents.Count -ge 3 -and $perFile)
-$snapB = @{}
-foreach ($f in @(Get-ChildItem (Join-Path $pT313b '.harness') -Filter '*.md' -File) + @(Get-ChildItem (Join-Path $pT313b '.harness\archive') -File)) { $snapB[$f.FullName] = Get-FileFingerprint $f.FullName }
-Run-H $pT313b @('report')
-$sameB = $true
-foreach ($k in $snapB.Keys) { if ((Get-FileFingerprint $k) -ne $snapB[$k]) { $sameB = $false } }
-Assert-True 'T313b13 repeat report is a no-op (live + archive bytes unchanged)' $sameB
+$bFiles = @(
+    @(Get-ChildItem (Join-Path $pT313b '.harness') -Filter '*.md' -File) +
+    @(Get-ChildItem (Join-Path $pT313b '.harness\archive') -File -ErrorAction SilentlyContinue)
+) | ForEach-Object { $_.FullName }
+Assert-ReportNoOp -Name 'T313b13 repeat report is a no-op (normalized content unchanged, live + archive)' -ProjectPath $pT313b -Files $bFiles
 $archEventsAfter = @(Get-Content (Join-Path $pT313b '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"archive"*' })
 Assert-True 'T313b14 repeat report journals no further archive event' ($archEventsAfter.Count -eq $archEvents.Count)
 
@@ -4730,6 +4950,121 @@ if ($py328) {
 } else {
   Assert-True 'T-328i python available for meta check (skipped if missing)' $true
 }
+
+# ---------------------------------------------------------------- T361 / #442: project-local harness-copy task-scope isolation
+# A session in a project using a copy of the harness must never work on harness/
+# factory tasks (Tnnn from the canonical board) or the canonical repo's issues.
+# Ordinary projects keep their own T001 numbering (never compared).
+$pT361c = New-TestProject 'proj-t361-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361c '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361c '.harness\canonical-source') -Value 'canonical' -Encoding utf8
+Run-H $pT361c @('init')
+Assert-Ok 'T361a canonical source allows a harness task id' $pT361c @('add', '-Id', 'T361', '-Title', 'harness task', '-Issue', '442') 'T361 -> Ready'
+Assert-Ok 'T361a2 canonical board also carries T001' $pT361c @('add', '-Id', 'T001', '-Title', 'first harness task') 'T001 -> Ready'
+
+$pT361copy = New-TestProject 'proj-t361-copy'
+Run-H $pT361copy @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361copy '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'copy'; path = $pT361copy }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361copy '.factory\factory.json') -Encoding utf8
+Set-Content -LiteralPath (Join-Path $pT361copy '.harness\engine-pin') -Value '>=2.0' -Encoding utf8
+Assert-RefusedWith 'T361b project-local copy refuses a canonical harness task id' $pT361copy @('add', '-Id', 'T361', '-Title', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-Ok 'T361b2 project-local copy keeps its own non-canonical id' $pT361copy @('add', '-Id', 'PROJ-001', '-Title', 'own task', '-CanonicalSource', $pT361c) 'PROJ-001 -> Ready'
+Assert-RefusedWith 'T361b3 project-local copy refuses a canonical issue number' $pT361copy @('add', '-Id', 'PROJ-002', '-Title', 'x', '-Issue', '442', '-CanonicalSource', $pT361c) 'linked to a canonical harness task'
+Assert-RefusedWith 'T361b4 project-local copy refuses an explicit canonical repo issue' $pT361copy @('add', '-Id', 'PROJ-003', '-Title', 'x', '-Issue', '7', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-CanonicalSource', $pT361c) 'belongs to the canonical harness repository'
+
+# A canonical id already on the copy board (board edited directly - add refused it) is refused by every mutation verb.
+Run-H $pT361copy @('add', '-Id', 'PROJ-004', '-Title', 'rename', '-CanonicalSource', $pT361c)
+$stT361 = Get-Content (Join-Path $pT361copy '.harness\tasks.json') -Raw | ConvertFrom-Json
+($stT361.tasks | Where-Object { $_.id -eq 'PROJ-004' }).id = 'T361'
+$stT361 | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $pT361copy '.harness\tasks.json') -Encoding utf8
+Assert-RefusedWith 'T361c claim refuses a canonical harness task id' $pT361copy @('claim', '-Id', 'T361', '-Agent', 'implementer', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c2 start refuses a canonical harness task id' $pT361copy @('start', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c3 event refuses a canonical harness task id' $pT361copy @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c4 verify refuses a canonical harness task id' $pT361copy @('verify', '-Id', 'T361', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c5 complete refuses a canonical harness task id' $pT361copy @('complete', '-Id', 'T361', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+Assert-RefusedWith 'T361c6 link-issue refuses a canonical harness task id' $pT361copy @('link-issue', '-Id', 'T361', '-Issue', '999', '-CanonicalSource', $pT361c) 'canonical harness board task ID'
+
+$pT361o = New-TestProject 'proj-t361-ordinary'
+Run-H $pT361o @('init')
+Assert-Ok 'T361d ordinary project keeps its own T001 numbering' $pT361o @('add', '-Id', 'T001', '-Title', 'own first task') 'T001 -> Ready'
+Assert-Ok 'T361d2 ordinary project claims its own T001' $pT361o @('claim', '-Id', 'T001', '-Agent', 'implementer') 'T001 -> Assigned'
+
+# Determinism: identical inputs -> byte-identical refusal text, no wall-clock content.
+$msgT361 = @()
+$paramsT361 = @{ Command = 'add'; Project = $pT361copy; Id = 'T001'; Title = 'x'; CanonicalSource = $pT361c }
+foreach ($i in 1..2) {
+    try { $null = & $script:Harness @paramsT361 2>&1 }
+    catch { $msgT361 += "$($_.Exception.Message)" }
+}
+Assert-True 'T361e decision is deterministic (identical refusal twice)' (($msgT361.Count -eq 2) -and ($msgT361[0] -eq $msgT361[1]))
+Assert-True 'T361e2 refusal carries no timestamp' (($msgT361.Count -eq 2) -and ($msgT361[0] -notmatch '\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}'))
+
+# Canonical-source marker (no -CanonicalSource on the command line).
+$pT361m = New-TestProject 'proj-t361-marker'
+Run-H $pT361m @('init')
+Set-Content -LiteralPath (Join-Path $pT361m '.harness\canonical-source') -Value $pT361c -Encoding utf8
+Assert-RefusedWith 'T361f canonical-source marker pointer refuses a harness id' $pT361m @('add', '-Id', 'T361', '-Title', 'x') 'canonical harness board task ID'
+
+# git remote detection: the canonical slug identifies the canonical source.
+$pT361g = New-TestProject 'proj-t361-gitremote'
+git -C $pT361g init -q 2>$null
+git -C $pT361g remote add origin https://github.com/Blueblade11/oc-factory-whip.git 2>$null
+Run-H $pT361g @('init')
+Assert-Ok 'T361g git remote identifies the canonical source' $pT361g @('add', '-Id', 'T361', '-Title', 'remote canonical') 'T361 -> Ready'
+
+# Cross-project board path: the Factory layer records another project path.
+$pT361x = New-TestProject 'proj-t361-cross'
+Run-H $pT361x @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361x '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'cross'; path = $pT361c }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361x '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361h cross-project board path refused' $pT361x @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361c) 'Board path and Factory layer disagree'
+
+# Fail closed: a designated canonical source whose board is missing refuses (scope cannot be decided).
+$pT361u = New-TestProject 'proj-t361-unreadable'
+Run-H $pT361u @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361u '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'unreadable'; path = $pT361u }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361u '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361i unreadable canonical board fails closed' $pT361u @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', (Join-Path $script:TmpRoot 'no-such-canonical')) 'canonical board not found'
+
+# Conservative: an engine pin alone (no canonical pointer) never triggers the guard.
+$pT361p = New-TestProject 'proj-t361-pin-only'
+Run-H $pT361p @('init')
+Set-Content -LiteralPath (Join-Path $pT361p '.harness\engine-pin') -Value '>=1.0' -Encoding utf8
+Assert-Ok 'T361j engine pin alone keeps the board usable' $pT361p @('add', '-Id', 'T001', '-Title', 'pinned project') 'T001 -> Ready'
+
+# Regression (verifier FAIL stage 6): EVERY state/journal mutation verb is guarded,
+# and a refusal writes neither state nor journal.
+$manT361 = Join-Path $script:TmpRoot 't361-batch.json'
+'{"id":"T361","by":"external-verifier","stages":[{"stage":1,"result":"pass"}]}' | Set-Content -LiteralPath $manT361 -Encoding utf8
+$watchT361 = @((Join-Path $pT361copy '.harness\tasks.json'), (Join-Path $pT361copy '.harness\journal.jsonl'))
+Assert-RefusedSideEffectFree -Name 'T361k verify-batch refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('verify-batch', '-Manifest', $manT361, '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k2 block refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('block', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k3 fail refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('fail', '-Id', 'T361', '-Reason', 'x', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k4 retitle refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('retitle', '-Id', 'T361', '-Title', 'y', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k5 pause refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('pause', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k6 resume refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('resume', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k7 unblock refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('unblock', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k8 restore refuses a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('restore', '-Id', 'T361', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k9 sync refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('sync', '-CanonicalSource', $pT361c) }
+Assert-RefusedSideEffectFree -Name 'T361k10 reap refuses a board carrying a canonical id (no state/journal write)' -Watched $watchT361 -Throws -Action { Invoke-HInProcess -Proj $pT361copy -Cmd @('reap', '-CanonicalSource', $pT361c) }
+
+# Hardening: -CanonicalSource must not downgrade a detected marker.
+Assert-RefusedWith 'T361l slug -CanonicalSource keeps the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', 'Blueblade11/oc-factory-whip') 'canonical harness board task ID'
+$pT361empty = New-TestProject 'proj-t361-empty-canonical'
+Run-H $pT361empty @('init')
+Assert-RefusedWith 'T361m empty -CanonicalSource board falls back to the marker board' $pT361m @('add', '-Id', 'T001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical harness board task ID'
+Assert-RefusedWith 'T361n self -CanonicalSource does not bypass the marker' $pT361m @('event', '-Id', 'T361', '-Type', 'note', '-Detail', 'x', '-CanonicalSource', $pT361m) 'canonical harness board task ID'
+
+# Fail closed: a designated canonical board that is empty or unreadable refuses.
+$pT361e2 = New-TestProject 'proj-t361-empty-failclosed'
+Run-H $pT361e2 @('init')
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361e2 '.factory') | Out-Null
+@{ schema = 1; project = @{ name = 'e2'; path = $pT361e2 }; mode = 'linked' } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pT361e2 '.factory\factory.json') -Encoding utf8
+Assert-RefusedWith 'T361o empty designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-001', '-Title', 'x', '-CanonicalSource', $pT361empty) 'canonical board is unreadable or empty'
+$pT361bad = New-TestProject 'proj-t361-corrupt-canonical'
+New-Item -ItemType Directory -Force -Path (Join-Path $pT361bad '.harness') | Out-Null
+Set-Content -LiteralPath (Join-Path $pT361bad '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Assert-RefusedWith 'T361p corrupt designated canonical board fails closed' $pT361e2 @('add', '-Id', 'PROJ-002', '-Title', 'x', '-CanonicalSource', $pT361bad) 'canonical board is unreadable or empty'
 # ---------------------------------------------------------------- T448 / issue #448: -Verify/-Deps/-Files tolerate unquoted array forms
 # Root cause: `[string]$Verify` rejected PowerShell-parsed arrays (e.g. -Verify 1,2,3,6).
 # Fix: accept string/array forms and normalize deterministically (sorted unique stages 1..6).
@@ -4803,6 +5138,863 @@ Assert-True 'T-448j task with satisfied? no (pending dep) stays Pending' ($t448j
 $st448 = Get-Content (Join-Path $p448 '.harness/tasks.json') -Raw | ConvertFrom-Json
 $t448k = $st448.tasks | Where-Object { $_.id -eq 'T009' }
 Assert-True 'T-448k -Deps string still accepted' ((($t448k.deps | ForEach-Object { "$_" }) -join ',') -eq 'T006')
+
+# ---------------------------------------------------------------- T-325 SQLite dual-write mirror (Phase 2, #389)
+# The mirror is opt-in per board (.harness\state.db exists). Once created it is
+# maintained by state_index.py (python) on EVERY harness mutation under a
+# SHA-256 hash guard, while tasks.json + journal.jsonl stay authoritative for
+# all readers. These tests need python (the same optional runtime dependency as
+# state-index/migrate); without it the legacy JSON backend is exercised by the
+# rest of the suite and this block records a single skip pass.
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyCmd) {
+    $script:Pass++; Write-Host 'PASS  T-325 python unavailable - SQLite mirror tests skipped (legacy JSON backend)'
+}
+else {
+    $pT325 = New-TestProject 'proj-t325'
+    Run-H $pT325 @('init')
+    Run-H $pT325 @('add', '-Title', 'dual one', '-Files', 'a.txt')
+    $h325 = Join-Path $pT325 '.harness'
+    $db325 = Join-Path $h325 'state.db'
+    $tj325 = Join-Path $h325 'tasks.json'
+    $jj325 = Join-Path $h325 'journal.jsonl'
+
+    # D2: the mirror is never created implicitly - without state.db the engine is
+    # the plain legacy JSON backend (no python involved at all).
+    Assert-True 'T-325a no state.db is created implicitly (JSON backend unchanged)' (-not (Test-Path $db325))
+
+    Assert-Ok 'T-325b migrate builds the dual-write mirror' $pT325 @('migrate') 'state-index:'
+    Assert-True 'T-325b2 state.db exists after migrate' (Test-Path $db325)
+    Assert-Ok 'T-325c migrate -VerifyMirror passes on a fresh mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # dual-write on add
+    Run-H $pT325 @('add', '-Title', 'dual two', '-Files', 'b.txt')
+    Assert-Ok 'T-325d dual-write on add (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"tasks": 2,'
+
+    # dual-write on claim
+    Run-H $pT325 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Assert-Ok 'T-325e dual-write on claim (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"Assigned": 1'
+
+    # dual-write on verify (journal + verification child rows)
+    Run-H $pT325 @('start', '-Id', 'T001')
+    $jN = @(Get-Content $jj325).Count
+    Run-H $pT325 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+    Assert-Ok 'T-325f dual-write on verify (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') ('"journal_events": ' + ($jN + 1) + ',')
+
+    # dual-write on complete (single declared stage -> short path)
+    Run-H $pT325 @('add', '-Title', 'quick task', '-Verify', '1')
+    Run-H $pT325 @('claim', '-Id', 'T003', '-Agent', 'implementer')
+    Run-H $pT325 @('start', '-Id', 'T003')
+    Run-H $pT325 @('impl-done', '-Id', 'T003', '-Files', 'c.txt', '-Tests', 'ok')
+    Run-H $pT325 @('verify', '-Id', 'T003', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+    Run-H $pT325 @('complete', '-Id', 'T003')
+    Assert-Ok 'T-325g dual-write on complete (mirror parity verified)' $pT325 @('migrate', '-VerifyMirror', '-Json') '"Completed": 1'
+
+    # migrate -Check is a dry run: no side effects on mirror or legacy files
+    $fpCheck = @{ db = (Get-FileFingerprint $db325); tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325) }
+    Assert-Ok 'T-325h migrate -Check dry run succeeds' $pT325 @('migrate', '-Check') 'state-index:'
+    Assert-True 'T-325h2 migrate -Check left everything untouched' (
+        (Get-FileFingerprint $db325) -eq $fpCheck.db -and
+        (Get-FileFingerprint $tj325) -eq $fpCheck.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpCheck.journal)
+
+    # hash-guard trip: legacy edited behind the mirror -> mutation refused, nothing written
+    Copy-Item $tj325 "$tj325.bak" -Force
+    Set-Content $tj325 -Value ((Get-Content $tj325 -Raw) -replace 'dual one', 'tampered') -Encoding utf8
+    $fpTrip = @{ tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325); db = (Get-FileFingerprint $db325) }
+    Assert-Throws 'T-325i hash-guard trip refuses the mutation' $pT325 @('add', '-Title', 'must not land')
+    Assert-True 'T-325i2 hash-guard refusal wrote nothing (zero corruption)' (
+        (Get-FileFingerprint $tj325) -eq $fpTrip.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpTrip.journal -and
+        (Get-FileFingerprint $db325) -eq $fpTrip.db)
+    Move-Item "$tj325.bak" $tj325 -Force
+    Assert-Ok 'T-325i3 byte-identical legacy restore re-verifies' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # parity check: the MIRROR is corrupted (hashes still match) -> refused, nothing written
+    $corruptPy = Join-Path $script:TmpRoot 't325-corrupt.py'
+    @'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("DELETE FROM tasks WHERE id=?", (sys.argv[2],))
+con.commit()
+con.close()
+'@ | Set-Content -Path $corruptPy -Encoding ascii
+    & $pyCmd.Path $corruptPy $db325 'T002'
+    $fpPar = @{ tasks = (Get-FileFingerprint $tj325); journal = (Get-FileFingerprint $jj325); db = (Get-FileFingerprint $db325) }
+    Assert-Throws 'T-325j parity check refuses a mirror that disagrees with legacy' $pT325 @('add', '-Title', 'must not land either')
+    Assert-True 'T-325j2 parity refusal wrote nothing (zero corruption)' (
+        (Get-FileFingerprint $tj325) -eq $fpPar.tasks -and
+        (Get-FileFingerprint $jj325) -eq $fpPar.journal -and
+        (Get-FileFingerprint $db325) -eq $fpPar.db)
+    Run-H $pT325 @('migrate', '-Force')
+    Assert-Ok 'T-325j3 migrate -Force repairs a corrupted mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # mid-write failure: the mirror cannot be written (read-only) AFTER the legacy
+    # journal append -> command fails, the legacy write is kept, the mirror is not
+    # half-written, and the guard refuses until an explicit rebuild (rollback safety).
+    (Get-Item $db325).IsReadOnly = $true
+    $fpMid = @{ tasks = (Get-FileFingerprint $tj325); db = (Get-FileFingerprint $db325) }
+    $jBefore = @(Get-Content $jj325).Count
+    $midRes = Invoke-HInProcess -Proj $pT325 -Cmd @('add', '-Title', 'mid-write')
+    (Get-Item $db325).IsReadOnly = $false
+    Assert-True 'T-325k unwritable mirror fails the command (no silent skip)' ($midRes.Threw -or $midRes.Exit -ne 0)
+    Assert-True 'T-325k2 failed sync left the mirror untouched (no partial write)' ((Get-FileFingerprint $db325) -eq $fpMid.db)
+    Assert-True 'T-325k3 tasks.json intact and parseable after the failure' (
+        (Get-FileFingerprint $tj325) -eq $fpMid.tasks -and $null -ne (Read-StateJson $tj325))
+    Assert-True 'T-325k4 journal kept the legacy write and stays parseable' (
+        @(Get-Content $jj325).Count -eq ($jBefore + 1) -and
+        @(Get-Content $jj325 | ForEach-Object { $_ | ConvertFrom-Json }).Count -eq ($jBefore + 1))
+    Assert-Throws 'T-325k5 guard refuses after the failed sync' $pT325 @('add', '-Title', 'still refusing')
+    Run-H $pT325 @('migrate', '-Force')
+    Assert-Ok 'T-325k6 rollback: migrate -Force restores a verified mirror' $pT325 @('migrate', '-VerifyMirror') 'state mirror verified'
+
+    # the Phase 1 read-only index command still builds its own DB
+    Assert-Ok 'T-325l state-index still builds the read-only index' $pT325 @('state-index', '-Force') 'state-index:'
+    Assert-True 'T-325l2 state.index.db exists' (Test-Path (Join-Path $h325 'state.index.db'))
+}
+
+# ---------------------------------------------------------------- T-SG impl-done syntax gate (T370 / #457)
+# The engine parses every changed .ps1 (full tree when an engine/tool path
+# changed) via the AST parser before accepting a handoff, and a refusal must
+# leave the board, the journal and the checkpoint manifest untouched.
+$pSG = New-TestProject 'proj-syntax-gate'
+Run-H $pSG @('init')
+Run-H $pSG @('add', '-Title', 'syntax target')                      # T001
+Run-H $pSG @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Run-H $pSG @('start', '-Id', 'T001')
+New-Item -ItemType Directory -Force -Path (Join-Path $pSG 'src') | Out-Null
+$sgState = Join-Path $pSG '.harness\tasks.json'
+$sgJrn = Join-Path $pSG '.harness\journal.jsonl'
+$sgMf = Join-Path $pSG '.harness\evidence\checkpoints\T001\manifest.json'
+# The exact [switch], parameter-block defect: a parse error, never executed.
+Set-Content -LiteralPath (Join-Path $pSG 'src\bad.ps1') -Value "function f {`n  param(`n    [switch],`n    `$Name`n  )`n  `$Name`n}"
+$hSG1 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/bad.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG1 impl-done refuses a .ps1 with the [switch], syntax defect (file:line:col)' (
+    $hSG1.Threw -and $hSG1.Err.Contains('impl-done refused: syntax error') -and $hSG1.Err -match 'bad\.ps1:\d+:\d+:')
+Assert-RefusedSideEffectFree 'T-SG1b syntax refusal mutates NOTHING (state/journal/manifest untouched)' @($sgState, $sgJrn, $sgMf) -Throws {
+    Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/bad.ps1', '-Tests', 'suite green')
+}
+Assert-Status 'T-SG1c syntax refusal leaves the task InProgress' $pSG 'T001' 'InProgress'
+# A syntactically valid .ps1 is accepted.
+Set-Content -LiteralPath (Join-Path $pSG 'src\good.ps1') -Value "param([string]`$Name)`nWrite-Output `$Name"
+$hSG2 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T001', '-Files', 'src/good.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG2 impl-done accepts a syntactically valid .ps1' ((-not $hSG2.Threw) -and ($hSG2.Out -like '*T001 -> AwaitingVerification*'))
+# An engine/tool path change switches to FULL-TREE parse: a broken .ps1 that is
+# NOT in -Files is still caught.
+Run-H $pSG @('add', '-Title', 'full tree target')                   # T002
+Run-H $pSG @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $pSG @('start', '-Id', 'T002')
+Set-Content -LiteralPath (Join-Path $pSG 'src\hidden-bad.ps1') -Value "function g {`n  param(`n    [switch],`n    `$x`n  )`n}"
+$hSG3 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T002', '-Files', 'tools/any.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG3 engine/tool change triggers full-tree parse (unlisted broken .ps1 refused)' (
+    $hSG3.Threw -and $hSG3.Err.Contains('impl-done refused: syntax error') -and $hSG3.Err.Contains('hidden-bad.ps1:') -and $hSG3.Err -match 'full tree')
+Assert-Status 'T-SG3b full-tree refusal leaves T002 InProgress' $pSG 'T002' 'InProgress'
+Remove-Item -LiteralPath (Join-Path $pSG 'src\hidden-bad.ps1') -Force
+Remove-Item -LiteralPath (Join-Path $pSG 'src\bad.ps1') -Force
+$hSG4 = Invoke-HInProcess $pSG @('impl-done', '-Id', 'T002', '-Files', 'tools/any.ps1', '-Tests', 'suite green')
+Assert-True 'T-SG4 full-tree parse accepts the handoff when the tree is clean' ((-not $hSG4.Threw) -and ($hSG4.Out -like '*T002 -> AwaitingVerification*'))
+
+# ---------------------------------------------------------------- T456 / #574: reassign wrong -Agent identity (T074 deadlock recovery)
+# A task claimed under the wrong identity deadlocked between fail-closed guards:
+# claim requires Ready, verify refuses -By == assignedAgent (T074), reopen requires
+# Failed. `reassign` deterministically updates assignedAgent ONLY, journal-first.
+function Get-T456Task {
+    param([string]$Proj, [string]$TaskId)
+    $state = Get-Content (Join-Path $Proj '.harness\tasks.json') -Raw | ConvertFrom-Json
+    return ($state.tasks | Where-Object { $_.id -eq $TaskId })
+}
+
+$pT456 = New-TestProject 'proj-t456'
+Run-H $pT456 @('init')
+Run-H $pT456 @('add', '-Id', 'T001', '-Title', 'mis-claimed task', '-Files', 'src/a.ps1', '-Verify', '1,2')
+# Reproduce the wedge: wrong identity claims + starts.
+Run-H $pT456 @('claim', '-Id', 'T001', '-Agent', 'verifier')
+Run-H $pT456 @('start', '-Id', 'T001')
+Assert-Status 'T456a mis-claim reached InProgress' $pT456 'T001' 'InProgress'
+$t456Before = Get-T456Task $pT456 'T001'
+
+# T074 fail-closed posture preserved: the (wrong) assignedAgent cannot verify.
+Assert-Throws 'T456b same-agent verify refused before reassign (T074)' $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'verifier')
+# Deadlock evidence: no re-claim, no reopen on InProgress.
+Assert-Throws 'T456b2 claim refused while InProgress (no re-claim)' $pT456 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Assert-Throws 'T456b3 reopen refused while InProgress' $pT456 @('reopen', '-Id', 'T001')
+
+# Refusals are side-effect free.
+$watchT456 = @((Join-Path $pT456 '.harness\tasks.json'), (Join-Path $pT456 '.harness\journal.jsonl'))
+Assert-RefusedSideEffectFree 'T456c reassign missing -Agent refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', '') }
+Assert-RefusedSideEffectFree 'T456c2 reassign unknown id refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T999', '-Agent', 'implementer') }
+Assert-RefusedSideEffectFree 'T456c3 reassign quote-bearing -Agent refused (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', "bad'name") }
+
+# Reassign: updates assignedAgent only (status, attempts, verification, claim fields preserved).
+Assert-Ok 'T456d reassign InProgress task to implementer' $pT456 @('reassign', '-Id', 'T001', '-Agent', 'implementer', '-Note', 'claimed with wrong identity') 'T001 reassigned:'
+$t456After = Get-T456Task $pT456 'T001'
+Assert-True 'T456d2 assignedAgent updated' ($t456After.assignedAgent -eq 'implementer')
+Assert-True 'T456d3 status unchanged (InProgress)' ($t456After.status -eq 'InProgress')
+Assert-True 'T456d4 attempts unchanged (0)' ([int]$t456After.attempts -eq [int]$t456Before.attempts -and [int]$t456After.attempts -eq 0)
+Assert-True 'T456d5 verification records unchanged (empty)' (@($t456After.verification).Count -eq 0)
+Assert-True 'T456d6 claim fields preserved' ($t456After.claimedAt -eq $t456Before.claimedAt -and $t456After.workerPid -eq $t456Before.workerPid -and $t456After.agentSlot -eq $t456Before.agentSlot)
+$j456 = @(Get-Content (Join-Path $pT456 '.harness\journal.jsonl') | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'reassign' }) | Select-Object -Last 1
+Assert-True 'T456d7 journal records reassign old/new + note' ($j456.task -eq 'T001' -and $j456.detail -like "*old='verifier' new='implementer'*" -and $j456.detail -like "*note='claimed with wrong identity'*")
+
+# Independent verification + completion after reassign.
+Run-H $pT456 @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+Assert-Status 'T456e impl-done reaches AwaitingVerification' $pT456 'T001' 'AwaitingVerification'
+Assert-Throws 'T456e2 same-agent verify still refused after reassign (T074)' $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'implementer')
+Run-H $pT456 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+Run-H $pT456 @('verify', '-Id', 'T001', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
+Assert-Status 'T456f independent verify resolves all stages -> Verified' $pT456 'T001' 'Verified'
+Assert-Ok 'T456f2 complete succeeds after reassign + independent verification' $pT456 @('complete', '-Id', 'T001') 'T001 -> Completed'
+Assert-Status 'T456f3 task Completed' $pT456 'T001' 'Completed'
+
+# Reassign from AwaitingVerification never clears verification records, and journal
+# rebuild reconstructs the new identity without losing the verification record.
+Run-H $pT456 @('add', '-Id', 'T002', '-Title', 'awaiting reassign', '-Files', 'src/b.ps1', '-Verify', '1,2')
+Run-H $pT456 @('claim', '-Id', 'T002', '-Agent', 'implementer')
+Run-H $pT456 @('start', '-Id', 'T002')
+Run-H $pT456 @('impl-done', '-Id', 'T002', '-Files', 'src/b.ps1', '-Tests', 'suite green')
+Run-H $pT456 @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier')
+Assert-Status 'T456g awaiting verification with one stage recorded' $pT456 'T002' 'AwaitingVerification'
+Assert-Ok 'T456g2 reassign AwaitingVerification task' $pT456 @('reassign', '-Id', 'T002', '-Agent', 'implementer-2') 'T002 reassigned:'
+$t456g = Get-T456Task $pT456 'T002'
+Assert-True 'T456g3 verification record preserved (1 record, by external-verifier)' (@($t456g.verification).Count -eq 1 -and $t456g.verification[0].by -eq 'external-verifier' -and [int]$t456g.verification[0].stage -eq 1)
+Assert-True 'T456g4 attempts still 0 and status still AwaitingVerification' ([int]$t456g.attempts -eq 0 -and $t456g.status -eq 'AwaitingVerification')
+Set-Content (Join-Path $pT456 '.harness\tasks.json') -Value 'not-json{{{' -Encoding utf8
+Run-H $pT456 @('list')
+$t456r = Get-T456Task $pT456 'T002'
+Assert-True 'T456h journal rebuild reconstructs reassigned identity' ($t456r.assignedAgent -eq 'implementer-2')
+Assert-True 'T456h2 journal rebuild preserves verification record and status' ($t456r.status -eq 'AwaitingVerification' -and @($t456r.verification).Count -eq 1 -and [int]$t456r.attempts -eq 0)
+Assert-Throws 'T456h3 same-agent verify refused for new identity after rebuild' $pT456 @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass', '-By', 'implementer-2')
+Run-H $pT456 @('verify', '-Id', 'T002', '-Stage', '2', '-Result', 'pass', '-By', 'external-verifier')
+Run-H $pT456 @('complete', '-Id', 'T002')
+Assert-Status 'T456h4 reassigned task completes after independent verification' $pT456 'T002' 'Completed'
+
+# Reassign is refused outside InProgress/AwaitingVerification (no state/journal change).
+Assert-RefusedSideEffectFree 'T456i reassign refused on Completed task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T001', '-Agent', 'implementer-3') }
+Run-H $pT456 @('add', '-Id', 'T003', '-Title', 'ready task', '-Files', 'src/c.ps1', '-Verify', '1')
+Assert-RefusedSideEffectFree 'T456j reassign refused on Ready task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
+Run-H $pT456 @('claim', '-Id', 'T003', '-Agent', 'implementer')
+Assert-RefusedSideEffectFree 'T456k reassign refused on Assigned task (no write)' -Watched $watchT456 -Throws -Action { Invoke-HInProcess -Proj $pT456 -Cmd @('reassign', '-Id', 'T003', '-Agent', 'implementer-3') }
+
+# ---------------------------------------------------------------- T449 issue-first enforcement (issue #558)
+Write-Host ''
+Write-Host '--- T449 issue-first enforcement (issue #558) ---'
+$p449 = New-TestProject 't449'
+$mockGh = Join-Path $p449 'mock-gh.ps1'
+$mockState = Join-Path $p449 'gh-state.json'
+@{ next = 100; issues = @(); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState -Encoding UTF8
+@'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+if (-not $st.calls) { $st | Add-Member -NotePropertyName calls -NotePropertyValue @() -Force }
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $num = [int]$st.next
+  $title = ''
+  for ($i=0; $i -lt $Args.Count; $i++) { if ($Args[$i] -eq '--title' -and ($i+1) -lt $Args.Count) { $title = $Args[$i+1] } }
+  $st.issues = @($st.issues) + ,@{ number = $num; state = 'open'; title = $title }
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/repo/issues/$num"
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  (@($st.issues) | ConvertTo-Json -Depth 10 -Compress)
+  exit 0
+}
+$st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mockGh -Encoding UTF8
+$env:GH_MOCK_STATE = $mockState
+
+# T449a: init records tracker in PROJECT.md
+Assert-Ok 'T449a init records issue tracker in PROJECT.md' $p449 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+$projMd449 = Get-Content (Join-Path $p449 '.harness/PROJECT.md') -Raw
+if ($projMd449 -match '(?im)^\s*-?\s*Repo\s*:\s*Blueblade11/oc-factory-whip\s*$' -and $projMd449 -match '(?im)^\s*-?\s*Visibility\s*:\s*public\s*$') {
+    $script:Pass++; Write-Host 'PASS  T449a2 PROJECT.md contains tracker repo+visibility'
+} else { $script:Fail++; $script:Failures += 'T449a2'; Write-Host "FAIL  T449a2 - PROJECT.md missing tracker lines`n$projMd449" }
+
+# T449b: add -AutoIssue creates issue (mock gh) and records issue number in task
+$r449b = Invoke-HInProcess $p449 @('add', '-Title', 'First tracked task', '-Desc', 'seed desc', '-AutoIssue', '-GhExe', $mockGh)
+$st449b = Get-Content (Join-Path $p449 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t449b = $st449b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mockSt449b = Get-Content $mockState -Raw | ConvertFrom-Json
+$createdTitle = @($mockSt449b.issues | Where-Object { [int]$_.number -eq 101 } | ForEach-Object { $_.title }) | Select-Object -First 1
+if ($r449b.Exit -eq 0 -and $t449b -and [int]$t449b.issue -eq 101 -and $t449b.description -match 'Issue:.*#101' -and $createdTitle -eq 'T001: First tracked task') {
+    $script:Pass++; Write-Host 'PASS  T449b add -AutoIssue creates issue and records issue number in task'
+} else { $script:Fail++; $script:Failures += 'T449b'; Write-Host "FAIL  T449b - exit=$($r449b.Exit) issue=$($t449b.issue) desc=$($t449b.description) title=$createdTitle out=$($r449b.Out) err=$($r449b.Err)" }
+
+# T449c: add refuses when tracker configured but no issue/auto-issue/noissuecheck
+$r449c = Invoke-HInProcess $p449 @('add', '-Title', 'unlinked should fail', '-GhExe', $mockGh)
+if ($r449c.Threw -and (($r449c.Out + $r449c.Err) -match 'Issue-first enforcement')) {
+    $script:Pass++; Write-Host 'PASS  T449c add refuses when tracker configured but no issue linkage'
+} else { $script:Fail++; $script:Failures += 'T449c'; Write-Host "FAIL  T449c - exit=$($r449c.Exit) threw=$($r449c.Threw) out=$($r449c.Out) err=$($r449c.Err)" }
+
+# T449d: add -NoIssueCheck overrides when tracker configured
+Assert-Ok 'T449d add -NoIssueCheck overrides issue-first enforcement' $p449 @('add', '-Title', 'explicit override', '-NoIssueCheck', '-GhExe', $mockGh) 'T002 ->'
+
+# T449e: sync -SyncIssues reports gap and creates missing issues (T001-T017-style gap)
+$p449g = New-TestProject 't449gap'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $p449g '.harness')
+Set-Content -LiteralPath (Join-Path $p449g '.harness/PROJECT.md') -Value "# Project brief`n`n## Issue Tracker`n`n- Repo: Blueblade11/oc-factory-whip`n- Visibility: public`n" -Encoding UTF8
+$mockGh2 = Join-Path $p449g 'mock-gh.ps1'
+$mockState2 = Join-Path $p449g 'gh-state.json'
+@{ next = 200; issues = @(); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState2 -Encoding UTF8
+Copy-Item -LiteralPath $mockGh -Destination $mockGh2 -Force
+$env:GH_MOCK_STATE = $mockState2
+Run-H $p449g @('init')
+Run-H $p449g @('add', '-Title', 'Legacy one', '-NoIssueCheck')
+Run-H $p449g @('add', '-Title', 'Legacy two', '-NoIssueCheck')
+Run-H $p449g @('add', '-Title', 'Legacy three', '-NoIssueCheck')
+$r449e = Invoke-HInProcess $p449g @('sync', '-SyncIssues', '-GhExe', $mockGh2)
+$st449e = Get-Content (Join-Path $p449g '.harness/tasks.json') -Raw | ConvertFrom-Json
+$linked = @($st449e.tasks | Where-Object { [int]$_.issue -gt 0 })
+$mockSt449e = Get-Content $mockState2 -Raw | ConvertFrom-Json
+$createdCount = @($mockSt449e.issues).Count
+if ($r449e.Exit -eq 0 -and $linked.Count -eq 3 -and $createdCount -eq 3 -and ($r449e.Out -match 'Missing issue links') -and ($r449e.Out -match 'T001') -and ($r449e.Out -match 'CREATED: T001')) {
+    $script:Pass++; Write-Host "PASS  T449e sync -SyncIssues detects gap and creates missing issues (3 created)"
+} else { $script:Fail++; $script:Failures += 'T449e'; Write-Host "FAIL  T449e - exit=$($r449e.Exit) linked=$($linked.Count) created=$createdCount out=$($r449e.Out) err=$($r449e.Err)" }
+
+# T449f: sync -SyncIssues reports closed-issue vs task-status mismatch
+$p449m = New-TestProject 't449mismatch'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $p449m '.harness')
+Set-Content -LiteralPath (Join-Path $p449m '.harness/PROJECT.md') -Value "# Project brief`n`n## Issue Tracker`n`n- Repo: Blueblade11/oc-factory-whip`n- Visibility: public`n" -Encoding UTF8
+$mockGh3 = Join-Path $p449m 'mock-gh.ps1'
+$mockState3 = Join-Path $p449m 'gh-state.json'
+@{ next = 300; issues = @(@{ number = 300; state = 'closed'; title = 'T001: Done-ish' }); calls = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $mockState3 -Encoding UTF8
+Copy-Item -LiteralPath $mockGh -Destination $mockGh3 -Force
+$env:GH_MOCK_STATE = $mockState3
+Run-H $p449m @('init')
+Run-H $p449m @('add', '-Title', 'Active but issue closed', '-Issue', '300', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-NoIssueCheck')
+$r449f = Invoke-HInProcess $p449m @('sync', '-SyncIssues', '-GhExe', $mockGh3)
+if ($r449f.Exit -eq 0 -and ($r449f.Out -match 'MISMATCH: T001') -and ($r449f.Out -match 'closed')) {
+    $script:Pass++; Write-Host 'PASS  T449f sync -SyncIssues reports closed-issue vs active-task mismatch'
+} else { $script:Fail++; $script:Failures += 'T449f'; Write-Host "FAIL  T449f - exit=$($r449f.Exit) out=$($r449f.Out) err=$($r449f.Err)" }
+
+# T449g: init without tracker warns loudly but still succeeds (backward compat / non-interactive)
+$p449n = New-TestProject 't449notracker'
+$r449g = Invoke-HInProcess $p449n @('init')
+$projMd449n = Get-Content (Join-Path $p449n '.harness/PROJECT.md') -Raw
+# warning is emitted to warning stream (may not be captured by Invoke-HInProcess); assert behavioral contract.
+if (-not $r449g.Threw -and $projMd449n -notmatch '(?im)^\s*-?\s*Repo\s*:') {
+    $script:Pass++; Write-Host 'PASS  T449g init without tracker warns loudly and succeeds (no tracker written)'
+} else { $script:Fail++; $script:Failures += 'T449g'; Write-Host "FAIL  T449g - threw=$($r449g.Threw) out=$($r449g.Out) err=$($r449g.Err) md=$projMd449n" }
+
+# T449h: add on project with no tracker warns but succeeds (backward compat)
+$r449h = Invoke-HInProcess $p449n @('add', '-Title', 'legacy no tracker add')
+$st449h = Get-Content (Join-Path $p449n '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t449h = $st449h.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+# warning is emitted to warning stream (may not be captured by Invoke-HInProcess); assert behavioral contract.
+if (-not $r449h.Threw -and $t449h -and $null -eq $t449h.issue) {
+    $script:Pass++; Write-Host 'PASS  T449h add without tracker warns but succeeds (backward compat)'
+} else { $script:Fail++; $script:Failures += 'T449h'; Write-Host "FAIL  T449h - threw=$($r449h.Threw) issue=$($t449h.issue) out=$($r449h.Out) err=$($r449h.Err)" }
+
+
+# ---------------------------------------------------------------- T538 GitHub source-of-truth claim/status propagation (issue #705)
+Write-Host ''
+Write-Host '--- T538 GitHub source-of-truth claim/status propagation (issue #705) ---'
+
+function New-T538MockGh {
+    param([string]$Dir, [string]$Name = 'mock-gh-t538.ps1', [object]$InitialState)
+    $mock = Join-Path $Dir $Name
+    $state = Join-Path $Dir ($Name + '.state.json')
+    $InitialState | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+if (-not $st.calls) { $st | Add-Member -NotePropertyName calls -NotePropertyValue @() -Force }
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if (-not $st.labels) { $st | Add-Member -NotePropertyName labels -NotePropertyValue @() -Force }
+if (-not $st.comments) { $st | Add-Member -NotePropertyName comments -NotePropertyValue @() -Force }
+if (-not $st.issues) { $st | Add-Member -NotePropertyName issues -NotePropertyValue @() -Force }
+function Save-State { $st | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $statePath -Encoding UTF8 }
+function Get-ArgVal([string]$name, [object[]]$AllArgs) { for ($i=0; $i -lt $AllArgs.Count; $i++) { if ($AllArgs[$i] -eq $name -and ($i+1) -lt $AllArgs.Count) { return $AllArgs[$i+1] } } return '' }
+
+if ($st.failAll) { Save-State; Write-Error 'mock gh forced failure'; exit 1 }
+if ($st.failCommands) {
+  foreach ($pat in @($st.failCommands)) { if ((@($Args) -join ' ') -like "*$pat*") { Save-State; Write-Error "mock gh forced failure for $pat"; exit 1 } }
+}
+
+if ($Args.Count -ge 2 -and $Args[0] -eq 'label' -and $Args[1] -eq 'create') {
+  $name = $Args[2]
+  $existing = @($st.labels | Where-Object { $_.name -eq $name })
+  if ($existing.Count -eq 0) { $st.labels = @($st.labels) + ,@{ name = $name } }
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'view') {
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  $obj = [ordered]@{
+    number = [int]$issue.number
+    state = [string]$issue.state
+    title = [string]$issue.title
+    assignees = @($issue.assignees)
+    labels = @($issue.labels)
+    comments = @($st.comments | Where-Object { [int]$_.issue -eq $num } | ForEach-Object { [ordered]@{ body = [string]$_.body } })
+  }
+  Save-State; ($obj | ConvertTo-Json -Depth 20 -Compress); exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'edit') {
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  for ($i=0; $i -lt $Args.Count; $i++) {
+    if ($Args[$i] -eq '--add-assignee' -and ($i+1) -lt $Args.Count) {
+      $a = $Args[$i+1]
+      $exists = @($issue.assignees | Where-Object { $_.login -eq $a })
+      if ($exists.Count -eq 0) { $issue.assignees = @($issue.assignees) + ,@{ login = $a } }
+    }
+    if ($Args[$i] -eq '--add-label' -and ($i+1) -lt $Args.Count) {
+      $l = $Args[$i+1]
+      $exists = @($issue.labels | Where-Object { $_.name -eq $l })
+      if ($exists.Count -eq 0) { $issue.labels = @($issue.labels) + ,@{ name = $l } }
+    }
+    if ($Args[$i] -eq '--remove-label' -and ($i+1) -lt $Args.Count) {
+      $l = $Args[$i+1]
+      $issue.labels = @($issue.labels | Where-Object { $_.name -ne $l })
+    }
+  }
+  $newIssues = @()
+  foreach ($it in @($st.issues)) { if ([int]$it.number -eq $num) { $newIssues += ,$issue } else { $newIssues += ,$it } }
+  $st.issues = $newIssues
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'comment') {
+  $num = [int]$Args[2]
+  $body = Get-ArgVal '--body' $Args
+  $st.comments = @($st.comments) + ,@{ issue = $num; body = $body }
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  Save-State; (@($st.issues | ForEach-Object { @{ number = [int]$_.number; state = [string]$_.state; title = [string]$_.title } }) | ConvertTo-Json -Depth 10 -Compress); exit 0
+}
+Save-State
+Write-Error "mock-gh unsupported: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ mock = $mock; state = $state }
+}
+
+# T538a: claim propagates to GitHub (assignee + labels + structured comment) and is journalled locally
+$p538 = New-TestProject 't538'
+$mock538 = New-T538MockGh -Dir $p538 -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: Claim propagation test'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538.state
+Assert-Ok 'T538a init' $p538 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+Assert-Ok 'T538a add linked task' $p538 @('add', '-Title', 'Claim propagation test', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'T001 ->'
+$r538a = Invoke-HInProcess $p538 @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538.mock)
+$st538a = Get-Content (Join-Path $p538 '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538a = $st538a.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538a = Get-Content $mock538.state -Raw | ConvertFrom-Json
+$iss538a = @($gh538a.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538a = @($iss538a.labels | ForEach-Object { $_.name })
+$comments538a = @($gh538a.comments | Where-Object { [int]$_.issue -eq 705 } | ForEach-Object { [string]$_.body })
+$assignees538a = @($iss538a.assignees | ForEach-Object { $_.login })
+if ((-not $r538a.Threw) -and $t538a.status -eq 'Assigned' -and ($assignees538a -contains 'Blueblade11') -and ($labels538a -contains 'harness:claimed') -and ($labels538a -contains 'agent:implementer-1') -and (@($comments538a | Where-Object { $_ -match '<!-- harness-claim:T001 -->' -and $_ -match 'state: Assigned' }).Count -ge 1)) {
+    $script:Pass++; Write-Host 'PASS  T538a claim propagates to GH (assignee+label+comment) and mutates local'
+} else {
+    $script:Fail++; $script:Failures += 'T538a'; Write-Host "FAIL  T538a - exit=$($r538a.Exit) status=$($t538a.status) assignees=$($assignees538a -join ',') labels=$($labels538a -join ',') comments=$($comments538a.Count) out=$($r538a.Out) err=$($r538a.Err)"
+}
+
+# T538b: GH failure fails closed with ZERO local claim mutation
+$p538b = New-TestProject 't538fail'
+$mock538b = New-T538MockGh -Dir $p538b -Name 'mock-gh-t538b.ps1' -InitialState @{
+    failAll = $false; failCommands = @('issue view'); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: fail closed'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538b.state
+Assert-Ok 'T538b init' $p538b @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538b add linked task' $p538b @('add', '-Title', 'Fail closed claim', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+$before538b = Get-Content (Join-Path $p538b '.harness/tasks.json') -Raw
+$r538b = Invoke-HInProcess $p538b @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538b.mock)
+$st538b = Get-Content (Join-Path $p538b '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538b = $st538b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$jr538b = Get-Content (Join-Path $p538b '.harness/journal.jsonl') -Raw
+if ($r538b.Threw -and $t538b.status -eq 'Ready' -and (-not $t538b.assignedAgent) -and $jr538b -notmatch '"action":"claim".*"id":"T001"') {
+    $script:Pass++; Write-Host 'PASS  T538b GH failure fails closed with zero local claim mutation'
+} else {
+    $script:Fail++; $script:Failures += 'T538b'; Write-Host "FAIL  T538b - threw=$($r538b.Threw) status=$($t538b.status) agent=$($t538b.assignedAgent) journalHasClaim=$(($jr538b -match '"action":"claim".*"id":"T001"')) out=$($r538b.Out) err=$($r538b.Err)"
+}
+
+# T538c: -LocalOnlyClaim explicit bypass allows local claim with no GH calls
+$p538c = New-TestProject 't538local'
+$mock538c = New-T538MockGh -Dir $p538c -Name 'mock-gh-t538c.ps1' -InitialState @{
+    failAll = $true; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: local only'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538c.state
+Assert-Ok 'T538c init' $p538c @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538c add linked task' $p538c @('add', '-Title', 'Local only bypass', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+$r538c = Invoke-HInProcess $p538c @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-LocalOnlyClaim', '-GhExe', $mock538c.mock)
+$st538c = Get-Content (Join-Path $p538c '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538c = $st538c.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538c = Get-Content $mock538c.state -Raw | ConvertFrom-Json
+$callCount538c = @($gh538c.calls).Count
+if ((-not $r538c.Threw) -and $t538c.status -eq 'Assigned' -and $callCount538c -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T538c -LocalOnlyClaim bypass allows local claim with no GH calls'
+} else {
+    $script:Fail++; $script:Failures += 'T538c'; Write-Host "FAIL  T538c - threw=$($r538c.Threw) status=$($t538c.status) ghCalls=$callCount538c out=$($r538c.Out) err=$($r538c.Err)"
+}
+
+# T538d: status propagation idempotence (labels stable, no duplicate status labels)
+$p538d = New-TestProject 't538status'
+$mock538d = New-T538MockGh -Dir $p538d -Name 'mock-gh-t538d.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: status'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538d.state
+Assert-Ok 'T538d init' $p538d @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538d add' $p538d @('add', '-Title', 'Status propagation', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538d claim' $p538d @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538d.mock) 'Assigned'
+Assert-Ok 'T538d start' $p538d @('start', '-Id', 'T001', '-GhExe', $mock538d.mock) 'InProgress'
+$r538d1 = Invoke-HInProcess $p538d @('sync-from-github', '-GhExe', $mock538d.mock)
+$r538d2 = Invoke-HInProcess $p538d @('sync-from-github', '-GhExe', $mock538d.mock)
+$gh538d2 = Get-Content $mock538d.state -Raw | ConvertFrom-Json
+$iss538d = @($gh538d2.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538d = @($iss538d.labels | ForEach-Object { $_.name })
+$inprogCount = @($labels538d | Where-Object { $_ -eq 'harness:in-progress' }).Count
+$claimCount = @($labels538d | Where-Object { $_ -eq 'harness:claimed' }).Count
+if ((-not $r538d1.Threw) -and (-not $r538d2.Threw) -and $inprogCount -eq 1 -and $claimCount -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T538d status propagation idempotent (labels stable, no duplicate status labels)'
+} else {
+    $script:Fail++; $script:Failures += 'T538d'; Write-Host "FAIL  T538d - exits=$($r538d1.Exit)/$($r538d2.Exit) inprog=$inprogCount claimed=$claimCount labels=$($labels538d -join ',') out1=$($r538d1.Out) out2=$($r538d2.Out)"
+}
+
+# T538e: reap clears GH claim labels and updates claim comment
+$p538e = New-TestProject 't538reap'
+$mock538e = New-T538MockGh -Dir $p538e -Name 'mock-gh-t538e.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: reap'; assignees = @(@{login='Blueblade11'}); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538e.state
+Assert-Ok 'T538e init' $p538e @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538e add' $p538e @('add', '-Title', 'Reap clears claim', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538e claim' $p538e @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock538e.mock) 'Assigned'
+$st538e = Get-Content (Join-Path $p538e '.harness/tasks.json') -Raw | ConvertFrom-Json
+$task538e = $st538e.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$task538e.claimedAt = '2020-01-01T00:00:00Z'
+$task538e.updatedAt = '2020-01-01T00:00:00Z'
+$task538e.workerPid = $null
+$st538e | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $p538e '.harness/tasks.json') -Encoding UTF8
+$r538e = Invoke-HInProcess $p538e @('reap', '-GhExe', $mock538e.mock)
+$st538e2 = Get-Content (Join-Path $p538e '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538e2 = $st538e2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh538e = Get-Content $mock538e.state -Raw | ConvertFrom-Json
+$iss538e = @($gh538e.issues | Where-Object { [int]$_.number -eq 705 })[0]
+$labels538e = @($iss538e.labels | ForEach-Object { $_.name })
+$comments538e = @($gh538e.comments | Where-Object { [int]$_.issue -eq 705 } | ForEach-Object { [string]$_.body })
+$hasClaimLabel = $labels538e -contains 'harness:claimed'
+$hasAgentLabel = @($labels538e | Where-Object { $_ -like 'agent:*' }).Count -gt 0
+$hasClearedComment = @($comments538e | Where-Object { $_ -match '<!-- harness-claim:T001 -->' -and $_ -match 'cleared|Ready' }).Count -ge 1
+if ((-not $r538e.Threw) -and $t538e2.status -eq 'Ready' -and (-not $hasClaimLabel) -and (-not $hasAgentLabel) -and $hasClearedComment) {
+    $script:Pass++; Write-Host 'PASS  T538e reap clears GH claim label and updates claim comment'
+} else {
+    $script:Fail++; $script:Failures += 'T538e'; Write-Host "FAIL  T538e - exit=$($r538e.Exit) status=$($t538e2.status) hasClaim=$hasClaimLabel hasAgent=$hasAgentLabel clearedComment=$hasClearedComment labels=$($labels538e -join ',') out=$($r538e.Out) err=$($r538e.Err)"
+}
+
+# T538f: sync-from-github reconciles local mirror from GH labels and reports divergences
+$p538f = New-TestProject 't538sync'
+$mock538f = New-T538MockGh -Dir $p538f -Name 'mock-gh-t538f.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(
+        @{ number = 705; state = 'open'; title = 'T001: sync'; assignees = @(); labels = @(@{name='harness:in-progress'}, @{name='agent:implementer-1'}) };
+        @{ number = 706; state = 'open'; title = 'T002: diverge'; assignees = @(); labels = @(@{name='harness:ready'}) }
+    );
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock538f.state
+Assert-Ok 'T538f init' $p538f @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T538f add T001' $p538f @('add', '-Title', 'Sync target', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+Assert-Ok 'T538f add T002' $p538f @('add', '-Title', 'Divergence target', '-Issue', '706', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#706') 'T002 ->'
+$st538f = Get-Content (Join-Path $p538f '.harness/tasks.json') -Raw | ConvertFrom-Json
+foreach ($tt in $st538f.tasks) {
+    if ($tt.id -eq 'T001') { $tt.status = 'Ready' }
+    if ($tt.id -eq 'T002') { $tt.status = 'Verified' }
+}
+$st538f | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $p538f '.harness/tasks.json') -Encoding UTF8
+$r538f = Invoke-HInProcess $p538f @('sync-from-github', '-GhExe', $mock538f.mock)
+$st538f2 = Get-Content (Join-Path $p538f '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t538f1 = $st538f2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$t538f2 = $st538f2.tasks | Where-Object { $_.id -eq 'T002' } | Select-Object -First 1
+$out538f = $r538f.Out + "`n" + $r538f.Err
+if ((-not $r538f.Threw) -and $t538f1.status -eq 'InProgress' -and $t538f2.status -eq 'Verified' -and $out538f -match 'DIVERGENCE T002' -and $out538f -match 'kept local Verified') {
+    $script:Pass++; Write-Host 'PASS  T538f sync-from-github reconciles mirror and reports divergence (no Verified regression)'
+} else {
+    $script:Fail++; $script:Failures += 'T538f'; Write-Host "FAIL  T538f - exit=$($r538f.Exit) t1=$($t538f1.status) t2=$($t538f2.status) out=$out538f"
+}
+
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
+
+# cleanup env
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------- T563 (#674): -StateRoot per-suite isolation
+# Mode 5 / T497: concurrent suites share global-pause.json / state.lock and abort
+# each other with "Atomic state write failed" / "GLOBAL PAUSE ACTIVE". A distinct
+# -StateRoot must isolate ALL mutable harness state (tasks.json, journal.jsonl,
+# owner.json, state.lock, global-pause.json + global-pause.lock) while leaving
+# the default (<Project>\.harness) unchanged.
+$p563a = New-TestProject 'proj-t563-a'
+$p563b = New-TestProject 'proj-t563-b'
+$rootA = Join-Path $script:TmpRoot 't563-state-a'
+$rootB = Join-Path $script:TmpRoot 't563-state-b'
+New-Item -ItemType Directory -Force -Path $rootA, $rootB | Out-Null
+
+# a: -StateRoot redirects init + add to the isolated root; default .harness untouched.
+$r563a = Invoke-HFile $p563a @('init', '-StateRoot', $rootA)
+$r563b = Invoke-HFile $p563b @('init', '-StateRoot', $rootB)
+if ($r563a.Exit -eq 0 -and $r563b.Exit -eq 0 -and
+    (Test-Path -LiteralPath (Join-Path $rootA 'tasks.json')) -and
+    (Test-Path -LiteralPath (Join-Path $rootB 'tasks.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $p563a '.harness\tasks.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $p563b '.harness\tasks.json'))) {
+    $script:Pass++; Write-Host 'PASS  T563a -StateRoot isolates init state from default .harness'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563a'
+    Write-Host "FAIL  T563a - exitA=$($r563a.Exit) exitB=$($r563b.Exit) errA=$($r563a.Err.Trim()) errB=$($r563b.Err.Trim())"
+}
+
+# b: default behavior unchanged (no -StateRoot -> <Project>\.harness).
+$null = Invoke-HFile $p563b @('init')
+$null = Invoke-HFile $p563b @('add', '-Title', 'default board task')
+if (Test-Path -LiteralPath (Join-Path $p563b '.harness\tasks.json')) {
+    $script:Pass++; Write-Host 'PASS  T563b default (no -StateRoot) still uses <Project>\.harness'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563b'; Write-Host 'FAIL  T563b - default .harness/tasks.json missing'
+}
+
+# c: lock isolation - an exclusive state.lock in rootA must NOT block rootB.
+$holder563 = @'
+param([string]$LockPath, [string]$ReadyPath, [string]$ReleasePath)
+$ErrorActionPreference = 'Stop'
+$s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+[System.IO.File]::WriteAllText($ReadyPath, 'ready')
+while (-not (Test-Path -LiteralPath $ReleasePath)) { Start-Sleep -Milliseconds 100 }
+$s.Dispose()
+'@
+$holderPs563 = Join-Path $script:TmpRoot 't563-lock-holder.ps1'
+Set-Content -LiteralPath $holderPs563 -Value $holder563 -Encoding utf8
+$ready563 = Join-Path $script:TmpRoot 't563-holder.ready'
+$release563 = Join-Path $script:TmpRoot 't563-holder.release'
+Remove-Item -LiteralPath $ready563, $release563 -Force -ErrorAction SilentlyContinue
+$holderArgs563 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs563,
+    '-LockPath', (Join-Path $rootA 'state.lock'), '-ReadyPath', $ready563, '-ReleasePath', $release563)
+$holderArgList563 = @($holderArgs563 | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$holder563Proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList563 -NoNewWindow -PassThru
+try {
+    $acq563 = $false
+    $dead563 = (Get-Date).AddSeconds(15)
+    while (-not $acq563 -and (Get-Date) -lt $dead563) {
+        if ($holder563Proc.HasExited) { break }
+        if (Test-Path -LiteralPath $ready563) { $acq563 = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $acq563) {
+        $script:Fail++; $script:Failures += 'T563c'
+        Write-Host 'FAIL  T563c - lock holder never acquired rootA state.lock'
+    }
+    else {
+        $prevTimeout563 = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
+        try {
+            $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
+            $r563c = Invoke-HFile $p563b @('add', '-Title', 'isolated board task', '-StateRoot', $rootB)
+        }
+        finally {
+            if ($null -eq $prevTimeout563) { Remove-Item Env:\HARNESS_STATE_LOCK_TIMEOUT_SEC -ErrorAction SilentlyContinue }
+            else { $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = $prevTimeout563 }
+        }
+        if ($r563c.Exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $rootB 'tasks.json'))) {
+            $script:Pass++; Write-Host 'PASS  T563c rootA state.lock does not block rootB (-StateRoot)'
+        }
+        else {
+            $script:Fail++; $script:Failures += 'T563c'
+            Write-Host "FAIL  T563c - exit=$($r563c.Exit) err=$($r563c.Err.Trim())"
+        }
+    }
+}
+finally {
+    [System.IO.File]::WriteAllText($release563, 'release')
+    if (-not $holder563Proc.HasExited) { $holder563Proc.WaitForExit(10000) | Out-Null }
+    if (-not $holder563Proc.HasExited) { $holder563Proc.Kill() }
+    Remove-Item -LiteralPath $ready563, $release563 -Force -ErrorAction SilentlyContinue
+}
+
+# d: global-pause isolation - pausing rootA must not block rootB.
+$r563d1 = Invoke-HFile $p563a @('global-pause', '-StateRoot', $rootA)
+$r563d2 = Invoke-HFile $p563b @('next', '-StateRoot', $rootB)
+if ($r563d1.Exit -eq 0 -and $r563d2.Exit -eq 0 -and $r563d2.Out -notmatch 'GLOBAL PAUSE ACTIVE' -and
+    (Test-Path -LiteralPath (Join-Path $rootA 'global-pause.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $rootB 'global-pause.json'))) {
+    $script:Pass++; Write-Host 'PASS  T563d global-pause is isolated per -StateRoot'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563d'
+    Write-Host "FAIL  T563d - pauseExit=$($r563d1.Exit) nextExit=$($r563d2.Exit) out=$($r563d2.Out.Trim())"
+}
+
+# e: two concurrent isolated writers both succeed and keep intact board state.
+$p563c = New-TestProject 'proj-t563-concurrent'
+$rootC = Join-Path $script:TmpRoot 't563-state-c'
+$rootD = Join-Path $script:TmpRoot 't563-state-d'
+$null = Invoke-HFile $p563c @('init', '-StateRoot', $rootC)
+$null = Invoke-HFile $p563c @('init', '-StateRoot', $rootD)
+$argsC = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent A', '-Project', $p563c, '-StateRoot', $rootC)
+$argsD = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent B', '-Project', $p563c, '-StateRoot', $rootD)
+$argListC = @($argsC | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$argListD = @($argsD | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$exe563 = (Get-Process -Id $PID).Path
+$procC = Start-Process -FilePath $exe563 -ArgumentList $argListC -NoNewWindow -PassThru -Wait
+$procD = Start-Process -FilePath $exe563 -ArgumentList $argListD -NoNewWindow -PassThru -Wait
+$stateC = Read-StateJson (Join-Path $rootC 'tasks.json')
+$stateD = Read-StateJson (Join-Path $rootD 'tasks.json')
+if ($procC.ExitCode -eq 0 -and $procD.ExitCode -eq 0 -and $stateC -and $stateD -and
+    ($stateC.tasks | Where-Object { $_.title -eq 'concurrent A' }) -and
+    -not ($stateC.tasks | Where-Object { $_.title -eq 'concurrent B' }) -and
+    ($stateD.tasks | Where-Object { $_.title -eq 'concurrent B' }) -and
+    -not ($stateD.tasks | Where-Object { $_.title -eq 'concurrent A' })) {
+    $script:Pass++; Write-Host 'PASS  T563e concurrent isolated writers both succeed with intact independent boards'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563e'
+    Write-Host "FAIL  T563e - exitC=$($procC.ExitCode) exitD=$($procD.ExitCode) countC=$(@($stateC.tasks).Count) countD=$(@($stateD.tasks).Count)"
+}
+
+# ---------------------------------------------------------------- T595 (#799): -Json output with HARNESS_GH_AUTHORITATIVE=1
+# The suite clears HARNESS_GH_AUTHORITATIVE at start (hermetic); this test sets it
+# explicitly and proves the Sync-FromGitHub return hashtable no longer leaks into
+# the success stream and corrupts `next -Json` output.
+$p595 = New-TestProject 'proj-t595'
+$null = Invoke-HFile $p595 @('init')
+$null = Invoke-HFile $p595 @('add', '-Title', 'json output task', '-Files', 'a.txt', '-NoIssueCheck')
+$env:HARNESS_GH_AUTHORITATIVE = '1'
+$r595 = Invoke-HFile $p595 @('next', '-Json')
+if ($null -eq $script:PrevGhAuthoritative) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GH_AUTHORITATIVE = $script:PrevGhAuthoritative }
+$parsed595 = $null
+try { $parsed595 = ($r595.Out | ConvertFrom-Json) } catch { $parsed595 = $null }
+if ($r595.Exit -eq 0 -and $parsed595 -and (@($parsed595.tasks).Count -ge 1) -and ($r595.Out -notmatch 'divergences')) {
+    $script:Pass++; Write-Host 'PASS  T595a next -Json output parses cleanly with HARNESS_GH_AUTHORITATIVE=1'
+}
+else {
+    $script:Fail++; $script:Failures += 'T595a'
+    Write-Host "FAIL  T595a - exit=$($r595.Exit) parsed=$([bool]$parsed595) out=$($r595.Out)"
+}
+
+# ---------------------------------------------------------------- T565 (#731): impl-done acceptance-criteria-to-artifact checklist
+# Semantics under test (engine v2.2.7):
+#   - criteria = the task's 'accept' field split on ';' -> AC1..ACn (in order);
+#   - a supplied checklist must map EVERY declared criterion (keys exactly
+#     AC1..ACn, each once) with a non-empty artifact -> recorded on the handoff
+#     + checkpoint manifest + journal;
+#   - unmapped criterion -> REFUSED (fail closed), diagnostic names the missing
+#     key; refusal journalled ('acceptance-gate'), state untouched;
+#   - malformed checklist (no '=', empty artifact, duplicate key, unknown key,
+#     quote/control characters, '..' traversal) -> REFUSED;
+#   - no checklist + no criteria -> default behavior unchanged (nothing recorded);
+#   - no checklist + criteria declared -> proceeds with explicit 'unmapped'
+#     marker (default behavior preserved, gap auditable).
+$p565 = New-TestProject 'proj-t565'
+$null = Invoke-HFile $p565 @('init')
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 mapped', '-Files', 'src/x.txt', '-NoIssueCheck', '-Accept', 'checklist recorded on handoff; unmapped criterion refused fail closed')   # T001: 2 criteria
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 no criteria', '-Files', 'src/y.txt', '-NoIssueCheck')   # T002: no accept field
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 unmapped default', '-Files', 'src/z.txt', '-NoIssueCheck', '-Accept', 'single criterion')   # T003: 1 criterion
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 free-form', '-Files', 'src/w.txt', '-NoIssueCheck')   # T004: no accept field (free-form keys)
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 traversal', '-Files', 'src/v.txt', '-NoIssueCheck', '-Accept', 'criterion one')   # T005
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 badchars', '-Files', 'src/u.txt', '-NoIssueCheck', '-Accept', 'criterion one')   # T006
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 malformed', '-Files', 'src/t.txt', '-NoIssueCheck', '-Accept', 'criterion one; criterion two')   # T007: 2 criteria
+foreach ($tid in @('T001', 'T002', 'T003', 'T004', 'T005', 'T006', 'T007')) {
+    $null = Invoke-HFile $p565 @('claim', '-Id', $tid, '-Agent', 'implementer')
+    $null = Invoke-HFile $p565 @('start', '-Id', $tid)
+}
+# a: mapped checklist recorded + accepted (handoff, checkpoint manifest, journal)
+$r565a = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T001', '-Files', 'src/x.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0')
+$st565 = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565a = ($st565.tasks | Where-Object { $_.id -eq 'T001' }).handoff
+$mf565a = $null
+try { $mf565a = Get-Content (Join-Path $p565 '.harness\evidence\checkpoints\T001\manifest.json') -Raw | ConvertFrom-Json } catch { }
+$jrn565 = @(Get-Content (Join-Path $p565 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"impl-done"*"task":"T001"*' } | ForEach-Object { $_ | ConvertFrom-Json })
+if (-not $r565a.Threw -and $h565a -and $h565a.acceptChecklist -eq 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0' -and
+    $mf565a -and $mf565a.acceptChecklist -eq 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0' -and
+    @($jrn565 | Where-Object { $_.detail -like "*acceptChecklist='AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0'*" }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T565a mapped checklist recorded on handoff + checkpoint manifest + journal'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565a'
+    Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
+}
+if ($mf565a.engineVersion -eq '2.2.7') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.7' }
+else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
+# b: unmapped criterion refused (fail closed), diagnostic names the missing key
+$h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
+$st565b = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$t565b = $st565b.tasks | Where-Object { $_.id -eq 'T007' }
+$jrnGate565b = @(Get-Content (Join-Path $p565 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"acceptance-gate"*"task":"T007"*' })
+if ($h565b.Threw -and $h565b.Err -like '*unmapped: AC2*' -and $t565b.status -eq 'InProgress' -and $jrnGate565b.Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T565b unmapped criterion refused (names AC2), state untouched, refusal journalled'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565b'
+    Write-Host "FAIL  T565b - threw=$($h565b.Threw) err=$($h565b.Err) status=$($t565b.status) gateJrn=$($jrnGate565b.Count)"
+}
+# b2: unknown criterion key refused (mapping must be total and exact)
+$h565b2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;AC2=b;AC9=c')
+if ($h565b2.Threw -and $h565b2.Err -like '*unknown: AC9*') {
+    $script:Pass++; Write-Host 'PASS  T565b2 unknown criterion key refused (names AC9)'
+}
+else { $script:Fail++; $script:Failures += 'T565b2'; Write-Host "FAIL  T565b2 - threw=$($h565b2.Threw) err=$($h565b2.Err)" }
+# b3: T007 is still InProgress (refusals above) - complete it properly now
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;AC2=b')
+Assert-Status 'T565b3 task accepted once every criterion is mapped' $p565 'T007' 'AwaitingVerification'
+# c: malformed checklists refused (missing '=', empty artifact, duplicate key)
+$h565c1 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;b')
+$h565c2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=')
+$h565c3 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;ac1=b')
+$h565c4 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=../secrets/x')
+$h565c5 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T006', '-Files', 'src/u.txt', '-Tests', 'suite green', '-AcceptanceChecklist', "AC1=it's;quoted")
+if ($h565c1.Threw -and $h565c2.Threw -and $h565c3.Threw -and $h565c4.Threw -and $h565c5.Threw) {
+    $script:Pass++; Write-Host 'PASS  T565c malformed checklists refused (no =, empty artifact, duplicate key, traversal, quote char)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565c'
+    Write-Host "FAIL  T565c - eq=$($h565c1.Threw) empty=$($h565c2.Threw) dup=$($h565c3.Threw) trav=$($h565c4.Threw) quote=$($h565c5.Threw)"
+}
+# d: default behavior unchanged - no checklist + no criteria => nothing recorded, accepted
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T002', '-Files', 'src/y.txt', '-Tests', 'suite green')
+$st565d = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565d = ($st565d.tasks | Where-Object { $_.id -eq 'T002' }).handoff
+if ($st565d.tasks[1].status -eq 'AwaitingVerification' -and $h565d -and -not $h565d.acceptChecklist) {
+    $script:Pass++; Write-Host 'PASS  T565d default (no checklist, no criteria) unchanged - no marker recorded'
+}
+else { $script:Fail++; $script:Failures += 'T565d'; Write-Host "FAIL  T565d - status=$($st565d.tasks[1].status) marker=$($h565d.acceptChecklist)" }
+# d2: no checklist + criteria declared => proceeds (default preserved) with 'unmapped' marker
+$h565d2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T003', '-Files', 'src/z.txt', '-Tests', 'suite green')
+$st565d2 = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565d2h = ($st565d2.tasks | Where-Object { $_.id -eq 'T003' }).handoff
+if (-not $h565d2.Threw -and $st565d2.tasks[2].status -eq 'AwaitingVerification' -and $h565d2h.acceptChecklist -eq 'unmapped') {
+    $script:Pass++; Write-Host 'PASS  T565d2 no checklist + criteria => accepted with explicit unmapped marker'
+}
+else { $script:Fail++; $script:Failures += 'T565d2'; Write-Host "FAIL  T565d2 - threw=$($h565d2.Threw) marker=$($h565d2h.acceptChecklist)" }
+# e: no criteria declared => supplied checklist recorded verbatim (free-form keys)
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T004', '-Files', 'src/w.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'tests-green=harness-tests.ps1 13/0')
+$st565e = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565e = ($st565e.tasks | Where-Object { $_.id -eq 'T004' }).handoff
+if ($st565e.tasks[3].status -eq 'AwaitingVerification' -and $h565e.acceptChecklist -eq 'tests-green=harness-tests.ps1 13/0') {
+    $script:Pass++; Write-Host 'PASS  T565e free-form checklist recorded verbatim when no criteria declared'
+}
+else { $script:Fail++; $script:Failures += 'T565e'; Write-Host "FAIL  T565e - status=$($st565e.tasks[3].status) checklist=$($h565e.acceptChecklist)" }
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

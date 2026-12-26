@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Offline test suite for deepseek-peak-gate.ps1 and its dispatch-layer wiring
     into worker-model-select.ps1 (#304).
@@ -175,11 +175,34 @@ New-Item -ItemType Directory -Force -Path $regDeepseek | Out-Null
 '@, (New-Object System.Text.UTF8Encoding($false)))
 $noCooldown = Join-Path $work 'cooldown-none.json'
 
+# host profile fixture mirroring the historical local-host chains (the selector
+# itself ships with no host identity; host slots come from the profile).
+$hostProfile = Join-Path $work 'host-profile.json'
+[System.IO.File]::WriteAllText($hostProfile, @'
+{
+  "schema_version": "1.0",
+  "name": "test-host",
+  "free_rotation": { "providers": ["opencode-go"] },
+  "chains": {
+    "depth1": ["basalt/qwen4-local", "opencode-go/hy4-flash"],
+    "depth2": ["basalt/qwen4-local", "opencode-go/hy4-flash"],
+    "escalation": ["opencode-go/deepseek-v4.1-flash", "opencode-go/hy4-flash", "basalt/qwen4-local"]
+  },
+  "tiers": {
+    "basalt/qwen4-local": "qwen4-local",
+    "opencode-go/hy4-flash": "hy4-flash",
+    "opencode-go/deepseek-v4.1-flash": "deepseek-escalation"
+  },
+  "local": { "providers": ["basalt", "llama-local"] }
+}
+'@, (New-Object System.Text.UTF8Encoding($false)))
+
 function Invoke-Selector {
     # Runs worker-model-select.ps1; returns @{ Exit; Json; Raw }.
     param([hashtable]$Extra = @{}, [string]$Registry = $regDir)
     $splat = @{
         RegistryDir       = $Registry
+        HostProfilePath   = $hostProfile
         Now               = '2026-12-16T12:00:00Z'
         SkipLocalProbe    = $true
         CooldownStatePath = $noCooldown

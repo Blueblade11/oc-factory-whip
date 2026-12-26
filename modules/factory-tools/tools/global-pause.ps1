@@ -1,25 +1,38 @@
-<#
+﻿<#
 .SYNOPSIS
   Global factory pause (T030 / issue #82). Durable, shared across projects.
   Sets orchestration/state/global-pause.json, refuses new dispatch/claims,
-  reports in-flight work, and unloads the production model only when idle.
+  reports in-flight work, and releases inference memory only when idle.
+
+.DESCRIPTION
+  Provider-agnostic lifecycle contract: the pause state is the factory
+  contract; unloading the production model is an OPTIONAL inference lifecycle
+  endpoint supplied by the host. No endpoint, port or provider is assumed or
+  configured by default - when no endpoint is supplied the pause state is
+  still written and no HTTP request is made. Host identity enters only via
+  the caller: -ServiceUrl (base URL) plus -UnloadPath, or a full -UnloadUri.
 #>
 param(
     [string]$StatePath,
     [string]$Registry,
     [string]$Reason = '',
-    [string]$BasaltUrl = 'http://127.0.0.1:8080',
-    # Neutral alias for the inference-service URL (adapter-agnostic callers);
-    # when set it takes precedence over -BasaltUrl.
+    # Optional inference lifecycle endpoint (host-supplied; no default).
     [string]$ServiceUrl,
+    [string]$UnloadPath = '/v1/unload',
+    # Full unload URI; when set it wins over -ServiceUrl/-UnloadPath.
+    [string]$UnloadUri,
     [switch]$DryRun,
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 
-# Neutral alias wins over the legacy backend-specific parameter name.
-if ($ServiceUrl) { $BasaltUrl = $ServiceUrl }
+# Resolve the optional unload target: an explicit full URI wins, otherwise a
+# host-supplied base URL is combined with the (overridable) lifecycle path.
+$target = $UnloadUri
+if (-not $target -and $ServiceUrl) {
+    $target = $ServiceUrl.TrimEnd('/') + '/' + $UnloadPath.TrimStart('/')
+}
 
 # Install root: live install = parent of tools/; module source checkout =
 # <repo>/modules/factory-tools/tools -> <repo> (the orchestration/ marker decides).
@@ -101,16 +114,20 @@ try {
         return
     }
 
-    # unload model
+    # unload inference model (only when the host configured a lifecycle endpoint)
+    if (-not $target) {
+        Write-Output "No inference lifecycle endpoint configured (-ServiceUrl or -UnloadUri); model unload skipped. Global pause state is active."
+        return
+    }
     if ($DryRun) {
-        Write-Output "[DryRun] Would POST $BasaltUrl/v1/unload to release VRAM."
+        Write-Output "[DryRun] Would POST $target to release inference memory."
         return
     }
     try {
-        $resp = Invoke-RestMethod -Method Post -Uri "$BasaltUrl/v1/unload" -TimeoutSec 30 -ErrorAction Stop
-        Write-Output "Production model unloaded via Basalt lifecycle (llama-swap/Basalt remain running)."
+        $resp = Invoke-RestMethod -Method Post -Uri $target -TimeoutSec 30 -ErrorAction Stop
+        Write-Output "Inference model unloaded via the configured lifecycle endpoint (the inference server keeps running)."
     } catch {
-        Write-Warning "Model unload failed: $_. Global pause state remains active. Recovery: retry /pause after workers idle, or unload manually via POST /v1/unload; services remain running."
+        Write-Warning "Inference unload failed: $_. Global pause state remains active. Recovery: retry /pause after workers idle, or release memory through the inference server's own lifecycle API; the server keeps running."
     }
 } finally {
     if ($stream) { $stream.Dispose() }

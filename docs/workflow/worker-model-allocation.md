@@ -1,13 +1,8 @@
 # Worker Model Allocation — Depth-Based Dispatch Chain
 
-Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier order for dispatch). Governs
-**temporary grunt-work workers only** (dispatched subagents / delegated worker tasks); not Oscar's primary
-model, the read-only `plan` (Perry) agent, or mandatory independent verification unless dispatched as a
-subagent.
+Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier order for dispatch). Governs **temporary grunt-work workers only** (dispatched subagents / delegated worker tasks); not Oscar's primary model, the read-only `plan` (Perry) agent, or mandatory independent verification unless dispatched as a subagent.
 
-Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`,
-`.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage
-investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
+Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`, `.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
 
 ## Dispatch-time chains
 
@@ -16,26 +11,29 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free` -> `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
-| **2** — child of a level-1 worker | `basalt/qwen4-local` -> `opencode-go/hy4-flash` |
+| **1** — orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (incl. `commandcode/z-ai/glm-5.3-flash`) |
+| **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
-- **Free models** are eligible + fresh registry entries in a durable round-robin rotation, so consecutive
-  depth-1 dispatches cycle through all eligible ones. `basalt/qwen4-local` (Basalt-Ada local) is first fallback
-  after free rotation at depth 1 and first candidate at depth 2; `opencode-go/hy4-flash` is the paid fallback
-  after it. `llama-local/qwen3.5-4b` is no longer in any chain (#279).
-- Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict;
-  swap forward only.
+- **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
+  is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
+  `basalt/qwen4-local` and `llama-local/qwen3.5-4b` are no longer in the default dispatch chains (#279).
+- Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict; swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
   that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
   probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
   escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
-- **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill
-  (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and
-  `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent),
-  never starting/stopping servers; worker dispatch chains are unaffected.
+- **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent), never starting/stopping servers; worker dispatch chains are unaffected.
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
+
+### Constrained role pool: `verifier` and `explorer` (#683, #669 / D-243, owner 2026-12-25)
+
+Independent `verifier` and read-only `explorer` dispatches are restricted to **free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`, `opencode-go/hy4-flash`, then `basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role in active config, rules or tools.
+
+- Role membership, fallback order and the forbidden-model list are **content**, declared in `docs/registries/role-model-pool.json`; the shipped resolver `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host model defaults (T348/#429 provider-agnostic deployability).
+- Cooldown/exclusion fallback skips cooling entries in free rotation first, then uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never falls back to a forbidden model. `-ConfigPath` validates an existing `agents.<role>.model` pin against the pool and fails closed on violation.
+- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65 assertions, PowerShell 5.1 + PowerShell 7).
 
 ## DeepSeek peak-price gate (#304, enforced) and search override
 
@@ -78,10 +76,29 @@ chain entry for the orchestrator's resume.
 
 ## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
-Scheduled Task **`OpenCode Worker Rate-Limit Check`** runs `tools/worker-rate-limit-check.ps1` every 10 minutes,
+**Canonical registration (this machine):** OpenCode shell cron
+`worker-rate-limit-check` (`*/10 * * * *`, UTC) — see
+[`config/cron-registry.json`](../../config/cron-registry.json) and
+[`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name:
+**`OpenCode Worker Rate-Limit Check`**.
+
+`tools/worker-rate-limit-check.ps1` runs every 10 minutes,
 inspecting recent subagent sessions (`parentID`, active/updated in lookback) via `/api/session/active`,
 `/api/session`, `/api/session/{id}/message` for HTTP 429 / `provider.rate-limit` / "rate limit" and cooling off
 affected models.
+
+**Windowless scheduled-task launch (T107, issue #221).** The task runs as the interactive user (InteractiveToken).
+`-WindowStyle Hidden` on `powershell.exe` alone still flashes a console window because Windows creates the console
+before PowerShell hides it. Launch through the windowless VBScript launcher (`tools/task-hidden-launcher.vbs`,
+window style 0, synchronous wait, child exit code propagated via `WScript.Quit` so `LastTaskResult` reflects the
+real result):
+
+- **Program/script:** `wscript.exe`
+- **Arguments (exact, re-register as-is):** `//B //NoLogo "D:\oc-factory-whip\tools\task-hidden-launcher.vbs" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\oc-factory-whip\tools\worker-rate-limit-check.ps1"`
+- **Trigger:** every 10 minutes (unchanged).
+
+`//B //NoLogo` suppress script-engine UI and the banner. Do not revert to a direct
+`powershell.exe ... -WindowStyle Hidden` action.
 
 - **Cooldown:** `orchestration/state/worker-model-cooldown.json` (gitignored): `rate_limited_at`,
   `cool_off_until`, `source`, `retry_after_ms`. Duration `clamp(retryAfterMs, 60s, CooldownMinutes*60)` (default
@@ -102,8 +119,7 @@ affected models.
   local-maintenance preview); corrupt ledger is ignored. Checker does no inference, no session edits, no server
   starts/stops; only atomic temp+rename cooldown writes.
 - **Commands:** `pwsh tools/worker-rate-limit-check.ps1`; `-MarkRateLimited <model> -SkipDetection`;
-  `-MarkTimeout <model> -SkipDetection`; tests `pwsh tools/worker-rate-limit-check-tests.ps1` (74 assertions, PS
-  7 + PS 5.1).
+  `-MarkTimeout <model> -SkipDetection`; tests `pwsh tools/worker-rate-limit-check-tests.ps1` (74 assertions, PowerShell 7).
 
 ## Pre-dispatch provider health probe + circuit breaker (T331/#399, PR #404)
 
@@ -119,8 +135,21 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
   `providers` and `circuits`; probe writes preserve existing `circuits` verbatim. No token/key/header/credential
   read, logged or persisted. `-HealthForce` bypasses cache; `-HealthNoWrite` is read-only; `-HealthFixturePath`
   provides offline fixtures.
-- **Safety:** Basalt-Ada `:8080` is never probed, reloaded or touched; no inference process
-  started/stopped/loaded/unloaded; `tools/dispatch-gate.ps1` stays host-load-only (orthogonal).
+- **Safety:** Basalt-Ada `:8080` is never reloaded, unloaded, restarted or mutated (T588/T900 added a
+  read-only `GET /v1/models` residency probe only); no inference process started/stopped/loaded/unloaded.
+  `tools/dispatch-gate.ps1` is no longer host-load-only: when a requested model/provider is supplied
+  (`-RequestedModel`/`-RequestedProvider`, env `DISPATCH_GATE_REQUESTED_MODEL`/`DISPATCH_GATE_REQUESTED_PROVIDER`)
+  it runs a deterministic resident-model check BEFORE and INDEPENDENT of the D-238 `-DispatchExempt`
+  short-circuit. GPU-local requests (`llama-local/*`, llama-server model names `qwen3.5-4b`/`qwen3.5-9b`,
+  or malformed ids containing them) while any Basalt model is occupied (`status.value` loaded/loading/active/
+  resident/running), or requests that would change the loaded resident model, are a hard BLOCK (verdict
+  `BLOCK`, exit 3); an unreachable/key-missing Basalt fails closed with the same BLOCK. Matching-resident
+  requests and remote models pass; calls with no requested model keep the legacy host-load-only 0/2 contract.
+  Callers that know the model pass it through (`tools/auto-dispatch.ps1`, `tools/agent-budget.ps1
+  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` refuses
+  llama-server spawn while a resident is occupied (loaded/loading/active/resident/running), and the read-only
+  `tools/basalt-resident-watchdog.ps1` alerts (exit 2 + log line, never kills/unloads) when a resident is
+  occupied AND a `llama-server` process is running.
 - **Health-aware dispatch admission (opt-in by caller):** `llama-local/*` candidates are removed from
   `fallback_chain` when `local_llama` is unhealthy, with an explicit `reasons` entry (candidate, probe reason,
   HTTP status). `-ProviderHealthStatePath` (default above), `-ProviderHealthFixturePath`, `-LocalFallbackModel`
@@ -137,7 +166,7 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
 - **Output/tests:** `provider_health` (`healthy`, `http_status`, `reason`, `cache`, `checked_at`, `expires_at`,
   `circuit`, `consecutive_transport_failures`; `basalt.probed=false`) and `healthy_candidates` (=
   `fallback_chain`). Tests: `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions; 31 added by T331;
-  fixture-based, PS 7 + PS 5.1).
+  fixture-based, PowerShell 7).
 
 ## Transport-failure retry / re-queue (T332/#400, PR #405; Q2)
 
@@ -180,8 +209,7 @@ dispatch loop and/or the 10-minute check (`-ScanSessions` or fixtures); never re
    with zero writes; `-ScanJournal` classifies journal transport lines (**unparseable timestamps fall back to
    check time**); `-ScanSessions` enables live `/api/session` scan (fixtures always scan). Never kill/restart
    sessions or inference processes; never load/unload/restart Basalt-Ada or touch `:8080`; never call
-   `-MarkRateLimited` for 429. Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PS 7 + PS
-   5.1). See `.harness/WORKFLOW.md` for the dispatch-loop checklist.
+   `-MarkRateLimited` for 429. Tests: `pwsh tools/worker-dispatch-retry-tests.ps1` (58 assertions, PowerShell 7). See `.harness/WORKFLOW.md` for the dispatch-loop checklist.
 
 ## Proactive worker-outage alarm and wake-up (T333/#402, PR #407)
 
@@ -194,7 +222,7 @@ orchestrator turn.
   checks — **trigger #2 defaults `-HealthStatePath` to `orchestration/state/worker-model-health.json`** in both
   checker shim and alert stage when present (read-only, no script dependency); (3) empty chain (`tier=none`).
   HTTP 429 / `provider.rate-limit` is **never** an outage trigger.
-- **PS 5.1:** explicit 9-key counter backfill — no `PSObject.Properties` enumeration on `[ordered]` hashtables.
+- **Counter backfill:** explicit 9-key backfill — no `PSObject.Properties` enumeration on `[ordered]` hashtables.
 - **State/dedupe/clear:** `orchestration/state/worker-outage-alert.json` (gitignored) and
   `.harness/evidence/worker-outage/<UTC>-<trigger|update|clear>.json` only on trigger, signature change or clear
   (no per-check spam). One open issue in `Blueblade11/oc-factory-whip` labelled `worker-outage` (UTC times,
@@ -207,7 +235,7 @@ orchestrator turn.
 - **Dry-run/tests/safety:** `-OutageAlertDryRun` (or `-DryRun` on the alert script) rehearses
   trigger/dedupe/clear with **zero live GitHub writes** and **refuses default state/evidence paths** — writes
   only to explicit `-AlertStatePath` / `-AlertEvidenceDir`; `-NoOutageAlert` restores pure checker output.
-  Tests: `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PS 7 + PS 5.1, fake `gh` guard). Never kills
+  Tests: `pwsh tools/worker-outage-alert-tests.ps1` (58 assertions, PowerShell 7, fake `gh` guard). Never kills
   processes, changes model residency or logs credentials; no circular dependency on health probe / retry /
   llama-swap watchdog scripts (read-only state inputs only).
 
@@ -221,7 +249,14 @@ unchanged and fails); corrupt registry fails closed (exit 2). No credential hand
 start/stop/unload, no local-provider probing; results append to
 `orchestration/state/worker-model-availability-audit.jsonl`. Scheduled-task registration is deployment-only;
 `-Transport scan` mode and deployment command in `docs/workflow/free-model-availability-probe.md`. Tests: `pwsh
-tools/worker-model-availability-probe-tests.ps1` (PS 7 + PS 5.1).
+tools/worker-model-availability-probe-tests.ps1` (PowerShell 7).
+
+## Command Code provider (T584, #775)
+
+4 `commandcode` `:free` models rotate in FREE; `commandcode/z-ai/glm-5.3-flash` is the sole CHEAP pin.
+`tools/worker-model-commandcode-refresh.ps1` diffs the public catalog daily, snapshots changes and refreshes
+`last_verified_at` (7d max age). Full table, tests, daily Scheduled Task instructions
+(no live task in T584): [`worker-model-commandcode-refresh.md`](worker-model-commandcode-refresh.md).
 
 ## Components, selector and cadence
 
@@ -265,6 +300,6 @@ pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering chain
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels
 pwsh tools/provider-health-probe.ps1             # cached parallel liveness probe
-pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PS 7 + PS 5.1
+pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PowerShell 7
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1
 ```

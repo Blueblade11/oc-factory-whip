@@ -9,9 +9,9 @@
   "requires": [],
   "files": [
     {
-      "src": "config/AGENTS.md",
-      "dest": "AGENTS.md",
-      "sha256": "E362A295EC6EB6D1D26D8CF2F7DF8475720E7BD1B5FD77640100E11B4CFFA548"
+      "src": "template/opencode.json.template",
+      "dest": "orchestration/factory/template/opencode.json.template",
+      "sha256": "7F07F558AB3C3F52F130464A83028FBCCC9A811515A4657B77650AC64F9E017B"
     },
     {
       "src": "schema/profile.schema.json",
@@ -19,9 +19,9 @@
       "sha256": "5836F5D1B4ECF790D9FE740CF18E876741CF83EAF3F2D57DD662D1F0314306BA"
     },
     {
-      "src": "template/opencode.json.template",
-      "dest": "orchestration/factory/template/opencode.json.template",
-      "sha256": "7F07F558AB3C3F52F130464A83028FBCCC9A811515A4657B77650AC64F9E017B"
+      "src": "config/AGENTS.md",
+      "dest": "AGENTS.md",
+      "sha256": "D0DDE028F47D9264D85327F98E98CDED7ED8F8D7BC84A70145697B335F1C6384"
     }
   ]
 }

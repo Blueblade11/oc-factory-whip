@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/project-policy-guard.ps1 (T363, #446).
@@ -227,8 +227,11 @@ try {
         Assert "C2 $label exists" (Test-Path -LiteralPath $p)
         $text = ''
         if (Test-Path -LiteralPath $p) { $text = [System.IO.File]::ReadAllText($p) }
-        Assert "C2 $label carries no Godot identifier" (-not ($text -match '(?i)godot'))
-        Assert "C2 $label carries no headless process rule" (-not ($text -match '(?i)headless'))
+        # Global AGENTS may carry a generic overlay pointer (skill name) but must NOT
+        # carry a project-specific Godot process rule or binary identifier (#703 / T537:
+        # the 2026-12-24 lift note made the old blanket "no godot/headless" assertion stale).
+        Assert "C2 $label carries no project-specific Godot binary identifier" (-not ($text -match '(?i)Godot_v4\.8-stable'))
+        Assert "C2 $label carries no inline headless process directive" (-not ($text -match '(?i)Never open a visible Godot window|--headless\s+for all'))
     }
     $coreRoot = Join-Path $repoRoot 'modules\factory-core'
     $coreHits = @()

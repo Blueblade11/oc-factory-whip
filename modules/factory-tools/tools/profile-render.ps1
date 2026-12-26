@@ -1,24 +1,45 @@
-# profile-render.ps1 - pure, dot-sourceable renderer for Factory inference profiles (T072, phase 1).
+﻿# profile-render.ps1 - pure, profile-first renderer for Factory inference profiles
+# (T072 phase 1; T340/#417 FU-02 provider-neutral defaults).
 #
 # Consumed by tools/bootstrap.ps1 (-Profile mode) and by tests/profiles/profile-render-tests.ps1.
 # Dot-source only: this file defines functions and performs NO work when loaded.
+# When executed as a script, it renders from -RenderProfile and FAILS CLOSED with a
+# "no host profile" message if no host profile is supplied - it never emits
+# host-specific defaults.
 #
 # Contract (docs/investigation/oc-factory-restructure-investigation/A1-profile-schema.md,
 # A2-golden-config-baseline.md):
 #   * A profile (config/profile.schema.json) is the single source of inference identity.
+#     Shipped defaults never name a provider, model, endpoint, port, key path or user path;
+#     host identity enters only via a host profile, live user config, or an installed adapter.
 #   * Rendering composes a portable base ($schema/default_agent by default) with the
 #     profile-derived sections (model, providers, agents, declared optional.*) and
 #     MERGES them into an existing config - never a blind replace. Profile-owned entries
 #     override; entries the profile does not own are preserved verbatim (A2 merge rule).
 #   * {{VAR}} resolution order (first match wins, A1 section 3.1): profile vars ->
-#     render-time overrides -> legacy placeholder aliases (INFERENCE_BASE_URL,
-#     API_KEY_FILE, PYTHONW_PATH, UVX_PATH). An unresolved token is a render error.
+#     render-time overrides -> explicit legacy placeholder aliases. An unresolved token
+#     is a render error.
 #   * apiKey values must be {file:...} or {env:...} references; inline secrets are rejected.
 #   * schema != 1 is refused (fail closed; suggests the migrate step).
-#   * The legacy 4-placeholder template path is kept working via Convert-TemplateToConfig.
+#   * The legacy 4-placeholder template path is kept working via Convert-TemplateToConfig
+#     with caller-supplied values only (no default endpoint).
 #
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??, no
 # -AsHashtable, no pwsh-only cmdlets; deterministic output).
+
+[CmdletBinding()]
+param(
+    # Script-mode only: host profile path (required when executed directly).
+    [string]$RenderProfile,
+    # Script-mode only: optional existing config file to merge onto.
+    [string]$RenderBaseConfigPath,
+    # Script-mode only: write canonical JSON here instead of stdout.
+    [string]$RenderOutPath,
+    # Script-mode only: extra {{VAR}} overrides.
+    [hashtable]$RenderVar = @{},
+    # Script-mode only: legacy placeholder aliases.
+    [hashtable]$RenderLegacyAliases = @{}
+)
 
 # ---------------------------------------------------------------------------
 # Object helpers - one shape for JSON objects regardless of how they were built
@@ -571,6 +592,23 @@ function New-ConfigFromProfile {
     return $config
 }
 
+function New-ProfileFirstConfig {
+    # Profile-first entry point: requires an explicit host profile and fails closed
+    # otherwise. Never invents provider/model/endpoint/key defaults.
+    param(
+        [string]$ProfilePath,
+        $BaseConfig = $null,
+        [hashtable]$Overrides = @{},
+        [hashtable]$LegacyAliases = @{}
+    )
+    $noProfileMessage = 'profile render: no host profile provided - pass a host profile path (-ProfilePath / -RenderProfile). Host identity enters only via a host profile, live user config, or an explicitly installed adapter; shipped defaults are provider-neutral.'
+    if ([string]::IsNullOrWhiteSpace($ProfilePath)) { throw $noProfileMessage }
+    if (-not (Test-Path -LiteralPath $ProfilePath)) {
+        throw "profile render: no host profile found at $ProfilePath - pass a valid host profile path. $noProfileMessage"
+    }
+    return (New-ConfigFromProfile -ProfilePath $ProfilePath -BaseConfig $BaseConfig -Overrides $Overrides -LegacyAliases $LegacyAliases)
+}
+
 # ---------------------------------------------------------------------------
 # Legacy template path - the pre-profile 4-placeholder contract, kept working
 # during migration. Extracted verbatim from tools/bootstrap.ps1 so tests can
@@ -578,11 +616,12 @@ function New-ConfigFromProfile {
 # ---------------------------------------------------------------------------
 
 function Convert-TemplateToConfig {
-    # Reads config/opencode.json.template, applies the machine-specific values and
-    # returns the parsed config object (caller serializes).
+    # Reads the portable template, applies ONLY caller-supplied values and
+    # returns the parsed config object (caller serializes). No default endpoint,
+    # provider key or key path is shipped (T340/#417 FU-02).
     param(
         [string]$TemplatePath,
-        [string]$InferenceBaseUrl = 'http://127.0.0.1:8080/v1',
+        [string]$InferenceBaseUrl = '',
         [string]$ApiKeyFile,
         [string]$PythonwPath,
         [string]$UvxPath,
@@ -595,22 +634,42 @@ function Convert-TemplateToConfig {
     if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "template not found: $TemplatePath" }
     $cfg = (Get-Content -LiteralPath $TemplatePath -Raw) | ConvertFrom-Json
 
-    $basalt = $null
+    # Backward compatibility for legacy templates carrying the base-URL placeholder:
+    # discover the provider key from the template itself (or from its model pin),
+    # never hardcode a host provider name.
+    $providerKey = $null
     $providers = Get-ObjectMember $cfg 'providers'
-    if ($providers) { $basalt = Get-ObjectMember $providers 'basalt' }
-    $basaltSettings = $null
-    if ($basalt) { $basaltSettings = Get-ObjectMember $basalt 'settings' }
+    if ($providers -and ((Get-ValueKind $providers) -eq 'object')) {
+        foreach ($pk in (Get-ObjectMemberNames $providers)) {
+            $prov = Get-ObjectMember $providers $pk
+            $settings = $null
+            if ($prov) { $settings = Get-ObjectMember $prov 'settings' }
+            if ($settings -and ((Get-ObjectMember $settings 'baseURL') -match '\{\{INFERENCE_BASE_URL\}\}')) {
+                $providerKey = $pk
+                break
+            }
+        }
+        if (-not $providerKey) {
+            $modelText = [string](Get-ObjectMember $cfg 'model')
+            if ($modelText -match '^([^/]+)/') { $providerKey = $Matches[1] }
+        }
+    }
+    $providerSettings = $null
+    if ($providerKey) {
+        $prov = Get-ObjectMember $providers $providerKey
+        if ($prov) { $providerSettings = Get-ObjectMember $prov 'settings' }
+    }
 
-    if ($basaltSettings) {
-        $cfg.providers.basalt.settings.baseURL = $InferenceBaseUrl
+    if ($providerSettings) {
+        if ($InferenceBaseUrl) { $providerSettings.baseURL = $InferenceBaseUrl }
 
         if ($ApiKeyFile) {
-            $cfg.providers.basalt.settings.apiKey = '{file:' + $ApiKeyFile + '}'
+            $providerSettings.apiKey = '{file:' + $ApiKeyFile + '}'
         }
         else {
             # No API key file: omit the setting entirely rather than ship a broken placeholder.
-            $null = $cfg.providers.basalt.settings.PSObject.Properties.Remove('apiKey')
-            & $warnFn 'no API key file (-ApiKeyFile / $env:OPENCODE_API_KEY_FILE): omitted providers.basalt.settings.apiKey - set it manually before first use.'
+            $null = $providerSettings.PSObject.Properties.Remove('apiKey')
+            & $warnFn ("no API key file (-ApiKeyFile / `$env:OPENCODE_API_KEY_FILE): omitted providers.{0}.settings.apiKey - set it manually before first use." -f $providerKey)
         }
     }
 
@@ -628,10 +687,36 @@ function Convert-TemplateToConfig {
         }
         else {
             if ($PythonwPath -or $UvxPath) {
-                & $warnFn 'godot-ai MCP needs BOTH -PythonwPath and -UvxPath; got only one - omitting the mcp section.'
+                & $warnFn 'optional MCP section needs BOTH -PythonwPath and -UvxPath; got only one - omitting the mcp section.'
             }
             $null = $cfg.PSObject.Properties.Remove('mcp')
         }
     }
     return $cfg
+}
+
+# ---------------------------------------------------------------------------
+# Script-mode entry point (profile-first; fail closed without a host profile).
+# Dot-sourcing never executes this block.
+# ---------------------------------------------------------------------------
+
+if ($MyInvocation.InvocationName -ne '.') {
+    if ([string]::IsNullOrWhiteSpace($RenderProfile)) {
+        throw 'profile render: no host profile provided - pass -RenderProfile <host-profile.json>. Host identity enters only via a host profile, live user config, or an explicitly installed adapter; shipped defaults are provider-neutral.'
+    }
+    $baseDoc = $null
+    if ($RenderBaseConfigPath) { $baseDoc = Read-JsonDocument -Path $RenderBaseConfigPath }
+    $renderedDoc = New-ProfileFirstConfig -ProfilePath $RenderProfile -BaseConfig $baseDoc `
+        -Overrides $RenderVar -LegacyAliases $RenderLegacyAliases
+    $renderedText = ConvertTo-CanonicalJson -InputObject $renderedDoc
+    if ($RenderOutPath) {
+        $parent = Split-Path -Parent $RenderOutPath
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        Set-Content -LiteralPath $RenderOutPath -Value $renderedText -Encoding UTF8
+    }
+    else {
+        Write-Output $renderedText
+    }
 }

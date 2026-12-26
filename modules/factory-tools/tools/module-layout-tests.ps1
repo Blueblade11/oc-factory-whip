@@ -1,4 +1,4 @@
-# module-layout-tests.ps1 - tests for the Factory module layout (T068, epic #151).
+﻿# module-layout-tests.ps1 - tests for the Factory module layout (T068, epic #151).
 #
 # Hermetic where possible: manifest failure cases are built in TEMP fixture trees;
 # the clean-repo checks read the real modules/ tree. Also covers the compatibility
@@ -276,12 +276,29 @@ try {
     # opt-in host config (config/profiles/legacy-basalt.json) but is no longer a
     # module-shipped default.
     $hostProfile = Join-Path $repoRoot 'config\profiles\legacy-basalt.json'
-    Assert 'N2 host opt-in profile exists (config/profiles/legacy-basalt.json)' (Test-Path -LiteralPath $hostProfile)
+    Assert 'N2h host opt-in profile exists (config/profiles/legacy-basalt.json)' (Test-Path -LiteralPath $hostProfile)
     $shippedProfile = Join-Path $repoRoot 'modules\factory-config\profiles\legacy-basalt.json'
-    Assert 'N3 shipped module does NOT contain legacy-basalt profile' (-not (Test-Path -LiteralPath $shippedProfile))
+    Assert 'N3h shipped module does NOT contain legacy-basalt profile' (-not (Test-Path -LiteralPath $shippedProfile))
     $cfgManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'modules\factory-config\manifest.json') -Raw -Encoding UTF8
-    Assert 'N4 factory-config manifest has no legacy-basalt reference' ($cfgManifest -notmatch 'legacy-basalt')
-    Assert 'N5 factory-config manifest has no host identifiers' ($cfgManifest -notmatch '(?i)\bbasalt\b|qwen4|127\.0\.0\.1|:8080|api-key\.txt|C:\\Users')
+    Assert 'N4h factory-config manifest has no legacy-basalt reference' ($cfgManifest -notmatch 'legacy-basalt')
+    Assert 'N5h factory-config manifest has no host identifiers' ($cfgManifest -notmatch '(?i)\bbasalt\b|qwen4|127\.0\.0\.1|:8080|api-key\.txt|C:\\Users')
+
+    # ========================================================================
+    Write-Host 'N2. shipped AGENTS.md carries no host inference identity'
+    $agentsCopies = @('config\AGENTS.md', 'modules\factory-config\config\AGENTS.md')
+    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\Blu', 'USERPROFILE')
+    foreach ($ac in $agentsCopies) {
+        $af = Join-Path $repoRoot $ac
+        Assert "N2: $ac exists" (Test-Path -LiteralPath $af)
+        if (Test-Path -LiteralPath $af) {
+            $atext = [System.IO.File]::ReadAllText($af)
+            foreach ($hp in $hostIdPatterns) {
+                $matches = [regex]::Matches($atext, $hp, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                Assert "N2: $ac contains no '$hp'" ($matches.Count -eq 0) "found $($matches.Count)"
+            }
+            Assert "N2: $ac has no model: frontmatter" (-not ([regex]::IsMatch($atext, '^\s*model\s*:', [System.Text.RegularExpressions.RegexOptions]::Multiline)))
+        }
+    }
 
     # ========================================================================
     Write-Host 'O. boundary-check default root resolves from the script location'
@@ -348,9 +365,11 @@ try {
     Assert 'P6 shim and module dry-run output identical' ($sShim -eq $sDirect)
     $selectOld = Join-Path $repoRoot 'tools\worker-model-select.ps1'
     $selectModule = Join-Path $repoModulesRoot 'factory-tools\tools\worker-model-select.ps1'
-    $selShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectOld -Depth 2 -SkipLocalProbe 2>&1 | Out-String
+    $selectProfile = Join-Path $work 'select-host-profile.json'
+    [System.IO.File]::WriteAllText($selectProfile, '{ "schema_version": "1.0", "name": "layout-test", "chains": { "depth2": ["layout-test/model-a", "layout-test/model-b"] } }')
+    $selShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectOld -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile 2>&1 | Out-String
     $selShimCode = $LASTEXITCODE
-    $selDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectModule -Depth 2 -SkipLocalProbe 2>&1 | Out-String
+    $selDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectModule -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile 2>&1 | Out-String
     $selDirectCode = $LASTEXITCODE
     Assert 'P7 worker-model-select shim: exit 0' ($selShimCode -eq 0) "exit=$selShimCode"
     Assert 'P8 worker-model-select shim exit matches module' ($selShimCode -eq $selDirectCode)

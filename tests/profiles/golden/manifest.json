@@ -52,7 +52,7 @@
   "serializer": "tools/profile-render.ps1 ConvertTo-CanonicalJson (2-space indent, ordinal key sort, LF)",
   "source": {
     "file": "live opencode.json (%USERPROFILE%/.config/opencode/opencode.json), redacted into the baseline fixture",
-    "sha256": "C02D4BCB263869B4DDDBEB8E2F48EDC73750911925CCAC66011795BBD6431246"
+    "sha256": "4F1DBF8BC7C3D915EB5B9C929D832E7F9A6796828F5BC645477165677CECD309"
   },
   "template": {
     "file": "config/opencode.json.template",

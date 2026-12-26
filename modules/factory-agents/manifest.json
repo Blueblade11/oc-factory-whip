@@ -23,22 +23,12 @@
     {
       "src": "agents/orchestrator.md",
       "dest": "agents/orchestrator.md",
-      "sha256": "513B7C7E8B7CFD3E62C45F1AA9E81C25B629DF3B93791975B5A62BB77183F28C"
-    },
-    {
-      "src": "agents/qwen35-worker.md",
-      "dest": "agents/qwen35-worker.md",
-      "sha256": "9C5D816F328A6C9FCE887D256E39071D6E5D35E24819B6203577BE0355056E1A"
+      "sha256": "0CCCD76CAC8804580C2C9621A9CEA2616100B2F4AB8EEE03288F88B4F61286E4"
     },
     {
       "src": "agents/verifier.md",
       "dest": "agents/verifier.md",
       "sha256": "E93730E298FDF287D7ECD2D17A3BF3B45170F809CDEF28D778005E6BD09F50BA"
-    },
-    {
-      "src": "agents/vice.md",
-      "dest": "agents/vice.md",
-      "sha256": "2FDE112FCF56418C7ABEE92F27DD80F6940B517C91656BEE0F3FA9733308FFCA"
     }
   ]
 }

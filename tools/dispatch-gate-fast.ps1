@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Fast dispatch-gate policy preset for high-capacity hosts (D-234).
@@ -31,6 +31,9 @@ $preset = @(
     '-RampCpuDelta', '25',
     '-RampThreadsDelta', '40'
 )
+# Avoid Get-Process for self-exe lookup (~1 ms vs ~30 ms); the child gate
+# reuses the shared short-TTL telemetry cache so its probe cost is minimal.
+$exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $argsAll = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gate) + $preset + @($ForwardArgs | ForEach-Object { [string]$_ })
-& (Get-Process -Id $PID | Select-Object -ExpandProperty Path) @argsAll
+& $exe @argsAll
 exit $LASTEXITCODE

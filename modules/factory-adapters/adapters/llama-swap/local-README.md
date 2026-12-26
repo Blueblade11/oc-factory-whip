@@ -35,3 +35,15 @@ If `-PythonwPath`/`-UvxPath` are not both provided, `bootstrap.ps1` omits the wh
 ├── agents/*.md          <- repo agents/
 └── orchestration/       <- repo orchestration/ (harness + README + retired)
 ```
+
+## Basalt-Ada effort / deterministic-testing variants (host-owned snippet)
+
+- `config/local/basalt-effort-variants.json` - partial OpenCode config snippet adding
+  explicit `qwen4-local` reasoning-effort variants (`none`, `low`, `high`, `xhigh`)
+  and a `deterministic` variant (`reasoningEffort: "none"`, `temperature: 0`,
+  fixed `seed: 3407`). Host-owned reference only; **not applied by any script**.
+- Apply/rollback procedure and profile taxonomy (`default | deterministic | deep`,
+  including the `spec > 0` seeded-sampling caveat): see
+  `docs/workflow/deterministic-testing-profiles.md` (T450 / #560, design T438 / #538).
+- Invariant: no model IDs in `agents/**` or `modules/factory-core/**`; G7
+  `config/opencode.json.template` untouched; no live config change in the task.

@@ -22,7 +22,7 @@ native `question` approval prompt are **not required** for a PR merge into a
 repository whose owner is `Blueblade11`. When the mechanical gates pass, Oscar
 auto-approves and merges via the PR merge API only — no ledger, no owner prompt.
 
-- **Unchanged and still mandatory:** G1 board, G2 tests (both editions), G3 diff
+- **Unchanged and still mandatory:** G1 board, G2 tests (PowerShell 7), G3 diff
   scope, G4 independent verifier report, G5 dependency/base currency, **G6
   branch-protection verification exactly as specified below, plus the
   merge-via-API-only route** (never direct push, never `--admin`/bypass flags),
@@ -84,11 +84,16 @@ auto-approves and merges via the PR merge API only — no ledger, no owner promp
   AUTHORIZATION REQUIRED** (the directive itself is the authorization; cite
   the directive + activity-log entry). G1 must **never** be marked PASS
   merely because no board task existed; the exception is recorded, not scored.
-- **G2 Tests:** full harness suite freshly run, **both** editions (PS 5.1 +
-  pwsh 7), 0 failures, exit 0; log archived (`.harness/evidence/` or CI
-  artifact). The `harness-ci` workflow's `selftest` check (the required
-  status check — a single-job workflow names its check run after the job)
-  covers this on GitHub.
+- **G2 Tests:** full harness suite freshly run on **PowerShell 7** (`pwsh`),
+  0 failures, exit 0; log archived (`.harness/evidence/` or CI artifact).
+  Windows PowerShell 5.1 is no longer supported or tested - this is
+  unconditional. The `harness-ci` workflow became PS7-only on 2026-12-25
+  (PR #698, merge d62859a: `selftest_ps51`/`dispatch_ps51` jobs and the
+  PS5.1 targeted step removed), so the `selftest` required check now covers
+  PS7 exclusively. The former "until the CI workflow is PS7-only" condition
+  is satisfied; do not reintroduce PS5.1 jobs or dual-edition acceptance
+  criteria without an owner decision. Code-side cleanup of lingering PS5.1
+  branches is tracked in issue #494.
 - **G3 Diff scope:** PR changed files ⊆ the task's declared files-in-scope
   (board `files` + task brief); zero out-of-scope files. Verify with
   `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.

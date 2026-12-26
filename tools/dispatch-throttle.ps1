@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Heavy-child throttle + wave cooldown policy for tools/dispatch-gate.ps1 (D-232 / #386).
@@ -16,11 +16,41 @@
         staggered even while the host still reports GO;
       * burst ramp-up detection - consecutive load samples are compared and a
         rapidly rising wave (thread/CPU delta inside a short window) recommends
-        HOLD instead of adding another child to the burst.
+        HOLD instead of adding another child to the burst;
+      * memory-pressure detection (T447 / #541) - page-ins/sec, available/total
+        physical memory and the Memory Compression working set are combined into
+        a thrash signature (high paging AND low free memory) that holds the gate
+        regardless of the CPU verdict;
+      * sustained-load detection (T447 / #541) - N consecutive recent samples
+        at/above the sustained CPU threshold, or a wave-threads : logical-CPU
+        ratio at/above the saturation threshold, holds a saturated-but-steady
+        host instead of GO at the 75% edge.
 
     Advisory only: nothing here kills processes, changes harness state or
     raises/lowers the parallel cap (stays 20). The gate exits 2 on HOLD and 0
     on GO; callers decide whether to honour the recommendation.
+
+    Memory / sustained defaults are tuned from the 2026-12-23 live evidence
+    (gate said GO at cpu=71% with 102 wave threads / 28 logical CPUs, 6GB free
+    of 32GB, \Memory\Pages Input/sec ~2283, Memory Compression 1.37GB,
+    basalt.exe 10.7GB):
+      * ThrashPageInPerSec   500  - idle paging is tens/sec; 500 is clearly
+                                    above idle yet well below the observed 2283.
+      * ThrashFreePercent    20   - 6GB/32GB = 18.75% free must count as low;
+                                    idle hosts sit far above 20%.
+      * ThrashFreeMB         4096 - absolute fallback when total memory is
+                                    unknown (cannot compute a percentage).
+      * ThrashCompressionMB  1024 - Memory Compression >= 1GB is real pressure
+                                    (observed 1.37GB; idle is far lower).
+      * SustainedSamples     3    - three consecutive edge samples.
+      * SustainedCpuMargin   10   - sustained threshold = MaxLoadPercent - 10
+                                    (65% by default), so repeated 65-74% holds.
+      * MaxThreadsPerCpu     3.5  - 102/28 = 3.64 must hold; 2x stays moderate.
+
+    Every probe input is injectable: CLI overrides on tools/dispatch-gate.ps1,
+    additive -SnapshotPath fields (pagesInputPerSec, availableMB, totalMB,
+    memoryCompressionMB) and an injectable -Now clock. Old snapshots without the
+    memory fields evaluate to "not measured" (-1) and behave exactly as before.
 
     Every decision function takes its clock, load samples and state path as
     parameters, so tools/dispatch-gate-tests.ps1 drives every branch hermetically
@@ -72,6 +102,14 @@ function Format-DispatchTimestamp {
     return $t.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function ConvertFrom-DispatchJsonFast {
+    # PS7 fast path (-AsHashtable: measured 0.7 ms vs 18.9 ms for a 299-PID
+    # baseline on PS7). PS5.1 keeps the PSCustomObject default (#623).
+    param([string]$Raw)
+    if ($PSEdition -eq 'Core') { return ($Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop) }
+    return ($Raw | ConvertFrom-Json -ErrorAction Stop)
+}
+
 function Get-DispatchSortedPids {
     # Canonical PID set: numeric ascending, unique, ints only.
     param($Pids)
@@ -90,6 +128,71 @@ function Get-DispatchSortedWave {
     # Canonical diagnostic/top-wave ordering: ThreadCount desc, ProcessId asc.
     param($Wave)
     return @(@($Wave) | Where-Object { $_ } | Sort-Object -Property @{ Expression = { [int]$_.ThreadCount }; Descending = $true }, @{ Expression = { [int]$_.ProcessId }; Descending = $false })
+}
+
+function Get-DispatchEnvIgnorePids {
+    # T541 / #695 item 2: parse the DISPATCH_GATE_IGNORE_PIDS environment
+    # variable (comma/semicolon/whitespace-separated integer PIDs). Lets
+    # callers that cannot pass -IgnorePids (e.g. the zero-token watcher, which
+    # must also work against pre-T541 gate copies) exclude themselves from the
+    # counted wave. Returns a sorted, unique PID list; empty when unset/invalid.
+    $raw = $env:DISPATCH_GATE_IGNORE_PIDS
+    if (-not $raw) { return @() }
+    $out = @()
+    foreach ($p in ($raw -split '[,;\s]+')) {
+        if (-not $p) { continue }
+        $n = 0
+        if ([int]::TryParse($p, [ref]$n)) { $out += $n }
+    }
+    return @(Get-DispatchSortedPids $out)
+}
+
+function Split-DispatchWaveActivity {
+    # T541 / #695 item 1+2: split a wave into ACTIVE vs IDLE process trees and
+    # apply waiter/self exclusion. Fan-out risk is *active* threads, not idle
+    # windows: a tree whose measured CPU delta over the sampling window is below
+    # $IdleCpuFloorPercent of one core is idle (e.g. an idle Godot editor window
+    # that accumulated 0.2-0.6s CPU over hours) and must not pin the gate HOLD.
+    #
+    # Classification contract (pure, hermetic - no CIM/wall-clock reads):
+    #   * Entries WITHOUT a CpuDeltaMs annotation (snapshot/injected replays,
+    #     -NoIdleFilter callers) stay ACTIVE: injected samples are complete and
+    #     stay deterministic (back-compat with every existing test/snapshot).
+    #   * Entries WITH CpuDeltaMs are ACTIVE when
+    #         CpuDeltaMs >= (IdleCpuFloorPercent / 100) * 1000 * IdleSampleSec
+    #       i.e. the tree consumed at least the floor fraction of one core over
+    #       the sampling window; otherwise IDLE.
+    #   * IdleSampleSec <= 0 disables the CPU filter (everything annotated or
+    #     not stays ACTIVE) so callers/tests can opt out deterministically.
+    #   * PIDs in $IgnorePids and the gate's own $GatePid (> 0) are excluded
+    #     from BOTH buckets: the drain-waiter/poller must never pin the
+    #     threshold it waits on (#695 item 2, self-referential deadlock).
+    param(
+        $Wave,
+        [int]$IdleSampleSec = 1,
+        [int]$IdleCpuFloorPercent = 1,
+        [int[]]$IgnorePids = @(),
+        [int]$GatePid = 0
+    )
+    $active = @()
+    $idle = @()
+    $thresholdMs = ([double]$IdleCpuFloorPercent / 100.0) * 1000.0 * [double]$IdleSampleSec
+    foreach ($w in @($Wave)) {
+        if (-not $w) { continue }
+        $wPid = 0
+        try { $wPid = [int]$w.ProcessId } catch { continue }
+        if (($IgnorePids -contains $wPid) -or ($GatePid -gt 0 -and $wPid -eq $GatePid)) { continue }
+        $hasDelta = $false
+        $deltaMs = 0.0
+        if ($w -is [System.Collections.IDictionary] -and $w.Contains('CpuDeltaMs')) { $hasDelta = $true; $deltaMs = [double]$w['CpuDeltaMs'] }
+        elseif ($w.PSObject.Properties['CpuDeltaMs']) { $hasDelta = $true; $deltaMs = [double]$w.CpuDeltaMs }
+        if (-not $hasDelta -or $IdleSampleSec -le 0 -or $deltaMs -ge $thresholdMs) { $active += $w }
+        else { $idle += $w }
+    }
+    return [pscustomobject]@{
+        Active = @(Get-DispatchSortedWave $active)
+        Idle   = @(Get-DispatchSortedWave $idle)
+    }
 }
 
 function ConvertTo-DispatchJsonValue {
@@ -166,12 +269,14 @@ function Write-DispatchCanonicalText {
 
 function Read-DispatchSnapshot {
     # Read an injectable gate snapshot (for deterministic replay / tests).
-    # Accepts cpuPercent/waveThreads/waveProcs/logicalCpus, baselinePids, and
-    # waveProcesses (or topWave) entries with ProcessId/Name/ThreadCount/MB.
+    # Accepts cpuPercent/waveThreads/waveProcs/logicalCpus, baselinePids,
+    # waveProcesses (or topWave) entries with ProcessId/Name/ThreadCount/MB, and
+    # the additive memory fields pagesInputPerSec/availableMB/totalMB/
+    # memoryCompressionMB (absent in old snapshots -> -1 = not measured).
     param([string]$Path)
     if (-not $Path) { throw 'snapshot path is required' }
     $raw = Get-Content -LiteralPath $Path -Raw
-    $j = $raw | ConvertFrom-Json
+    $j = ConvertFrom-DispatchJsonFast -Raw $raw
     $wave = @()
     $rawWave = @()
     if ($null -ne $j.waveProcesses) { $rawWave = @($j.waveProcesses) }
@@ -197,13 +302,23 @@ function Read-DispatchSnapshot {
         if ($null -eq $sum) { $sum = 0 }
         $waveThreads = [int]$sum
     }
+    # Additive memory fields (T447 / #541): absent in old snapshots -> -1.
+    $pagesIn = -1; $availMB = -1; $totalMB = -1; $compMB = -1
+    if ($null -ne $j.pagesInputPerSec) { $pagesIn = [int]$j.pagesInputPerSec }
+    if ($null -ne $j.availableMB) { $availMB = [int]$j.availableMB }
+    if ($null -ne $j.totalMB) { $totalMB = [int]$j.totalMB }
+    if ($null -ne $j.memoryCompressionMB) { $compMB = [int]$j.memoryCompressionMB }
     return [pscustomobject]@{
-        CpuPercent   = $cpu
-        WaveThreads  = $waveThreads
-        WaveProcs    = $waveProcs
-        LogicalCpus  = $cores
-        BaselinePids = @($basePids)
-        Wave         = @(Get-DispatchSortedWave $wave)
+        CpuPercent          = $cpu
+        WaveThreads         = $waveThreads
+        WaveProcs           = $waveProcs
+        LogicalCpus         = $cores
+        BaselinePids        = @($basePids)
+        Wave                = @(Get-DispatchSortedWave $wave)
+        PagesInputPerSec    = $pagesIn
+        AvailableMB         = $availMB
+        TotalMB             = $totalMB
+        MemoryCompressionMB = $compMB
     }
 }
 
@@ -272,7 +387,7 @@ function Read-DispatchThrottleState {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw
             if ($raw -and $raw.Trim()) {
-                $j = $raw | ConvertFrom-Json
+                $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 $state.LastDispatchAt = $j.lastDispatchAt
                 $state.Leases = @($j.leases | Where-Object { $_ })
                 $state.Samples = @($j.samples | Where-Object { $_ })
@@ -341,7 +456,7 @@ function Read-DispatchBaseline {
         try {
             $raw = Get-Content -LiteralPath $Path -Raw
             if ($raw -and $raw.Trim()) {
-                $j = $raw | ConvertFrom-Json
+                $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 $b.CapturedAt = ConvertTo-DispatchTime $j.capturedAt
                 $b.Pids = @(Get-DispatchSortedPids $j.baselinePids)
             }
@@ -373,9 +488,25 @@ function Write-DispatchBaseline {
 
 function Get-DispatchBaselineRefresh {
     # Decide whether the baseline needs a refresh and whether it is safe now:
-    # refreshing while a wave is running would bake the wave into "idle" and
-    # permanently hide it from the gate, so it is deferred until the wave drains.
-    param([string]$Path, [int]$WaveProcs = 0, [int]$MaxAgeMin = 1440, $Now)
+    # refreshing while an ACTIVE wave is running would bake the wave into "idle"
+    # and permanently hide it from the gate, so it is deferred until the wave
+    # drains.
+    #
+    # T541 / #695 item 3 breaks the circularity: an idle-but-open window set
+    # (e.g. an owner's Godot editor left open overnight) is exactly what a
+    # refresh must clear, but those trees ARE the counted wave. When the caller
+    # reports the wave as idle-dominated ($WaveIdleDominant: every counted tree
+    # below the CPU-activity floor, measured via Split-DispatchWaveActivity),
+    # refreshing is safe - there is no active fan-out to bake in. $Force is the
+    # owner-authorized override for the residual cases (skips the safety check).
+    param(
+        [string]$Path,
+        [int]$WaveProcs = 0,
+        [int]$MaxAgeMin = 1440,
+        $Now,
+        [bool]$WaveIdleDominant = $false,
+        [switch]$Force
+    )
     $nowT = ConvertTo-DispatchTime $Now
     if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
     $b = Read-DispatchBaseline -Path $Path
@@ -388,14 +519,138 @@ function Get-DispatchBaselineRefresh {
         else { $reason = "stale (${ageMin}m > ${MaxAgeMin}m)" }
     }
     elseif ($b.Corrupt) { $reason = 'corrupt' }
-    $safe = ($WaveProcs -le 0)
+    $safe = ($WaveProcs -le 0) -or $WaveIdleDominant -or $Force.IsPresent
     if ($needed -and -not $safe) { $reason = "$reason; wave active ($WaveProcs process trees) - refresh deferred" }
+    elseif ($needed -and $WaveIdleDominant -and $WaveProcs -gt 0) {
+        $reason = "$reason; wave idle-dominated ($WaveProcs idle trees, 0 active) - refresh allowed (#695)"
+    }
+    elseif ($needed -and $Force.IsPresent -and $WaveProcs -gt 0) {
+        $reason = "$reason; forced refresh (owner-authorized, #695)"
+    }
     return [pscustomobject]@{
         Needed        = $needed
         Safe          = $safe
         ShouldRefresh = ($needed -and $safe)
         AgeMinutes    = $ageMin
         Reason        = $reason
+        IdleDominant  = [bool]$WaveIdleDominant
+        Forced         = [bool]$Force.IsPresent
+    }
+}
+
+function Get-DispatchMemoryPressure {
+    # Memory-pressure evaluation (T447 / #541). Pure function: every input is an
+    # injectable sample and -1 means "not measured", so callers/snapshots without
+    # memory data keep the previous behaviour exactly (no memory verdict).
+    #
+    # Thrash signature = low free physical memory AND (high page-in rate OR a
+    # large Memory Compression working set). Paging alone with ample free memory
+    # is normal file I/O; low free memory alone can be a healthy cache. Together
+    # they indicate real paging pressure, which is why the gate holds regardless
+    # of the CPU verdict.
+    param(
+        [int]$PagesInputPerSec = -1,
+        [int]$AvailableMB = -1,
+        [int]$TotalMB = -1,
+        [int]$MemoryCompressionMB = -1,
+        [int]$ThrashPageInPerSec = 500,
+        [int]$ThrashFreePercent = 20,
+        [int]$ThrashFreeMB = 4096,
+        [int]$ThrashCompressionMB = 1024
+    )
+    $freePercent = -1
+    $lowFree = $false
+    if ($AvailableMB -ge 0) {
+        if ($TotalMB -gt 0) {
+            $freePercent = [int][Math]::Round((100.0 * $AvailableMB) / $TotalMB)
+            $lowFree = ($AvailableMB -lt (($TotalMB * $ThrashFreePercent) / 100.0))
+        }
+        else {
+            $lowFree = ($AvailableMB -lt $ThrashFreeMB)
+        }
+    }
+    $highPageIn = ($PagesInputPerSec -ge 0 -and $PagesInputPerSec -ge $ThrashPageInPerSec)
+    $highCompression = ($MemoryCompressionMB -ge 0 -and $MemoryCompressionMB -ge $ThrashCompressionMB)
+    $thrash = ($lowFree -and ($highPageIn -or $highCompression))
+    $reason = ''
+    if ($thrash) {
+        $parts = @()
+        if ($AvailableMB -ge 0) {
+            $parts += "available ${AvailableMB}MB"
+            if ($freePercent -ge 0) { $parts += "${freePercent}% of ${TotalMB}MB free" }
+        }
+        if ($highPageIn) { $parts += "page-ins ${PagesInputPerSec}/s >= ${ThrashPageInPerSec}/s" }
+        if ($highCompression) { $parts += "memory compression ${MemoryCompressionMB}MB >= ${ThrashCompressionMB}MB" }
+        $reason = 'memory pressure thrash: ' + ($parts -join ', ')
+    }
+    return [pscustomobject]@{
+        PagesInputPerSec    = $PagesInputPerSec
+        AvailableMB         = $AvailableMB
+        TotalMB             = $TotalMB
+        FreePercent         = $freePercent
+        MemoryCompressionMB = $MemoryCompressionMB
+        LowFree             = $lowFree
+        HighPageIn          = $highPageIn
+        HighCompression     = $highCompression
+        Thrash              = $thrash
+        Reason              = $reason
+    }
+}
+
+function Get-DispatchSustainedLoad {
+    # Sustained-load evaluation (T447 / #541). Pure function over the persisted
+    # sample history plus the current reading:
+    #   * sustained hold - the current CPU reading and the N-1 most recent
+    #     in-window samples are all at/above the sustained threshold (default
+    #     MaxLoadPercent - 10, i.e. 65%), so a host parked just under the hard
+    #     75% cutoff keeps holding instead of alternating GO/edge samples;
+    #   * ratio hold - wave threads per logical CPU at/above the saturation
+    #     threshold (102/28 = 3.64 in the 2026-12-23 evidence; 2x stays the
+    #     existing "moderate" stagger, not a hold).
+    # The current reading must itself be high: stale history after load drops
+    # must not hold. 0 disables either term.
+    param(
+        $Samples,
+        $Now,
+        [int]$CpuPercent = 0,
+        [int]$WaveThreads = 0,
+        [int]$LogicalCpus = 1,
+        [int]$MaxLoadPercent = 75,
+        [int]$SustainedSamples = 3,
+        [int]$SustainedCpuPercent = -1,
+        [int]$WindowSec = 120,
+        [double]$MaxThreadsPerCpu = 3.5
+    )
+    $nowT = ConvertTo-DispatchTime $Now
+    if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
+    if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
+    $threshold = $SustainedCpuPercent
+    if ($threshold -lt 0) { $threshold = [Math]::Max(0, $MaxLoadPercent - 10) }
+    $history = @()
+    $windowStart = $nowT.AddSeconds(-1 * $WindowSec)
+    foreach ($s in @($Samples)) {
+        if ($null -eq $s) { continue }
+        $at = ConvertTo-DispatchTime $s.at
+        if ($null -eq $at -or $at -gt $nowT -or $at -lt $windowStart) { continue }
+        $history += [pscustomobject]@{ At = $at; Cpu = [int]$s.cpuPercent }
+    }
+    $sorted = @($history | Sort-Object -Property At)
+    $consecutive = 0
+    if ($CpuPercent -ge $threshold) {
+        $consecutive = 1
+        for ($i = $sorted.Count - 1; $i -ge 0; $i--) {
+            if ($sorted[$i].Cpu -ge $threshold) { $consecutive++ } else { break }
+        }
+    }
+    $sustainedHold = ($SustainedSamples -gt 0 -and $consecutive -ge $SustainedSamples)
+    $ratioRaw = $WaveThreads / [double]$LogicalCpus
+    $ratioHold = ($MaxThreadsPerCpu -gt 0 -and $ratioRaw -ge $MaxThreadsPerCpu)
+    return [pscustomobject]@{
+        SustainedCpuPercent = $threshold
+        ConsecutiveHigh     = $consecutive
+        SustainedHold       = $sustainedHold
+        ThreadsPerCpu       = [Math]::Round($ratioRaw, 2)
+        RatioHold           = $ratioHold
     }
 }
 
@@ -420,11 +675,66 @@ function Invoke-DispatchThrottleDecision {
         [int]$RampWindowSec = 30,
         [int]$RampCpuDelta = 15,
         [int]$RampThreadsDelta = 20,
+        # ---- memory pressure (T447 / #541): -1 = not measured ----
+        [int]$PagesInputPerSec = -1,
+        [int]$AvailableMB = -1,
+        [int]$TotalMB = -1,
+        [int]$MemoryCompressionMB = -1,
+        [int]$ThrashPageInPerSec = 500,
+        [int]$ThrashFreePercent = 20,
+        [int]$ThrashFreeMB = 4096,
+        [int]$ThrashCompressionMB = 1024,
+        [int]$ThrashHoldDelaySec = 30,
+        # ---- sustained load (T447 / #541) ----
+        [int]$SustainedSamples = 3,
+        [int]$SustainedCpuPercent = -1,
+        [int]$SustainedWindowSec = 120,
+        [double]$MaxThreadsPerCpu = 3.5,
+        [int]$SustainedHoldDelaySec = 20,
+        [int]$RatioHoldDelaySec = 20,
         [string]$StatePath,
         $Now,
         [switch]$NoRecord,
-        [switch]$Lightweight
+        [switch]$Lightweight,
+        [switch]$DispatchExempt
     )
+    # D-238 / T394: deterministic, task-agnostic always-GO exception.
+    # Depends ONLY on -DispatchExempt / tools/dispatch-exempt.json policy;
+    # never inspects task id, ticket, brief, priority, queue, agent role,
+    # child kind, cost class, or file claims. No state/lease writes, no kills.
+    $policyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
+    $policyExempt = $false
+    if (Test-Path -LiteralPath $policyPath) {
+        try {
+            $pj = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json
+            $policyExempt = ($null -ne $pj -and $pj.dispatch_exempt -eq $true)
+        } catch { $policyExempt = $false }
+    }
+    if ($DispatchExempt -or $policyExempt) {
+        return [pscustomobject]@{
+            At                  = Format-DispatchTimestamp $nowT
+            Verdict             = 'GO'
+            RecommendedDelaySec = 0
+            Reason              = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+            CpuPercent          = $CpuPercent
+            WaveThreads         = $WaveThreads
+            WaveProcs           = $WaveProcs
+            LogicalCpus         = $LogicalCpus
+            RampUp              = $false
+            CooldownRemainingSec = 0
+            PagesInputPerSec    = $PagesInputPerSec
+            AvailableMB         = $AvailableMB
+            TotalMB             = $TotalMB
+            FreeMemoryPercent   = -1
+            MemoryCompressionMB = $MemoryCompressionMB
+            MemoryThrash        = $false
+            ThreadsPerCpu       = 0
+            ConsecutiveHighSamples = 0
+            SustainedHold       = $false
+            RatioHold           = $false
+            StateWriteError     = $null
+        }
+    }
     if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
     $nowT = ConvertTo-DispatchTime $Now
     if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
@@ -460,6 +770,15 @@ function Invoke-DispatchThrottleDecision {
         if ($WaveProcs -gt 0 -and ($deltaThreads -ge $RampThreadsDelta -or $deltaCpu -ge $RampCpuDelta)) { $rampUp = $true }
     }
 
+    # Memory pressure and sustained load (T447 / #541): pure evaluations over
+    # injectable inputs; both are inert when their inputs are not measured.
+    $memory = Get-DispatchMemoryPressure -PagesInputPerSec $PagesInputPerSec -AvailableMB $AvailableMB -TotalMB $TotalMB `
+        -MemoryCompressionMB $MemoryCompressionMB -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent `
+        -ThrashFreeMB $ThrashFreeMB -ThrashCompressionMB $ThrashCompressionMB
+    $sustained = Get-DispatchSustainedLoad -Samples $state.Samples -Now $nowT -CpuPercent $CpuPercent -WaveThreads $WaveThreads `
+        -LogicalCpus $LogicalCpus -MaxLoadPercent $MaxLoadPercent -SustainedSamples $SustainedSamples `
+        -SustainedCpuPercent $SustainedCpuPercent -WindowSec $SustainedWindowSec -MaxThreadsPerCpu $MaxThreadsPerCpu
+
     $baseDelay = [Math]::Max(2, [int]($StaggerSec / 2))
     $moderate = ($CpuPercent -ge ($MaxLoadPercent - 20)) -or ($WaveThreads -ge ($LogicalCpus * 2))
     if ($moderate) { $baseDelay = $StaggerSec }
@@ -468,7 +787,12 @@ function Invoke-DispatchThrottleDecision {
     $verdict = 'GO'
     $delay = [Math]::Max($cooldownRemaining, $scaledBase)
     $reason = ''
-    if ($CpuPercent -ge $MaxLoadPercent) {
+    if ($memory.Thrash) {
+        $verdict = 'HOLD'
+        $delay = [Math]::Max($ThrashHoldDelaySec, $cooldownRemaining)
+        $reason = "$($memory.Reason) (held regardless of CPU verdict $CpuPercent%)"
+    }
+    elseif ($CpuPercent -ge $MaxLoadPercent) {
         $verdict = 'HOLD'
         $delay = 30
         $reason = "CPU load $CpuPercent% >= threshold $MaxLoadPercent% (wave saturation risk)"
@@ -488,6 +812,16 @@ function Invoke-DispatchThrottleDecision {
         $delay = $cooldownRemaining
         $reason = "heavy-child cooldown ${cooldownRemaining}s remaining (> ${HoldDelaySec}s hold threshold; last child $($profile.CostClass)-class lease)"
     }
+    elseif ($sustained.SustainedHold) {
+        $verdict = 'HOLD'
+        $delay = [Math]::Max($SustainedHoldDelaySec, $cooldownRemaining)
+        $reason = "sustained load: $($sustained.ConsecutiveHigh) consecutive samples >= $($sustained.SustainedCpuPercent)% CPU (need $SustainedSamples); saturated-but-steady host"
+    }
+    elseif ($sustained.RatioHold) {
+        $verdict = 'HOLD'
+        $delay = [Math]::Max($RatioHoldDelaySec, $cooldownRemaining)
+        $reason = "wave thread saturation: $WaveThreads threads / $LogicalCpus logical CPUs = $($sustained.ThreadsPerCpu) threads/CPU >= $MaxThreadsPerCpu"
+    }
     elseif ($moderate) {
         $reason = "moderate load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs); child $($profile.CostClass) -> stagger ${scaledBase}s"
     }
@@ -499,9 +833,10 @@ function Invoke-DispatchThrottleDecision {
     }
 
     # Lightweight read-only verifier exemption (D-234): when -Lightweight is set and
-    # the only blockers are wave-proc count or cooldown (NOT CPU saturation or ramp-up),
-    # allow GO with minimal delay and record NO heavy-child lease.
-    if ($Lightweight -and $profile.CostClass -eq 'light' -and $profile.Threads -lt 8 -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp) {
+    # the only blockers are wave-proc count or cooldown (NOT CPU saturation, ramp-up,
+    # memory thrash or sustained/ratio saturation), allow GO with minimal delay and
+    # record NO heavy-child lease.
+    if ($Lightweight -and $profile.CostClass -eq 'light' -and $profile.Threads -lt 8 -and $verdict -eq 'HOLD' -and $CpuPercent -lt $MaxLoadPercent -and -not $rampUp -and -not $memory.Thrash -and -not $sustained.SustainedHold -and -not $sustained.RatioHold) {
         $verdict = 'GO'
         $delay = 1
         $reason = "lightweight verifier exemption: $reason (no heavy child lease recorded)"
@@ -566,6 +901,16 @@ function Invoke-DispatchThrottleDecision {
         RampUp              = $rampUp
         RampDeltaThreads    = [int]$deltaThreads
         RampDeltaCpu        = [int]$deltaCpu
+        PagesInputPerSec    = [int]$memory.PagesInputPerSec
+        AvailableMB         = [int]$memory.AvailableMB
+        TotalMB             = [int]$memory.TotalMB
+        FreeMemoryPercent   = [int]$memory.FreePercent
+        MemoryCompressionMB = [int]$memory.MemoryCompressionMB
+        MemoryThrash        = [bool]$memory.Thrash
+        ThreadsPerCpu       = [double]$sustained.ThreadsPerCpu
+        ConsecutiveHighSamples = [int]$sustained.ConsecutiveHigh
+        SustainedHold       = [bool]$sustained.SustainedHold
+        RatioHold           = [bool]$sustained.RatioHold
         StatePath           = $StatePath
         StateCorrupt        = [bool]$state.Corrupt
         StateWriteError     = $stateWriteError

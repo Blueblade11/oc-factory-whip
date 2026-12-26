@@ -1,74 +1,104 @@
-<#
+﻿<#
 .SYNOPSIS
-    Automatic primary/fallback watchdog for the `orchestrator` agent (T228, issue #315).
+    Host-adapter-driven model fallback watchdog for the `orchestrator` agent.
 
 .DESCRIPTION
-    OpenCode v2 defines an agent `model` as a single value - there is no per-agent
-    fallback field, and an unavailable model fails with "Model unavailable".
-    The orchestrator now runs on the local `basalt/qwen4-local` (owner directive
-    2026-12-21); if Basalt-Ada is down, the orchestrator session fails. This
-    script probes Basalt-Ada reachability and rewrites exactly ONE field of the
+    OpenCode defines an agent `model` as a single value - there is no per-agent
+    fallback field - so an unavailable provider leaves the orchestrator session
+    failing with "Model unavailable". This tool keeps ONE agent's `model` field
+    aligned with provider reachability by rewriting exactly one field of the
     OpenCode config:
 
-        agents.orchestrator.model = basalt/qwen4-local   when Basalt-Ada is reachable (primary)
-        agents.orchestrator.model = opencode-go/hy4-flash when Basalt-Ada is unreachable (fallback)
+        agents.<AgentId>.model = <primary model>   when the probe is reachable
+        agents.<AgentId>.model = <fallback model>  when it is unreachable
 
-    The probe is a FREE, no-inference GET of the Basalt-Ada models endpoint
-    (http://127.0.0.1:8080/v1/models) using the key in
-    C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt (read at runtime only; never
-    printed, copied or committed). Only an HTTP 2xx counts as reachable.
+    The tool is provider-agnostic: it ships with NO host identity - no provider,
+    model, endpoint, port, key path or user path is named here. Host identity is
+    supplied at run time and only by explicit opt-in:
+      * a host adapter file (-AdapterPath, JSON; schema below), and/or
+      * explicit parameters (-PrimaryModel, -FallbackModel, -ProbeUrl, ...).
+    Adapter values fill parameters that were not passed; explicit parameters
+    always win. When neither an adapter nor the required model parameters are
+    present the tool does nothing (exit 0) - the fallback feature is opt-in.
+
+    Host adapter file (JSON object; model keys required when the adapter is used):
+      {
+        "schema": 1,
+        "agent": "<agent id>",
+        "primaryModel": "<provider>/<model>",
+        "fallbackModel": "<provider>/<model>",
+        "probeUrl": "<models endpoint URL>",
+        "probeKeyFile": "<path to a bearer token file>",
+        "timeoutSec": 10
+      }
+    Every key is optional at parse time; unknown keys, an unsupported schema,
+    a wrong value type or a malformed file fail closed (exit 1) - an installed
+    adapter is never silently half-applied. A missing adapter file is not an
+    error (not installed = feature off).
+
+    The probe is an OPTIONAL, free GET of the configured models endpoint (no
+    completion request, no inference). Only an HTTP 2xx counts as reachable;
+    4xx/5xx and network errors count as unavailable. When no probe URL is
+    configured there is no outage evidence, so the primary model is enforced.
+    A key file, when configured, is read at run time only; it is never printed,
+    copied or committed.
 
     OpenCode watches its config files and hot-reloads them (no restart needed).
     Nothing else is touched:
       - no other agent, no top-level `model`, no provider blocks, no plugins;
-      - no Basalt-Ada process/config/endpoint interaction beyond the single GET
-        (no load/unload/restart);
-      - formatting of the config is preserved by a targeted in-place edit of the
-        `agents.orchestrator.model` string (brace-aware, string-aware), with a
-        post-edit structural guard that fails closed if anything besides that
-        one field would change;
+      - no inference-server process/config interaction beyond the optional GET;
+      - formatting is preserved by a targeted in-place edit of the model string
+        (brace-aware, string-aware), with a post-edit structural guard that
+        fails closed if anything besides that one field would change;
       - every write is preceded by a timestamped backup and performed
         atomically (temp file + Move-Item in the same directory).
 
     Safety rails:
       - Idempotent: no change needed -> no write, no backup.
-      - Operator-change protection: if `agents.orchestrator.model` currently holds
-        a value that is neither the primary nor the fallback model (someone pinned
-        something else deliberately), the script REFUSES to write (exit 1) unless
-        -Force is given.
-      - Fail closed: corrupt config, missing agents/orchestrator block, probe
-        errors or structural-guard mismatch => no write, non-zero exit.
-      - -ProbeOnly: probe and report only - NEVER writes.
+      - Operator-change protection: if the field currently holds a value that
+        is neither the primary nor the fallback model, the tool REFUSES to
+        write (exit 1) unless -Force is given.
+      - Fail closed: corrupt config, missing agent block, probe errors or
+        structural-guard mismatch => no write, non-zero exit.
+
+.PARAMETER AdapterPath
+    Optional host adapter JSON. Default:
+    ~/.config/opencode\adapters\orchestrator-fallback.json.
+    A missing file is not an error (opt-in); an invalid file fails closed.
 
 .PARAMETER ConfigPath
-    OpenCode config file. Default: %USERPROFILE%\.config\opencode\opencode.json.
+    OpenCode config file. Default: ~/.config/opencode\opencode.json.
     Point at a temp copy for offline testing.
 
 .PARAMETER AgentId
-    Agent whose `model` field is managed. Default: orchestrator.
+    Agent whose `model` field is managed. Default: orchestrator (the adapter
+    `agent` key overrides it when the parameter is not passed).
 
 .PARAMETER PrimaryModel
-    Model used when Basalt-Ada is reachable. Default: basalt/qwen4-local.
+    Model used when the probe is reachable. No default - supplied by parameter
+    or adapter.
 
 .PARAMETER FallbackModel
-    Model used when Basalt-Ada is unreachable. Default: opencode-go/hy4-flash.
+    Model used when the probe is unreachable. No default - supplied by
+    parameter or adapter.
 
 .PARAMETER ProbeUrl
-    Reachability probe URL. Default: http://127.0.0.1:8080/v1/models
+    Optional reachability probe URL (models listing; free GET). No default.
 
-.PARAMETER KeyFile
-    Basalt-Ada API key file. Default: C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt.
-    Read at runtime only; never printed.
+.PARAMETER ProbeKeyFile
+    Optional bearer-token file for the probe (alias: -KeyFile). Read at run
+    time only.
 
 .PARAMETER TimeoutSec
     Probe timeout in seconds. Default: 10.
 
 .PARAMETER ProbeOnly
-    Probe and report only - NEVER writes. Exit 0 if reachable, 4 if not.
+    Probe and report only - NEVER writes. Exit 0 if reachable (or no probe
+    configured), 4 if not.
 
 .PARAMETER Force
-    Write even if the current agents.<id>.model is neither the primary nor the
-    fallback value (operator change present).
+    Write even if the current model is neither the primary nor the fallback
+    value (operator change present).
 
 .PARAMETER BackupDir
     Backup location. Default: <config dir>\backups\orchestrator-fallback\<UTC stamp>\.
@@ -77,32 +107,35 @@
     Suppress progress output (suitable for scheduled-task runs).
 
 .EXAMPLE
-    # Diagnose (read-only, no writes):
+    # Diagnose (read-only, no writes) with a host adapter installed:
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -ProbeOnly
 
 .EXAMPLE
-    # One-shot enforce (what the scheduled task runs):
+    # One-shot enforce (what a host scheduled task runs):
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\orchestrator-fallback.ps1 -Quiet
 
 .OUTPUTS
     Exit codes: 0 = ok/no-op; 1 = error (no write); 2 = fallback applied this
-    run; 3 = recovery (primary) applied this run; 4 = -ProbeOnly found Basalt-Ada
-    unreachable (diagnostic).
+    run; 3 = recovery (primary) applied this run; 4 = -ProbeOnly found the
+    provider unreachable (diagnostic).
 
 .NOTES
-    T228 (issue #315) - owner directive 2026-12-21.
-    Related: T058/D-019 (perry-fallback precedent), D-018 (external-model exception).
-    Never logs API keys or config contents containing secrets; this script reads
-    opencode.json and the Basalt-Ada key file only and performs one authenticated GET.
+    T228 (issue #315) / T351 (issue #432). The host adapter contract is
+    documented in docs/workflow/model-fallback-adapter.md.
+    Never logs API keys or config contents containing secrets; this tool reads
+    opencode.json, an optional adapter and an optional key file, and performs
+    at most one GET.
 #>
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
-    [string]$AgentId = 'orchestrator',
-    [string]$PrimaryModel = 'basalt/qwen4-local',
-    [string]$FallbackModel = 'opencode-go/hy4-flash',
-    [string]$ProbeUrl = 'http://127.0.0.1:8080/v1/models',
-    [string]$KeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',
+    [string]$AdapterPath = (Join-Path $HOME '.config\opencode\adapters\orchestrator-fallback.json'),
+    [string]$ConfigPath = (Join-Path $HOME '.config\opencode\opencode.json'),
+    [string]$AgentId,
+    [string]$PrimaryModel,
+    [string]$FallbackModel,
+    [string]$ProbeUrl,
+    [Alias('KeyFile')]
+    [string]$ProbeKeyFile,
     [int]$TimeoutSec = 10,
     [string]$BackupDir,
     [switch]$ProbeOnly,
@@ -112,16 +145,99 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$script:AdapterKeys = @('schema', 'agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile', 'timeoutSec')
+
 function Write-Info {
     param([string]$Message)
     if (-not $Quiet) { Write-Host "[orchestrator-fallback] $Message" }
 }
 
-function Read-BasaltKey {
-    # Returns the trimmed key string, or $null if the key file is missing/unreadable.
-    # Never prints or logs the key.
+function Import-HostAdapter {
+    # Reads and validates a host adapter JSON file. Returns a hashtable or
+    # $null when the file is absent. Throws (caller fails closed) when the file
+    # exists but is malformed, has unknown keys or wrong value types.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $raw = [System.IO.File]::ReadAllText($Path)
+    if ([string]::IsNullOrWhiteSpace($raw)) { throw "adapter file is empty: $Path" }
+    try { $doc = $raw | ConvertFrom-Json }
+    catch { throw "adapter is not valid JSON ($Path): $($_.Exception.Message)" }
+    if ($null -eq $doc -or $doc -isnot [pscustomobject]) { throw "adapter must be a JSON object: $Path" }
+    $map = @{}
+    foreach ($p in $doc.PSObject.Properties) {
+        if ($script:AdapterKeys -notcontains $p.Name) {
+            throw "adapter has unknown key '$($p.Name)' (allowed: $($script:AdapterKeys -join ', '))"
+        }
+        $map[$p.Name] = $p.Value
+    }
+    if ($map.ContainsKey('schema')) {
+        $schema = [string]$map['schema']
+        if ($schema -ne '1') { throw "adapter schema '$schema' is not supported (expected 1)" }
+    }
+    foreach ($k in @('agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile')) {
+        if ($map.ContainsKey($k)) {
+            $v = $map[$k]
+            if ($null -eq $v -or $v -isnot [string] -or [string]::IsNullOrWhiteSpace($v)) {
+                throw "adapter key '$k' must be a non-empty string"
+            }
+        }
+    }
+    if ($map.ContainsKey('timeoutSec')) {
+        $t = 0
+        if (-not [int]::TryParse([string]$map['timeoutSec'], [ref]$t) -or $t -le 0) {
+            throw "adapter key 'timeoutSec' must be a positive integer"
+        }
+    }
+    return $map
+}
+
+function Get-AdapterValue {
+    param($Adapter, [string]$Key)
+    if ($null -eq $Adapter) { return $null }
+    if ($Adapter.ContainsKey($Key)) { return [string]$Adapter[$Key] }
+    return $null
+}
+
+# ------------------------------------------------- host adapter resolution ----
+
+$adapter = $null
+try { $adapter = Import-HostAdapter -Path $AdapterPath }
+catch {
+    Write-Host "[orchestrator-fallback] ERROR: $($_.Exception.Message) - refusing to run."
+    exit 1
+}
+
+if ([string]::IsNullOrWhiteSpace($AgentId)) {
+    $AgentId = Get-AdapterValue $adapter 'agent'
+    if ([string]::IsNullOrWhiteSpace($AgentId)) { $AgentId = 'orchestrator' }
+}
+if ([string]::IsNullOrWhiteSpace($PrimaryModel)) { $PrimaryModel = Get-AdapterValue $adapter 'primaryModel' }
+if ([string]::IsNullOrWhiteSpace($FallbackModel)) { $FallbackModel = Get-AdapterValue $adapter 'fallbackModel' }
+if ([string]::IsNullOrWhiteSpace($ProbeUrl)) { $ProbeUrl = Get-AdapterValue $adapter 'probeUrl' }
+if ([string]::IsNullOrWhiteSpace($ProbeKeyFile)) { $ProbeKeyFile = Get-AdapterValue $adapter 'probeKeyFile' }
+if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) {
+    $adapterTimeout = Get-AdapterValue $adapter 'timeoutSec'
+    if (-not [string]::IsNullOrWhiteSpace($adapterTimeout)) { $TimeoutSec = [int]$adapterTimeout }
+}
+
+$missing = @()
+if ([string]::IsNullOrWhiteSpace($PrimaryModel)) { $missing += 'primary model (-PrimaryModel / adapter primaryModel)' }
+if ([string]::IsNullOrWhiteSpace($FallbackModel)) { $missing += 'fallback model (-FallbackModel / adapter fallbackModel)' }
+if ($missing.Count -gt 0) {
+    if ($null -eq $adapter) {
+        Write-Info "no host adapter installed at '$AdapterPath' and no model parameters supplied - fallback is opt-in; nothing to do."
+        exit 0
+    }
+    Write-Host "[orchestrator-fallback] ERROR: adapter '$AdapterPath' is missing required value(s): $($missing -join '; ')."
+    exit 1
+}
+
+function Read-ProbeKey {
+    # Returns the trimmed bearer token, or $null when no key file is
+    # configured/missing/unreadable. Never prints or logs the key.
+    param([string]$KeyFile)
     try {
-        if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { return $null }
+        if ([string]::IsNullOrWhiteSpace($KeyFile) -or -not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { return $null }
         $raw = [System.IO.File]::ReadAllText($KeyFile)
         if ($null -eq $raw) { return $null }
         $k = $raw.Trim()
@@ -133,17 +249,25 @@ function Read-BasaltKey {
     }
 }
 
-function Test-BasaltReachable {
-    # Returns @{ Reachable = bool; Detail = string }. Any HTTP 2xx counts as
-    # reachable; 4xx/5xx (incl. 401 bad key) and network errors are "unavailable".
-    # The key is read at runtime and never printed.
+function Test-ProviderReachable {
+    # Returns @{ Reachable = bool; Detail = string }. Any HTTP response is
+    # consumed (never a completion request); only 2xx counts as reachable -
+    # 4xx/5xx (e.g. revoked key, gateway error) fail closed to "unavailable".
+    # With no probe URL configured the probe is skipped and the primary model
+    # is assumed (no outage evidence).
+    param([string]$Url, [string]$KeyFile, [int]$Timeout)
     $result = [ordered]@{ Reachable = $false; Detail = '' }
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        $result.Reachable = $true
+        $result.Detail = 'no probe configured (primary assumed)'
+        return $result
+    }
     $headers = @{}
-    $key = Read-BasaltKey
+    $key = Read-ProbeKey $KeyFile
     if ($null -ne $key) { $headers['Authorization'] = "Bearer $key" }
     try {
-        $resp = Invoke-WebRequest -Uri $ProbeUrl -Method Get -UseBasicParsing `
-                    -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
+        $resp = Invoke-WebRequest -Uri $Url -Method Get -UseBasicParsing `
+                    -Headers $headers -TimeoutSec $Timeout -ErrorAction Stop
         $code = [int]$resp.StatusCode
         $result.Reachable = ($code -ge 200 -and $code -lt 300)
         $result.Detail = "HTTP $code"
@@ -168,6 +292,8 @@ function Test-BasaltReachable {
 }
 
 function Find-MatchingBrace {
+    # $Text[$OpenIndex] must be '{'. String/escape aware. Returns index of the
+    # matching '}' or -1.
     param([string]$Text, [int]$OpenIndex)
     $depth = 0; $inStr = $false; $esc = $false
     for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
@@ -189,6 +315,8 @@ function Find-MatchingBrace {
 }
 
 function Find-AgentBlock {
+    # Locates the brace-delimited object of agents.<AgentId>. Returns
+    # @{ Open = <index of '{'>; Close = <index of matching '}'> } or $null.
     param([string]$Text, [string]$AgentId)
     $am = [regex]::Match($Text, '"agents"\s*:\s*\{')
     if (-not $am.Success) { return $null }
@@ -211,8 +339,8 @@ if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
     exit 1
 }
 
-$probe = Test-BasaltReachable
-Write-Info ("probe {0} => {1} ({2})" -f $ProbeUrl, $(if ($probe.Reachable) { 'REACHABLE' } else { 'UNAVAILABLE' }), $probe.Detail)
+$probe = Test-ProviderReachable -Url $ProbeUrl -KeyFile $ProbeKeyFile -Timeout $TimeoutSec
+Write-Info ("probe {0} => {1} ({2})" -f $(if ([string]::IsNullOrWhiteSpace($ProbeUrl)) { '<none>' } else { $ProbeUrl }), $(if ($probe.Reachable) { 'REACHABLE' } else { 'UNAVAILABLE' }), $probe.Detail)
 
 if ($ProbeOnly) {
     exit $(if ($probe.Reachable) { 0 } else { 4 })

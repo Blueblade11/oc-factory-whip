@@ -1,4 +1,4 @@
-# human-auth-tests.ps1 - deterministic self-tests for human-auth.ps1.
+﻿# human-auth-tests.ps1 - deterministic self-tests for human-auth.ps1.
 # Run:  pwsh -File human-auth-tests.ps1      (PowerShell 7)
 #       powershell -ExecutionPolicy Bypass -File human-auth-tests.ps1  (PS 5.1)
 # Exit code 0 = all pass, 1 = at least one failure.
