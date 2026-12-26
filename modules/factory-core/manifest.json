@@ -1,6 +1,6 @@
 {
   "name": "factory-core",
-  "version": "2.2.8",
+  "version": "2.2.9",
   "schema": 1,
   "kind": "core",
   "install": {
@@ -21,7 +21,7 @@
     {
       "src": "engine/harness-tests.ps1",
       "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "BA6F866AFAC721140B881C3FF4685CE7584D053A5176E384F88A67F148CC4C35"
+      "sha256": "A58AE86FECA757CDAF877457EC72E7687EC83217592888649BDFF653F185B025"
     },
     {
       "src": "engine/templates/context.md",
@@ -41,12 +41,12 @@
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "571EF63805FBE819A7CD5DDA1B980E9530E39FB680652645AF0F7DEB2F14DA08"
+      "sha256": "397DF9E11D9464EB0F93C99B07B822BC11EA4D48B06A571B922A4FA9739CBB15"
     },
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "0400BD161ADFEB6E4F542BDFEF466C28B27461410A05F0D6C7E0ABC4927A6882"
+      "sha256": "32E6DEA464BED4FA5ADF7E94D7E461E349DD4C18F74136109884A767E0F7519B"
     },
     {
       "src": "engine/templates/DECISIONS.md",

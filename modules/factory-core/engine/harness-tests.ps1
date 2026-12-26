@@ -9,6 +9,11 @@ $ErrorActionPreference = 'Stop'
 # its own regression test, then restores the ambient value at suite end.
 $script:PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
 Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+# T569 (#748): default-on owner lease needs a resolvable session identity. The
+# suite pins one env session so every mutating verb auto-acquires the project
+# lease as 'harness-tests-suite'; T569's own cases override/restore it locally.
+$script:PrevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'harness-tests-suite'
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
@@ -4743,7 +4748,9 @@ Assert-True 'T-241a digest line carries every count, total and timestamp' (
 
 # b: claimed-by carries the owner for every active task (workerPid/slot/claimedAt where claimed).
 Assert-True 'T-241b claimed-by carries workerPid + agentSlot + claimedAt' (
-    $rD.Out -match "T002 Assigned agent=implementer pid=$PID slot=slot-\S+ claimedAt=\d{4}-\d{2}-\d{2}T\S+")
+    # T569 (#748): the suite pins OPENCODE_SESSION_ID, so claims also record and
+    # expose the caller session identity between slot and claimedAt.
+    $rD.Out -match "T002 Assigned agent=implementer pid=$PID slot=slot-\S+ session=harness-tests-suite claimedAt=\d{4}-\d{2}-\d{2}T\S+")
 Assert-True 'T-241b2 every active task (claimed/in-progress/awaiting-verification) is listed' (
     @([regex]::Matches($rD.Out, 'T00[2-4] (Assigned|InProgress|AwaitingVerification)')).Count -eq 3)
 
@@ -5935,7 +5942,7 @@ else {
     $script:Fail++; $script:Failures += 'T565a'
     Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
 }
-if ($mf565a.engineVersion -eq '2.2.8') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.8' }
+if ($mf565a.engineVersion -eq '2.2.9') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.9' }
 else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
 # b: unmapped criterion refused (fail closed), diagnostic names the missing key
 $h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
@@ -6199,6 +6206,82 @@ if ($r566m.Exit -eq 0 -and $t566m.status -eq 'Failed' -and [int]$t566m.attempts 
     $script:Pass++; Write-Host 'PASS  T566m replay of default verify-fail unchanged (Failed, attempts restored) - refusal events (failure-class-gate) replay-accepted'
 }
 else { $script:Fail++; $script:Failures += 'T566m'; Write-Host "FAIL  T566m - exit=$($r566m.Exit) status=$($t566m.status) attempts=$($t566m.attempts)" }
+
+# ============================== T569 (issue #748): default-on owner lease ====
+# Default-on enforcement: session identity resolves from -SessionID, falling
+# back to $env:OPENCODE_SESSION_ID; the first board mutation auto-acquires the
+# lease (journalled owner-acquire), later mutations heartbeat it; a LIVE
+# different owner is refused (OWNER-CONFLICT) BEFORE any state change; a stale
+# lease is auto-taken-over by the next mutation; an unresolvable identity fails
+# closed with an actionable message. The suite-level env session
+# ('harness-tests-suite') covers all other sections implicitly.
+Write-Host '--- T569: default-on owner lease'
+$p569 = New-TestProject 't569'
+Run-H $p569 @('init')
+$owner569 = Join-Path $p569 '.harness\owner.json'
+
+# a: first mutation auto-acquires the lease from the env session identity
+Assert-Ok 'T569a first mutation auto-acquires lease from env session' $p569 @('add', '-Title', 'lease a', '-Files', 'src/a.txt', '-NoIssueCheck')
+$own569 = $null
+try { $own569 = Get-Content $owner569 -Raw | ConvertFrom-Json } catch { }
+if ($own569 -and $own569.sessionID -eq 'harness-tests-suite' -and $own569.acquiredAt -and $own569.heartbeatAt) {
+    $script:Pass++; Write-Host 'PASS  T569a2 owner.json created with env sessionID + timestamps'
+} else { $script:Fail++; $script:Failures += 'T569a2'; Write-Host "FAIL  T569a2 - owner=$($own569 | ConvertTo-Json -Compress)" }
+$journal569 = Get-Content (Join-Path $p569 '.harness\journal.jsonl') -Raw
+if ($journal569 -match 'owner-acquire' -and $journal569 -match "sessionID='harness-tests-suite'" -and $journal569 -match 'source=auto') {
+    $script:Pass++; Write-Host 'PASS  T569a3 auto-acquire journalled (owner-acquire, source=auto)'
+} else { $script:Fail++; $script:Failures += 'T569a3'; Write-Host 'FAIL  T569a3 - owner-acquire journal event missing' }
+
+# b: same session is idempotent + heartbeat refresh
+$hb1_569 = (Get-Content $owner569 -Raw | ConvertFrom-Json).heartbeatAt
+Start-Sleep -Milliseconds 1100   # ISO timestamps have 100ns ticks; ensure an observable bump
+Assert-Ok 'T569b same-session mutation succeeds (idempotent lease)' $p569 @('add', '-Title', 'lease b', '-Files', 'src/b.txt', '-NoIssueCheck')
+$own569b = Get-Content $owner569 -Raw | ConvertFrom-Json
+$a1_569 = if ($own569.acquiredAt -is [DateTime]) { [DateTimeOffset]$own569.acquiredAt } else { [DateTimeOffset]::Parse([string]$own569.acquiredAt) }
+$a2_569 = if ($own569b.acquiredAt -is [DateTime]) { [DateTimeOffset]$own569b.acquiredAt } else { [DateTimeOffset]::Parse([string]$own569b.acquiredAt) }
+if ($own569b.sessionID -eq 'harness-tests-suite' -and $own569b.heartbeatAt -gt $hb1_569 -and $a2_569 -eq $a1_569) {
+    $script:Pass++; Write-Host 'PASS  T569b2 heartbeat refreshed, original acquiredAt preserved'
+} else { $script:Fail++; $script:Failures += 'T569b2'; Write-Host "FAIL  T569b2 - hb1=$hb1_569 hb2=$($own569b.heartbeatAt) acq1=$($own569.acquiredAt) acq2=$($own569b.acquiredAt)" }
+
+# c: live different owner refused BEFORE any state change (subprocess, explicit id)
+$r569c = Invoke-HFile $p569 @('block', '-Id', 'T001', '-Reason', 'intruder', '-SessionID', 'harness-tests-other')
+$state569c = Read-StateJson (Join-Path $p569 '.harness\tasks.json')
+$t569c = @($state569c.tasks | Where-Object { $_.id -eq 'T001' })[0]
+if ($r569c.Exit -ne 0 -and $r569c.Err -like '*OWNER-CONFLICT*' -and $t569c.status -eq 'Ready') {
+    $script:Pass++; Write-Host 'PASS  T569c live different owner refused OWNER-CONFLICT before state change'
+} else { $script:Fail++; $script:Failures += 'T569c'; Write-Host "FAIL  T569c - exit=$($r569c.Exit) err=$($r569c.Err.Trim()) status=$($t569c.status)" }
+
+# d: unresolvable identity fails closed with an actionable message
+$prevSid569 = $env:OPENCODE_SESSION_ID
+Remove-Item Env:\OPENCODE_SESSION_ID -ErrorAction SilentlyContinue
+try {
+    $r569d = Invoke-HFile $p569 @('unblock', '-Id', 'T001')
+    if ($r569d.Exit -ne 0 -and $r569d.Err -like '*OWNER-LEASE REQUIRED*' -and $r569d.Err -like '*OPENCODE_SESSION_ID*') {
+        $script:Pass++; Write-Host 'PASS  T569d no identity fails closed with actionable message'
+    } else { $script:Fail++; $script:Failures += 'T569d'; Write-Host "FAIL  T569d - exit=$($r569d.Exit) err=$($r569d.Err.Trim())" }
+}
+finally { $env:OPENCODE_SESSION_ID = $prevSid569 }
+
+# e: stale lease auto-taken-over by the next mutation
+$own569e = Get-Content $owner569 -Raw | ConvertFrom-Json
+$own569e.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+$own569e | ConvertTo-Json -Depth 6 | Set-Content $owner569 -Encoding utf8
+Assert-Ok 'T569e stale lease auto-taken-over by mutation' $p569 @('add', '-Title', 'lease e', '-Files', 'src/e.txt', '-NoIssueCheck')
+$own569e2 = Get-Content $owner569 -Raw | ConvertFrom-Json
+if ($own569e2.sessionID -eq 'harness-tests-suite' -and $own569e2.heartbeatAt -gt '2020-01-02') {
+    $script:Pass++; Write-Host 'PASS  T569e2 lease re-acquired fresh after expiry'
+} else { $script:Fail++; $script:Failures += 'T569e2'; Write-Host "FAIL  T569e2 - sid=$($own569e2.sessionID) hb=$($own569e2.heartbeatAt)" }
+
+# f: owner lifecycle verbs unchanged (status/heartbeat/release semantics)
+Assert-Ok 'T569f owner status still works' $p569 @('owner', '-Action', 'status') -MustContain 'owner.exists=True'
+Assert-Ok 'T569f2 owner heartbeat for the owning session' $p569 @('owner', '-Action', 'heartbeat') -MustContain 'OWNER-HEARTBEAT'
+Assert-Ok 'T569f3 owner release for the owning session' $p569 @('owner', '-Action', 'release') -MustContain 'OWNER-RELEASED'
+if (-not (Test-Path -LiteralPath $owner569)) {
+    $script:Pass++; Write-Host 'PASS  T569f4 owner.json removed on explicit release'
+} else { $script:Fail++; $script:Failures += 'T569f4'; Write-Host 'FAIL  T569f4 - owner.json still present after release' }
+Assert-Ok 'T569f5 mutation after release re-acquires automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
+
+# ============================== end T569 =====================================
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

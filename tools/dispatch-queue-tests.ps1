@@ -47,6 +47,18 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # runtime state), which would short-circuit every HOLD to GO (T499 / #642).
 $turboOff = Join-Path $work 'dispatch-turbo-off.json'
 [System.IO.File]::WriteAllText($turboOff, "{`n  `"turbo_enabled`": false,`n  `"reason`": `"hermetic queue test fixture`",`n  `"set_at`": null`n}`n", (New-Object System.Text.UTF8Encoding($false)))
+# T569 (#748): default-on owner lease - the gate fails closed with verdict
+# NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live owner fixture
+# matching the caller identity so the queue assertions below still exercise
+# their branches (env restored in the finally block).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-queue-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-queue-tests-suite'
 $now = '2026-12-22T10:00:00Z'
 $nowT = ConvertTo-DispatchTime $now
 $seq = 0
@@ -366,6 +378,8 @@ try {
     }
 }
 finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

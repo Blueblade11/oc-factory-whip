@@ -232,7 +232,9 @@ param(
     [string]$BriefHash = '',
     [string]$TurboPolicyPath = '',
     # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
-    [string]$SessionID = '',
+    # T569 (#748): -SessionID defaults to $env:OPENCODE_SESSION_ID so the caller's
+    # session identity is compared against the lease without an explicit flag.
+    [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
     [int]$OwnerTtlMinutes = 15,
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
@@ -491,8 +493,20 @@ if ($residencyTarget.Kind -ne 'none') {
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
 # circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
 # Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
+# T569 (#748): default-on lease - a MISSING or STALE lease emits a distinct
+# NO-OWNER verdict (non-zero exit / HOLD by design) so the orchestrator acquires
+# the lease (harness.ps1 owner -Action acquire -SessionID <id>, or simply let the
+# engine auto-acquire on its first board mutation) before dispatching. Exempt
+# mode never bypasses this guard, same as OWNER-CONFLICT.
 $ownerConflict = $null
+$ownerNoOwner = $null
 $ownerStateResolved = $OwnerStatePath
+if ([string]::IsNullOrWhiteSpace($ownerStateResolved) -and -not [string]::IsNullOrWhiteSpace($env:HARNESS_OWNER_STATE_PATH)) {
+    # T569 (#748): engine-internal probes (claim -> agent-budget -> gate) run with
+    # a CWD that is NOT the probed project; the engine points this env at the
+    # project's owner.json so the lease check targets the right board.
+    $ownerStateResolved = $env:HARNESS_OWNER_STATE_PATH
+}
 if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
     $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
 }
@@ -525,8 +539,15 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
             if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
                 $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
             }
+        } else {
+            $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
+                elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
+                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+            $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }
+} else {
+    $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
     $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
@@ -548,6 +569,30 @@ if ($null -ne $ownerConflict) {
         } | ConvertTo-Json -Depth 5
     } else {
         "[OWNER-CONFLICT] $ownerReason"
+    }
+    Write-ModelDriftWarn
+    exit 2
+}
+if ($null -ne $ownerNoOwner) {
+    $ownerReason = "NO-OWNER: $ownerNoOwner. Single-owner guarantee is not active for this board; acquire the lease before dispatching."
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'NO-OWNER'
+            recommendedDelaySec = 0
+            reason              = $ownerReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            ownerStatePath      = $ownerStateResolved
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[NO-OWNER] $ownerReason"
     }
     Write-ModelDriftWarn
     exit 2
