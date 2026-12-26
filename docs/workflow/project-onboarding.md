@@ -214,11 +214,13 @@ When the target repo is a **game project** (Godot `project.godot`, Unity
 `ProjectSettings/ProjectVersion.txt`, Unreal `*.uproject`, or a design brief
 describing a game), the harness ships two bundled skills — `game-design`
 (mechanics/balance/economy/loop design) and `godot` (typed GDScript, scenes,
-resources, Godot 4.8 snapshot). They deploy automatically with every
-`tools/bootstrap.ps1` run; no separate installer is required. Read
-`skills/game-project-deployment.md` for the deployment path, the version-check
-and usage contract, scope rules, and maintenance procedure before onboarding a
-game project or refreshing its skills (bundle origin: #710 / T540).
+resources, Godot 4.8 snapshot). They live in the factory repo under `skills/`
+but are **not yet in `modules/factory-skills/manifest.json`**, so bootstrap
+does not auto-deploy them (gap tracked in #766; manifest follow-up pending).
+Deploy them manually (copy into the live global skills directory) or via the
+project-local installer described in `skills/game-project-deployment.md`,
+which also carries the version-check and usage contract, scope rules, and
+maintenance procedure (bundle origin: #710 / T540).
 
 ## Cross-links
 
