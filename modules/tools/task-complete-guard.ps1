@@ -1,7 +1,9 @@
-﻿# Compatibility shim (Factory module split, T068 / T579 corrective #513):
-# the source now lives in <repo>\tools; this forwards with the identical
-# invocation contract (same arguments, same output, same exit code).
-$target = Join-Path $PSScriptRoot '..\..\factory-tools\tools\task-complete-guard.ps1'
+﻿# Compatibility shim (Factory module split, T068): the source now lives in the
+# module tree; this forwards with the identical invocation contract (same
+# arguments, same output, same exit code). Dot-sourcing is preserved for callers
+# that load the script for its functions. A terminating error is never masked as
+# success: it is written through and the shim exits non-zero.
+$target = Join-Path $PSScriptRoot '..\factory-tools\tools\task-complete-guard.ps1'
 if (-not (Test-Path -LiteralPath $target)) { Write-Error "module source not found: $target"; exit 2 }
 if ($MyInvocation.InvocationName -eq '.') {
     . $target @args

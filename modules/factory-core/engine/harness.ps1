@@ -3995,8 +3995,12 @@ function Invoke-AgentBudget {
 function Release-TaskCompleteGuard {
     param([string]$HarnessDir, [string]$TaskId)
     if (-not $TaskId) { return }
-    if (-not (Test-Path -LiteralPath $script:TaskCompleteGuardScript)) { return }
-    $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$script:TaskCompleteGuardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
+    $guardScript = $script:TaskCompleteGuardScript
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) {
+        $guardScript = Resolve-TaskCompleteGuardScript
+    }
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
+    $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
     if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
