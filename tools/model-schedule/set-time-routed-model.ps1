@@ -54,7 +54,14 @@
     tools\deepseek-gate\gate-config.json (resolved relative to this script).
 
 .PARAMETER AgentId
-    Agent whose `model` field is managed. Default: time-routed.
+    Agent whose `model` field is managed (legacy single-agent form). Default: time-routed.
+
+.PARAMETER AgentIds
+    Multi-agent form (T908/#826): list of agent ids, entries may be comma-separated
+    (e.g. -AgentIds 'time-routed','orchestrator','build','implementer'). Overrides
+    -AgentId. Each target agent gets its own operator-pin guard and structural
+    guard; nothing is written unless every target succeeds (single backup + one
+    atomic write for the whole set).
 
 .PARAMETER OffPeakModel
     Model used when the gate is OFF-peak (or a covered holiday). Default:
@@ -125,6 +132,7 @@ param(
     [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
     [string]$GateConfigPath = '',
     [string]$AgentId = 'time-routed',
+    [string[]]$AgentIds = @(),
     [string]$OffPeakModel = 'commandcode/deepseek/deepseek-v4.1-flash',
     [string]$PeakModel = 'commandcode/z-ai/glm-5.3-flash',
     [string]$AsOfUtc,
@@ -140,6 +148,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ReadOnly = [bool]$Status -or [bool]$ProbeOnly
+# Multi-agent support (T908/#826): -AgentIds accepts a list (entries may be
+# comma-separated). Empty => legacy single -AgentId behaviour.
+$agentTargets = @()
+if ($AgentIds -and $AgentIds.Count -gt 0) {
+    $agentTargets = @($AgentIds | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+if ($agentTargets.Count -eq 0) { $agentTargets = @($AgentId) }
 $WeekdayNames = @('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 $TimeRe = '^([01]\d|2[0-3]):[0-5]\d$'
 $DateRe = '^\d{4}-\d{2}-\d{2}$'
@@ -460,36 +475,38 @@ if ($ReadOnly) {
     Write-Output "[model-schedule] as-of   : $($momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC ($weekdayName)"
     Write-Output "[model-schedule] schedule : $GateConfigPath (holidayExempt=$holidayExempt; holidays: $holidaysPath)"
     Write-Output "[model-schedule] decision : $decisionLabel ($($decisionCode): $decisionDetail)"
-    Write-Output "[model-schedule] target   : agents.$AgentId.model = $targetModel"
-    if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
-        try {
-            $roRead = Read-JsonText $ConfigPath
-            $roParsed = $roRead.Text | ConvertFrom-Json
-            $current = $null
-            $ap = $roParsed.PSObject.Properties['agents']
-            if ($ap) {
-                $agp = $ap.Value.PSObject.Properties[$AgentId]
-                if ($agp) {
-                    $mp = $agp.Value.PSObject.Properties['model']
-                    if ($mp) { $current = [string]$mp.Value }
+    foreach ($aid in $agentTargets) {
+        Write-Output "[model-schedule] target   : agents.$aid.model = $targetModel"
+        if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+            try {
+                $roRead = Read-JsonText $ConfigPath
+                $roParsed = $roRead.Text | ConvertFrom-Json
+                $current = $null
+                $ap = $roParsed.PSObject.Properties['agents']
+                if ($ap) {
+                    $agp = $ap.Value.PSObject.Properties[$aid]
+                    if ($agp) {
+                        $mp = $agp.Value.PSObject.Properties['model']
+                        if ($mp) { $current = [string]$mp.Value }
+                    }
+                }
+                if ($null -eq $current) {
+                    Write-Output "[model-schedule] current  : agents.$aid.model not set"
+                }
+                elseif ($current -eq $targetModel) {
+                    Write-Output "[model-schedule] current  : $current (already desired; a write run would be a no-op)"
+                }
+                else {
+                    Write-Output "[model-schedule] current  : $current (a write run would change it to $targetModel)"
                 }
             }
-            if ($null -eq $current) {
-                Write-Output "[model-schedule] current  : agents.$AgentId.model not set"
-            }
-            elseif ($current -eq $targetModel) {
-                Write-Output "[model-schedule] current  : $current (already desired; a write run would be a no-op)"
-            }
-            else {
-                Write-Output "[model-schedule] current  : $current (a write run would change it to $targetModel)"
+            catch {
+                Write-Output "[model-schedule] current  : UNREADABLE/INVALID config ($ConfigPath) - read-only mode, no write planned: $($_.Exception.Message)"
             }
         }
-        catch {
-            Write-Output "[model-schedule] current  : UNREADABLE/INVALID config ($ConfigPath) - read-only mode, no write planned: $($_.Exception.Message)"
+        else {
+            Write-Output "[model-schedule] current  : config not found ($ConfigPath) - read-only mode, nothing to report"
         }
-    }
-    else {
-        Write-Output "[model-schedule] current  : config not found ($ConfigPath) - read-only mode, nothing to report"
     }
     exit 0
 }
@@ -506,74 +523,92 @@ $hasBom = $read.HasBom
 try { $parsed = $originalText | ConvertFrom-Json }
 catch { Fail "config is not valid JSON - refusing to write: $($_.Exception.Message)" }
 
-# Current value of agents.<AgentId>.model ($null when absent).
-$current = $null
-$agentsProp = $parsed.PSObject.Properties['agents']
-if ($agentsProp) {
-    $agentProp = $agentsProp.Value.PSObject.Properties[$AgentId]
-    if ($agentProp) {
-        $modelProp = $agentProp.Value.PSObject.Properties['model']
-        if ($modelProp) { $current = [string]$modelProp.Value }
+Write-Info ("as-of {0} UTC ({1}) => {2} ({3}); target model = {4} for agents: {5}" -f `
+    $momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $weekdayName, $decisionLabel, $decisionDetail, $targetModel, ($agentTargets -join ', '))
+
+# Per-agent pass: compute the new text in memory (each step keeps a structural
+# guard proving ONLY agents.<id>.model changed between consecutive versions).
+# Nothing is written until every target agent succeeded (fail-closed).
+$workingText = $originalText
+$changes = New-Object System.Collections.Generic.List[object]
+foreach ($aid in $agentTargets) {
+    $current = $null
+    $stepParsed = $null
+    try { $stepParsed = $workingText | ConvertFrom-Json }
+    catch { Fail "config is not valid JSON - refusing to write: $($_.Exception.Message)" }
+    $agentsProp = $stepParsed.PSObject.Properties['agents']
+    if ($agentsProp) {
+        $agentProp = $agentsProp.Value.PSObject.Properties[$aid]
+        if ($agentProp) {
+            $modelProp = $agentProp.Value.PSObject.Properties['model']
+            if ($modelProp) { $current = [string]$modelProp.Value }
+        }
     }
+
+    if ($current -eq $targetModel) {
+        Write-Info ("no change needed (agents.{0}.model = {1})" -f $aid, $current)
+        continue
+    }
+
+    if ($null -ne $current -and $current -ne $OffPeakModel -and $current -ne $PeakModel) {
+        if (-not $Force) {
+            Fail "agents.$aid.model is currently '$current' - neither the off-peak ('$OffPeakModel') nor the peak ('$PeakModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
+        }
+        Write-Info "FORCE: overwriting operator value '$current' with '$targetModel' for agents.$aid."
+    }
+
+    # Locate the agent block; targeted edit of the model string only.
+    $block = Find-AgentBlock $workingText $aid
+    if (-not $block) {
+        Fail "could not locate agents.$aid object in $ConfigPath - refusing to write (add the agent block first)."
+    }
+    $blockText = $workingText.Substring($block.Open, $block.Close - $block.Open + 1)
+    $modelRx = '"model"\s*:\s*"(?:[^"\\]|\\.)*"'
+    $mm = [regex]::Match($blockText, $modelRx)
+    $newValue = $targetModel.Replace('\', '\\').Replace('"', '\"')
+    if ($mm.Success) {
+        $newBlock = $blockText.Substring(0, $mm.Index) + '"model": "' + $newValue + '"' + $blockText.Substring($mm.Index + $mm.Length)
+    }
+    else {
+        # No model key yet: insert one right after the block's opening brace.
+        $newBlock = '{ "model": "' + $newValue + '",' + $blockText.Substring(1)
+    }
+    $newText = $workingText.Substring(0, $block.Open) + $newBlock + $workingText.Substring($block.Close + 1)
+
+    # Post-edit validation + structural guard: parse, remove agents.<id>.model from
+    # BOTH versions, require identical JSON. Fails closed on any mismatch.
+    try { $newParsed = $newText | ConvertFrom-Json }
+    catch { Fail "edited config failed JSON validation - refusing to write." }
+    try {
+        $guardA = $workingText | ConvertFrom-Json
+        $guardB = $newParsed
+        $ap = $guardA.PSObject.Properties['agents']
+        if ($ap -and $ap.Value.PSObject.Properties[$aid]) {
+            $ap.Value.PSObject.Properties[$aid].Value.PSObject.Properties.Remove('model')
+        }
+        $bp = $guardB.PSObject.Properties['agents']
+        if ($bp -and $bp.Value.PSObject.Properties[$aid]) {
+            $bp.Value.PSObject.Properties[$aid].Value.PSObject.Properties.Remove('model')
+        }
+        $jsonA = $guardA | ConvertTo-Json -Depth 100
+        $jsonB = $guardB | ConvertTo-Json -Depth 100
+        if ($jsonA -cne $jsonB) {
+            Fail "structural guard mismatch - something besides agents.$aid.model would change. Refusing to write."
+        }
+    }
+    catch {
+        Fail "structural guard could not run ($($_.Exception.Message)). Refusing to write."
+    }
+
+    $changes.Add([pscustomobject]@{ AgentId = $aid; From = $current; To = $targetModel })
+    $workingText = $newText
 }
 
-Write-Info ("as-of {0} UTC ({1}) => {2} ({3}); target agents.{4}.model = {5}" -f `
-    $momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $weekdayName, $decisionLabel, $decisionDetail, $AgentId, $targetModel)
-
-if ($current -eq $targetModel) {
-    Write-Info ("no change needed (agents.{0}.model = {1})" -f $AgentId, $current)
+if ($changes.Count -eq 0) {
+    Write-Info "no change needed for any target agent; nothing written."
     exit 0
 }
-
-if ($null -ne $current -and $current -ne $OffPeakModel -and $current -ne $PeakModel) {
-    if (-not $Force) {
-        Fail "agents.$AgentId.model is currently '$current' - neither the off-peak ('$OffPeakModel') nor the peak ('$PeakModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
-    }
-    Write-Info "FORCE: overwriting operator value '$current' with '$targetModel'."
-}
-
-# Locate the agent block; targeted edit of the model string only.
-$block = Find-AgentBlock $originalText $AgentId
-if (-not $block) {
-    Fail "could not locate agents.$AgentId object in $ConfigPath - refusing to write (add the agent block first)."
-}
-$blockText = $originalText.Substring($block.Open, $block.Close - $block.Open + 1)
-$modelRx = '"model"\s*:\s*"(?:[^"\\]|\\.)*"'
-$mm = [regex]::Match($blockText, $modelRx)
-$newValue = $targetModel.Replace('\', '\\').Replace('"', '\"')
-if ($mm.Success) {
-    $newBlock = $blockText.Substring(0, $mm.Index) + '"model": "' + $newValue + '"' + $blockText.Substring($mm.Index + $mm.Length)
-}
-else {
-    # No model key yet: insert one right after the block's opening brace.
-    $newBlock = '{ "model": "' + $newValue + '",' + $blockText.Substring(1)
-}
-$newText = $originalText.Substring(0, $block.Open) + $newBlock + $originalText.Substring($block.Close + 1)
-
-# Post-edit validation + structural guard: parse, remove agents.<id>.model from
-# BOTH versions, require identical JSON. Fails closed on any mismatch.
-try { $newParsed = $newText | ConvertFrom-Json }
-catch { Fail "edited config failed JSON validation - refusing to write." }
-try {
-    $guardA = $originalText | ConvertFrom-Json
-    $guardB = $newParsed
-    $ap = $guardA.PSObject.Properties['agents']
-    if ($ap -and $ap.Value.PSObject.Properties[$AgentId]) {
-        $ap.Value.PSObject.Properties[$AgentId].Value.PSObject.Properties.Remove('model')
-    }
-    $bp = $guardB.PSObject.Properties['agents']
-    if ($bp -and $bp.Value.PSObject.Properties[$AgentId]) {
-        $bp.Value.PSObject.Properties[$AgentId].Value.PSObject.Properties.Remove('model')
-    }
-    $jsonA = $guardA | ConvertTo-Json -Depth 100
-    $jsonB = $guardB | ConvertTo-Json -Depth 100
-    if ($jsonA -cne $jsonB) {
-        Fail "structural guard mismatch - something besides agents.$AgentId.model would change. Refusing to write."
-    }
-}
-catch {
-    Fail "structural guard could not run ($($_.Exception.Message)). Refusing to write."
-}
+$newText = $workingText
 
 # Backup (only when a write is actually about to happen).
 if (-not $BackupDir) {
@@ -598,5 +633,7 @@ catch {
 }
 
 $action = $(if ($decisionCode -eq 'peak_window') { 'PEAK-APPLIED' } else { 'OFF-PEAK-APPLIED' })
-Write-Info "$action agents.$AgentId.model: '$current' -> '$targetModel' (backup: $backupFile)"
+foreach ($ch in $changes) {
+    Write-Info "$action agents.$($ch.AgentId).model: '$($ch.From)' -> '$($ch.To)' (backup: $backupFile)"
+}
 exit $(if ($decisionCode -eq 'peak_window') { 3 } else { 2 })

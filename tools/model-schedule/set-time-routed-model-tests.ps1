@@ -413,6 +413,43 @@ try {
         Assert 'T14 Windows PowerShell 5.1 host available' $false 'powershell.exe not found'
     }
 
+    # ---- T16: multi-agent updates (-AgentIds, T908/#826) ----------------------
+    Write-Host 'T16 multi-agent update'
+    $multiRaw = @"
+{
+	"agents": {
+		"time-routed": { "steps": 300, "model": "$peakModel" },
+		"orchestrator": { "steps": 500, "model": "$peakModel" },
+		"build": { "steps": 500, "model": "$peakModel" },
+		"implementer": { "model": "$peakModel" },
+		"plan": { "steps": 500, "model": "vercel/deepseek/deepseek-v4.1-flash-1214" }
+	},
+	"providers": { "basalt": { "models": { "qwen4-local": { "name": "Qwen4" } } } }
+}
+"@
+    $cfgPath = New-TestConfig 't16-multi.json' -Raw $multiRaw
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; AgentIds = @('time-routed', 'orchestrator,build', 'implementer'); BackupDir = (Join-Path $work 'bk-t16') }
+    $j16 = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T16 off-peak applied to all four agents (exit 2)' ($code -eq 2 -and $j16.agents.'time-routed'.model -eq $offModel -and $j16.agents.orchestrator.model -eq $offModel -and $j16.agents.build.model -eq $offModel -and $j16.agents.implementer.model -eq $offModel) "exit=$code"
+    Assert 'T16 unlisted agents untouched' ($j16.agents.plan.model -eq 'vercel/deepseek/deepseek-v4.1-flash-1214')
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; AgentIds = @('time-routed,orchestrator,build,implementer'); BackupDir = (Join-Path $work 'bk-t16b') }
+    $j16b = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T16 peak flips all four back to glm (exit 3)' ($code -eq 3 -and $j16b.agents.orchestrator.model -eq $peakModel -and $j16b.agents.build.model -eq $peakModel -and $j16b.agents.'time-routed'.model -eq $peakModel -and $j16b.agents.implementer.model -eq $peakModel) "exit=$code"
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; AgentIds = @('time-routed,orchestrator,build,implementer'); BackupDir = (Join-Path $work 'bk-t16c') }
+    Assert 'T16 idempotent no-op when already at target (exit 0)' ($code -eq 0) "exit=$code"
+    # operator pin on one listed agent fails the whole set closed (no partial write)
+    $cfgPath = New-TestConfig 't16-pin.json' -Raw ($multiRaw.Replace('"implementer": { "model": "' + $peakModel + '" }', '"implementer": { "model": "operator/custom" }'))
+    $before = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; AgentIds = @('orchestrator,implementer'); BackupDir = (Join-Path $work 'bk-t16d') }
+    Assert 'T16 operator pin on one agent refuses whole set (exit 1, file unchanged)' ($code -eq 1 -and (Get-FileHashText $cfgPath) -eq $before) "exit=$code"
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; AgentIds = @('orchestrator,implementer'); Force = $true; BackupDir = (Join-Path $work 'bk-t16e') }
+    $j16e = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T16 -Force overrides the operator pin for the listed set' ($code -eq 2 -and $j16e.agents.orchestrator.model -eq $offModel -and $j16e.agents.implementer.model -eq $offModel) "exit=$code"
+    # read-only Status lists every target
+    $cfgPath = New-TestConfig 't16-status.json' -Raw $multiRaw
+    $out16 = & $scriptPath -ConfigPath $cfgPath -Status -AgentIds 'time-routed,orchestrator' -AsOfUtc '2026-12-16T12:00:00Z' 2>&1 | Out-String
+    Assert 'T16 -Status prints one target line per agent' (([regex]::Matches($out16, 'target\s+:\s+agents\.')).Count -eq 2) $out16
+
     Write-Host ''
     Write-Host "RESULT: $($script:pass) passed, $($script:fail) failed"
     if ($script:fail -gt 0) { exit 1 }
