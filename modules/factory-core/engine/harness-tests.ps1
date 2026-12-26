@@ -3,6 +3,12 @@
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T595 (#799): the suite is hermetic against the ambient HARNESS_GH_AUTHORITATIVE
+# switch (persisted at User level per the 2026-12-25 owner handoff). It forces
+# GitHub-authoritative auto-sync on claim/next/list; T595a sets it explicitly for
+# its own regression test, then restores the ambient value at suite end.
+$script:PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
@@ -5732,6 +5738,160 @@ Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
 
 # cleanup env
 Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------- T563 (#674): -StateRoot per-suite isolation
+# Mode 5 / T497: concurrent suites share global-pause.json / state.lock and abort
+# each other with "Atomic state write failed" / "GLOBAL PAUSE ACTIVE". A distinct
+# -StateRoot must isolate ALL mutable harness state (tasks.json, journal.jsonl,
+# owner.json, state.lock, global-pause.json + global-pause.lock) while leaving
+# the default (<Project>\.harness) unchanged.
+$p563a = New-TestProject 'proj-t563-a'
+$p563b = New-TestProject 'proj-t563-b'
+$rootA = Join-Path $script:TmpRoot 't563-state-a'
+$rootB = Join-Path $script:TmpRoot 't563-state-b'
+New-Item -ItemType Directory -Force -Path $rootA, $rootB | Out-Null
+
+# a: -StateRoot redirects init + add to the isolated root; default .harness untouched.
+$r563a = Invoke-HFile $p563a @('init', '-StateRoot', $rootA)
+$r563b = Invoke-HFile $p563b @('init', '-StateRoot', $rootB)
+if ($r563a.Exit -eq 0 -and $r563b.Exit -eq 0 -and
+    (Test-Path -LiteralPath (Join-Path $rootA 'tasks.json')) -and
+    (Test-Path -LiteralPath (Join-Path $rootB 'tasks.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $p563a '.harness\tasks.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $p563b '.harness\tasks.json'))) {
+    $script:Pass++; Write-Host 'PASS  T563a -StateRoot isolates init state from default .harness'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563a'
+    Write-Host "FAIL  T563a - exitA=$($r563a.Exit) exitB=$($r563b.Exit) errA=$($r563a.Err.Trim()) errB=$($r563b.Err.Trim())"
+}
+
+# b: default behavior unchanged (no -StateRoot -> <Project>\.harness).
+$null = Invoke-HFile $p563b @('init')
+$null = Invoke-HFile $p563b @('add', '-Title', 'default board task')
+if (Test-Path -LiteralPath (Join-Path $p563b '.harness\tasks.json')) {
+    $script:Pass++; Write-Host 'PASS  T563b default (no -StateRoot) still uses <Project>\.harness'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563b'; Write-Host 'FAIL  T563b - default .harness/tasks.json missing'
+}
+
+# c: lock isolation - an exclusive state.lock in rootA must NOT block rootB.
+$holder563 = @'
+param([string]$LockPath, [string]$ReadyPath, [string]$ReleasePath)
+$ErrorActionPreference = 'Stop'
+$s = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+[System.IO.File]::WriteAllText($ReadyPath, 'ready')
+while (-not (Test-Path -LiteralPath $ReleasePath)) { Start-Sleep -Milliseconds 100 }
+$s.Dispose()
+'@
+$holderPs563 = Join-Path $script:TmpRoot 't563-lock-holder.ps1'
+Set-Content -LiteralPath $holderPs563 -Value $holder563 -Encoding utf8
+$ready563 = Join-Path $script:TmpRoot 't563-holder.ready'
+$release563 = Join-Path $script:TmpRoot 't563-holder.release'
+Remove-Item -LiteralPath $ready563, $release563 -Force -ErrorAction SilentlyContinue
+$holderArgs563 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs563,
+    '-LockPath', (Join-Path $rootA 'state.lock'), '-ReadyPath', $ready563, '-ReleasePath', $release563)
+$holderArgList563 = @($holderArgs563 | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$holder563Proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList563 -NoNewWindow -PassThru
+try {
+    $acq563 = $false
+    $dead563 = (Get-Date).AddSeconds(15)
+    while (-not $acq563 -and (Get-Date) -lt $dead563) {
+        if ($holder563Proc.HasExited) { break }
+        if (Test-Path -LiteralPath $ready563) { $acq563 = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $acq563) {
+        $script:Fail++; $script:Failures += 'T563c'
+        Write-Host 'FAIL  T563c - lock holder never acquired rootA state.lock'
+    }
+    else {
+        $prevTimeout563 = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
+        try {
+            $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = '1'
+            $r563c = Invoke-HFile $p563b @('add', '-Title', 'isolated board task', '-StateRoot', $rootB)
+        }
+        finally {
+            if ($null -eq $prevTimeout563) { Remove-Item Env:\HARNESS_STATE_LOCK_TIMEOUT_SEC -ErrorAction SilentlyContinue }
+            else { $env:HARNESS_STATE_LOCK_TIMEOUT_SEC = $prevTimeout563 }
+        }
+        if ($r563c.Exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $rootB 'tasks.json'))) {
+            $script:Pass++; Write-Host 'PASS  T563c rootA state.lock does not block rootB (-StateRoot)'
+        }
+        else {
+            $script:Fail++; $script:Failures += 'T563c'
+            Write-Host "FAIL  T563c - exit=$($r563c.Exit) err=$($r563c.Err.Trim())"
+        }
+    }
+}
+finally {
+    [System.IO.File]::WriteAllText($release563, 'release')
+    if (-not $holder563Proc.HasExited) { $holder563Proc.WaitForExit(10000) | Out-Null }
+    if (-not $holder563Proc.HasExited) { $holder563Proc.Kill() }
+    Remove-Item -LiteralPath $ready563, $release563 -Force -ErrorAction SilentlyContinue
+}
+
+# d: global-pause isolation - pausing rootA must not block rootB.
+$r563d1 = Invoke-HFile $p563a @('global-pause', '-StateRoot', $rootA)
+$r563d2 = Invoke-HFile $p563b @('next', '-StateRoot', $rootB)
+if ($r563d1.Exit -eq 0 -and $r563d2.Exit -eq 0 -and $r563d2.Out -notmatch 'GLOBAL PAUSE ACTIVE' -and
+    (Test-Path -LiteralPath (Join-Path $rootA 'global-pause.json')) -and
+    -not (Test-Path -LiteralPath (Join-Path $rootB 'global-pause.json'))) {
+    $script:Pass++; Write-Host 'PASS  T563d global-pause is isolated per -StateRoot'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563d'
+    Write-Host "FAIL  T563d - pauseExit=$($r563d1.Exit) nextExit=$($r563d2.Exit) out=$($r563d2.Out.Trim())"
+}
+
+# e: two concurrent isolated writers both succeed and keep intact board state.
+$p563c = New-TestProject 'proj-t563-concurrent'
+$rootC = Join-Path $script:TmpRoot 't563-state-c'
+$rootD = Join-Path $script:TmpRoot 't563-state-d'
+$null = Invoke-HFile $p563c @('init', '-StateRoot', $rootC)
+$null = Invoke-HFile $p563c @('init', '-StateRoot', $rootD)
+$argsC = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent A', '-Project', $p563c, '-StateRoot', $rootC)
+$argsD = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent B', '-Project', $p563c, '-StateRoot', $rootD)
+$argListC = @($argsC | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$argListD = @($argsD | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+$exe563 = (Get-Process -Id $PID).Path
+$procC = Start-Process -FilePath $exe563 -ArgumentList $argListC -NoNewWindow -PassThru -Wait
+$procD = Start-Process -FilePath $exe563 -ArgumentList $argListD -NoNewWindow -PassThru -Wait
+$stateC = Read-StateJson (Join-Path $rootC 'tasks.json')
+$stateD = Read-StateJson (Join-Path $rootD 'tasks.json')
+if ($procC.ExitCode -eq 0 -and $procD.ExitCode -eq 0 -and $stateC -and $stateD -and
+    ($stateC.tasks | Where-Object { $_.title -eq 'concurrent A' }) -and
+    -not ($stateC.tasks | Where-Object { $_.title -eq 'concurrent B' }) -and
+    ($stateD.tasks | Where-Object { $_.title -eq 'concurrent B' }) -and
+    -not ($stateD.tasks | Where-Object { $_.title -eq 'concurrent A' })) {
+    $script:Pass++; Write-Host 'PASS  T563e concurrent isolated writers both succeed with intact independent boards'
+}
+else {
+    $script:Fail++; $script:Failures += 'T563e'
+    Write-Host "FAIL  T563e - exitC=$($procC.ExitCode) exitD=$($procD.ExitCode) countC=$(@($stateC.tasks).Count) countD=$(@($stateD.tasks).Count)"
+}
+
+# ---------------------------------------------------------------- T595 (#799): -Json output with HARNESS_GH_AUTHORITATIVE=1
+# The suite clears HARNESS_GH_AUTHORITATIVE at start (hermetic); this test sets it
+# explicitly and proves the Sync-FromGitHub return hashtable no longer leaks into
+# the success stream and corrupts `next -Json` output.
+$p595 = New-TestProject 'proj-t595'
+$null = Invoke-HFile $p595 @('init')
+$null = Invoke-HFile $p595 @('add', '-Title', 'json output task', '-Files', 'a.txt', '-NoIssueCheck')
+$env:HARNESS_GH_AUTHORITATIVE = '1'
+$r595 = Invoke-HFile $p595 @('next', '-Json')
+if ($null -eq $script:PrevGhAuthoritative) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GH_AUTHORITATIVE = $script:PrevGhAuthoritative }
+$parsed595 = $null
+try { $parsed595 = ($r595.Out | ConvertFrom-Json) } catch { $parsed595 = $null }
+if ($r595.Exit -eq 0 -and $parsed595 -and (@($parsed595.tasks).Count -ge 1) -and ($r595.Out -notmatch 'divergences')) {
+    $script:Pass++; Write-Host 'PASS  T595a next -Json output parses cleanly with HARNESS_GH_AUTHORITATIVE=1'
+}
+else {
+    $script:Fail++; $script:Failures += 'T595a'
+    Write-Host "FAIL  T595a - exit=$($r595.Exit) parsed=$([bool]$parsed595) out=$($r595.Out)"
+}
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
