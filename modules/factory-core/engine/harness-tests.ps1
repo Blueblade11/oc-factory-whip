@@ -5894,7 +5894,7 @@ else {
 }
 
 # ---------------------------------------------------------------- T565 (#731): impl-done acceptance-criteria-to-artifact checklist
-# Semantics under test (engine v2.2.7):
+# Semantics under test (engine v2.2.7; manifest engineVersion check updated for 2.2.8):
 #   - criteria = the task's 'accept' field split on ';' -> AC1..ACn (in order);
 #   - a supplied checklist must map EVERY declared criterion (keys exactly
 #     AC1..ACn, each once) with a non-empty artifact -> recorded on the handoff
@@ -5935,7 +5935,7 @@ else {
     $script:Fail++; $script:Failures += 'T565a'
     Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
 }
-if ($mf565a.engineVersion -eq '2.2.7') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.7' }
+if ($mf565a.engineVersion -eq '2.2.8') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.8' }
 else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
 # b: unmapped criterion refused (fail closed), diagnostic names the missing key
 $h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
@@ -5996,8 +5996,213 @@ if ($st565e.tasks[3].status -eq 'AwaitingVerification' -and $h565e.acceptCheckli
 }
 else { $script:Fail++; $script:Failures += 'T565e'; Write-Host "FAIL  T565e - status=$($st565e.tasks[3].status) checklist=$($h565e.acceptChecklist)" }
 
+# ---------------------------------------------------------------- T566 (#735): failure-classification enforcement (clean-base verdict gate + classified non-regression verify kinds)
+# Semantics under test (engine v2.2.8):
+#   - impl-done: -Failures carrying a classification claim (pre-existing /
+#     out-of-scope / flake / contention) WITHOUT -FailureVerdict -> REFUSED
+#     (fail closed, state untouched, refusal journalled 'failure-class-gate');
+#   - impl-done: classification + machine-readable clean-base control verdict
+#     (inline JSON or verdict JSON file; verdict in the classify_failure set,
+#     non-empty evidence) -> accepted, recorded on handoff + checkpoint
+#     manifest + journal (failureVerdict), nothing auto-passed;
+#   - impl-done: malformed verdict (unknown verdict value, missing evidence)
+#     -> REFUSED;
+#   - impl-done: no classification + no verdict -> default behavior unchanged
+#     (nothing recorded);
+#   - verify: classified fail WITHOUT evidence -> REFUSED;
+#   - verify: classified fail WITH evidence -> stage verdict recorded AS A FAIL
+#     (never auto-passed) with kind recorded distinctly, task NOT failed,
+#     attempts NOT burned; a later pass verdict supersedes (task can verify);
+#   - verify: default fail (no kind / transient) unchanged = real regression ->
+#     task Failed, attempt burned;
+#   - journal replay (rebuild) of a classified verify-fail keeps the task open,
+#     burns no attempt, and preserves the kind on the rebuilt record.
+$p566 = New-TestProject 'proj-t566'
+$null = Invoke-HFile $p566 @('init')
+for ($i = 1; $i -le 8; $i++) {
+    $null = Invoke-HFile $p566 @('add', '-Title', "t566 task $i", '-Files', "src/t566-$i.txt", '-NoIssueCheck', '-Verify', '1')
+}
+foreach ($tid in @('T001', 'T002', 'T003', 'T004', 'T005', 'T006', 'T007', 'T008')) {
+    $null = Invoke-HFile $p566 @('claim', '-Id', $tid, '-Agent', 'implementer')
+    $null = Invoke-HFile $p566 @('start', '-Id', $tid)
+}
+$verdictInline566 = '{"verdict":"pre-existing","evidence":"clean-base control origin/main@730aa66: probe PASS on main, FAIL on branch (tools/classify_failure.ps1 verdict, 2026-12-25)","tool":"classify_failure.ps1"}'
+$verdictFile566 = Join-Path $script:TmpRoot 't566-verdict.json'
+Set-Content -Path $verdictFile566 -Value $verdictInline566 -Encoding utf8
+$classifiedFailures566 = 'verify_npc_schedule FAIL - claimed pre-existing on clean main (T820/#897 wording class)'
+# a: classification WITHOUT verdict refused (fail closed; state untouched; refusal journalled)
+$r566a = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T001', '-Files', 'src/t566-1.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566)
+$st566a = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566a = $st566a.tasks | Where-Object { $_.id -eq 'T001' }
+$jrnGate566a = @(Get-Content (Join-Path $p566 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"failure-class-gate"*"task":"T001"*' })
+if ($r566a.Threw -and $r566a.Err -like '*-FailureVerdict*' -and $t566a.status -eq 'InProgress' -and $jrnGate566a.Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T566a classification without clean-base verdict refused (fail closed, refusal journalled)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566a'
+    Write-Host "FAIL  T566a - threw=$($r566a.Threw) err=$($r566a.Err) status=$($t566a.status) gateJrn=$($jrnGate566a.Count)"
+}
+# b: classification + valid inline verdict accepted; recorded on handoff + checkpoint manifest + journal
+$r566b = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T002', '-Files', 'src/t566-2.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566, '-FailureVerdict', $verdictInline566)
+$st566b = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$h566b = ($st566b.tasks | Where-Object { $_.id -eq 'T002' }).handoff
+$mf566b = $null
+try { $mf566b = Get-Content (Join-Path $p566 '.harness\evidence\checkpoints\T002\manifest.json') -Raw | ConvertFrom-Json } catch { }
+$jrn566b = @(Get-Content (Join-Path $p566 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"impl-done"*"task":"T002"*' } | ForEach-Object { $_ | ConvertFrom-Json })
+if (-not $r566b.Threw -and $h566b -and $h566b.failureVerdict.verdict -eq 'pre-existing' -and
+    $h566b.failureVerdict.evidence -like '*clean-base control*' -and
+    $mf566b -and $mf566b.failureVerdict.verdict -eq 'pre-existing' -and
+    @($jrn566b | Where-Object { $_.detail -like "*failureVerdict='pre-existing'*failureVerdictEvidence='*" }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T566b classified handoff accepted with inline verdict (handoff + manifest + journal)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566b'
+    Write-Host "FAIL  T566b - threw=$($r566b.Threw) hv=$($h566b.failureVerdict.verdict) mv=$($mf566b.failureVerdict.verdict) jrn=$(@($jrn566b).Count)"
+}
+# b2: the classified handoff did NOT auto-pass anything (task awaits the verifier, no stage resolved)
+$t566b2 = $st566b.tasks | Where-Object { $_.id -eq 'T002' }
+if ($t566b2.status -eq 'AwaitingVerification' -and @($t566b2.verification).Count -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T566b2 verdict never auto-passes a stage (task AwaitingVerification, zero records)'
+}
+else { $script:Fail++; $script:Failures += 'T566b2'; Write-Host "FAIL  T566b2 - status=$($t566b2.status) records=$(@($t566b2.verification).Count)" }
+# c: verdict supplied as a FILE PATH is read and accepted
+$r566c = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T003', '-Files', 'src/t566-3.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566, '-FailureVerdict', $verdictFile566)
+$st566c = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$h566c = ($st566c.tasks | Where-Object { $_.id -eq 'T003' }).handoff
+if (-not $r566c.Threw -and $st566c.tasks[2].status -eq 'AwaitingVerification' -and $h566c.failureVerdict.verdict -eq 'pre-existing' -and $h566c.failureVerdict.source -like 'file:*') {
+    $script:Pass++; Write-Host 'PASS  T566c verdict JSON file path read + recorded (source=file)'
+}
+else { $script:Fail++; $script:Failures += 'T566c'; Write-Host "FAIL  T566c - threw=$($r566c.Threw) hv=$($h566c.failureVerdict.verdict) src=$($h566c.failureVerdict.source)" }
+# d: malformed verdicts refused (unknown verdict value; missing evidence)
+$r566d1 = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T004', '-Files', 'src/t566-4.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566, '-FailureVerdict', '{"verdict":"task-definitely-caused-it","evidence":"x"}')
+$r566d2 = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T004', '-Files', 'src/t566-4.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566, '-FailureVerdict', '{"verdict":"pre-existing"}')
+$r566d3 = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T004', '-Files', 'src/t566-4.txt', '-Tests', 'suite green', '-Failures', $classifiedFailures566, '-FailureVerdict', 'not json at all')
+if ($r566d1.Threw -and $r566d2.Threw -and $r566d3.Threw -and
+    $r566d1.Err -like '*not a classify_failure verdict*' -and $r566d2.Err -like "*'evidence'*") {
+    $script:Pass++; Write-Host 'PASS  T566d malformed verdicts refused (unknown value, missing evidence, unparseable)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566d'
+    Write-Host "FAIL  T566d - d1=$($r566d1.Threw) d2=$($r566d2.Threw) d3=$($r566d3.Threw) err1=$($r566d1.Err) err2=$($r566d2.Err)"
+}
+# e: default unchanged - no classification wording, no verdict => accepted, nothing recorded
+$r566e = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T005', '-Files', 'src/t566-5.txt', '-Tests', 'suite green', '-Failures', 'none; suite green')
+$st566e = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$h566e = ($st566e.tasks | Where-Object { $_.id -eq 'T005' }).handoff
+if (-not $r566e.Threw -and $st566e.tasks[4].status -eq 'AwaitingVerification' -and $h566e -and -not $h566e.failureVerdict) {
+    $script:Pass++; Write-Host 'PASS  T566e default unchanged (no classification + no verdict => accepted, nothing recorded)'
+}
+else { $script:Fail++; $script:Failures += 'T566e'; Write-Host "FAIL  T566e - threw=$($r566e.Threw) marker=$($h566e.failureVerdict)" }
+# f: verify classified fail WITHOUT evidence refused; task untouched
+$r566f = Invoke-HInProcess $p566 @('verify', '-Id', 'T005', '-Stage', '1', '-Result', 'fail', '-Kind', 'flake', '-Note', 'flake claim', '-By', 'external-verifier')
+$st566f = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566f = $st566f.tasks | Where-Object { $_.id -eq 'T005' }
+if ($r566f.Threw -and $r566f.Err -like '*REQUIRES -Evidence*' -and $t566f.status -eq 'AwaitingVerification' -and [int]$t566f.attempts -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T566f classified verify-fail without evidence refused (state untouched, no attempt burned)'
+}
+else { $script:Fail++; $script:Failures += 'T566f'; Write-Host "FAIL  T566f - threw=$($r566f.Threw) err=$($r566f.Err) status=$($t566f.status) attempts=$($t566f.attempts)" }
+# g: classified fail WITH evidence recorded as non-regression (stage fail kept, task NOT failed, no attempt)
+$ev566g = 'clean-base control verdict: flake (verdict JSON .harness/evidence/t566/verdict.json)'
+$r566g = Invoke-HInProcess $p566 @('verify', '-Id', 'T005', '-Stage', '1', '-Result', 'fail', '-Kind', 'flake', '-Note', 'intermittent under contention', '-Evidence', $ev566g, '-By', 'external-verifier')
+$st566g = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566g = $st566g.tasks | Where-Object { $_.id -eq 'T005' }
+$rec566g = @($t566g.verification | Where-Object { [int]$_.stage -eq 1 })[0]
+$jrnVF566g = @(Get-Content (Join-Path $p566 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"verify-fail"*"task":"T005"*kind=''flake''*' })
+if (-not $r566g.Threw -and $t566g.status -eq 'AwaitingVerification' -and [int]$t566g.attempts -eq 0 -and
+    $t566g.lastFailureKind -eq 'flake' -and $rec566g -and $rec566g.result -eq 'fail' -and $rec566g.kind -eq 'flake' -and
+    $rec566g.evidence -eq $ev566g -and $jrnVF566g.Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T566g classified fail recorded as non-regression (stage fail kept, kind distinct, task open, no attempt)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566g'
+    Write-Host "FAIL  T566g - threw=$($r566g.Threw) status=$($t566g.status) attempts=$($t566g.attempts) kind=$($rec566g.kind) jrn=$($jrnVF566g.Count)"
+}
+# h: NEVER auto-passed - the classified-failed stage keeps the task unverified; a re-verify pass supersedes it
+$r566h = Invoke-HInProcess $p566 @('verify', '-Id', 'T005', '-Stage', '1', '-Result', 'pass', '-By', 'external-verifier', '-Note', 'flake gone on re-run')
+$st566h = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566h = $st566h.tasks | Where-Object { $_.id -eq 'T005' }
+$rec566h = @($t566h.verification | Where-Object { [int]$_.stage -eq 1 })[0]
+if (-not $r566h.Threw -and $t566h.status -eq 'Verified' -and $rec566h.result -eq 'pass' -and -not $rec566h.kind -and [int]$t566h.attempts -eq 0) {
+    $script:Pass++; Write-Host 'PASS  T566h classified stage never auto-passed (unresolved until re-verify; pass supersedes, replace-on-rerun)'
+}
+else { $script:Fail++; $script:Failures += 'T566h'; Write-Host "FAIL  T566h - threw=$($r566h.Threw) status=$($t566h.status) rec=$($rec566h.result)/$($rec566h.kind) attempts=$($t566h.attempts)" }
+# i: REAL regression still fails closed (default kind + transient unchanged)
+# T001 is still InProgress (refused at T566a before any write) - complete it, then
+# a default unclassified verify-fail must fail the task + burn an attempt.
+$null = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T001', '-Files', 'src/t566-1.txt', '-Tests', 'suite green', '-Failures', 'none') | Out-Null
+$r566i1 = Invoke-HInProcess $p566 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'fail', '-Note', 'probe fails on branch, passes on main', '-By', 'external-verifier')
+$st566i = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566i1 = $st566i.tasks | Where-Object { $_.id -eq 'T001' }
+# reopen -> Ready, claim + start -> InProgress, impl-done -> AwaitingVerification, transient fail again
+$null = Invoke-HInProcess $p566 @('reopen', '-Id', 'T001') | Out-Null
+$null = Invoke-HInProcess $p566 @('claim', '-Id', 'T001', '-Agent', 'implementer') | Out-Null
+$null = Invoke-HInProcess $p566 @('start', '-Id', 'T001') | Out-Null
+$null = Invoke-HInProcess $p566 @('impl-done', '-Id', 'T001', '-Files', 'src/t566-1.txt', '-Tests', 'suite green') | Out-Null
+$r566i3 = Invoke-HInProcess $p566 @('verify', '-Id', 'T001', '-Stage', '1', '-Result', 'fail', '-Kind', 'transient', '-By', 'external-verifier')
+$st566i2 = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566i2 = $st566i2.tasks | Where-Object { $_.id -eq 'T001' }
+if ($r566i1.Threw -eq $false -and $t566i1.status -eq 'Failed' -and [int]$t566i1.attempts -eq 1 -and
+    $r566i3.Threw -eq $false -and $t566i2.status -eq 'Failed' -and [int]$t566i2.attempts -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T566i real regression fails closed (unclassified + transient => Failed, attempt burned each time)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566i'
+    Write-Host "FAIL  T566i - s1=$($t566i1.status)/$($t566i1.attempts) threw1=$($r566i1.Threw) s2=$($t566i2.status)/$($t566i2.attempts) threw3=$($r566i3.Threw)"
+}
+# j: contention-suspect classification recorded distinctly too
+# (T006 never reached impl-done in this fixture, so its status stays InProgress -
+# the assertion is that the task is NOT failed and no attempt was burned)
+$r566j = Invoke-HInProcess $p566 @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'fail', '-Kind', 'contention-suspect', '-Note', '5 concurrent engine runs degraded the sweep', '-Evidence', 'clean-base control sweep inconclusive-contention (T820 E5b)', '-By', 'external-verifier')
+$st566j = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
+$t566j = $st566j.tasks | Where-Object { $_.id -eq 'T006' }
+$rec566j = @($t566j.verification | Where-Object { [int]$_.stage -eq 1 })[0]
+if (-not $r566j.Threw -and $t566j.status -ne 'Failed' -and [int]$t566j.attempts -eq 0 -and
+    $t566j.lastFailureKind -eq 'contention-suspect' -and $rec566j.result -eq 'fail' -and $rec566j.kind -eq 'contention-suspect') {
+    $script:Pass++; Write-Host 'PASS  T566j contention-suspect classified fail recorded as non-regression (distinct kind, task NOT failed)'
+}
+else { $script:Fail++; $script:Failures += 'T566j'; Write-Host "FAIL  T566j - threw=$($r566j.Threw) status=$($t566j.status) kind=$($rec566j.kind)" }
+# k: unknown classification-ish kind still refused (strict set, fail closed)
+$r566k = Invoke-HInProcess $p566 @('verify', '-Id', 'T006', '-Stage', '1', '-Result', 'fail', '-Kind', 'maybe-pre-existing-kind', '-By', 'external-verifier')
+if ($r566k.Threw -and $r566k.Err -like '*-Kind must be*') {
+    $script:Pass++; Write-Host 'PASS  T566k unknown -Kind refused (strict classification set)'
+}
+else { $script:Fail++; $script:Failures += 'T566k'; Write-Host "FAIL  T566k - threw=$($r566k.Threw) err=$($r566k.Err)" }
+# l: journal replay (rebuild) of a classified verify-fail: task stays open, no attempt burned, kind preserved
+$statePath566 = Join-Path $p566 '.harness\tasks.json'
+$st566l = Read-StateJson $statePath566
+if ($st566l) {
+    @($st566l.tasks | Where-Object { $_.id -eq 'T006' })[0].status = 'BogusStatus'
+    $st566l | ConvertTo-Json -Depth 25 | Set-Content $statePath566 -Encoding utf8
+}
+$r566l = Invoke-HFile $p566 @('list')
+$st566l2 = Read-StateJson $statePath566
+$t566l = @($st566l2.tasks | Where-Object { $_.id -eq 'T006' })[0]
+$rec566l = @(@($t566l.verification) | Where-Object { [int]$_.stage -eq 1 })[0]
+if ($r566l.Exit -eq 0 -and $r566l.Err -like '*rebuilt from journal.jsonl*' -and $t566l.status -eq 'InProgress' -and
+    [int]$t566l.attempts -eq 0 -and $t566l.lastFailureKind -eq 'contention-suspect' -and $rec566l.result -eq 'fail' -and $rec566l.kind -eq 'contention-suspect') {
+    $script:Pass++; Write-Host 'PASS  T566l replay of classified verify-fail: task stays open (InProgress), no attempt burned, kind preserved on record'
+}
+else {
+    $script:Fail++; $script:Failures += 'T566l'
+    Write-Host "FAIL  T566l - exit=$($r566l.Exit) err=$($r566l.Err.Trim()) status=$($t566l.status) attempts=$($t566l.attempts) rec=$($rec566l.result)/$($rec566l.kind)"
+}
+# m: replay of a DEFAULT verify-fail unchanged (Failed + attempt burned) and refusal events accepted by replay
+$st566m = Read-StateJson $statePath566
+if ($st566m) {
+    @($st566m.tasks | Where-Object { $_.id -eq 'T001' })[0].status = 'BogusStatus'
+    $st566m | ConvertTo-Json -Depth 25 | Set-Content $statePath566 -Encoding utf8
+}
+$r566m = Invoke-HFile $p566 @('list')
+$st566m2 = Read-StateJson $statePath566
+$t566m = @($st566m2.tasks | Where-Object { $_.id -eq 'T001' })[0]
+if ($r566m.Exit -eq 0 -and $t566m.status -eq 'Failed' -and [int]$t566m.attempts -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T566m replay of default verify-fail unchanged (Failed, attempts restored) - refusal events (failure-class-gate) replay-accepted'
+}
+else { $script:Fail++; $script:Failures += 'T566m'; Write-Host "FAIL  T566m - exit=$($r566m.Exit) status=$($t566m.status) attempts=$($t566m.attempts)" }
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+
 
 
