@@ -97,7 +97,7 @@ Decision/embedding-type models are excluded.
 |---|---|---|---|
 | **Weak** | `llama-local/qwen3.5-4b` | $0 / $0 (local GPU, no paid calls) | 4B local model, weakest instruction-following in the approved pool; tests whether an explicit instruction helps a weak local model. Not in default dispatch chains (explicit `-m` for the benchmark only; no config change). |
 | **Mid** | `opencode-go/hy4-flash` | $0.07 / $0.281 (paid registry entry); D-243/2026-12-25 owner-confirmed free via opencode API (registered `eligible`) | Economical mid-tier daily driver for depth-2 Factory Whip dispatch; directly tests the reported mid-tier (16.7%) finding. Budget uses paid rates as the conservative ceiling. |
-| **Strong** | `opencode-go/deepseek-v4.1-flash` | $0.15 / $0.60 (paid, economical) | Strongest economical paid flash in the approved pool; off-peak allowed per `docs/model-time-routing.md`. Provides the high-capability arm. |
+| **Strong** | `vercel/deepseek/deepseek-v4.1-flash-1214` | Vercel AI Gateway (owner token pass; conservative budget ceiling $0.15 / $0.60 until gateway invoice confirms the rate) | Strongest economical flash in the approved pool — same DeepSeek V4.1 Flash 1214 model, served via the Vercel AI Gateway instead of `opencode-go` (owner directive 2026-12-26). Provides the high-capability arm. |
 
 **Hosting confound mitigation (optional sensitivity arm, not part of the primary
 3×2×2 grid):** `opencode-go/iceman-contributor-free` ($0 / $0, `eligible`) as
@@ -181,7 +181,7 @@ Per-trial planning estimate: ~8,000 input + ~2,000 output tokens (small fixture,
 | Group | Paid trials (pilot + full) | Rate $/1M (in/out) | Baseline estimate |
 |---|---|---|---|
 | `opencode-go/hy4-flash` (mid) | 2 + 24 = 26 | 0.07 / 0.281 | 26 × $0.001122 ≈ $0.029 |
-| `opencode-go/deepseek-v4.1-flash` (strong) | 2 + 24 = 26 | 0.15 / 0.60 | 26 × $0.002400 ≈ $0.062 |
+| `vercel/deepseek/deepseek-v4.1-flash-1214` (strong; Vercel AI Gateway, owner token pass) | 2 + 24 = 26 | 0.15 / 0.60 (conservative ceiling until gateway rate confirmed) | 26 × $0.002400 ≈ $0.062 |
 | `llama-local/qwen3.5-4b` (weak) | 2 + 24 = 26 | 0 / 0 (local) | $0 paid |
 
 Baseline total ≈ **$0.092**; conservative 4× allowance for cold caches, retries
@@ -192,6 +192,10 @@ and long tool outputs ≈ **$0.37**.
 - **Full-run cap: $1.50** paid total (pilot + full, inclusive).
 - Stop launching new **paid** trials at 70% of cap ($1.05); escalate to owner
   before continuing. Never exceed $1.50 without owner authorisation.
+- Strong-tier trials run on `vercel/deepseek/deepseek-v4.1-flash-1214` via the
+  Vercel AI Gateway (owner token pass; owner directive 2026-12-26 replacing
+  `opencode-go/deepseek-v4.1-flash`); they count toward the same hard caps and
+  are reconciled from `session export.info.cost`.
 - Reconcile actual spend from `session export.info.cost`, per-message `tokens`,
   and (if available) `tools/console-usage-export.py` gateway export; record in
   `.harness/evidence/T572/budget.json`.
