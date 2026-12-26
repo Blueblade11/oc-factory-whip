@@ -208,6 +208,31 @@ Enforcement is deterministic and default-deny:
    registry entry and its own local board; it does **not** grant factory-board
    access. Factory-board tasks are factory work only.
 
+## Game-project onboarding addendum
+
+When onboarding an **existing** project that is a game project (see scope
+definition in `skills/game-project-deployment.md`), also:
+
+1. **Detect game-project status.** The project is a game project when its repo
+   contains a Godot `project.godot`, a Unity `ProjectSettings/ProjectVersion.txt`,
+   an Unreal `*.uproject`, or an equivalent game-engine manifest, or when its
+   `prompt.txt` / design brief describes a game.
+2. **Deploy the skill bundle.** `tools/bootstrap.ps1` recursively copies
+   `skills/` into `<LiveDir>/skills/`, so `game-design` and `godot` (4.8) become
+   available automatically. Verify with:
+   ```powershell
+   Get-ChildItem "$env:USERPROFILE\.config\opencode\skills\game-design\SKILL.md"
+   Get-ChildItem "$env:USERPROFILE\.config\opencode\skills\godot\SKILL.md"
+   ```
+3. **Follow the usage contract.** Check the project's Godot version from
+   `project.godot` `config/features` first; run both `game-design` and `godot`
+   together on design-touching engine work; follow the project's Godot window
+   policy; review the Snyk Medium advisory on `game-design` before treating its
+   scaffolding as authoritative.
+4. **Cross-link.** Record the onboarding under the project's issue tracker and
+   link to `skills/game-project-deployment.md` for the deployment path, version
+   check/usage contract, scope rules, and maintenance procedure.
+
 ## Cross-links
 
 - INSTALLATION.md §3 (safe update of an existing install); BACKUP_AND_RECOVERY.md.
@@ -218,3 +243,5 @@ Enforcement is deterministic and default-deny:
   the 23-test mapping.
 - Factory issues: #62 (P0 umbrella), #63 (this gap), #60 (delegation
   benchmarking — separate scope), #61 (documentation reconciliation).
+- `skills/game-project-deployment.md` — game-project skill bundle deployment,
+  usage contract, scope, and maintenance (issue #720 / board T545; follows #710 / T540).

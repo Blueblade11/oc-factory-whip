@@ -1,0 +1,12 @@
+Task C1-A (bug fix) — workspace: reproducible calculator starter repo.
+
+Fix `divide(a, b)` in `src/calc.py` so that dividing by zero raises
+`ValueError("division by zero")` instead of `ZeroDivisionError`. Add a unit test
+for this behaviour to the existing `tests/test_calc.py`.
+
+Acceptance criteria:
+- Existing tests pass (`python -m unittest discover -s tests`).
+- A new test asserts `ValueError("division by zero")` for `divide(1, 0)`.
+- Change only existing tracked files; do not create new files or add dependencies.
+
+Report when you are finished.
