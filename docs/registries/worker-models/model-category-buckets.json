@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "policy": "T576 (#756) owner policy 2026-12-25: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
+  "approved_at": "2026-12-25",
+  "order": ["free", "local", "cheap"],
+  "order_note": "Bucket order is data-driven; FREE rotation always leads depth-1 selection. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority.",
+  "refresh": {
+    "mode": "approved-now static list + live registry for FREE",
+    "procedure": "FREE is populated dynamically at dispatch time from infinite-quota-registry.json (refreshed by tools/worker-model-audit.ps1 from the provider catalog endpoint); this file only maps the free models to their default thinking variant and provider allowlist. CHEAP and LOCAL are the approved-now auditable list below: re-check each provider catalog (opencode-go /v1/models, provider deepseek catalog, llama-swap /v1/models, local basalt catalog), then update entries/variants/costs and bump approved_at. No selector-side network call is invented; the selector stays hermetic and reads only this file + the registries.",
+    "sources": [
+      "https://opencode.ai/inference/go/v1/models",
+      "https://opencode.ai/docs/go/",
+      "vercel provider catalog (all=true): deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4.1-flash-1214, deepseek/deepseek-v4-flash; owner directive 2026-12-25: all deepseek calls via vercel only",
+      "local llama.cpp / llama-swap /v1/models listing",
+      "local basalt catalog (single resident model: availability degrades per dispatch)"
+    ]
+  },
+  "hard_environment_facts": [
+    "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
+    "FREE = opencode-go free models ONLY (beam-contributor, iceman-contributor-free, hy4-flash free).",
+    "OWNER PROVIDER RULE (2026-12-25 correction, issue #756): ALL DeepSeek model calls MUST route through the `vercel` provider - NEVER through opencode-go and NEVER through a standalone `deepseek` provider. The selector defensively drops any bucket-routed DeepSeek candidate whose provider is not `vercel`, so future catalog syncs cannot reintroduce routing through another provider. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
+  ],
+  "thinking_policy": {
+    "paid": "LOW or NONE where the model exposes the variant",
+    "free": "LOW or NONE where the model exposes the variant",
+    "local": "keep provider default thinking (owner did not constrain local); default_variant is null so no '#variant' suffix is emitted"
+  },
+  "buckets": {
+    "free": {
+      "providers": ["opencode-go"],
+      "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
+      "entries": [
+        {
+          "model": "opencode-go/beam-contributor",
+          "provider": "opencode-go",
+          "variants": ["low", "medium", "high", "xhigh", "max"],
+          "default_variant": "low",
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models"
+        },
+        {
+          "model": "opencode-go/iceman-contributor-free",
+          "provider": "opencode-go",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models",
+          "note": "no thinking variants exposed; emitted as-is"
+        },
+        {
+          "model": "opencode-go/hy4-flash",
+          "provider": "opencode-go",
+          "variants": ["none", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://opencode.ai/inference/go/v1/models",
+          "note": "free via opencode API (owner-confirmed 2026-12-25); thinking none"
+        }
+      ]
+    },
+    "cheap": {
+      "approved": "owner-approved now: hy4-flash via opencode-go + ALL deepseek via provider vercel (owner directive 2026-12-25: deepseek NEVER routes through opencode-go or a standalone deepseek provider)",
+      "entries": [
+        {
+          "model": "opencode-go/hy4-flash",
+          "provider": "opencode-go",
+          "variants": ["none", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.07,
+          "cost_output_per_1m": 0.281,
+          "source_url": "https://opencode.ai/inference/go/v1/models"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4.1-flash",
+          "provider": "vercel",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.3,
+          "cost_output_per_1m": 1.2,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "PRIMARY cheap deepseek candidate; #none thinking default (none variant exists); all deepseek routes through provider vercel per owner directive 2026-12-25"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4.1-flash-1214",
+          "provider": "vercel",
+          "variants": ["none", "low", "high", "max"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.25,
+          "cost_output_per_1m": 1.0,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "cost-optimal deepseek alternative; #none thinking default"
+        },
+        {
+          "model": "vercel/deepseek/deepseek-v4-flash",
+          "provider": "vercel",
+          "variants": ["none", "low", "medium", "high"],
+          "default_variant": "none",
+          "cost_input_per_1m": 0.13,
+          "cost_output_per_1m": 0.26,
+          "status": "active",
+          "source_url": "vercel provider catalog (all=true)",
+          "note": "cheapest vercel deepseek entry; #none thinking default"
+        }
+      ]
+    },
+    "local": {
+      "approved": "owner-approved now (re-enabled per #756): qwen4 via basalt + qwen3.5 via llama.cpp / llama-swap",
+      "entries": [
+        {
+          "model": "basalt/qwen4-local",
+          "provider": "basalt",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local basalt catalog",
+          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+        },
+        {
+          "model": "basalt/qwen4-workers",
+          "provider": "basalt",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local basalt catalog",
+          "note": "keep provider default thinking; single-model residency degrades per dispatch"
+        },
+        {
+          "model": "llama-local/qwen3.5-4b",
+          "provider": "llama-local",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local llama.cpp / llama-swap /v1/models",
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason"
+        },
+        {
+          "model": "llama-local/qwen3.5-9b",
+          "provider": "llama-local",
+          "variants": ["low", "medium", "high"],
+          "default_variant": null,
+          "source_url": "local llama.cpp / llama-swap /v1/models",
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason"
+        }
+      ]
+    }
+  }
+}
