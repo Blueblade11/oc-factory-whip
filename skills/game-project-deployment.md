@@ -1,6 +1,6 @@
 ---
 name: game-project-deployment
-description: "How the oc-factory-whip harness deploys game-project skills (game-design and godot) into a Godot or other game project. Use when onboarding a game project, refreshing its skills, or checking which game skills bootstrap installs."
+description: "How the oc-factory-whip harness deploys game-project skills (game-design and godot) into a Godot or other game project. Use when onboarding a game project, refreshing its skills, or checking the current bootstrap/manifest deployment status."
 tags: [game, godot, gamedev, deployment]
 date: 2026-12-25
 ---
@@ -22,11 +22,26 @@ non-game projects' workflows; they simply become available when relevant.
 
 ## Deployment path
 
-`tools/bootstrap.ps1` recursively copies every file under `skills/` into
-`<LiveDir>/skills/` (C7/G7 note: `bootstrap.ps1` itself is a G7 path and is not
-modified by this change). After a bootstrap, `skills/game-design/`,
-`skills/godot/`, and this guide are present in the live global skills
-directory. No separate game-project installer is required.
+**Bootstrap does NOT currently auto-deploy this bundle.** `tools/bootstrap.ps1`
+(shim → `modules/factory-tools/tools/bootstrap.ps1`) deploys the explicit
+entries of `modules/factory-skills/manifest.json` (13 files as of this fix);
+`game-design/`, `godot/`, and this guide are **not** in that manifest, so a
+bootstrap run leaves the live global skills directory without them. The
+recursive-copy behavior this section originally described predates the T068
+module-manifest split and was never re-verified; the gap is tracked in
+`Blueblade11/oc-factory-whip#766` (manifest follow-up pending — once the
+bundle is added to the manifest, bootstrap will deploy it automatically).
+
+Current deployment options:
+
+1. **Manual copy** into the live global skills directory
+   (`$env:USERPROFILE\.config\opencode\skills\`): copy `skills/game-design/`,
+   `skills/godot/`, and this guide from the factory repo.
+2. **Project-local install** with the upstream tooling
+   (`npx skills@latest add saschb2b/skills --skill game-design`, then
+   `--skill godot`) into `<project>\.agents\skills\`.
+3. **Wait for the manifest follow-up (#766)** to make bootstrap auto-deploy
+   the bundle.
 
 To verify a deployment:
 
@@ -86,7 +101,9 @@ inactive unless their trigger conditions match.
 
 ## Cross-links
 
-- Issue: `Blueblade11/oc-factory-whip#710` (board T540).
+- Issue: `Blueblade11/oc-factory-whip#710` (board T540); deployment-gap
+  follow-up `Blueblade11/oc-factory-whip#766` (manifest addition).
 - `docs/workflow/project-onboarding.md` — existing-project onboarding and
   engine sync procedure.
-- `tools/bootstrap.ps1` — deploys `skills/` recursively.
+- `tools/bootstrap.ps1` — deploys the explicit `modules/factory-skills/manifest.json`
+  entries (the game bundle is not yet listed; see #766).
