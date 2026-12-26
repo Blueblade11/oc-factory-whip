@@ -90,9 +90,10 @@ function Get-DiffInspectionPathspecs {
     $stdin = $false
     if ($Command -match '(?m)(^|\s)--stdin\b') { $stdin = $true }
 
-    $sep = [regex]::Matches($Command, '--')
+    $sep = [regex]::Matches($Command, '\s--(\s|$)')
     if ($sep.Count -gt 0) {
-        $tail = $Command.Substring($sep[$sep.Count - 1].Index + 2)
+        $last = $sep[$sep.Count - 1]
+        $tail = $Command.Substring($last.Index + $last.Length)
         # Split on whitespace, honour simple single/double quotes.
         $tokens = @([regex]::Matches($tail, '"[^"]*"|''[^'']*''|\S+') | ForEach-Object {
             $t = $_.Value.Trim('"', '''')
@@ -212,6 +213,10 @@ function Get-DiffInspectionEventAssessment {
 
 function Test-DiffInspectionCodeChange {
     param([object]$Event)
+    if ($Event.PSObject.Properties.Name -contains 'tool_status') {
+        $ts = [string]$Event.tool_status
+        if (-not [string]::IsNullOrWhiteSpace($ts) -and $ts -ne 'success' -and $ts -ne 'completed') { return $false }
+    }
     $kind = [string]$Event.kind
     $tool = ([string]$Event.tool).ToLowerInvariant()
     if ($Event.PSObject.Properties.Name -contains 'mutates_files' -and $Event.mutates_files -eq $true) { return $true }

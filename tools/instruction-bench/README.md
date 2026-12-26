@@ -15,8 +15,9 @@ Full experimental protocol:
 | `score-diff-inspection.ps1` | Deterministic per-run scorer + aggregate/Wilson computation; dot-sourceable library |
 | `export-to-events.ps1` | Offline conversion of `opencode session export <session>` JSON → scorer run record |
 | `build-task-fixtures.ps1` | Builds reproducible deterministic starter git repos (`bugfix`, `feature`) |
-| `instruction-bench-tests.ps1` | Hermetic fixture test runner (30 assertions) |
+| `instruction-bench-tests.ps1` | Hermetic fixture test runner (48 assertions) |
 | `fixtures/*.json` | 10 hermetic run fixtures covering all required compliance/ordering cases |
+| `fixtures/defects-760/*.json` | 6 regression fixtures for the T577/#760 defects (`git diff --cached`, compound `git diff --stat; git diff`, pathspec-scoped diff, `error`-status edit events before/after a valid inspection, only-error-edit → `NO_CODE_CHANGES`); kept in a subdirectory so the main `fixtures/` aggregate counts are unchanged. Also covered in tests: nested `tokens.cache {read,write}` export shape and error-status tool events via `export-to-events.ps1` |
 
 ## Run-record schema (version 1.0)
 
