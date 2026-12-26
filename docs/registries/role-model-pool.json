@@ -9,6 +9,7 @@
     "D-247"
   ],
   "policy": "Independent verifier and read-only explorer roles are restricted to free rotation plus basalt/qwen4-local only; no paid-model pin for either role. hy4-flash is the provider-reported free model ID (D-247).",
+  "thinking_policy": "T915 (#832) owner directive 2026-12-26: every role dispatch chain defaults to LOW or NONE reasoning where the provider exposes the variant (#low / #none suffix); raise to high/xhigh only when the owner explicitly directs. Models exposing no thinking variants stay as-is. Cooldown/exclusion matching is base-model id aware.",
   "cooldown_policy": {
     "consult_cooldown_state": true,
     "selection_order": [
@@ -21,22 +22,22 @@
     "verifier": {
       "free_rotation": [
         "opencode-go/iceman-contributor-free",
-        "opencode-go/beam-contributor",
-        "opencode-go/hy4-flash"
+        "opencode-go/beam-contributor#low",
+        "opencode-go/hy4-flash#none"
       ],
       "local_fallback": [
-        "basalt/qwen4-local"
+        "basalt/qwen4-local#low"
       ],
       "forbidden": []
     },
     "explorer": {
       "free_rotation": [
         "opencode-go/iceman-contributor-free",
-        "opencode-go/beam-contributor",
-        "opencode-go/hy4-flash"
+        "opencode-go/beam-contributor#low",
+        "opencode-go/hy4-flash#none"
       ],
       "local_fallback": [
-        "basalt/qwen4-local"
+        "basalt/qwen4-local#low"
       ],
       "forbidden": []
     }

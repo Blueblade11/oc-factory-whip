@@ -103,7 +103,8 @@
       CHEAP - approved paid cheap models (the cheap provider candidates in
               the bucket data file); thinking variant LOW/NONE where available.
       LOCAL - approved local models (local-resident + local llama.cpp/swap);
-              default thinking kept (no variant suffix).
+              thinking variant LOW/NONE where available (T915/#832 owner
+              directive 2026-12-26: all model classes default low/none).
     Bucket data lives in a data file, NOT in this code: by default
       <RegistryDir>/model-category-buckets.json
     overridable with -CategoryBucketsPath and disabled with -NoCategoryBuckets.
@@ -115,11 +116,16 @@
     unchanged. Host profiles may opt out with model_categories.enabled=false or
     append bucket entries under model_categories.buckets.<category>.
 
-    Thinking-variant defaults: paid and free bucket candidates are emitted with
-    a '#none' or '#low' suffix (e.g. "provider/model#none") so the caller can
-    pass the emitted string straight to the subagent model parameter and keep
-    reasoning cost down; a model with no thinking variants is emitted as-is and
-    local models keep the provider default. Availability: a local candidate
+    Thinking-variant defaults (T915 / #832 owner directive 2026-12-26: ALL
+    models should be low or none reasoning where possible; raise to high/xhigh
+    only when the owner explicitly directs): paid, free AND local bucket
+    candidates are emitted with a '#none' or '#low' suffix (e.g.
+    "provider/model#none") so the caller can pass the emitted string straight
+    to the subagent model parameter and keep reasoning cost down; a model with
+    no thinking variants exposed is emitted as-is. The selector defensively
+    coerces any stale high/xhigh/max/medium default_variant to none/low (or
+    drops it when no none/low variant exists); an explicit inline '#variant'
+    in the bucket data is preserved as an override. Availability: a local candidate
     whose provider is health-gated/circuit-open or whose advisory endpoint probe
     reports unreachable is skipped with an explicit reason and the chain
     continues (graceful degradation, never a hard fail).
@@ -512,8 +518,11 @@ $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRo
 # (model-category-buckets.json), not code constants: FREE is populated live
 # from the infinite-quota registry at dispatch time; CHEAP/LOCAL come from the
 # auditable approved-now list (refresh procedure documented in that file).
-# Variant suffix rule: paid and free candidates carry '#none'/'#low' when the
-# model exposes it; local candidates keep the provider default (no suffix).
+# Variant suffix rule (T915/#832 owner directive 2026-12-26): every model class
+# (paid/cheap/free/local) carries '#none'/'#low' when the model exposes it;
+# raise to high/xhigh only when the owner explicitly directs. Models exposing
+# no thinking variants are emitted as-is; explicit inline '#variant' overrides
+# are preserved.
 # Hard environment fact: umbrella `opencode/` provider models are rejected in
 # this environment and are NEVER selected, in any bucket.
 $categoryBucketsEnabled = $false
@@ -578,6 +587,44 @@ function Test-UmbrellaOpencodeModel {
     if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
     return ((Get-BaseModelId $ModelId) -match '^opencode/')
 }
+function Get-PolicyThinkingVariant {
+    # T915 (#832) owner directive 2026-12-26: every model class defaults to
+    # LOW or NONE reasoning where the provider exposes the variant. Prefer
+    # 'none' when exposed, otherwise 'low'; $null when neither exists.
+    param([object[]]$Variants)
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($v in @($Variants)) {
+        if ($null -eq $v) { continue }
+        $n = ([string]$v).Trim().ToLowerInvariant()
+        if ($n) { $names.Add($n) }
+    }
+    if ($names.Contains('none')) { return 'none' }
+    if ($names.Contains('low')) { return 'low' }
+    return $null
+}
+function Resolve-BucketDefaultVariant {
+    # T915 (#832): applies the low/none thinking policy to a bucket entry.
+    # Explicit inline '#variant' in the model field is a data override and is
+    # preserved. Otherwise a none/low default is enforced from the exposed
+    # variants; stale high/xhigh/max/medium defaults are coerced to none/low
+    # or dropped when no none/low variant exists.
+    param([string]$ModelId, [object]$DefaultVariant, [object[]]$Variants)
+    $inline = [string](Get-VariantOfModel $ModelId)
+    if ($inline) { return $inline }
+    $dv = if ($null -ne $DefaultVariant) { [string]$DefaultVariant } else { '' }
+    $policyVariant = Get-PolicyThinkingVariant $Variants
+    if ($policyVariant) {
+        if ($dv -and ($dv.ToLowerInvariant() -ne $policyVariant)) {
+            $reasons.Add("thinking default coerced: $(Get-BaseModelId $ModelId) '$dv' -> '#$policyVariant' (T915/#832 owner directive: low/none default for all models)")
+        }
+        return $policyVariant
+    }
+    if ($dv -and (@('high', 'xhigh', 'max', 'medium') -contains $dv.ToLowerInvariant())) {
+        $reasons.Add("thinking default dropped: $(Get-BaseModelId $ModelId) '$dv' -> provider default (no none/low variant exposed; T915/#832 owner directive)")
+        return ''
+    }
+    return $dv
+}
 function Get-BucketEntries {
     # normalized entries of a bucket: [{ model, default_variant, variants, note }]
     param([string]$Category)
@@ -590,17 +637,17 @@ function Get-BucketEntries {
         if ($e -is [string]) {
             $mid = [string]$e
             if ($mid) {
-                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = $null; active = $true; gpu_local = $false })
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Resolve-BucketDefaultVariant -ModelId $mid -DefaultVariant $null -Variants @()); variants = @(); note = $null; active = $true; gpu_local = $false })
             }
         } else {
             $mid = [string](Get-JsonPropertyValue $e 'model')
             if (-not $mid) { continue }
-            $dv = [string](Get-JsonPropertyValue $e 'default_variant')
-            if (-not $dv) { $dv = [string](Get-VariantOfModel $mid) }
+            $variants = @(Get-JsonPropertyValue $e 'variants')
+            $dv = Resolve-BucketDefaultVariant -ModelId $mid -DefaultVariant (Get-JsonPropertyValue $e 'default_variant') -Variants $variants
             $out.Add([pscustomobject]@{
                 model           = (Get-BaseModelId $mid)
                 default_variant = $dv
-                variants        = @(Get-JsonPropertyValue $e 'variants')
+                variants        = $variants
                 note            = (Get-JsonPropertyValue $e 'note')
                 active          = $true
                 gpu_local       = ((Get-JsonPropertyValue $e 'gpu_local') -eq $true)
@@ -614,17 +661,17 @@ function Get-BucketEntries {
         if ($e -is [string]) {
             $mid = [string]$e
             if ($mid) {
-                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'fallback'; active = $false; gpu_local = $false })
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Resolve-BucketDefaultVariant -ModelId $mid -DefaultVariant $null -Variants @()); variants = @(); note = 'fallback'; active = $false; gpu_local = $false })
             }
         } else {
             $mid = [string](Get-JsonPropertyValue $e 'model')
             if (-not $mid) { continue }
-            $dv = [string](Get-JsonPropertyValue $e 'default_variant')
-            if (-not $dv) { $dv = [string](Get-VariantOfModel $mid) }
+            $variants = @(Get-JsonPropertyValue $e 'variants')
+            $dv = Resolve-BucketDefaultVariant -ModelId $mid -DefaultVariant (Get-JsonPropertyValue $e 'default_variant') -Variants $variants
             $out.Add([pscustomobject]@{
                 model           = (Get-BaseModelId $mid)
                 default_variant = $dv
-                variants        = @(Get-JsonPropertyValue $e 'variants')
+                variants        = $variants
                 note            = (Get-JsonPropertyValue $e 'note')
                 active          = $false
                 gpu_local       = ((Get-JsonPropertyValue $e 'gpu_local') -eq $true)
@@ -1198,6 +1245,31 @@ function Get-LocalCandidateKind {
     }
     return 'resident'
 }
+function Get-BucketDefaultVariantForBase {
+    # T915 (#832): policy default thinking variant for a base model from bucket
+    # data (first matching active entry across free/cheap/local).
+    param([string]$Base)
+    if (-not $categoryBucketsEnabled -or -not $categoryBuckets) { return $null }
+    foreach ($cat in @('free', 'cheap', 'local')) {
+        foreach ($e in (Get-BucketEntries $cat)) {
+            if ($e.active -and $e.model -eq $Base -and $e.default_variant) { return [string]$e.default_variant }
+        }
+    }
+    return $null
+}
+function Add-PolicyChainCandidate {
+    # T915 (#832): appends the low/none default '#variant' suffix to a bare
+    # host-profile chain slot when the base model has a policy default and
+    # category buckets are enabled. Explicit inline '#variant' slots and legacy
+    # (-NoCategoryBuckets) chains are left untouched.
+    param([string]$ModelId, [string]$Category = 'host')
+    $out = $ModelId
+    if ($categoryBucketsEnabled -and $ModelId -and -not (Get-VariantOfModel $ModelId)) {
+        $dv = Get-BucketDefaultVariantForBase (Get-BaseModelId $ModelId)
+        if ($dv) { $out = Format-BucketCandidate $ModelId $dv }
+    }
+    Add-ChainCandidate $out -Category $Category
+}
 function Add-ChainCandidate {
     param([string]$ModelId, [string]$Category = 'host')
     if (-not $ModelId) { return }
@@ -1350,14 +1422,14 @@ function Add-ResidualHostChain {
         $slotBase = Get-BaseModelId $m
         if ($presentBase.ContainsKey($slotBase)) { continue }
         if (Test-BucketManagedBase $slotBase) { continue }
-        Add-ChainCandidate $m -Category 'host'
+        Add-PolicyChainCandidate $m -Category 'host'
         $presentBase[$slotBase] = $true
     }
 }
 if ($Escalation) {
     $escalationSlots = @(Get-ProfileChain 'escalation')
     $reasons.Add("escalation: hard-engineering chain ($($escalationSlots -join ' -> '))")
-    foreach ($m in $escalationSlots) { Add-ChainCandidate $m }
+    foreach ($m in $escalationSlots) { Add-PolicyChainCandidate $m }
 } elseif ($Depth -eq 1) {
     foreach ($m in $freeOrdered) { Add-ChainCandidate $m -Category 'free' }
     $providerNote = if ($freeProviders.Count -gt 0) { " (providers: $($freeProviders -join ', '))" } else { ' (all registry providers)' }

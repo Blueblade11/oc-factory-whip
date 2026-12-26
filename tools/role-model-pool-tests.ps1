@@ -48,12 +48,15 @@ function Write-JsonFixture {
 $work = Join-Path $env:TEMP ('role-pool-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
+# T915 (#832) owner directive 2026-12-26: role dispatch chains carry '#low' or
+# '#none' thinking defaults where the provider exposes the variant (iceman has
+# no thinking variants and stays bare).
 $freeExpected = @(
     'opencode-go/iceman-contributor-free',
-    'opencode-go/beam-contributor',
-    'opencode-go/hy4-flash'
+    'opencode-go/beam-contributor#low',
+    'opencode-go/hy4-flash#none'
 )
-$localExpected = @('basalt/qwen4-local')
+$localExpected = @('basalt/qwen4-local#low')
 # T539: hy4-flash is the provider-reported free model ID (D-247). The mistaken
 # hy4-dot-1-flash string must not appear in active sources. Forbidden-mechanism tests
 # use a synthetic sentinel so the mechanism stays covered.
@@ -79,7 +82,10 @@ try {
         Assert "A8 $role resolver exits 0" ($res.Code -eq 0) $res.Out
         Assert "A9 $role resolver chain exact" ($null -ne $j -and (@($j.fallback_chain) -join ',') -eq (($freeExpected + $localExpected) -join ',')) "$res.Out"
         Assert "A10 $role resolver selects first free entry" ($null -ne $j -and $j.selected_model -eq $freeExpected[0])
+        $chainText = (@($r.free_rotation) + @($r.local_fallback)) -join ','
+        Assert "A11 $role chain defaults to low/none variants (T915/#832)" ($chainText -match 'beam-contributor#low' -and $chainText -match 'hy4-flash#none' -and $chainText -match 'basalt/qwen4-local#low' -and $chainText -notmatch '#(high|xhigh|max|medium)(,|$)')
     }
+    Assert 'A12 registry documents T915 thinking policy (low/none default, owner-directed raise)' (([string]$doc.thinking_policy) -match 'T915' -and ([string]$doc.thinking_policy) -match 'LOW or NONE' -and ([string]$doc.thinking_policy) -match 'owner explicitly directs')
 
     # ------------------------------------------------------------------ B ---
     Write-Host 'B. active config/rules/tools set has zero deprecated hy4-dot-1-flash pins'
@@ -139,14 +145,17 @@ try {
     $now = '2026-12-25T12:00:00Z'
     $future = '2026-12-25T13:00:00Z'
 
+    # Cooldown state is keyed on the BASE provider/model id (no '#variant').
+    $freeBase = @($freeExpected | ForEach-Object { $_ -replace '#.*$' })
+    $localBase = @($localExpected | ForEach-Object { $_ -replace '#.*$' })
     $cdPartial = Join-Path $work 'cooldown-partial.json'
-    Write-JsonFixture $cdPartial ('{ "schema_version":"1.0", "models": { "' + $freeExpected[0] + '": { "cool_off_until":"' + $future + '", "source":"test" }, "' + $freeExpected[1] + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
+    Write-JsonFixture $cdPartial ('{ "schema_version":"1.0", "models": { "' + $freeBase[0] + '": { "cool_off_until":"' + $future + '", "source":"test" }, "' + $freeBase[1] + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
     $cdFreeAll = Join-Path $work 'cooldown-free-all.json'
-    Write-JsonFixture $cdFreeAll ('{ "schema_version":"1.0", "models": { "' + ($freeExpected -join '": { "cool_off_until":"' + $future + '", "source":"test" }, "') + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
+    Write-JsonFixture $cdFreeAll ('{ "schema_version":"1.0", "models": { "' + ($freeBase -join '": { "cool_off_until":"' + $future + '", "source":"test" }, "') + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
     $cdAll = Join-Path $work 'cooldown-all.json'
-    Write-JsonFixture $cdAll ('{ "schema_version":"1.0", "models": { "' + (($freeExpected + $localExpected) -join '": { "cool_off_until":"' + $future + '", "source":"test" }, "') + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
+    Write-JsonFixture $cdAll ('{ "schema_version":"1.0", "models": { "' + (($freeBase + $localBase) -join '": { "cool_off_until":"' + $future + '", "source":"test" }, "') + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
     $cdExpired = Join-Path $work 'cooldown-expired.json'
-    Write-JsonFixture $cdExpired ('{ "schema_version":"1.0", "models": { "' + $freeExpected[0] + '": { "cool_off_until":"2026-12-25T11:00:00Z", "source":"test" } } }')
+    Write-JsonFixture $cdExpired ('{ "schema_version":"1.0", "models": { "' + $freeBase[0] + '": { "cool_off_until":"2026-12-25T11:00:00Z", "source":"test" } } }')
 
     foreach ($role in @('verifier', 'explorer')) {
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdPartial, '-Now', $now, '-Json')
@@ -166,7 +175,7 @@ try {
         try { $j = $res.Out | ConvertFrom-Json } catch { }
         Assert "C5 $role exhausted pool escalates (no forbidden fallback)" ($res.Code -eq 3 -and $null -ne $j -and $null -eq $j.selected_model -and $j.escalate -eq $true) $res.Out
 
-        $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdExpired, '-ExcludeModel', ($freeExpected[0] + ',' + $freeExpected[1]), '-Now', $now, '-Json')
+        $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdExpired, '-ExcludeModel', ($freeBase[0] + ',' + $freeBase[1]), '-Now', $now, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
         Assert "C6 $role exclusion + expired cooldown picks free rotation (hy4-flash)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out

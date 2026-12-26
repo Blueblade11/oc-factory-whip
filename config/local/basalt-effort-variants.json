@@ -28,5 +28,10 @@
         }
       }
     }
+  },
+  "agents": {
+    "orchestrator": {
+      "variant": "low"
+    }
   }
 }

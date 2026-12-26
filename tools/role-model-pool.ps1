@@ -10,7 +10,10 @@
       * free rotation entries first, then local fallback entries, in order;
       * models with an active cool_off_until or named in -ExcludeModel are skipped;
       * any model declared forbidden by the pool content is refused (fail closed);
-      * when no candidate remains, escalation is reported (exit 3).
+      * when no candidate remains, escalation is reported (exit 3);
+      * chain entries carry '#low'/'#none' thinking-default suffixes where the
+        provider exposes the variant (T915 / #832 owner directive 2026-12-26);
+        cooldown/exclusion/config matching is base-model-id aware.
 
     Optionally validates the configured agents.<role>.model in an OpenCode
     config against the same pool (-ConfigPath); an out-of-pool pin fails closed
@@ -64,6 +67,16 @@ function Get-RolePoolDocument {
     return $doc
 }
 
+function Get-RoleBaseModelId {
+    # T915 (#832): strip a '#variant' thinking suffix (if present) so
+    # cooldown/exclusion/config pins keyed on the base provider/model id still
+    # match variant-suffixed role chain entries.
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return '' }
+    if ($ModelId -match '^(.*)#[^#]+$') { return $Matches[1] }
+    return $ModelId
+}
+
 function Get-RoleModelPool {
     # Returns @{ Role; FreeRotation; LocalFallback; Chain; Forbidden }.
     # Fails closed if forbidden entries appear in the selectable chain or if
@@ -104,8 +117,9 @@ function Get-RoleModelPool {
         }
     }
     $chain = @($free) + @($local)
+    $chainBases = @($chain | ForEach-Object { Get-RoleBaseModelId ([string]$_) })
     foreach ($bad in $forbidden) {
-        if ($chain -contains $bad) {
+        if (($chain -contains $bad) -or ($chainBases -contains (Get-RoleBaseModelId $bad))) {
             throw "pool hygiene violation: forbidden model '$bad' is present in role '$RoleName' chain"
         }
     }
@@ -172,9 +186,18 @@ function Get-RoleCooldownSelection {
         }
     }
     $blocked = @($cooling) + @($excludedList) + @($pool.Forbidden)
+    $blockedSet = @{}
+    foreach ($b in $blocked) { if ($b -is [string] -and $b) { $blockedSet[$b] = $true } }
     $allowed = @()
     foreach ($candidate in $pool.Chain) {
-        if ($blocked -notcontains $candidate) { $allowed += $candidate }
+        # T915 (#832): match cooldown/exclusion/forbidden keys on the exact
+        # candidate or its base provider/model id (variant-suffixed chains).
+        $hit = $blockedSet.ContainsKey([string]$candidate)
+        if (-not $hit) {
+            $base = Get-RoleBaseModelId ([string]$candidate)
+            if ($blockedSet.ContainsKey($base)) { $hit = $true }
+        }
+        if (-not $hit) { $allowed += $candidate }
     }
     $selected = if ($allowed.Count -gt 0) { [string]$allowed[0] } else { $null }
 
@@ -192,7 +215,12 @@ function Get-RoleCooldownSelection {
         $modelProp = if ($roleProp -and $roleProp.Value) { $roleProp.Value.PSObject.Properties['model'] } else { $null }
         if (-not $modelProp) { throw "config is missing agents.$RoleName.model: $ConfigFile" }
         $configuredModel = [string]$modelProp.Value
-        $configuredAllowed = ($pool.Chain -contains $configuredModel) -and ($pool.Forbidden -notcontains $configuredModel)
+        # T915 (#832): config pins may be bare base ids or '#variant' suffixed;
+        # compare on base id so either form validates against the pool.
+        $configuredBase = Get-RoleBaseModelId $configuredModel
+        $chainBases = @($pool.Chain | ForEach-Object { Get-RoleBaseModelId ([string]$_) })
+        $forbiddenBases = @($pool.Forbidden | ForEach-Object { Get-RoleBaseModelId ([string]$_) })
+        $configuredAllowed = (($pool.Chain -contains $configuredModel) -or ($chainBases -contains $configuredBase)) -and ($forbiddenBases -notcontains $configuredBase)
     }
 
     return [ordered]@{
