@@ -86,10 +86,14 @@ auto-approves and merges via the PR merge API only — no ledger, no owner promp
   merely because no board task existed; the exception is recorded, not scored.
 - **G2 Tests:** full harness suite freshly run on **PowerShell 7** (`pwsh`),
   0 failures, exit 0; log archived (`.harness/evidence/` or CI artifact).
-  Windows PowerShell 5.1 is no longer supported or tested. The `harness-ci`
-  workflow's `selftest` check (the required status check — a single-job
-  workflow names its check run after the job) covers this on GitHub until
-  the CI workflow is PS7-only.
+  Windows PowerShell 5.1 is no longer supported or tested - this is
+  unconditional. The `harness-ci` workflow became PS7-only on 2026-12-25
+  (PR #698, merge d62859a: `selftest_ps51`/`dispatch_ps51` jobs and the
+  PS5.1 targeted step removed), so the `selftest` required check now covers
+  PS7 exclusively. The former "until the CI workflow is PS7-only" condition
+  is satisfied; do not reintroduce PS5.1 jobs or dual-edition acceptance
+  criteria without an owner decision. Code-side cleanup of lingering PS5.1
+  branches is tracked in issue #494.
 - **G3 Diff scope:** PR changed files ⊆ the task's declared files-in-scope
   (board `files` + task brief); zero out-of-scope files. Verify with
   `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <manifest>`.
