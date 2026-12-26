@@ -118,7 +118,7 @@ or mutation failures are recorded in `errors` and produce exit 1.
 
 ## Scheduling (deployment)
 
-The 6-hourly OpenCode automation invokes a deployment-local wrapper script
+The weekly OpenCode automation (cron ``0 3 * * 0`` UTC - Sundays 03:00 UTC; automation name "Weekly stale-session GC (sessions idle >7d; 1/week)") invokes a deployment-local wrapper script
 (`<deployment dir>/agent-session-gc/run-gc.ps1`; the exact location is defined
 by the host deployment, not by this tool), which runs:
 
