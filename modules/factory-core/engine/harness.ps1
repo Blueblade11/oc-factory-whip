@@ -152,6 +152,23 @@ $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
 $script:EngineVersion = '2.2.7'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
+# T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
+# completion/failure/block/reap so the task is immediately redispatchable.
+# T579 corrective (#513): robust repo-root resolution (source layout:
+# <repo>/modules/factory-core/engine -> <repo>; installed single-file layout:
+# <root>/orchestration/harness -> <root>). Never rely on a fragile single hop.
+function Resolve-TaskCompleteGuardScript {
+    # Module forwarder is the FIRST choice (installed layouts ship it); repo-root
+    # tools\ is the fallback so a missing forwarder never silently disables release.
+    $candidates = @(
+        (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'task-complete-guard.ps1')
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return [System.IO.Path]::GetFullPath($c) } }
+    return $null
+}
+$script:TaskCompleteGuardScript = Resolve-TaskCompleteGuardScript
 # T449 (#558): gh CLI seam (overridable for hermetic tests). Never call real gh in tests.
 $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 # T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
@@ -4039,6 +4056,22 @@ function Invoke-AgentBudget {
     return @{ Output = $out; ExitCode = $code }
 }
 
+function Release-TaskCompleteGuard {
+    param([string]$HarnessDir, [string]$TaskId)
+    if (-not $TaskId) { return }
+    $guardScript = $script:TaskCompleteGuardScript
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) {
+        $guardScript = Resolve-TaskCompleteGuardScript
+    }
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
+    $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
+    if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }
+    finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+}
+
 function Acquire-AgentBudgetSlot {
     param([string]$HarnessDir, [string]$Kind, [string]$Owner, [string]$TaskId, [string]$ParentSlot)
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
@@ -5261,6 +5294,8 @@ function Complete-Task {
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
@@ -5346,6 +5381,8 @@ function Fail-Task {
     $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on fail.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
@@ -5519,6 +5556,8 @@ function Block-Task {
     $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on block.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.blockReason = $Reason
     Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
@@ -6567,6 +6606,8 @@ function Reap-StaleTasks {
         $why = [string]$cand.why
         # T076 (#168): release worker slot on reap.
         Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+        # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+        Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
         $t.agentSlot = $null
         $t.status = 'Ready'
         $t.claimedAt = $null

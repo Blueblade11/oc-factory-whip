@@ -124,7 +124,7 @@
     {
       "src": "tools/factory-project-tests.ps1",
       "dest": "tools/factory-project-tests.ps1",
-      "sha256": "74803D722FBF9C81CE519CE07A39A0EE478D854CBD1D1D6B3B5F27AE507529A4"
+      "sha256": "D83CE4E198336369490FEF641C128D497E746A756672B415125FCDDF251145E2"
     },
     {
       "src": "tools/factory.ps1",
@@ -385,6 +385,21 @@
       "src": "tools/z-delegation-gate.ps1",
       "dest": "tools/z-delegation-gate.ps1",
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
+    },
+    {
+      "src": "tools/duplicate-dispatch-guard-tests.ps1",
+      "dest": "tools/duplicate-dispatch-guard-tests.ps1",
+      "sha256": "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
+    },
+    {
+      "src": "tools/duplicate-dispatch-guard.ps1",
+      "dest": "tools/duplicate-dispatch-guard.ps1",
+      "sha256": "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
+    },
+    {
+      "src": "tools/task-complete-guard.ps1",
+      "dest": "tools/task-complete-guard.ps1",
+      "sha256": "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
     }
   ]
 }
