@@ -11,10 +11,11 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (incl. `commandcode/z-ai/glm-5.3-flash`) |
-| **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
+| **1** - orchestrator / top-level | **temporary lead/first_pick** (`commandcode/z-ai/glm-5.3-flash`, data-driven; T590/#786, reversible) -> **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (remaining) |
+| **2** - child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
+- **Temporary depth-1 lead (T590/#786, owner directive 2026-12-26, reversible):** top-level `lead` (or `first_pick`) in `docs/registries/worker-models/model-category-buckets.json` names a model dispatched FIRST at depth 1, before the FREE rotation. It must resolve to an existing ACTIVE bucket entry (its `default_variant` is applied); removing the `lead` key restores the previous free-first chain with NO code change. The lead is NOT part of the rotation cursor math; cooldown / lease / `-ExcludeModel` still apply (if the lead is cooling/excluded, selection continues to the free rotation). Depth 2 and escalation are unchanged.
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
   is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
   `basalt/qwen4-local` and `llama-local/qwen3.5-4b` are no longer in the default dispatch chains (#279).

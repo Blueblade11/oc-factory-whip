@@ -1,9 +1,13 @@
 {
   "schema_version": "1.0",
-  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models.",
-  "approved_at": "2026-12-25",
+  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26 + T590 (#786) temporary owner override 2026-12-26: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models. Depth-1 lead/first_pick (if present) is dispatched first, before FREE rotation; remove the lead key to restore free-first with NO code change.",
+  "approved_at": "2026-12-26",
   "order": ["free", "local", "cheap"],
-  "order_note": "Bucket order is data-driven; FREE rotation always leads depth-1 selection. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority.",
+  "order_note": "Bucket order is data-driven; FREE rotation leads depth-1 selection after any temporary lead/first_pick override. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority. Temporary lead/first_pick (top-level) is a reversible owner override: remove it to restore free-first.",
+  "lead": {
+    "model": "commandcode/z-ai/glm-5.3-flash",
+    "note": "TEMPORARY owner override 2026-12-26 (#786): dispatch this model first before FREE rotation at depth 1. Remove this key (or set null/empty) to restore free-first dispatch with NO code change. Must name an existing active bucket entry; cooldown/exclude/lease still apply; not part of rotation cursor math."
+  },
   "refresh": {
     "mode": "approved-now static list + live registry for FREE",
     "procedure": "FREE is populated dynamically at dispatch time from infinite-quota-registry.json (refreshed by tools/worker-model-audit.ps1 from the opencode-go catalog endpoint and by the daily tools/worker-model-commandcode-refresh.ps1 diff tool from the Command Code public /provider/v1/models endpoint, which also refreshes last_verified_at); this file only maps the free models to their default thinking variant and provider allowlist. CHEAP and LOCAL are the approved-now auditable list below: re-check each provider catalog (opencode-go /v1/models, provider deepseek catalog, Command Code /provider/v1/models, llama-swap /v1/models, local basalt catalog), then update entries/variants/costs and bump approved_at. No selector-side network call is invented; the selector stays hermetic and reads only this file + the registries.",
