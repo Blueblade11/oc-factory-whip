@@ -135,7 +135,8 @@ param(
     [string]$GhExe = 'gh',    # gh CLI executable (test seam; override with a mock script in tests)
     # T538 (#705): GitHub = source of truth for claim/status; local tasks.json = mirror.
     [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
-    [switch]$SyncFromGitHub   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
+    [switch]$SyncFromGitHub,   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
+    [string]$StateRoot = ''      # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
 )
 
 $ErrorActionPreference = 'Stop'
