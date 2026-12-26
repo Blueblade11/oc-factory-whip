@@ -36,8 +36,13 @@ subagent's depth — never a fixed per-agent pin:
   local candidates (`basalt/*`, `llama-local/*`) are appended at the TAIL of
   `fallback_chain` only when the desktop-local / tunnel health probe succeeds,
   and the chain stays opencode-go-only when the probe fails.
-- **`commandcode/z-ai/glm-5.3-flash`** is Oscar's orchestration model and the paid
-  worker fallback during DeepSeek peak windows.
+- **Oscar's orchestration pin and the build/implementer pins are
+  schedule-managed** (T908/#826, T912/#830; `config/AGENTS.md` + live config):
+  the top-level `model` and `agents.{time-routed,orchestrator,build,implementer}.model`
+  follow the DeepSeek gate switcher — off-peak `commandcode/deepseek/deepseek-v4.1-flash`,
+  peak `commandcode/z-ai/glm-5.3-flash` (see `docs/model-time-routing.md`).
+  `commandcode/z-ai/glm-5.3-flash` remains the peak-window paid model for both
+  the orchestration pin and the paid worker fallback.
 - `-Escalation` is for hard engineering only, selected explicitly by the
   orchestrator, never automatic and never a default; it skips the free rotation
   and does not advance the rotation cursor.
@@ -165,10 +170,13 @@ start/stop/unload/restart anything.
 ### 3. Cheaper-Model Audit
 Same cadence. Rank top 3 paid chat models by cost, capability, context, reliability.
 Exclude free (tier-1), decision/embedding types, missing/ambiguous pricing.
-Reassess each audit; no stale claims. (`hy4-flash` is the audited top cheaper opencode-go model; Oscar's orchestration model is `commandcode/z-ai/glm-5.3-flash`
-and the paid worker fallback is the gate-selected `commandcode/deepseek/deepseek-v4.1-flash`
-(off-peak) / `commandcode/z-ai/glm-5.3-flash` (peak), per owner direction
-2026-12-26, T903/#812.)
+Reassess each audit; no stale claims. (`hy4-flash` is the audited top cheaper opencode-go model; the orchestration and
+build/implementer pins are schedule-managed — off-peak
+`commandcode/deepseek/deepseek-v4.1-flash` / peak `commandcode/z-ai/glm-5.3-flash`,
+T908/#826, T912/#830 — and the paid worker fallback is the gate-selected
+`commandcode/deepseek/deepseek-v4.1-flash` (off-peak) /
+`commandcode/z-ai/glm-5.3-flash` (peak), per owner direction 2026-12-26,
+T903/#812.)
 
 ## Selector
 
@@ -205,8 +213,9 @@ Exit 0 with `selected_model`; exit non-zero with `tier: none` and
 - Depth chain order is strict; swap forward only.
 - Free models rotate at both depths; paid fallback is the gate-selected model
   (off-peak `commandcode/deepseek/deepseek-v4.1-flash` / peak
-  `commandcode/z-ai/glm-5.3-flash`) and Oscar's orchestration model is
-  `commandcode/z-ai/glm-5.3-flash`.
+  `commandcode/z-ai/glm-5.3-flash`), and Oscar's orchestration pin plus the
+  build/implementer pins are schedule-managed by the same DeepSeek gate switcher
+  (off-peak deepseek / peak glm-5.3-flash; T908/#826, T912/#830).
 - `-Escalation` is for hard engineering tasks only, chosen explicitly by the
   orchestrator — never a default and never automatic.
 - Rate-limited/unavailable model → swap to the next chain entry, same brief,
@@ -215,7 +224,10 @@ Exit 0 with `selected_model`; exit non-zero with `tier: none` and
   independent verifier of risky changes.
 - Never pin a single static model per agent. Config model pins are defaults only
   for dispatches that did not pass an explicit `model`; the orchestrator always
-  passes the dispatch-time selected model.
+  passes the dispatch-time selected model. (The top-level `model` and the
+  `time-routed`/`orchestrator`/`build`/`implementer` pins are the schedule-managed
+  exception: the DeepSeek gate switcher rewrites them — see
+  `docs/model-time-routing.md`.)
 - Never start/stop/unload/restart any inference server to change models.
 
 ## Measurement (owner request 2026-12-19)
