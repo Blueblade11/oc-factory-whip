@@ -12,6 +12,7 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | Cron name | ID | Schedule | Command | Legacy Windows task | Source doc |
 |---|---|---|---|---|---|
 | `daily-readme-drift-check` | `aut_2a7b1c359001QRoHKNPt2NxM5k` | `0 8 * * *` | `tools/docs-auto-refresh.ps1` | *(new)* | [`docs-drift-check.md`](docs-drift-check.md) |
+| `daily-rules-token-audit` | *(pending orchestrator create; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`)* | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
 | `deepseek-pricegate-watchdog` | `aut_2a7cf600d001MBtF0AZgcsFgRi` | `*/5 * * * *` | `tools/deepseek-gate/watchdog.ps1 -PythonExe "<Python312>\pythonw.exe"` | `DeepSeek-PriceGate-Watchdog` | [`../deepseek-price-gate.md`](../deepseek-price-gate.md) §Watchdog |
 | `orchestrator-model-fallback` | `aut_2a7cf6017001b1aGAH2jNg22Xq` | `*/5 * * * *` | `tools/orchestrator-fallback.ps1 -Quiet` | `Orchestrator Model Fallback` | [`orchestrator-fallback.md`](orchestrator-fallback.md) §Deployment |
 | `worker-rate-limit-check` | `aut_2a7cf601e001V28GQwCjYszSTZ` | `*/10 * * * *` | `tools/worker-rate-limit-check.ps1` | `OpenCode Worker Rate-Limit Check` | [`worker-model-allocation.md`](worker-model-allocation.md) |
@@ -30,6 +31,18 @@ Inspect live state with `tools.automation.list` (Code Mode) or
   OpenCode background service is running.
 - Every cron uses `action.type = "shell"` — deterministic PowerShell, no model
   inference, no concurrent Basalt-Ada model residency.
+- `daily-rules-token-audit` (T523 / #682) is the zero-token shell replacement
+  for the prompt automation **Daily harness-rules token audit**
+  (`aut_2aac3e3d5001AD9EGAAu6z9Cgw`, `0 9 * * *` UTC, prompt action into a
+  large session; missed its 2026-12-26 run). `tools/rules-token-audit.ps1`
+  measures live `AGENTS.md` + repo `config/AGENTS.md` + `harness-rules`
+  `SKILL.md` + `events/*.md` chunks + other always-referenced docs (char count
+  / 4), writes `.harness/evidence/token-audit/<date>.md` with trend vs the
+  previous report, flags >10% growth / threshold breaches naming the section,
+  and lists offload candidates. Read-only against live config (no live-config
+  writes); the orchestrator creates this cron and retires the prompt
+  automation through `tools.automation.create` / `tools.automation.list` (not
+  hand-edited).
 - `deepseek-pricegate-watchdog` previously had an AtLogOn trigger; with crons,
   logon recovery depends on the OpenCode service being started at logon. On
   this machine `-PythonExe` points at

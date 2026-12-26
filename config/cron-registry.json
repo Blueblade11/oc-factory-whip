@@ -15,6 +15,16 @@
       "doc": "docs/workflow/docs-drift-check.md"
     },
     {
+      "name": "daily-rules-token-audit",
+      "id": null,
+      "cron": "0 9 * * *",
+      "shell": "tools/rules-token-audit.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/harness-token-hygiene.md",
+      "replaces": "aut_2aac3e3d5001AD9EGAAu6z9Cgw",
+      "note": "0-token shell replacement for the prompt automation 'Daily harness-rules token audit' (aut_2aac3e3d5001AD9EGAAu6z9Cgw, prompt action; missed its 2026-12-26 run). Orchestrator creates this cron via tools.automation.create and retires the prompt automation; id is null until created. Reads live config read-only and writes only the dated report under .harness/evidence/token-audit/."
+    },
+    {
       "name": "deepseek-pricegate-watchdog",
       "id": "aut_2a7cf600d001MBtF0AZgcsFgRi",
       "cron": "*/5 * * * *",
