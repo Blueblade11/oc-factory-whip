@@ -430,6 +430,27 @@ try {
     Assert 'S10k Test-SyntaxGuardMojibake returns S12 error for mojibake .md' ($mojiRes.Count -ge 1 -and $mojiRes[0].Rule -eq 'S12') "count=$($mojiRes.Count)"
     $cleanRes = @(Test-SyntaxGuardMojibake -File $cleanMd)
     Assert 'S10l Test-SyntaxGuardMojibake returns empty for clean .md' ($cleanRes.Count -eq 0) "count=$($cleanRes.Count)"
+
+    # T902/#804: section-sign mojibake signature U+252C U+00BA (box drawing + masculine ordinal).
+    $badMd5 = Join-Path $work 'mojibake-section-sign.md'
+    $sectionSig = [string][char]0x252C + [string][char]0x00BA
+    $badMd5Text = "# Doc`n`n## " + $sectionSig + "Stop-all`n"
+    [System.IO.File]::WriteAllText($badMd5, $badMd5Text, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $badMd5)
+    Assert 'S10m .md with section-sign mojibake (U+252C U+00BA) fails S12' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S10n S12 failure names section-sign pattern' ($r.Out -match 'S12' -and $r.Out -match 'mojibake-section-sign-box-superscript') "out=$($r.Out)"
+
+    $cleanSectionMd = Join-Path $work 'clean-section-sign.md'
+    $sectionReal = [string][char]0x00A7
+    $cleanSectionText = "# Doc`n`n## " + $sectionReal + "Stop-all`n"
+    [System.IO.File]::WriteAllText($cleanSectionMd, $cleanSectionText, $encNoBom)
+    $r = Invoke-GuardCli $hostExe @('-File', $cleanSectionMd)
+    Assert 'S10o proper section sign U+00A7 passes S12' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    $sectionRes = @(Test-SyntaxGuardMojibake -File $badMd5)
+    Assert 'S10p Test-SyntaxGuardMojibake flags U+252C U+00BA as S12' ($sectionRes.Count -ge 1 -and $sectionRes[0].Rule -eq 'S12' -and $sectionRes[0].Text -eq 'mojibake-section-sign-box-superscript') "count=$($sectionRes.Count)"
+    $sectionCleanRes = @(Test-SyntaxGuardMojibake -File $cleanSectionMd)
+    Assert 'S10q Test-SyntaxGuardMojibake returns empty for proper section sign' ($sectionCleanRes.Count -eq 0) "count=$($sectionCleanRes.Count)"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
