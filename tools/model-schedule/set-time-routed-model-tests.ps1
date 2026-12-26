@@ -63,7 +63,7 @@ $peakModel = 'commandcode/z-ai/glm-5.3-flash'
 $fixtureTemplate = @"
 {
 	"`$schema": "https://opencode.ai/config.json",
-	"model": "basalt/qwen4-local",
+	"model": "__GLOBAL__",
 	"agents": {
 		"build": {
 			"steps": 500,
@@ -89,11 +89,11 @@ $fixtureTemplate = @"
 "@
 
 function New-TestConfig {
-    param([string]$Name, [string]$Model = $offModel, [string]$Raw)
+    param([string]$Name, [string]$Model = $offModel, [string]$GlobalModel = $offModel, [string]$Raw)
     $p = Join-Path $work $Name
     # NB: unbound [string] params are $null on Windows PowerShell 5.1 but '' on
     # recent pwsh 7 - use IsNullOrEmpty so both behave identically.
-    if (-not [string]::IsNullOrEmpty($Raw)) { $text = $Raw } else { $text = $fixtureTemplate.Replace('__MODEL__', $Model) }
+    if (-not [string]::IsNullOrEmpty($Raw)) { $text = $Raw } else { $text = $fixtureTemplate.Replace('__MODEL__', $Model).Replace('__GLOBAL__', $GlobalModel) }
     [System.IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding($false)))
     return $p
 }
@@ -148,7 +148,7 @@ try {
     Assert 'T01 model = deepseek flash' ((Get-ModelOf $cfgPath) -eq $offModel) "got '$(Get-ModelOf $cfgPath)'"
     $after = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     Assert 'T01 JSON valid + other fields intact' (
-        ($after.model -eq 'basalt/qwen4-local') -and
+        ($after.model -eq $offModel) -and
         ($after.agents.build.model -eq 'basalt/qwen4-local') -and
         ($after.agents.plan.model -eq 'opencode-go/kimi-k3.1-pro') -and
         ($after.agents.'time-routed'.steps -eq 300) -and
@@ -213,7 +213,8 @@ try {
 
     # ---- T08: no-other-field-changed -----------------------------------------
     Write-Host 'T08 structural guard externally verifiable: only the model line differs'
-    $cfgPath = New-TestConfig 't08.json' -Model $offModel
+    # Global already at peak target so this run changes ONLY agents.time-routed.model.
+    $cfgPath = New-TestConfig 't08.json' -Model $offModel -GlobalModel $peakModel
     $beforeText = [System.IO.File]::ReadAllLines($cfgPath)
     $beforeJson = $beforeText -join "`n" | ConvertFrom-Json
     $null = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t08') }
@@ -301,7 +302,7 @@ try {
     Assert 'T12 midnight-crossing window -> exit 1, no write' ($code -eq 1 -and (Get-FileHashText $cfgPath) -eq $h0) "got $code"
     $noAgentFixture = @"
 {
-	"model": "basalt/qwen4-local",
+	"model": "$peakModel",
 	"agents": {
 		"build": { "steps": 500, "model": "basalt/qwen4-local" }
 	}
@@ -389,6 +390,45 @@ try {
     $code = Invoke-Sched @{ Now = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t15') }
     Assert 'T15 without -AtBoundary mid-window behaves as before (peak apply, exit 3)' (
         $code -eq 3 -and (Get-ModelOf $cfgPath) -eq $peakModel) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+
+    # ---- T17: top-level model schedule-managed (T912/#830) -------------------
+    Write-Host 'T17 top-level model flip (default-on), idempotence, guard, -NoGlobalModel'
+    # Default-on: off-peak run flips BOTH top-level model and time-routed agent.
+    $cfgPath = New-TestConfig 't17-offpeak.json' -Model $peakModel -GlobalModel $peakModel
+    $bk = Join-Path $work 'bk-t17'
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = $bk }
+    $j17 = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T17 off-peak flips top-level + agent (exit 2)' ($code -eq 2 -and $j17.model -eq $offModel -and $j17.agents.'time-routed'.model -eq $offModel) "exit=$code global=$($j17.model) agent=$($j17.agents.'time-routed'.model)"
+    # Peak run flips both back.
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t17b') }
+    $j17 = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T17 peak flips top-level + agent back (exit 3)' ($code -eq 3 -and $j17.model -eq $peakModel -and $j17.agents.'time-routed'.model -eq $peakModel) "exit=$code global=$($j17.model) agent=$($j17.agents.'time-routed'.model)"
+    # Idempotence: re-run at peak when already at peak -> exit 0, no extra backup, hash unchanged.
+    $h17 = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t17c') }
+    $backups17c = @(Get-ChildItem -Recurse -Filter 'opencode.json' -Path (Join-Path $work 'bk-t17c') -ErrorAction SilentlyContinue)
+    Assert 'T17 idempotent no-op (exit 0, hash unchanged, no backup)' ($code -eq 0 -and (Get-FileHashText $cfgPath) -eq $h17 -and $backups17c.Count -eq 0) "exit=$code backups=$($backups17c.Count)"
+    # Operator-pin guard on top-level model: refuses without -Force, no write.
+    $cfgPath = New-TestConfig 't17-pin.json' -Model $offModel -GlobalModel 'operator/custom-global'
+    $h17p = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t17d') }
+    Assert 'T17 operator-pin guard refuses top-level without -Force (exit 1, no write)' ($code -eq 1 -and (Get-FileHashText $cfgPath) -eq $h17p) "exit=$code"
+    # -Force overrides top-level pin.
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t17e'); Force = $true }
+    $j17f = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T17 -Force overrides top-level pin (exit 2, global flipped)' ($code -eq 2 -and $j17f.model -eq $offModel) "exit=$code global=$($j17f.model)"
+    # -NoGlobalModel escape hatch: top-level untouched, agent still flipped.
+    $cfgPath = New-TestConfig 't17-noglobal.json' -Model $peakModel -GlobalModel 'operator/custom-global'
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t17g'); NoGlobalModel = $true }
+    $j17g = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T17 -NoGlobalModel leaves top-level untouched, agent flips (exit 2)' ($code -eq 2 -and $j17g.model -eq 'operator/custom-global' -and $j17g.agents.'time-routed'.model -eq $offModel) "exit=$code global=$($j17g.model) agent=$($j17g.agents.'time-routed'.model)"
+    # Read-only Status reports top-level target.
+    $cfgPath = New-TestConfig 't17-status.json' -Model $offModel -GlobalModel $peakModel
+    $st17 = Invoke-SchedStatus @{ AsOfUtc = '2026-12-16T12:00:00Z'; Status = $true }
+    Assert 'T17 -Status reports top-level target' (($st17.Exit -eq 0) -and ($st17.Output -match 'model \(top-level\)') -and ($st17.Output.Contains($offModel))) $st17.Output
+    # -NoGlobalModel hides top-level from Status.
+    $st17ng = Invoke-SchedStatus @{ AsOfUtc = '2026-12-16T12:00:00Z'; Status = $true; NoGlobalModel = $true }
+    Assert 'T17 -Status with -NoGlobalModel omits top-level target' (($st17ng.Exit -eq 0) -and ($st17ng.Output -notmatch 'model \(top-level\)')) $st17ng.Output
 
     # ---- T13: suite safety ----------------------------------------------------
     Write-Host 'T13 suite safety'

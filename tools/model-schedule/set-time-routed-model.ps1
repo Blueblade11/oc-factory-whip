@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
-    Time-routed model switcher: rewrites ONLY `agents.time-routed.model` in an
-    OpenCode config between the DeepSeek Flash model (off-peak) and the
-    fallback model (DeepSeek peak hours, UTC).
+    Time-routed model switcher: rewrites the top-level `model` (default-on,
+    T912/#830) and `agents.<id>.model` targets in an OpenCode config between
+    the DeepSeek Flash model (off-peak) and the fallback model (DeepSeek peak
+    hours, UTC).
 
 .DESCRIPTION
     Board task TR001 (issue #180, decision D-029). The schedule is read at
@@ -23,11 +24,14 @@
         STRICT-direction: dates outside a covered year are never holidays.
       * Everything else (including full weekends) is off-peak.
 
-    Mapping (owner directive 2026-12-26, T903/#812):
-        off-peak / holiday-exempt  ->  agents.time-routed.model =
+    Mapping (owner directive 2026-12-26, T903/#812; extended T912/#830):
+        off-peak / holiday-exempt  ->  top-level `model` AND agents.<id>.model =
                                       commandcode/deepseek/deepseek-v4.1-flash
-        peak window                ->  agents.time-routed.model =
+        peak window                ->  top-level `model` AND agents.<id>.model =
                                       commandcode/z-ai/glm-5.3-flash
+
+    By default the top-level `model` is flipped alongside the agent targets;
+    pass -NoGlobalModel to manage only the agent pins (escape hatch).
 
     Nothing else in the config is touched (precedent: tools\perry-fallback.ps1
     / D-019):
@@ -143,6 +147,7 @@ param(
     [switch]$Status,
     [switch]$ProbeOnly,
     [switch]$Force,
+    [switch]$NoGlobalModel,
     [switch]$Quiet
 )
 
@@ -155,6 +160,10 @@ if ($AgentIds -and $AgentIds.Count -gt 0) {
     $agentTargets = @($AgentIds | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 if ($agentTargets.Count -eq 0) { $agentTargets = @($AgentId) }
+# Top-level `model` field is schedule-managed by default (owner decision
+# 2026-12-26, T912/#830) so the orchestrator's own session model follows the
+# same off-peak/peak window as the agent pins. Escape hatch: -NoGlobalModel.
+$manageGlobalModel = -not [bool]$NoGlobalModel
 $WeekdayNames = @('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 $TimeRe = '^([01]\d|2[0-3]):[0-5]\d$'
 $DateRe = '^\d{4}-\d{2}-\d{2}$'
@@ -234,6 +243,39 @@ function Find-AgentBlock {
     $close = Find-MatchingBrace $Text $open
     if ($close -lt 0) { return $null }
     return @{ Open = $open; Close = $close }
+}
+
+function Find-RootModelMatch {
+    # Locates the top-level "model": "..." property (depth 1 inside the root
+    # JSON object). Returns @{ Index; Length; Value } or $null. String/escape
+    # aware so nested "model" keys inside agents/providers are ignored.
+    param([string]$Text)
+    $depth = 0; $inStr = $false; $esc = $false; $rootOpen = -1
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($c -eq '\') { $esc = $true }
+            elseif ($c -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($c -eq '"') {
+            # At depth 1 (directly inside root) a JSON key may appear here.
+            if ($depth -eq 1) {
+                $rest = $Text.Substring($i)
+                $m = [regex]::Match($rest, '^"model"\s*:\s*"((?:[^"\\]|\\.)*)"')
+                if ($m.Success) {
+                    return @{ Index = $i; Length = $m.Length; Value = $m.Groups[1].Value }
+                }
+            }
+            $inStr = $true; continue
+        }
+        if ($c -eq '{') { if ($rootOpen -lt 0) { $rootOpen = $i }; $depth++ }
+        elseif ($c -eq '}') { $depth-- }
+        elseif ($c -eq '[') { $depth++ }
+        elseif ($c -eq ']') { $depth-- }
+    }
+    return $null
 }
 
 function Read-JsonText {
@@ -475,6 +517,33 @@ if ($ReadOnly) {
     Write-Output "[model-schedule] as-of   : $($momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture)) UTC ($weekdayName)"
     Write-Output "[model-schedule] schedule : $GateConfigPath (holidayExempt=$holidayExempt; holidays: $holidaysPath)"
     Write-Output "[model-schedule] decision : $decisionLabel ($($decisionCode): $decisionDetail)"
+    if ($manageGlobalModel) {
+        Write-Output "[model-schedule] target   : model (top-level) = $targetModel"
+        if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+            try {
+                $roReadG = Read-JsonText $ConfigPath
+                $roParsedG = $roReadG.Text | ConvertFrom-Json
+                $currentG = $null
+                $mgp = $roParsedG.PSObject.Properties['model']
+                if ($mgp -and $mgp.Value -is [string]) { $currentG = [string]$mgp.Value }
+                if ($null -eq $currentG) {
+                    Write-Output "[model-schedule] current  : model (top-level) not set"
+                }
+                elseif ($currentG -eq $targetModel) {
+                    Write-Output "[model-schedule] current  : $currentG (already desired; a write run would be a no-op)"
+                }
+                else {
+                    Write-Output "[model-schedule] current  : $currentG (a write run would change it to $targetModel)"
+                }
+            }
+            catch {
+                Write-Output "[model-schedule] current  : UNREADABLE/INVALID config ($ConfigPath) - read-only mode, no write planned: $($_.Exception.Message)"
+            }
+        }
+        else {
+            Write-Output "[model-schedule] current  : config not found ($ConfigPath) - read-only mode, nothing to report"
+        }
+    }
     foreach ($aid in $agentTargets) {
         Write-Output "[model-schedule] target   : agents.$aid.model = $targetModel"
         if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
@@ -526,11 +595,63 @@ catch { Fail "config is not valid JSON - refusing to write: $($_.Exception.Messa
 Write-Info ("as-of {0} UTC ({1}) => {2} ({3}); target model = {4} for agents: {5}" -f `
     $momentUtc.ToString('yyyy-MM-dd HH:mm:ss', $InvariantCulture), $weekdayName, $decisionLabel, $decisionDetail, $targetModel, ($agentTargets -join ', '))
 
-# Per-agent pass: compute the new text in memory (each step keeps a structural
-# guard proving ONLY agents.<id>.model changed between consecutive versions).
-# Nothing is written until every target agent succeeded (fail-closed).
+# Per-target pass: compute the new text in memory (each step keeps a structural
+# guard proving ONLY the intended model field changed between consecutive versions).
+# Nothing is written until every target succeeded (fail-closed).
 $workingText = $originalText
 $changes = New-Object System.Collections.Generic.List[object]
+
+# Top-level model (default-on, T912/#830): same guard/structural rules as agent pins.
+if ($manageGlobalModel) {
+    $currentG = $null
+    try { $stepParsedG = $workingText | ConvertFrom-Json }
+    catch { Fail "config is not valid JSON - refusing to write: $($_.Exception.Message)" }
+    $mgp = $stepParsedG.PSObject.Properties['model']
+    if ($mgp -and $mgp.Value -is [string]) { $currentG = [string]$mgp.Value }
+
+    if ($currentG -eq $targetModel) {
+        Write-Info ("no change needed (model (top-level) = {0})" -f $currentG)
+    }
+    else {
+        if ($null -ne $currentG -and $currentG -ne $OffPeakModel -and $currentG -ne $PeakModel) {
+            if (-not $Force) {
+                Fail "model (top-level) is currently '$currentG' - neither the off-peak ('$OffPeakModel') nor the peak ('$PeakModel') value. Refusing to overwrite an apparent operator pin. Re-run with -Force to override."
+            }
+            Write-Info "FORCE: overwriting operator value '$currentG' with '$targetModel' for model (top-level)."
+        }
+        $rootMatch = Find-RootModelMatch $workingText
+        $newValueG = $targetModel.Replace('\', '\\').Replace('"', '\"')
+        if ($rootMatch) {
+            $newTextG = $workingText.Substring(0, $rootMatch.Index) + '"model": "' + $newValueG + '"' + $workingText.Substring($rootMatch.Index + $rootMatch.Length)
+        }
+        else {
+            # No top-level model key: insert one right after the root opening brace.
+            $rootObjMatch = [regex]::Match($workingText, '^\s*\{')
+            if (-not $rootObjMatch.Success) { Fail "could not locate root JSON object in $ConfigPath - refusing to write." }
+            $insertAt = $rootObjMatch.Index + $rootObjMatch.Length
+            $newTextG = $workingText.Substring(0, $insertAt) + "`n`t`"model`": `"$newValueG`"," + $workingText.Substring($insertAt)
+        }
+        try { $newParsedG = $newTextG | ConvertFrom-Json }
+        catch { Fail "edited config failed JSON validation (top-level model) - refusing to write." }
+        try {
+            $guardA = $workingText | ConvertFrom-Json
+            $guardB = $newParsedG
+            $null = $guardA.PSObject.Properties.Remove('model')
+            $null = $guardB.PSObject.Properties.Remove('model')
+            $jsonA = $guardA | ConvertTo-Json -Depth 100
+            $jsonB = $guardB | ConvertTo-Json -Depth 100
+            if ($jsonA -cne $jsonB) {
+                Fail "structural guard mismatch - something besides model (top-level) would change. Refusing to write."
+            }
+        }
+        catch {
+            Fail "structural guard could not run for top-level model ($($_.Exception.Message)). Refusing to write."
+        }
+        $changes.Add([pscustomobject]@{ AgentId = '(top-level)'; From = $currentG; To = $targetModel })
+        $workingText = $newTextG
+    }
+}
+
 foreach ($aid in $agentTargets) {
     $current = $null
     $stepParsed = $null
