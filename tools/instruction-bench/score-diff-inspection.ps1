@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Mechanical, deterministic diff-inspection compliance scorer (T571 / #750 / #747).
