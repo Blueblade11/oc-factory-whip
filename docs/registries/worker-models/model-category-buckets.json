@@ -198,7 +198,8 @@
           "variants": ["low", "medium", "high"],
           "default_variant": null,
           "source_url": "local llama.cpp / llama-swap /v1/models",
-          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason"
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "gpu_local": true
         },
         {
           "model": "llama-local/qwen3.5-9b",
@@ -206,7 +207,8 @@
           "variants": ["low", "medium", "high"],
           "default_variant": null,
           "source_url": "local llama.cpp / llama-swap /v1/models",
-          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason"
+          "note": "keep provider default thinking; server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
+          "gpu_local": true
         }
       ]
     }
