@@ -46,6 +46,36 @@ def payload_bytes(output) -> int:
         return len(str(output).encode("utf-8", errors="replace"))
 
 
+def tool_output_bytes(state) -> int:
+    """Return the byte size of a tool result, or None when the row has no output.
+
+    Live OpenCode (v2.6.x) stores tool results in ``content`` as a list of
+    ``{type, text}`` blocks. Older rows (and fixture shapes) use ``output`` as a
+    plain string or dict. Support both; never fall through for empty output.
+    """
+    content = state.get("content")
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+                else:
+                    parts.append(json.dumps(part, ensure_ascii=False))
+            elif isinstance(part, str):
+                parts.append(part)
+            else:
+                parts.append(str(part))
+        return len("".join(parts).encode("utf-8", errors="replace"))
+    if content is not None:
+        return payload_bytes(content)
+    out = state.get("output")
+    if out is not None:
+        return payload_bytes(out)
+    return None
+
+
 def collect(db_path: str, hours: float, now_ms: int):
     cutoff_ms = now_ms - int(hours * 3600 * 1000)
     uri = "file:" + db_path.replace("\\", "/") + "?mode=ro"
@@ -104,11 +134,11 @@ def collect(db_path: str, hours: float, now_ms: int):
             state = data.get("state")
             if not isinstance(state, dict):
                 continue
-            out = state.get("output")
-            if out is None:
+            nbytes = tool_output_bytes(state)
+            if nbytes is None:
                 continue
             tool_total += 1
-            if payload_bytes(out) > TOOL_CAP_BYTES:
+            if nbytes > TOOL_CAP_BYTES:
                 tool_over += 1
                 tool_over_by[name or "unknown"] = tool_over_by.get(name or "unknown", 0) + 1
         return {

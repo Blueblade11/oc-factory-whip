@@ -96,7 +96,9 @@ fix is two-part:
 
 - the lowered `max_bytes: 8192` / `max_lines: 150` applies to tools that honour
   the cap, and every over-cap output (including `read`) is now reported by the
-  daily alert (`tool_outputs_over_cap_by`);
+  daily alert (`tool_outputs_over_cap_by`). The alert reads the live tool state
+  schema (`state.content` as a list of `{type,text}` blocks, joined and sized
+  in UTF-8 bytes) and falls back to `state.output` for older rows;
 - agents must page large files with `read` `offset`/`limit` (80-120 lines) or
   `grep`/`Select-Object -First`, and never `cat` whole `harness.ps1`,
   `harness/README.md` or `tasks.json`. If over-cap `read` outputs persist

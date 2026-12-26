@@ -114,6 +114,20 @@ def main() -> int:
     check("E1 tool over-cap counted in window only", code == 0 and out["tool_outputs_over_cap"] == 2 and out["tool_outputs"] == 3, raw)
     check("E2 over-cap split by tool", out and out["tool_outputs_over_cap_by"] == {"read": 2}, raw)
 
+    # E3. live schema: tool result is state.content = [{type,text}] (v2.6.x)
+    db = os.path.join(work, "tools-content.db")
+    live_tools = [
+        ("read", inwin, {"state": {"status": "completed", "content": [{"type": "text", "text": big}]}}),
+        ("shell", inwin, {"state": {"status": "completed", "content": [{"type": "text", "text": big}, {"type": "text", "text": big}]}}),
+        ("shell", inwin, {"state": {"status": "completed", "content": [{"type": "text", "text": small}]}}),
+        ("read", inwin, {"state": {"status": "completed", "content": []}}),
+    ]
+    make_db(db, [(inwin, assistant(1000, 9000, 0.0))], live_tools)
+    code, out, raw = run(db)
+    check("E3 live content-list schema counts over-cap outputs",
+          code == 0 and out["tool_outputs"] == 4 and out["tool_outputs_over_cap"] == 2
+          and out["tool_outputs_over_cap_by"] == {"read": 1, "shell": 1}, raw)
+
     # F. window filter excludes old calls
     db = os.path.join(work, "window.db")
     old = NOW_MS - 48 * 3600_000
