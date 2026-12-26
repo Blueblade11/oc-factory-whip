@@ -28,6 +28,17 @@ function Assert {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("dispatch-telemetry-tests-$PID")
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+# T569 (#748): default-on owner lease - pin a hermetic live owner fixture so
+# the gate CLI wiring assertions below exercise their branches (env restored in
+# the finally block).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-telemetry-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-telemetry-tests-suite'
 try {
     'A. fast live probes'
     $cpu = Get-DispatchTelemetryCpuPercent
@@ -113,5 +124,7 @@ try {
     if ($fail -gt 0) { exit 1 }
 }
 finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

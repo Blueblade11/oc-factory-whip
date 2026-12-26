@@ -6,6 +6,18 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "t499-turbo-tests-$PID"
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+# T569 (#748): default-on owner lease - the gate fails closed with verdict
+# NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live owner fixture
+# matching the caller identity so the turbo short-circuit assertions below still
+# exercise their branches (env restored in the finally block).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $tmp 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-turbo-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-turbo-tests-suite'
 $passed = 0
 $failed = 0
 
@@ -132,6 +144,8 @@ try {
 
     Assert-True 'no temp residue from atomic writes' (-not (Get-ChildItem -LiteralPath $tmp -Filter '*.tmp.*' -ErrorAction SilentlyContinue))
 } finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 

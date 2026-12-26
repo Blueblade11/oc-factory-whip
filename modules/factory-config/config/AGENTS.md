@@ -9,6 +9,7 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 4. Shift-left: every adopt/adapt recommendation from an investigation becomes an issue + board task in the SAME completion batch.
 5. New project: register in `projects.json` AND `session.move` into it. Never stop/disable Defender services; load `windows-defender-guidance.md` first.
 6. Host safety overlays (headless-only GUI tooling, deploy/restore gating) arrive via profile/live config; never delete or weaken an active overlay - load its skill before acting.
+7. **Owner lease (T569/#748):** every board mutation/dispatch resolves your session identity (`OPENCODE_SESSION_ID` or `-SessionID`), checks `owner -Action status`, and acquires/heartbeats the lease (first mutation auto-acquires). A different live owner => `OWNER-CONFLICT`: **stand down** (DECISION-REQUIRED). The dispatch gate's `OWNER-CONFLICT`/`NO-OWNER` (exit 2) is never bypassed.
 
 **Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate; independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
 

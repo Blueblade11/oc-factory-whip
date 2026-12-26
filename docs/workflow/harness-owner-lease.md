@@ -24,9 +24,12 @@ Two orchestrator sessions on the same `<project>\.harness` board can race `claim
 4. If free/stale: `owner -Action acquire -SessionID <your-session> [-OwnerHost <host>] [-WorkerPid <orchestrator-pid>]` then heartbeat periodically.
 
 ## Enforcement
-- Mutating commands `add|claim|start|impl-done|verify|verify-batch|complete` refuse with `OWNER-CONFLICT` naming the owning session/host when a different live owner holds the lease.
+- **T569 (#748) default-on:** caller session identity resolves from `-SessionID`, falling back to `$env:OPENCODE_SESSION_ID`. On a board-mutating verb (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue`) the engine auto-acquires the lease when `owner.json` is absent/stale (atomic write + journalled `owner-acquire`, `source=auto`) and heartbeats the caller's live lease on every later mutation (silent, `acquiredAt` preserved).
+- A LIVE different owner is refused with `OWNER-CONFLICT` naming the owning session/host before any state change. An unresolved identity (no `-SessionID` and no `OPENCODE_SESSION_ID`) fails closed with `OWNER-LEASE REQUIRED` and an actionable message.
 - `claim` records `sessionID`/`host` on task record + journal; refuses in-flight tasks (`Assigned|InProgress|AwaitingVerification`) owned by a different live `sessionID`.
-- No owner / stale owner does not block normal single-session use.
 
 ## Dispatch gate
-`tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) when `.harness/owner.json` indicates a different live owner. `tools/dispatch-gate-exempt.ps1` forwards to the gate and therefore also honours OWNER-CONFLICT (owner check runs before the D-238 exempt short-circuit). Use `-OwnerStatePath` for hermetic tests and `-SessionID` for caller identity.
+`tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) when `.harness/owner.json` indicates a different live owner, and verdict `NO-OWNER` (exit 2, HOLD by design) when the lease is missing or stale/not live. `-SessionID` defaults to `$env:OPENCODE_SESSION_ID`. `tools/dispatch-gate-exempt.ps1` forwards to the gate and honours both OWNER-CONFLICT and NO-OWNER (owner check runs before the D-238 exempt short-circuit). Use `-OwnerStatePath` for hermetic tests.
+
+## Orchestrator preflight (config/AGENTS.md hard rule)
+Before any board mutation or dispatch: resolve your session identity (`OPENCODE_SESSION_ID` / `-SessionID`), check `owner -Action status`; if a different live session owns the board, **stand down** (DECISION-REQUIRED). With no/stale lease, acquire (or let the first mutation auto-acquire) and heartbeat; never bypass `OWNER-CONFLICT` or `NO-OWNER`.

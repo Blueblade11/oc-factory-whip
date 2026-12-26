@@ -4,12 +4,20 @@
     Hermetic tests for T500/#645 owner-lease + dispatch-gate OWNER-CONFLICT.
 .DESCRIPTION
     Covers: second-session claim refusal, stale-owner expiry/takeover, owner
-    release, OWNER-CONFLICT gate verdict including exempt path, and zero state
+    release, OWNER-CONFLICT gate verdict including exempt path, NO-OWNER gate
+    verdict for a missing/stale lease (T569/#748 default-on lease), engine
+    auto-acquire/heartbeat from the env session identity, and zero state
     mutation on refusal. PS7-only.
 #>
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
+
+# T569 (#748): default-on owner lease - the suite must present a resolvable
+# session identity for anonymous engine mutations; sections that assert
+# cross-session behaviour pass -SessionID explicitly. Restored at the end.
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'owner-lease-tests-suite'
 
 # T076/T503 hermetic isolation (proven pattern from harness-tests.ps1).
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
@@ -54,6 +62,14 @@ function Read-Owner([string]$ProjectPath) {
 function Get-Task([object]$State, [string]$Id) {
     return @($State.tasks | Where-Object { $_.id -eq $Id })[0]
 }
+function Get-OwnerInstant($Value) {
+    # ConvertFrom-Json may hand back a [DateTime] (PS auto-parse) or the raw
+    # ISO string; normalize to [DateTimeOffset] either way (T569 hermetic).
+    if ($null -eq $Value) { throw 'owner instant missing' }
+    if ($Value -is [DateTimeOffset]) { return $Value }
+    if ($Value -is [DateTime]) { return [DateTimeOffset]$Value }
+    return [DateTimeOffset]::Parse([string]$Value)
+}
 function New-TestProject([string]$Name) {
     $root = Join-Path $env:TEMP ("owner-lease-tests-$Name-" + [guid]::NewGuid().ToString('N').Substring(0,8))
     New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -85,8 +101,8 @@ try {
 
     Write-Host 'B. second-session claim refusal + zero state mutation'
     $p = New-TestProject 'claimrefuse'
-    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Task one','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','a.txt','-Verify','1,6','-Id','T001') | Out-Null
     Invoke-Harness -HarnessArgs @('owner','-Project',$p,'-Action','acquire','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Task one','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','a.txt','-Verify','1,6','-Id','T001','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
     $before = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
     $claim = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T001','-Agent','worker-a','-SessionID','ses-other','-OwnerHost','host-b') -AllowFail
     Assert 'B1 different live session claim refused' ($claim.Exit -ne 0 -and $claim.Text -match 'OWNER-CONFLICT' -and $claim.Text -match 'ses-owner')
@@ -139,13 +155,14 @@ try {
     $acq = Invoke-Harness -HarnessArgs @('owner','-Project',$p2,'-Action','acquire','-SessionID','ses-fresh','-OwnerHost','host-c')
     Assert 'E5 stale owner can be acquired over by new session' ($acq.Text -match 'OWNER-ACQUIRED' -and $acq.Text -match 'ses-fresh')
 
-    Write-Host 'F. dispatch-gate OWNER-CONFLICT (including exempt path)'
+    Write-Host 'F. dispatch-gate OWNER-CONFLICT + NO-OWNER (including exempt path)'
     $p = New-TestProject 'gate'
-    # no owner => gate behaves normally (GO in exempt path)
+    # no owner => NO-OWNER verdict (T569 default-on lease: HOLD by design)
     $go = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $goCode = $LASTEXITCODE
     $goObj = $null; try { $goObj = ($go -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F1 no owner => exempt gate GO' ($goCode -eq 0 -and $null -ne $goObj -and $goObj.verdict -eq 'GO')
+    Assert 'F1 no owner => NO-OWNER verdict (T569 default-on lease)' ($goCode -eq 2 -and $null -ne $goObj -and $goObj.verdict -eq 'NO-OWNER') "code=$goCode verdict=$($goObj.verdict)"
+    Assert 'F1b NO-OWNER reason names the missing lease path' (($goObj.reason -match 'NO-OWNER') -and ($goObj.reason -match 'owner\.json'))
 
     # live owner, different caller => OWNER-CONFLICT
     $now = (Get-Date).ToUniversalTime().ToString('o')
@@ -164,20 +181,40 @@ try {
     $sameObj = $null; try { $sameObj = ($same -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F4 same session => GO' ($sameCode -eq 0 -and $null -ne $sameObj -and $sameObj.verdict -eq 'GO')
 
+    # T569: env OPENCODE_SESSION_ID is forwarded as the -SessionID default
+    $env:OPENCODE_SESSION_ID = 'ses-owner'
+    try {
+        $envGo = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+        $envCode = $LASTEXITCODE
+        $envObj = $null; try { $envObj = ($envGo -join "`n") | ConvertFrom-Json } catch {}
+        Assert 'F4b env OPENCODE_SESSION_ID matches owner => GO (no explicit -SessionID)' ($envCode -eq 0 -and $null -ne $envObj -and $envObj.verdict -eq 'GO')
+        $env:OPENCODE_SESSION_ID = 'ses-intruder'
+        $envConf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+        $envConfObj = $null; try { $envConfObj = ($envConf -join "`n") | ConvertFrom-Json } catch {}
+        Assert 'F4c env OPENCODE_SESSION_ID different from owner => OWNER-CONFLICT' ($LASTEXITCODE -eq 2 -and $null -ne $envConfObj -and $envConfObj.verdict -eq 'OWNER-CONFLICT')
+    }
+    finally { $env:OPENCODE_SESSION_ID = 'owner-lease-tests-suite' }
+
     # exempt wrapper also honours OWNER-CONFLICT
     $conf2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $conf2Code = $LASTEXITCODE
     $conf2Obj = $null; try { $conf2Obj = ($conf2 -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F5 dispatch-gate-exempt honours OWNER-CONFLICT' ($conf2Code -eq 2 -and $null -ne $conf2Obj -and $conf2Obj.verdict -eq 'OWNER-CONFLICT')
 
-    # stale owner in gate => no conflict
+    # stale owner in gate => NO-OWNER (T569: stale lease no longer silently GO)
     $staleOwner = [ordered]@{ sessionID='ses-dead'; host='host-a'; pid=999999; acquiredAt='2000-01-01T00:00:00.0000000+00:00'; heartbeatAt='2000-01-01T00:00:00.0000000+00:00' }
     $stalePath = Join-Path $work 'stale-owner.json'
     $staleOwner | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $stalePath -Encoding UTF8
     $stale = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
     $staleCode = $LASTEXITCODE
     $staleObj = $null; try { $staleObj = ($stale -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F6 stale owner does not block gate' ($staleCode -eq 0 -and $null -ne $staleObj -and $staleObj.verdict -eq 'GO')
+    Assert 'F6 stale owner => NO-OWNER verdict (T569)' ($staleCode -eq 2 -and $null -ne $staleObj -and $staleObj.verdict -eq 'NO-OWNER')
+    Assert 'F6b NO-OWNER stale reason mentions staleness' ($staleObj.reason -match 'stale')
+
+    # exempt wrapper forwards NO-OWNER too (fail closed, never bypassed)
+    $noOwnerExempt = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $noOwnerExemptObj = $null; try { $noOwnerExemptObj = ($noOwnerExempt -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F7 dispatch-gate-exempt honours NO-OWNER' ($LASTEXITCODE -eq 2 -and $null -ne $noOwnerExemptObj -and $noOwnerExemptObj.verdict -eq 'NO-OWNER')
 
     Write-Host 'G. live owner takeover refused'
     $p = New-TestProject 'takelive'
@@ -187,12 +224,53 @@ try {
     $own = Read-Owner $p
     Assert 'G2 owner unchanged after refused takeover' ($own.sessionID -eq 'ses-live')
 
+    Write-Host 'H. engine default-on auto-acquire/heartbeat/fail-closed (T569)'
+    $p = New-TestProject 'autolease'
+    # H1: first mutation auto-acquires the lease from the env session identity
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','H1','-Files','h1.txt','-NoIssueCheck','-Id','T001') | Out-Null
+    $own = Read-Owner $p
+    Assert 'H1 first mutation auto-acquires lease from env session' ($null -ne $own -and $own.sessionID -eq 'owner-lease-tests-suite' -and $own.acquiredAt -and $own.heartbeatAt)
+    $jH = Get-Content -LiteralPath (Join-Path $p '.harness\journal.jsonl') -Raw
+    Assert 'H2 auto-acquire journalled (owner-acquire, source=auto)' ($jH -match 'owner-acquire' -and $jH -match 'owner-lease-tests-suite' -and $jH -match 'source=auto')
+    # H3: same session idempotent + heartbeat refresh
+    $a1 = Get-OwnerInstant $own.acquiredAt
+    $hb1 = Get-OwnerInstant $own.heartbeatAt
+    Start-Sleep -Milliseconds 1100
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','H3','-Files','h3.txt','-NoIssueCheck','-Id','T002') | Out-Null
+    $own2 = Read-Owner $p
+    $hb2 = Get-OwnerInstant $own2.heartbeatAt
+    $a2 = Get-OwnerInstant $own2.acquiredAt
+    Assert 'H3 same-session mutation heartbeats lease (acquiredAt preserved)' ($own2.sessionID -eq 'owner-lease-tests-suite' -and $hb2 -gt $hb1 -and $a2 -eq $a1)
+    # H4: live different owner refused before state change
+    $beforeH4 = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
+    $claim = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T002','-Agent','worker-x','-SessionID','ses-intruder') -AllowFail
+    $afterH4 = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
+    Assert 'H4 live different owner refused OWNER-CONFLICT before state change' ($claim.Exit -ne 0 -and $claim.Text -match 'OWNER-CONFLICT' -and $beforeH4 -eq $afterH4)
+    # H5: unresolvable identity fails closed with an actionable message
+    $savedSid = $env:OPENCODE_SESSION_ID
+    Remove-Item Env:\OPENCODE_SESSION_ID -ErrorAction SilentlyContinue
+    try {
+        $anon = Invoke-Harness -HarnessArgs @('pause','-Project',$p,'-Id','T001') -AllowFail
+        Assert 'H5 no identity fails closed (OWNER-LEASE REQUIRED)' ($anon.Exit -ne 0 -and $anon.Text -match 'OWNER-LEASE REQUIRED' -and $anon.Text -match 'OPENCODE_SESSION_ID')
+    }
+    finally { $env:OPENCODE_SESSION_ID = $savedSid }
+    # H6: stale lease auto-taken-over by the next mutation
+    $ownPathH6 = Join-Path $p '.harness\owner.json'
+    $ownH6 = Get-Content -LiteralPath $ownPathH6 -Raw | ConvertFrom-Json
+    $ownH6.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+    $ownH6 | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownPathH6 -Encoding UTF8
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','H6','-Files','h6.txt','-NoIssueCheck','-Id','T003','-SessionID','ses-new') | Out-Null
+    $ownH6b = Read-Owner $p
+    $hbH6 = Get-OwnerInstant $ownH6b.heartbeatAt
+    Assert 'H6 stale lease auto-taken-over by next mutation' ($ownH6b.sessionID -eq 'ses-new' -and $hbH6.Year -gt 2020)
+
     Write-Host ''
     Write-Host ("RESULT: {0} passed, {1} failed" -f $pass, $fail)
     if ($fail -gt 0) { Write-Host "Failures: $($failures -join ', ')" -ForegroundColor Red; exit 1 }
     exit 0
 }
 finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
