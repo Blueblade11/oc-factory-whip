@@ -34,13 +34,13 @@ param(
     [string]$WorkerHost = '127.0.0.1',
     [int]$WorkerPort = 8081,
 
-    [string]$ApiKeyFile = 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt',
+    [string]$ApiKeyFile = 'C:\Users\<user>\AppData\Local\Basalt-Ada\api-key.txt',
 
-    [string]$GgufPath = 'C:\Users\Blu\llama.cpp\models\t027-active\qwen3.5-4b\Qwen3.5-4B.gguf',
+    [string]$GgufPath = 'C:\Users\<user>\llama.cpp\models\t027-active\qwen3.5-4b\Qwen3.5-4B.gguf',
     [long]$ExpectedSize = 3032091584,
     [string]$ExpectedSha256 = '217002FA8008EF4FC6D548353A3AEBEF055A96E6FF8E0E2C0953EF8254A89C14',
 
-    [string]$LlamaServerPath = 'C:\Users\Blu\llama.cpp\bin\llama-server.exe',
+    [string]$LlamaServerPath = 'C:\Users\<user>\llama.cpp\bin\llama-server.exe',
 
     [int]$CtxSize = 32768,
     [int]$Parallel = 1,

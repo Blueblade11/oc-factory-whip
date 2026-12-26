@@ -133,7 +133,7 @@ if ([string]::IsNullOrWhiteSpace($ChildPrompt)) {
 Execute delegated task $TaskId for project $ProjectId (specialist role: $Specialist; your model: $specModel).
 Task directory: $taskDir
 Read $taskDir\package.json (if it is not present yet, wait 10 seconds and retry, up to 18 times) and execute it exactly per your specialist agent protocol and its required_actions.
-Write $taskDir\result.json per the package result_instructions, then run: powershell -NoProfile -File C:\Users\Blu\.config\opencode\orchestration\scripts\Complete-DelegationTask.ps1 -ProjectId $ProjectId -TaskId $TaskId
+Write $taskDir\result.json per the package result_instructions, then run: powershell -NoProfile -File C:\Users\<user>\.config\opencode\orchestration\scripts\Complete-DelegationTask.ps1 -ProjectId $ProjectId -TaskId $TaskId
 Then report your summary.
 Hard rules: modify ONLY files under allowed_paths; never terminate the Basalt-Ada or Ollama server processes; if anything fails, record status failed or partial in result.json with details instead of improvising.
 "@

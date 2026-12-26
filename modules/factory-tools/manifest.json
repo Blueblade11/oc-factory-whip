@@ -89,7 +89,7 @@
     {
       "src": "tools/deployed-tools-drift-check-tests.ps1",
       "dest": "tools/deployed-tools-drift-check-tests.ps1",
-      "sha256": "F4F156073C99398E9428A70ABE1E7429BB55591E67143B56939399342FCA5FBF"
+      "sha256": "B98FAC0E654B99F2FE064D36C4661EFB1BB30F9DE6702B01F81CAA37D11969DE"
     },
     {
       "src": "tools/deployed-tools-drift-check.ps1",
@@ -169,7 +169,7 @@
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
       "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "2C1DC2C145A68E2EF44F92EACEF933E164562D3FC71293ED0ECD31885A028DB3"
+      "sha256": "B611DA8FAEC1B40A9429B0B29AF5D600BF322D66CE87FCA4CD88B466B59B5108"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",
@@ -249,7 +249,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "AB371FB1FE84BA9A7FB6BB68A0BF272A21A754C0B606D4520CCE64C4BA8E1417"
+      "sha256": "7FAB8F64278757219DAD67962CF1AECBE559A3CDAB269485F1DE3C5E656C9007"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -274,7 +274,7 @@
     {
       "src": "tools/perry-fallback-tests.ps1",
       "dest": "tools/perry-fallback-tests.ps1",
-      "sha256": "D812A698FDA68EF5D35C0217F6593433DC7171833B91E08AC27AC92C8A1F5BBC"
+      "sha256": "CE02EAB547916E1102DFE25B9BA034D609B8CC8663685CC6800157F6F85EDAFB"
     },
     {
       "src": "tools/perry-fallback.ps1",
@@ -304,12 +304,12 @@
     {
       "src": "tools/qwen35-worker/benchmark.ps1",
       "dest": "tools/qwen35-worker/benchmark.ps1",
-      "sha256": "C08C1054F088F64B226935479A3DC18621528AFDAFFD731C675CF44FC7584EC5"
+      "sha256": "007A7B4EFB26B61A9128F8D1AEC7718144BA01A15371CE68D0DEF4A5608CFA43"
     },
     {
       "src": "tools/qwen35-worker/worker-swap.ps1",
       "dest": "tools/qwen35-worker/worker-swap.ps1",
-      "sha256": "3E33AB89A92A3455BF01FC66B4542B5AAA7835886015ACC411C1D8C4859AE9AC"
+      "sha256": "F3BEDC8110F59D3DE2D365B2548FEFD9D8A996CE614E5E067F52DBB88B1F853D"
     },
     {
       "src": "tools/repo-access-baseline.json",
@@ -324,7 +324,7 @@
     {
       "src": "tools/scope-config-audit-tests.ps1",
       "dest": "tools/scope-config-audit-tests.ps1",
-      "sha256": "6BA3D868E7B4EC1576A313BCDEBE6BCC71E0A8BEDDD833AB524851907A3AC0ED"
+      "sha256": "59DA45767C6E0937CC6C089799B19DE44B9D8C82146FBFFE9C3F7CC28CC32B2A"
     },
     {
       "src": "tools/scope-config-audit.ps1",

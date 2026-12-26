@@ -139,11 +139,11 @@ try {
         'Issue #668 board T512 acceptance criteria:',
         '1. Interface spec + wrapper implemented.',
         '2. Non-blocking invocation wrapper with fallback.',
-        'Hard rule: never trigger load/unload; never edit C:\Users\Blu\.config\opencode\**.',
+        'Hard rule: never trigger load/unload; never edit C:\Users\<user>\.config\opencode\**.',
         'Decision entry: ## D-240 - 2026-12-25 - T512 gate default OFF.',
         'Exact path: tools/context-compiler.ps1 and docs/local-preprocessing-interface.md',
         'Command: pwsh tools/local-preprocess.ps1 -Id T512 -Project .',
-        'Error: ACCESS IS DENIED at C:\Users\Blu\.config\opencode\opencode.json'
+        'Error: ACCESS IS DENIED at C:\Users\<user>\.config\opencode\opencode.json'
     ) -join "`n"
     $srcFile = Join-Path $tmp 'source.txt'
     [System.IO.File]::WriteAllText($srcFile, $sourceText, (New-Object System.Text.UTF8Encoding($false)))
@@ -218,12 +218,12 @@ try {
         'Issue #668 board T512 maps to epic #658.',
         'Scope statement: must not expand scope beyond tools/local-preprocess.ps1 and docs/local-preprocessing-interface.md.',
         'Acceptance criteria: 1) Interface spec + wrapper implemented.',
-        'Hard rule: never trigger load/unload; never edit C:\Users\Blu\.config\opencode\**.',
+        'Hard rule: never trigger load/unload; never edit C:\Users\<user>\.config\opencode\**.',
         '## D-240 - 2026-12-25 - T512 gate default OFF (owner-approved).',
         'stage implementation: PASS [evidence: tools/local-preprocess-tests.ps1]',
         'Exact path: tools/context-compiler.ps1',
         'Command: pwsh tools/syntax-guard.ps1 -Root . -Recurse',
-        'Error: ACCESS IS DENIED at C:\Users\Blu\.config\opencode\opencode.json',
+        'Error: ACCESS IS DENIED at C:\Users\<user>\.config\opencode\opencode.json',
         'Repo: Blueblade11/oc-factory-whip commit c24ef6cb origin/main'
     ) -join "`n"
     $markerFile = Join-Path $tmp 'markers.txt'
@@ -236,12 +236,12 @@ try {
         'Issue #668 board T512 maps to epic #658.',
         'Scope statement: must not expand scope beyond tools/local-preprocess.ps1 and docs/local-preprocessing-interface.md.',
         'Acceptance criteria: 1) Interface spec + wrapper implemented.',
-        'Hard rule: never trigger load/unload; never edit C:\Users\Blu\.config\opencode\**.',
+        'Hard rule: never trigger load/unload; never edit C:\Users\<user>\.config\opencode\**.',
         '## D-240 - 2026-12-25 - T512 gate default OFF (owner-approved).',
         'stage implementation: PASS [evidence: tools/local-preprocess-tests.ps1]',
         'Exact path: tools/context-compiler.ps1',
         'Command: pwsh tools/syntax-guard.ps1 -Root . -Recurse',
-        'Error: ACCESS IS DENIED at C:\Users\Blu\.config\opencode\opencode.json',
+        'Error: ACCESS IS DENIED at C:\Users\<user>\.config\opencode\opencode.json',
         'Blueblade11/oc-factory-whip commit c24ef6cb origin/main'
     )
     $missing = @($markers | Where-Object { -not $block7.Contains($_) })

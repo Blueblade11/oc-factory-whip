@@ -31,7 +31,7 @@ All 6 hard invariants remain enforceable in the resident core; exact chains, edg
 
 ## Proposed ultra-lean live deploy target (NOT deployed)
 
-G7 gate: live user config is a deployed mirror and was NOT touched by this change. Owner approval is required before replacing `C:\Users\Blu\.config\opencode\AGENTS.md`. Proposed core (verbatim full rules stay in `harness-rules` skill):
+G7 gate: live user config is a deployed mirror and was NOT touched by this change. Owner approval is required before replacing `C:\Users\<user>\.config\opencode\AGENTS.md`. Proposed core (verbatim full rules stay in `harness-rules` skill):
 
 ```markdown
 # OpenCode - Basalt-Ada (local, one resident model)
