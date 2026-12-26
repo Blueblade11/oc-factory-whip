@@ -54,7 +54,7 @@ jobs:
               $changed = @(git diff --name-only "$before..${{ github.sha }}")
             }
           }
-          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+          [System.IO.File]::WriteAllLines((Join-Path $env:GITHUB_WORKSPACE 'changed-paths.txt'), [string[]]$changed)
           Write-Host 'Changed paths:'
           foreach ($p in $changed) { Write-Host "  $p" }
 
@@ -249,7 +249,7 @@ jobs:
             if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
             else { $changed = @(git diff --name-only "$before..${{ github.sha }}") }
           }
-          $changed | Set-Content -Path changed-paths.txt -Encoding UTF8
+          [System.IO.File]::WriteAllLines((Join-Path $env:GITHUB_WORKSPACE 'changed-paths.txt'), [string[]]$changed)
       - name: Selected tool suites (PowerShell 7)
         shell: pwsh
         run: |
