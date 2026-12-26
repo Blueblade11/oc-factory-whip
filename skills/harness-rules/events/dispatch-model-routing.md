@@ -4,7 +4,7 @@ Select the subagent model at dispatch time with `tools/worker-model-select.ps1 -
 
 On 429/quota/provider failure, **swap the model inside the same subagent session** - resume via the `subagent` tool using its recorded `sessionID` and the next `fallback_chain` entry as `model`, same brief (D-224). Spawn a fresh worker only when the session cannot be resumed (different parent, child gone/compacted), then carry the same brief. Record the swap; escalate when the chain is exhausted. Pick the cheapest reliable model; keep briefs narrow; no worker is the sole verifier of risky changes.
 
-- **Oscar (`orchestrator`)**: `opencode-go/hy4-flash`; mode all; never delegates directly to Build/Plan; selects each subagent's model from the depth-1 chain and swaps on failure.
+- **Oscar (`orchestrator`)**: `commandcode/z-ai/glm-5.3-flash`; mode all; never delegates directly to Build/Plan; selects each subagent's model from the depth-1 chain and swaps on failure.
 - **Workers** (`build` / `general` / `explore` / `implementer` / `verifier` / `documenter`): model passed explicitly by caller; configured default pin `llama-local/qwen3.5-4b`.
 - **Perry (`plan`)**: the one fixed exception, pinned to `opencode-go/deepseek-v4.1-flash`; fallback to `basalt/qwen4-local` (one-line edit; OpenCode hot-reloads) via `tools\perry-fallback.ps1`, not automatic.
 - While Basalt-Ada maintenance is active, live config denies `basalt` for every session. **Never add a model identifier to `agents/**` or `modules/factory-core/**`** (T067/Q-2 boundary invariant).

@@ -40,7 +40,7 @@ this shipped skill directory (an upgrade would overwrite it).
 
 ## Canonical owner default and drift recovery (T501 / #646)
 
-On this host the canonical default is **Remote = `opencode-go/hy4-flash`**;
+On this host the canonical default is **Remote = `commandcode/z-ai/glm-5.3-flash`**;
 Local = `basalt/qwen4-local`. Both managed fields must hold the same managed
 model (`model` and `agents.orchestrator.model`).
 

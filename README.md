@@ -71,10 +71,10 @@ runs in the live tree. Custom agents carry no hardcoded `model:` frontmatter
 `docs/workflow/worker-model-allocation.md`): `experimental.subagent_depth` is 2
 in the shipped template. Depth 1 (subagent dispatched by the orchestrator) =
 eligible free `opencode-go` models in durable rotation → `basalt/qwen4-local` →
-`opencode-go/hy4-flash`; depth 2 (child of a level-1 worker) =
-`basalt/qwen4-local` → `opencode-go/hy4-flash`; `-Escalation` (hard engineering
+`commandcode/z-ai/glm-5.3-flash`; depth 2 (child of a level-1 worker) =
+`basalt/qwen4-local` → `commandcode/z-ai/glm-5.3-flash`; `-Escalation` (hard engineering
 only, never automatic) = `opencode-go/deepseek-v4.1-flash` →
-`opencode-go/hy4-flash` → `basalt/qwen4-local`. DeepSeek is omitted from all
+`commandcode/z-ai/glm-5.3-flash` → `basalt/qwen4-local`. DeepSeek is omitted from all
 chains during peak UTC windows (`tools/deepseek-gate/gate-config.json`, #304).
 On HTTP 429/quota/timeout/provider failure, swap inside the same subagent session
 to the next `fallback_chain` entry (D-224); `-ExcludeLocalModels` is a read-only
