@@ -1,6 +1,6 @@
 {
   "name": "factory-skills",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "schema": 1,
   "kind": "skills",
   "install": {
@@ -72,6 +72,316 @@
       "src": "skills/secret-safe-diagnostics/SKILL.md",
       "dest": "skills/secret-safe-diagnostics/SKILL.md",
       "sha256": "3270E99EDE466D1ACF498BBD283959F89CF4664AC1D74B7347656F1789E56095"
+    },
+    {
+      "src": "skills/game-design/CARD.manifest.json",
+      "dest": "skills/game-design/CARD.manifest.json",
+      "sha256": "0ED9616429B01C058B7951178352C6E409F74727BC66380B35302DB5680B3B9E"
+    },
+    {
+      "src": "skills/game-design/CARD.md",
+      "dest": "skills/game-design/CARD.md",
+      "sha256": "DB3B93C883E7944FD2C60CC01DBAC06C7F324C8E01C339B6A8F76A95E60C50FC"
+    },
+    {
+      "src": "skills/game-design/CARD.md.sigstore",
+      "dest": "skills/game-design/CARD.md.sigstore",
+      "sha256": "BD85F4C44DC9755F885DDEFB49833897444D996B53FE9EB7C49D855DDFFF5107"
+    },
+    {
+      "src": "skills/game-design/CARD.svg",
+      "dest": "skills/game-design/CARD.svg",
+      "sha256": "852D56EB6F16752E26EE292E0E7CE73F1665F07C8E58EA09CB60B3E8F97496D1"
+    },
+    {
+      "src": "skills/game-design/INTEGRATION.md",
+      "dest": "skills/game-design/INTEGRATION.md",
+      "sha256": "3265353EB9136295CD8BA62F2FF6F375A58ABB606E56B81B9FCD74D3124D5FAB"
+    },
+    {
+      "src": "skills/game-design/permissions.yaml",
+      "dest": "skills/game-design/permissions.yaml",
+      "sha256": "A59C33D37EA2D14FBD0B443829A952A6A6FF099C8FFCDC1F12FF6A8E9C8112AA"
+    },
+    {
+      "src": "skills/game-design/SKILL.md",
+      "dest": "skills/game-design/SKILL.md",
+      "sha256": "8D41C66B3503461B8B5FD9FB81B7361BD64720A8918CB831DDAA59AA0F95EE51"
+    },
+    {
+      "src": "skills/game-design/references/index.md",
+      "dest": "skills/game-design/references/index.md",
+      "sha256": "67D5DBD8F8A4588155905828FE63DC2F5B0571EE4E79DF96194932217A365B29"
+    },
+    {
+      "src": "skills/game-design/references/log.md",
+      "dest": "skills/game-design/references/log.md",
+      "sha256": "AA03C0A8C791830305268123D9C18694FA669A63AB0BDA7084540A48AB5D28F6"
+    },
+    {
+      "src": "skills/game-design/references/concept/concept-bundle.md",
+      "dest": "skills/game-design/references/concept/concept-bundle.md",
+      "sha256": "2BA929F9E333140F948BDEE1839D4F3F660B7CE52E6A865659DCEFD10BA4D886"
+    },
+    {
+      "src": "skills/game-design/references/concept/index.md",
+      "dest": "skills/game-design/references/concept/index.md",
+      "sha256": "16E032B7512F0515F20D2599FB41F0C5C3F16D5C09BBB5C6BFAD4B338F7DB159"
+    },
+    {
+      "src": "skills/game-design/references/concept/seeding.md",
+      "dest": "skills/game-design/references/concept/seeding.md",
+      "sha256": "BEE328491964659A5E50DC1D09ADF2A3B83F74EF4DCC9F95E5A8FC7F9D717595"
+    },
+    {
+      "src": "skills/game-design/references/concept/templates.md",
+      "dest": "skills/game-design/references/concept/templates.md",
+      "sha256": "D5C134013525135F43FB3295869E38DF287310ABB0AB7E773644D37D82E92D74"
+    },
+    {
+      "src": "skills/game-design/references/concept/tending.md",
+      "dest": "skills/game-design/references/concept/tending.md",
+      "sha256": "021174578C76B5CC3D6FC6626E2B7763C80195C6833B21CA4E8E19CC5050FC17"
+    },
+    {
+      "src": "skills/game-design/references/design/critique.md",
+      "dest": "skills/game-design/references/design/critique.md",
+      "sha256": "EA95984B8A24F0E65D54A5F4CB6DAAB537B3A3585B3B73D8C9E606116418FD02"
+    },
+    {
+      "src": "skills/game-design/references/design/frameworks.md",
+      "dest": "skills/game-design/references/design/frameworks.md",
+      "sha256": "44214A3032023330C5CA911F6536CA0F161173469015AA0C67F49009391C640D"
+    },
+    {
+      "src": "skills/game-design/references/design/index.md",
+      "dest": "skills/game-design/references/design/index.md",
+      "sha256": "F7EAA86E18AFDE30C537471E480FB1D4368D732036C6EE695EABA684810907E0"
+    },
+    {
+      "src": "skills/game-design/references/design/inventory.md",
+      "dest": "skills/game-design/references/design/inventory.md",
+      "sha256": "947F09403776B8D74CA5DF188D474E02269E54D950079A4C73BFC12876A9D9F7"
+    },
+    {
+      "src": "skills/game-design/references/design/method.md",
+      "dest": "skills/game-design/references/design/method.md",
+      "sha256": "17EB260C67C94D857557A3505C90FAE79475BA39EC1C363908B5F99A20045261"
+    },
+    {
+      "src": "skills/game-design/references/design/patterns.md",
+      "dest": "skills/game-design/references/design/patterns.md",
+      "sha256": "CCC5413A75C72402EFF7A9169EC68314AEB3E514C8003A104E0B7C43147F14F0"
+    },
+    {
+      "src": "skills/game-design/references/design/principles.md",
+      "dest": "skills/game-design/references/design/principles.md",
+      "sha256": "BFAAA51A0801121BE7FAC0EE5C44CB035A9A308AE16D75AA12D8D8A3434D176B"
+    },
+    {
+      "src": "skills/game-design/references/design/systems.md",
+      "dest": "skills/game-design/references/design/systems.md",
+      "sha256": "7FD0C6729D64A5E7A1842C355BA64F920273BAB4E47BDA0353E42D5035EC6EF9"
+    },
+    {
+      "src": "skills/game-design/references/interface/accessibility.md",
+      "dest": "skills/game-design/references/interface/accessibility.md",
+      "sha256": "6F178C60AAFEB13158BFEF917C7151510738E46DBF96ED681BA4D0A35B6DFAB6"
+    },
+    {
+      "src": "skills/game-design/references/interface/dialogue.md",
+      "dest": "skills/game-design/references/interface/dialogue.md",
+      "sha256": "7ED7394807DB7D9DFE98E0663641F32B1B0A8156F7EC0C3CA3C8551749540750"
+    },
+    {
+      "src": "skills/game-design/references/interface/guidance-and-feedback.md",
+      "dest": "skills/game-design/references/interface/guidance-and-feedback.md",
+      "sha256": "0786F5921E480DAD49519C44F3BA2B3F5627377D17CB31C4D68F1293C6545879"
+    },
+    {
+      "src": "skills/game-design/references/interface/index.md",
+      "dest": "skills/game-design/references/interface/index.md",
+      "sha256": "3E71BEE7E0631CC5AA81FF987E523F13F81CE89653D6DDE4788FDFE9CF8CE931"
+    },
+    {
+      "src": "skills/game-design/references/interface/input-prompts.md",
+      "dest": "skills/game-design/references/interface/input-prompts.md",
+      "sha256": "D5D699134EE770F6A7F9040B03619D61786363D1F20C4AA33971260598BE2967"
+    },
+    {
+      "src": "skills/game-design/references/interface/interface.md",
+      "dest": "skills/game-design/references/interface/interface.md",
+      "sha256": "FA5B4A80FE0D10398B32AD1424BF2F2F97A71DF065B80EA12609BF2A6442DD1B"
+    },
+    {
+      "src": "skills/game-design/references/interface/menus-and-screens.md",
+      "dest": "skills/game-design/references/interface/menus-and-screens.md",
+      "sha256": "B2AA794283162D775A6A26D81D6B0F7DAC1DC3204FE354054D7F812DB51CFCAE"
+    },
+    {
+      "src": "skills/game-design/references/interface/onboarding.md",
+      "dest": "skills/game-design/references/interface/onboarding.md",
+      "sha256": "6F9F04DEA39722749CA5332817DA731F220FB6A96E5F41232041DC196523BAF2"
+    },
+    {
+      "src": "skills/game-design/references/interface/transitions.md",
+      "dest": "skills/game-design/references/interface/transitions.md",
+      "sha256": "3375D0678AB38CCA21E4601E9E4C6B6DA3FA522777A25A55D25545DB596B9825"
+    },
+    {
+      "src": "skills/godot/CARD.manifest.json",
+      "dest": "skills/godot/CARD.manifest.json",
+      "sha256": "4FCDF3AAEC512F151DC90DEBC9EC0ED43C60F3B5C3AFDCD47F4DA2A7FEEFDFF7"
+    },
+    {
+      "src": "skills/godot/CARD.md",
+      "dest": "skills/godot/CARD.md",
+      "sha256": "9001F00320110A006C4A5445F6DEA224EB2745B8C3CA25EE2088F80998C4EE5E"
+    },
+    {
+      "src": "skills/godot/CARD.md.sigstore",
+      "dest": "skills/godot/CARD.md.sigstore",
+      "sha256": "7727209E3EF2DDCB9397F991E504A7E136B00ED966D19B9F690343C7B47B0DF6"
+    },
+    {
+      "src": "skills/godot/CARD.svg",
+      "dest": "skills/godot/CARD.svg",
+      "sha256": "154BB44F40388C5C16F7C4A0F04E37F7BA1C8D07F04A5AEC4FC500122102393E"
+    },
+    {
+      "src": "skills/godot/MAINTENANCE.md",
+      "dest": "skills/godot/MAINTENANCE.md",
+      "sha256": "D3000E9FEE14E42B74FF0A22EC6F4F5259CFD144C09C82291D00C4DA66D112FD"
+    },
+    {
+      "src": "skills/godot/permissions.yaml",
+      "dest": "skills/godot/permissions.yaml",
+      "sha256": "A59C33D37EA2D14FBD0B443829A952A6A6FF099C8FFCDC1F12FF6A8E9C8112AA"
+    },
+    {
+      "src": "skills/godot/SKILL.md",
+      "dest": "skills/godot/SKILL.md",
+      "sha256": "58BDCB09D888FA64F89C6327C36C171D68BE940A60B79739FA828747E4CF0D73"
+    },
+    {
+      "src": "skills/godot/references/3d.md",
+      "dest": "skills/godot/references/3d.md",
+      "sha256": "9834CE8CF31677CFC00DEE8F9C113CE6D22FB15F25D482D54C463FBE44BB5043"
+    },
+    {
+      "src": "skills/godot/references/animation.md",
+      "dest": "skills/godot/references/animation.md",
+      "sha256": "E529CF8AF9451D91BE0F972E9085CEDA458FB3077DF1DF6852EF456C2CB99970"
+    },
+    {
+      "src": "skills/godot/references/architecture.md",
+      "dest": "skills/godot/references/architecture.md",
+      "sha256": "7C19F5D0EA561DEB7C22412899ED586F2CDA642B7696B0F7BCE3F4F9D02D3AE5"
+    },
+    {
+      "src": "skills/godot/references/audio.md",
+      "dest": "skills/godot/references/audio.md",
+      "sha256": "D05129764F60B77000C299A3008C3E1C20A0FEF7A982CF9353B8A0E1D0B5169D"
+    },
+    {
+      "src": "skills/godot/references/editor-tooling.md",
+      "dest": "skills/godot/references/editor-tooling.md",
+      "sha256": "93A693DAA5069421D3637B1CDDBD6D8A10BAAA06467AAB91264E4B9A8BD287B2"
+    },
+    {
+      "src": "skills/godot/references/file-formats.md",
+      "dest": "skills/godot/references/file-formats.md",
+      "sha256": "CF8BA033F4BF222C3CE1384837DF8800438B1E5B9F55EB634CD3B4CD093AC8FE"
+    },
+    {
+      "src": "skills/godot/references/gdscript.md",
+      "dest": "skills/godot/references/gdscript.md",
+      "sha256": "340D52253049E88EE0350C174C46C0EEAC53BE8F649A67A423793A26BA7A3F31"
+    },
+    {
+      "src": "skills/godot/references/index.md",
+      "dest": "skills/godot/references/index.md",
+      "sha256": "63B94AE8904F2EB5AF044C244D05F13AEB30010A242DEC068A416B67044934D8"
+    },
+    {
+      "src": "skills/godot/references/input.md",
+      "dest": "skills/godot/references/input.md",
+      "sha256": "47D525F18F647EA1D53C2789E96088CD3069B1E69103E0C26BC23F4D5E5CA185"
+    },
+    {
+      "src": "skills/godot/references/math.md",
+      "dest": "skills/godot/references/math.md",
+      "sha256": "FFF4D325FBBCF7E043639A2446779326B7054065BCE80A96E592AC75EE5DFA9B"
+    },
+    {
+      "src": "skills/godot/references/multiplayer.md",
+      "dest": "skills/godot/references/multiplayer.md",
+      "sha256": "6C3C6414A90BB5D6400EF90C6E6897E89CE9B2BF1B6672428C22EFC67BC4CB46"
+    },
+    {
+      "src": "skills/godot/references/navigation.md",
+      "dest": "skills/godot/references/navigation.md",
+      "sha256": "BD0A14A24BBE4D358605761AF2C45999E4B04D91A6750BFEE825A60494B80889"
+    },
+    {
+      "src": "skills/godot/references/particles.md",
+      "dest": "skills/godot/references/particles.md",
+      "sha256": "CA5418A3D38FDF11760680B1CB6F21165A7D4A2689165EA5B5F2A8D88283754D"
+    },
+    {
+      "src": "skills/godot/references/performance.md",
+      "dest": "skills/godot/references/performance.md",
+      "sha256": "D264D8C2810934CA15669E65EF152A3B1B0382DDC05A91AC11B3DA9A6E2E1887"
+    },
+    {
+      "src": "skills/godot/references/persistence.md",
+      "dest": "skills/godot/references/persistence.md",
+      "sha256": "9F1DD68EEEB88368C324078D3E6021B100342F2D449E7663B4BDF0B6BC78E488"
+    },
+    {
+      "src": "skills/godot/references/physics.md",
+      "dest": "skills/godot/references/physics.md",
+      "sha256": "57572F478151DFE2334E6DABBF094D8E5C26C3FB0C5EA9B31C5F88DF2AD918A9"
+    },
+    {
+      "src": "skills/godot/references/pitfalls.md",
+      "dest": "skills/godot/references/pitfalls.md",
+      "sha256": "64C7B1F51A2B237CF2E5A3239AA229E049ACB029029FF60A4FAFBDDEBA752B66"
+    },
+    {
+      "src": "skills/godot/references/scene-tree.md",
+      "dest": "skills/godot/references/scene-tree.md",
+      "sha256": "6D9D4F2F1FA1863C831A10556A85AADC1FEDE04FE340AFBD5F5F0AAA61133295"
+    },
+    {
+      "src": "skills/godot/references/shaders.md",
+      "dest": "skills/godot/references/shaders.md",
+      "sha256": "B6FEC89537E8101CF1480E94FD2FF3F7C2031C0CF48AF16364E3F39C6C5CFE6B"
+    },
+    {
+      "src": "skills/godot/references/testing.md",
+      "dest": "skills/godot/references/testing.md",
+      "sha256": "032500F9C8AFB9F37BBEC9062BFF284F07AFBD24E7AFD7906576F879FBC7040F"
+    },
+    {
+      "src": "skills/godot/references/tilemaplayer.md",
+      "dest": "skills/godot/references/tilemaplayer.md",
+      "sha256": "4729016CC484CBD9F91090D422DA4FC3A045FC1511D908C8615E7F5BDA04FE40"
+    },
+    {
+      "src": "skills/godot/references/ui.md",
+      "dest": "skills/godot/references/ui.md",
+      "sha256": "33D5909D99F7640BD2665E196D07C7CBB688DE6D5C0488ECED817690BB63FC82"
+    },
+    {
+      "src": "skills/godot/references/workflow.md",
+      "dest": "skills/godot/references/workflow.md",
+      "sha256": "7C665C5F5466FCF3BF4A0C0D1AA9DBFCA4B9A37DC4348A8540E996556462B62C"
+    },
+    {
+      "src": "skills/game-project-deployment.md",
+      "dest": "skills/game-project-deployment.md",
+      "sha256": "2981F6BD095CB66B30F9886F4763D2195E75C9ED66DD9536EFA6907247D14229"
     }
   ]
 }
