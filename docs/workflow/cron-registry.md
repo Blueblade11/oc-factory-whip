@@ -19,6 +19,7 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | `grant-new-repo-access` | `aut_2a7cf602b001PIJBkMWywCBCcS` | `0 9 * * *` | `tools/grant-new-repo-access.ps1` | `grant-new-repo-access` | [`github-identity.md`](github-identity.md) |
 | `time-routed-model-boundary` | `aut_2a7cf60310014cXQ7NcsJmVusj` | `1 1,4,6,10 * * 1-5` | `tools/model-schedule/set-time-routed-model.ps1 -AtBoundary` | `Time-Routed Model Boundary` | [`../model-time-routing.md`](../model-time-routing.md) §Scheduled trigger |
 | `adapter-model-fallback` | `aut_2a7cf6035001Qd3BH3z7DbB7s8` | `*/5 * * * *` | `tools/perry-fallback.ps1 -Quiet` | `Adapter Model Fallback` | [`model-fallback-adapter.md`](model-fallback-adapter.md) |
+| `daily-rules-token-audit` | `TBD (orchestrator creates)` | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`)* | this doc / T523 #682 |
 
 Inspect live state with `tools.automation.list` (Code Mode) or
 `tools/migrate-scheduled-tasks-to-crons.ps1 -Audit`.
@@ -61,3 +62,4 @@ in `-CronInventory`, then unregisters the corresponding legacy Windows
 Scheduled Task. The migration is **fail-closed**: a task is never unregistered
 unless an active cron of the same name is confirmed. `Unregister-ScheduledTask`
 requires explicit `-Apply`; there is no automatic deletion on audit or dry run.
+

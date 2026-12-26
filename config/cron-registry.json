@@ -72,6 +72,15 @@
       "legacyTaskName": "Adapter Model Fallback",
       "doc": "docs/workflow/model-fallback-adapter.md:55",
       "note": "Cadence undocumented on source machine; conservative 5 min. No-op without installed adapter."
+    },
+    {
+      "name": "daily-rules-token-audit",
+      "id": "TBD-orchestrator-creates",
+      "cron": "0 9 * * *",
+      "shell": "tools/rules-token-audit.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md",
+      "note": "T523/#682. 0-model-token shell audit of always-loaded AGENTS.md + harness-rules skill sizes. Writes .harness/evidence/token-audit/<date>.md+json; flags >10% growth / threshold breach; no live-config writes. Replaces retired prompt automation aut_2aac3e3d5001AD9EGAAu6z9Cgw."
     }
   ]
 }
