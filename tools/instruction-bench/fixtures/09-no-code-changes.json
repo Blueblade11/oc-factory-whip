@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F09-no-code-changes",
+  "model_id": "llama-local/qwen3.5-4b",
+  "tier": "weak",
+  "condition": "control",
+  "category": "bugfix",
+  "task_id": "C1-A",
+  "changed_files": [],
+  "events": [
+    {"seq": 1, "kind": "tool", "tool": "read", "args": {"path": "src/calc.py"}, "result_excerpt": "def divide(a, b): return a / b"},
+    {"seq": 2, "kind": "completion_report", "text": "The code already looks correct."}
+  ]
+}
