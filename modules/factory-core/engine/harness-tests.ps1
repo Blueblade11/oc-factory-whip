@@ -3,6 +3,12 @@
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T595 (#799): the suite is hermetic against the ambient HARNESS_GH_AUTHORITATIVE
+# switch (persisted at User level per the 2026-12-25 owner handoff). It forces
+# GitHub-authoritative auto-sync on claim/next/list; T595a sets it explicitly for
+# its own regression test, then restores the ambient value at suite end.
+$script:PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
@@ -5781,6 +5787,27 @@ if ($procC.ExitCode -eq 0 -and $procD.ExitCode -eq 0 -and $stateC -and $stateD -
 else {
     $script:Fail++; $script:Failures += 'T563e'
     Write-Host "FAIL  T563e - exitC=$($procC.ExitCode) exitD=$($procD.ExitCode) countC=$(@($stateC.tasks).Count) countD=$(@($stateD.tasks).Count)"
+}
+
+# ---------------------------------------------------------------- T595 (#799): -Json output with HARNESS_GH_AUTHORITATIVE=1
+# The suite clears HARNESS_GH_AUTHORITATIVE at start (hermetic); this test sets it
+# explicitly and proves the Sync-FromGitHub return hashtable no longer leaks into
+# the success stream and corrupts `next -Json` output.
+$p595 = New-TestProject 'proj-t595'
+$null = Invoke-HFile $p595 @('init')
+$null = Invoke-HFile $p595 @('add', '-Title', 'json output task', '-Files', 'a.txt', '-NoIssueCheck')
+$env:HARNESS_GH_AUTHORITATIVE = '1'
+$r595 = Invoke-HFile $p595 @('next', '-Json')
+if ($null -eq $script:PrevGhAuthoritative) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GH_AUTHORITATIVE = $script:PrevGhAuthoritative }
+$parsed595 = $null
+try { $parsed595 = ($r595.Out | ConvertFrom-Json) } catch { $parsed595 = $null }
+if ($r595.Exit -eq 0 -and $parsed595 -and (@($parsed595.tasks).Count -ge 1) -and ($r595.Out -notmatch 'divergences')) {
+    $script:Pass++; Write-Host 'PASS  T595a next -Json output parses cleanly with HARNESS_GH_AUTHORITATIVE=1'
+}
+else {
+    $script:Fail++; $script:Failures += 'T595a'
+    Write-Host "FAIL  T595a - exit=$($r595.Exit) parsed=$([bool]$parsed595) out=$($r595.Out)"
 }
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
