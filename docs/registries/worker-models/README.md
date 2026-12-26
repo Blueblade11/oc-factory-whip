@@ -5,9 +5,10 @@ cost-priority policy (T075, issue #161).
 
 ## Files
 
-- `infinite-quota-registry.json` — eligibility registry for infinite/unlimited-quota models.
+- `infinite-quota-registry.json` — eligibility registry for infinite/unlimited-quota models (`opencode-go` free + 4 `commandcode` `:free` models; T584/#775).
 - `cheaper-models-audit.json` — periodic cheaper-model audit (top 3).
-- `snapshots/` — immutable historical snapshots (one pair per audit run).
+- `model-category-buckets.json` — FREE / CHEAP / LOCAL category buckets and provider allowlist (`free.providers`: `opencode-go`, `commandcode`; sole Command Code CHEAP pin `commandcode/z-ai/glm-5.3-flash`).
+- `snapshots/` — immutable historical snapshots (one pair per audit run, plus `*-commandcode-models.json` / `*-commandcode-free-diff.json` from the daily Command Code diff).
 
 ## Freshness
 
@@ -26,6 +27,21 @@ Read-only freshness report:
 ```
 pwsh tools/worker-model-audit.ps1 -Check
 ```
+
+Daily Command Code `:free` diff/refresh (T584/#775; public catalog, no credentials):
+
+```
+pwsh tools/worker-model-commandcode-refresh.ps1          # refresh matched timestamps; snapshot+diff on change
+pwsh tools/worker-model-commandcode-refresh.ps1 -Check   # read-only diff (exit 1 when out of sync)
+pwsh tools/worker-model-commandcode-refresh-tests.ps1    # hermetic offline tests
+```
+
+Every normal run refreshes `last_verified_at` / `retrieved_at` on matched `commandcode` free entries so
+they stay within `max_age_days` (7); a non-empty diff writes an immutable snapshot + diff record under
+`snapshots/` and updates only `commandcode` entries in `model-category-buckets.json` and
+`infinite-quota-registry.json`. Daily Windows Scheduled Task registration instructions (hidden
+launcher pattern, no live task registered in T584) are in
+[`docs/workflow/worker-model-allocation.md`](../../workflow/worker-model-allocation.md).
 
 ## Selection (dispatch time)
 

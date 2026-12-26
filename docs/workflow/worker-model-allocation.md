@@ -1,13 +1,8 @@
 # Worker Model Allocation — Depth-Based Dispatch Chain
 
-Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier order for dispatch). Governs
-**temporary grunt-work workers only** (dispatched subagents / delegated worker tasks); not Oscar's primary
-model, the read-only `plan` (Perry) agent, or mandatory independent verification unless dispatched as a
-subagent.
+Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier order for dispatch). Governs **temporary grunt-work workers only** (dispatched subagents / delegated worker tasks); not Oscar's primary model, the read-only `plan` (Perry) agent, or mandatory independent verification unless dispatched as a subagent.
 
-Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`,
-`.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage
-investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
+Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`, `.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
 
 ## Dispatch-time chains
 
@@ -16,45 +11,29 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free `opencode-go` models in rotation**: `opencode-go/beam-contributor`, `opencode-go/iceman-contributor-free` -> `opencode-go/hy4-flash` |
+| **1** — orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (incl. `commandcode/z-ai/glm-5.3-flash`) |
 | **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
-- **Free models** are eligible + fresh registry entries in a durable round-robin rotation, so consecutive
-  depth-1 dispatches cycle through all eligible ones. `opencode-go/hy4-flash` is the paid fallback after free
-  rotation. `basalt/qwen4-local` (Basalt-Ada local) and `llama-local/qwen3.5-4b` are no longer in the default
-  dispatch chains (#279).
-- Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict;
-  swap forward only.
+- **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
+  is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
+  `basalt/qwen4-local` and `llama-local/qwen3.5-4b` are no longer in the default dispatch chains (#279).
+- Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict; swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
   that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
   probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
   escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
-- **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill
-  (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and
-  `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent),
-  never starting/stopping servers; worker dispatch chains are unaffected.
+- **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent), never starting/stopping servers; worker dispatch chains are unaffected.
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
 
 ### Constrained role pool: `verifier` and `explorer` (#683, #669 / D-243, owner 2026-12-25)
 
-Independent `verifier` and read-only `explorer` dispatches are restricted to
-**free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`,
-`opencode-go/beam-contributor`, `opencode-go/hy4-flash`, then
-`basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role
-in active config, rules or tools.
+Independent `verifier` and read-only `explorer` dispatches are restricted to **free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`, `opencode-go/hy4-flash`, then `basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role in active config, rules or tools.
 
-- Role membership, fallback order and the forbidden-model list are **content**,
-  declared in `docs/registries/role-model-pool.json`; the shipped resolver
-  `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host
-  model defaults (T348/#429 provider-agnostic deployability).
-- Cooldown/exclusion fallback skips cooling entries in free rotation first, then
-  uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never
-  falls back to a forbidden model. `-ConfigPath` validates an existing
-  `agents.<role>.model` pin against the pool and fails closed on violation.
-- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65
-  assertions, PowerShell 5.1 + PowerShell 7).
+- Role membership, fallback order and the forbidden-model list are **content**, declared in `docs/registries/role-model-pool.json`; the shipped resolver `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host model defaults (T348/#429 provider-agnostic deployability).
+- Cooldown/exclusion fallback skips cooling entries in free rotation first, then uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never falls back to a forbidden model. `-ConfigPath` validates an existing `agents.<role>.model` pin against the pool and fails closed on violation.
+- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65 assertions, PowerShell 5.1 + PowerShell 7).
 
 ## DeepSeek peak-price gate (#304, enforced) and search override
 
@@ -258,6 +237,13 @@ start/stop/unload, no local-provider probing; results append to
 `orchestration/state/worker-model-availability-audit.jsonl`. Scheduled-task registration is deployment-only;
 `-Transport scan` mode and deployment command in `docs/workflow/free-model-availability-probe.md`. Tests: `pwsh
 tools/worker-model-availability-probe-tests.ps1` (PowerShell 7).
+
+## Command Code provider (T584, #775)
+
+4 `commandcode` `:free` models rotate in FREE; `commandcode/z-ai/glm-5.3-flash` is the sole CHEAP pin.
+`tools/worker-model-commandcode-refresh.ps1` diffs the public catalog daily, snapshots changes and refreshes
+`last_verified_at` (7d max age). Full table, tests, daily Scheduled Task instructions
+(no live task in T584): [`worker-model-commandcode-refresh.md`](worker-model-commandcode-refresh.md).
 
 ## Components, selector and cadence
 
