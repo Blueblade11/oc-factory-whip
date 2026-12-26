@@ -71,6 +71,8 @@ param(
     [string]$Kind,           # failure kind annotation: transient | permanent (optional)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
     [switch]$Keep,           # migrate -Check: keep the temp db
+    [int]$KeepCompleted = 20,  # T557 (#739): bounded report rendering cap (completed tasks)
+    [int]$KeepMilestones = 20, # T557 (#739): bounded report rendering cap (milestones)
     [string]$Evidence,
     [switch]$Force,
     [switch]$Register,      # C002: add this project to the central engine registry
@@ -6604,8 +6606,153 @@ function Write-RenderedMemoryFile {
     return $true
 }
 
+function Invoke-T511BoundedReport {
+    param([string]$ProjectPath, [int]$KeepCompleted, [int]$KeepMilestones)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $hDir = Join-Path $ProjectPath '.harness'
+    $boardPath = Join-Path $hDir 'tasks.json'
+    if (-not (Test-Path -LiteralPath $boardPath -PathType Leaf)) { return }
+    $board = [System.IO.File]::ReadAllText($boardPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $allTasks = @($board.tasks)
+    $done = @($allTasks | Where-Object { $_.status -eq 'Completed' })
+    $activeIds = @($allTasks | Where-Object { $_.status -ne 'Completed' } | ForEach-Object { [string]$_.id })
+    $doneIds = @($done | ForEach-Object { [string]$_.id })
+    $keepDone = @()
+    if ($KeepCompleted -gt 0 -and $doneIds.Count -gt 0) {
+        $start = [Math]::Max(0, $doneIds.Count - $KeepCompleted)
+        for ($j = $start; $j -lt $doneIds.Count; $j++) { $keepDone += $doneIds[$j] }
+    }
+    $keepIds = @($activeIds + $keepDone)
+    $pointer = '> Full history: harness.ps1 list/next/report (canonical .harness/tasks.json); older entries archived under .harness/archive/.'
+
+    $tasksPath = Join-Path $hDir 'TASKS.md'
+    if (Test-Path -LiteralPath $tasksPath -PathType Leaf) {
+        $raw = ([System.IO.File]::ReadAllText($tasksPath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n")
+        $lines = @($raw -split "`n")
+        $out = New-Object System.Text.StringBuilder
+        $inSection = $false
+        $sectionKeep = $true
+        foreach ($line in $lines) {
+            if ($line -match '^> Full history: harness\.ps1 list/next/report' -or $line -match '^> Bounded view: ') { continue }
+            if ($line -match '^_Generated: ') {
+                [void]$out.AppendLine($pointer)
+                [void]$out.AppendLine("> Bounded view: all active plus last $KeepCompleted of $($doneIds.Count) completed.")
+                [void]$out.AppendLine('')
+            }
+            if ($line -match '^\| ([A-Za-z0-9][A-Za-z0-9._-]*) \|') {
+                $rid = $Matches[1]
+                if ($keepIds -contains $rid) { [void]$out.AppendLine($line) }
+                continue
+            }
+            if ($line -match '^## ([A-Za-z0-9][A-Za-z0-9._-]*) - ') {
+                $sid = $Matches[1]
+                $sectionKeep = ($keepIds -contains $sid)
+                $inSection = $true
+            }
+            if (-not $inSection -or $sectionKeep) { [void]$out.AppendLine($line) }
+        }
+        $newText = $out.ToString()
+        if (-not $newText.Contains('harness.ps1 list/next/report')) {
+            $newText = ("$pointer`n" + $newText)
+        }
+        if (($newText -replace "`r`n", "`n") -ne $raw) {
+            [System.IO.File]::WriteAllText($tasksPath, $newText, $utf8NoBom)
+        }
+    }
+
+    $delivPath = Join-Path $hDir 'DELIVERABLES.md'
+    if (Test-Path -LiteralPath $delivPath -PathType Leaf) {
+        $raw = ([System.IO.File]::ReadAllText($delivPath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n")
+        $lines = @($raw -split "`n")
+        $out = New-Object System.Text.StringBuilder
+        $blockKeep = $true
+        foreach ($line in $lines) {
+            if ($line -match '^> Full history: harness\.ps1 list/next/report' -or $line -match '^> Bounded view: ') { continue }
+            if ($line -match '^_Generated: ') {
+                [void]$out.AppendLine($pointer)
+                [void]$out.AppendLine("> Bounded view: last $KeepCompleted of $($doneIds.Count) verified deliverables.")
+                [void]$out.AppendLine('')
+            }
+            if ($line -match '^## ([A-Za-z0-9][A-Za-z0-9._-]*) - ') {
+                $blockKeep = ($keepDone -contains $Matches[1])
+            }
+            elseif ($line -match '^## Outstanding work') { $blockKeep = $true }
+            if ($blockKeep) { [void]$out.AppendLine($line) }
+        }
+        if (-not $out.ToString().Contains('harness.ps1 list/next/report')) {
+            $newText = ("$pointer`n" + $out.ToString())
+        }
+        else { $newText = $out.ToString() }
+        if (($newText -replace "`r`n", "`n") -ne $raw) {
+            [System.IO.File]::WriteAllText($delivPath, $newText, $utf8NoBom)
+        }
+    }
+
+    $statePath = Join-Path $hDir 'PROJECT_STATE.md'
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        $raw = ([System.IO.File]::ReadAllText($statePath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n")
+        $lines = @($raw -split "`n")
+        $out = New-Object System.Text.StringBuilder
+        $inMilestones = $false
+        $milestones = @()
+        $milestoneIdx = @()
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^## Completed milestones') { $inMilestones = $true }
+            elseif ($inMilestones -and $line -match '^## ') { $inMilestones = $false }
+            if ($inMilestones -and $line -match '^- \*\*([A-Za-z0-9][A-Za-z0-9._-]*)\*\*') {
+                $milestones += $line
+                $milestoneIdx += $i
+            }
+        }
+        $keepStart = 0
+        if ($KeepMilestones -ge 0 -and $milestones.Count -gt $KeepMilestones) {
+            $keepStart = $milestones.Count - $KeepMilestones
+        }
+        $dropped = if ($KeepMilestones -ge 0) { [Math]::Max(0, $doneIds.Count - $KeepMilestones) } else { 0 }
+        $ptrLine = "> $dropped older completed milestones omitted (of $($doneIds.Count)); full history: harness.ps1 list/next/report; older milestones in .harness/archive/milestones-<year>.md and .harness/archive/PROJECT_STATE-*.md."
+        $inMilestones = $false
+        $droppedBlocks = @()
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line -match '^## Completed milestones') {
+                $inMilestones = $true
+                [void]$out.AppendLine($line)
+                if ($dropped -gt 0) {
+                    [void]$out.AppendLine($ptrLine)
+                    [void]$out.AppendLine('')
+                }
+                continue
+            }
+            if ($line -match '^> \d+ older completed milestones omitted') { continue }
+            if ($inMilestones -and $line -match '^## ') { $inMilestones = $false }
+            if ($inMilestones -and $milestoneIdx -contains $i) {
+                $mi = [Array]::IndexOf($milestoneIdx, $i)
+                if ($mi -lt $keepStart) {
+                    $droppedBlocks += ($line + [Environment]::NewLine)
+                    continue
+                }
+            }
+            [void]$out.AppendLine($line)
+        }
+        if ($droppedBlocks.Count -gt 0) {
+            $archiveIndexPS = Read-ArchiveIndex $hDir
+            $psChanged = Invoke-ArchiveRotation -HarnessDir $hDir -BaseName 'PROJECT_STATE' -Blocks $droppedBlocks -Index $archiveIndexPS
+            if ($psChanged) { Write-ArchiveIndex $hDir $archiveIndexPS }
+        }
+        if (-not $raw.Contains('harness.ps1 list/next/report')) {
+            $newText = ("$pointer`n" + $out.ToString())
+        }
+        else { $newText = $out.ToString() }
+        if (($newText -replace "`r`n", "`n") -ne $raw) {
+            [System.IO.File]::WriteAllText($statePath, $newText, $utf8NoBom)
+        }
+    }
+}
+
+
 function Update-Report {
-    param([string]$ProjectPath)
+    param([string]$ProjectPath, [int]$KeepCompleted = 20, [int]$KeepMilestones = 20)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     $projectRoot = (Get-Item $ProjectPath).FullName
     $State = Read-State $harnessDir
@@ -6708,14 +6855,21 @@ function Update-Report {
         $milestoneEntries += ($line + [Environment]::NewLine)
     }
     $winState = Select-ReportWindow -BaseName 'PROJECT_STATE' -PinnedBytes (Get-TextByteCount $statePre.ToString()) -Entries $milestoneEntries
+    # T557 (#739): compose byte-cap window with count-cap (last K milestones).
+    # The stricter (larger keepFrom) wins; overflow is archived (never dropped).
+    $stateKeepFrom = $winState.KeepFrom
+    if ($KeepMilestones -ge 0 -and $milestoneEntries.Count -gt $KeepMilestones) {
+        $countKeepFrom = $milestoneEntries.Count - $KeepMilestones
+        if ($countKeepFrom -gt $stateKeepFrom) { $stateKeepFrom = $countKeepFrom }
+    }
     $olderState = @()
-    for ($i = 0; $i -lt $winState.KeepFrom; $i++) { $olderState += $milestoneEntries[$i] }
+    for ($i = 0; $i -lt $stateKeepFrom; $i++) { $olderState += $milestoneEntries[$i] }
     if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Blocks $olderState -Index $archiveIndex) { $indexChanged = $true }
     $statePtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Index $archiveIndex -Label 'milestones'
     $sb2 = [System.Text.StringBuilder]::new()
     [void]$sb2.Append($statePre.ToString())
     if ($statePtr) { [void]$sb2.AppendLine($statePtr); [void]$sb2.AppendLine("") }
-    for ($i = $winState.KeepFrom; $i -lt $milestoneEntries.Count; $i++) { [void]$sb2.Append($milestoneEntries[$i]) }
+    for ($i = $stateKeepFrom; $i -lt $milestoneEntries.Count; $i++) { [void]$sb2.Append($milestoneEntries[$i]) }
     if (-not $done.Count) { [void]$sb2.AppendLine("- (none yet)") }
     Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\PROJECT_STATE.md') -Content $sb2.ToString()
 
@@ -6747,19 +6901,28 @@ function Update-Report {
     else { [void]$delivPost.AppendLine("- (none)") }
     $pinnedDeliv = (Get-TextByteCount $delivPre.ToString()) + (Get-TextByteCount $delivPost.ToString())
     $winDeliv = Select-ReportWindow -BaseName 'DELIVERABLES' -PinnedBytes $pinnedDeliv -Entries $delivEntries
+    # T557 (#739): compose byte-cap window with count-cap (last N completed).
+    $delivKeepFrom = $winDeliv.KeepFrom
+    if ($KeepCompleted -ge 0 -and $delivEntries.Count -gt $KeepCompleted) {
+        $countKeepFrom = $delivEntries.Count - $KeepCompleted
+        if ($countKeepFrom -gt $delivKeepFrom) { $delivKeepFrom = $countKeepFrom }
+    }
     $olderDeliv = @()
-    for ($i = 0; $i -lt $winDeliv.KeepFrom; $i++) { $olderDeliv += $delivEntries[$i] }
+    for ($i = 0; $i -lt $delivKeepFrom; $i++) { $olderDeliv += $delivEntries[$i] }
     if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Blocks $olderDeliv -Index $archiveIndex) { $indexChanged = $true }
     $delivPtr = Get-ArchivePointer -HarnessDir $harnessDir -BaseName 'DELIVERABLES' -Index $archiveIndex -Label 'deliverables'
     $sb3 = [System.Text.StringBuilder]::new()
     [void]$sb3.Append($delivPre.ToString())
     if ($delivPtr) { [void]$sb3.AppendLine($delivPtr); [void]$sb3.AppendLine("") }
-    for ($i = $winDeliv.KeepFrom; $i -lt $delivEntries.Count; $i++) { [void]$sb3.Append($delivEntries[$i]) }
+    for ($i = $delivKeepFrom; $i -lt $delivEntries.Count; $i++) { [void]$sb3.Append($delivEntries[$i]) }
     [void]$sb3.Append($delivPost.ToString())
     Write-RenderedMemoryFile -Path (Join-Path $projectRoot '.harness\DELIVERABLES.md') -Content $sb3.ToString()
 
     if ($indexChanged) { Write-ArchiveIndex $harnessDir $archiveIndex }
     Write-Journal $harnessDir 'report' '' 'rendered TASKS.md, PROJECT_STATE.md, DELIVERABLES.md'
+    # T557 (#739): bounded rendering (active + last N completed; last K milestones)
+    # now lives in the canonical engine's report path.
+    Invoke-T511BoundedReport -ProjectPath $projectRoot -KeepCompleted $KeepCompleted -KeepMilestones $KeepMilestones
     Write-Output "Report rendered: .harness\TASKS.md, PROJECT_STATE.md, DELIVERABLES.md"
 }
 
@@ -7006,7 +7169,7 @@ try {
         'issue-map' { Show-IssueMap -ProjectPath $Project }
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
-        'report'     { Update-Report -ProjectPath $Project }
+        'report'     { Update-Report -ProjectPath $Project -KeepCompleted $KeepCompleted -KeepMilestones $KeepMilestones }
         default {
             $unknownCommand = $true
             @"
