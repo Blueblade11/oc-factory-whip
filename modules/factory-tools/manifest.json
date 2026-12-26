@@ -219,12 +219,12 @@
     {
       "src": "tools/model-drift-guard-tests.ps1",
       "dest": "tools/model-drift-guard-tests.ps1",
-      "sha256": "D3DCB1EA6F13A2D32E62556407AE2A4C858A402CF6405BD6E012BE9D0C492CEE"
+      "sha256": "47A652EBB0A7A50989C96E9CE13A4CF26DB1D2F5E38EF3C9BA7AA524EC1D40C0"
     },
     {
       "src": "tools/model-drift-guard.ps1",
       "dest": "tools/model-drift-guard.ps1",
-      "sha256": "0857664A6B68A235FCF09BC32EC3A8D1E7974854C5C875067FC78BD08414F3D0"
+      "sha256": "B64CA415358EBB23C205743157A896E835242EB135BDAD24D3EEF564BBDD2464"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
@@ -239,12 +239,12 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "31F6E956D3E49D43200BB6166473A0471E4DB79E110F007620741B191365B7D6"
+      "sha256": "96C3A347639CE55A84906596C31D6B0B7021C9A514EB108BD5C4970ADC0E83D3"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
       "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "16DFDF65EA52EFA1E0BD0189929C26A5259479439CC2893683FBE488D6583732"
+      "sha256": "D450C911BF665E720F3EB8EDE33EA6021B13A6F1722D637B0006749E1E1B55B1"
     },
     {
       "src": "tools/module-layout-tests.ps1",
@@ -369,12 +369,12 @@
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "D963E6F57B78AA9BF7806286295A42D8F0B94466789FD6232F133DF79503D740"
+      "sha256": "5E569C63D7FD096E8ED70801062E8FE2AAF6612641AC3DABA92AD9BB2A4CC8A1"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
       "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "63E7366B1E513CF7DCCDB19BC5EE3D5BB2A93F8F1928653FD97AA67C257BFB96"
+      "sha256": "F2C1CB9F95B38EEF064DDD3B5ED79920B68C3D6F68C122D5D1CBA12D56CD3825"
     },
     {
       "src": "tools/z-delegation-gate-tests.ps1",

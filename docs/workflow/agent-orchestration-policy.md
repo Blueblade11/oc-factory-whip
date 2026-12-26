@@ -29,13 +29,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
   `iceman-contributor-free`) -> `basalt/qwen4-local`
-  -> `opencode-go/hy4-flash`.
+  -> `commandcode/z-ai/glm-5.3-flash`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
-  `opencode-go/hy4-flash`.
+  `commandcode/z-ai/glm-5.3-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
+  `commandcode/z-ai/glm-5.3-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
   the DeepSeek entry is hard-blocked by the dispatch gate (#304), so the chain
-  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+  is `commandcode/z-ai/glm-5.3-flash` -> `basalt/qwen4-local`.
 - **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
   and retry the same brief; never retry the same model; record the swap (model,
   reason, timestamp); escalate when the chain is exhausted.
@@ -43,8 +43,8 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   local-provider models (`basalt/*`, `llama-local/*`) from the chain. It is
   read-only: no load/unload, no service restart, no process stop; the local
   health probe is skipped while it is ON. Default OFF = chain unchanged. With
-  it ON, depth 1 is free rotation -> `opencode-go/hy4-flash`, depth 2 is
-  `opencode-go/hy4-flash`.
+  it ON, depth 1 is free rotation -> `commandcode/z-ai/glm-5.3-flash`, depth 2 is
+  `commandcode/z-ai/glm-5.3-flash`.
 - Depth is read from the active `experimental.subagent_depth` at runtime; with
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +

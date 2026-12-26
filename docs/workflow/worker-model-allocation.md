@@ -12,8 +12,8 @@ per-agent pin:
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
 | **1** — orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (incl. `commandcode/z-ai/glm-5.3-flash`) |
-| **2** — child of a level-1 worker | `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
+| **2** — child of a level-1 worker | `commandcode/z-ai/glm-5.3-flash` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `commandcode/z-ai/glm-5.3-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
   is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
@@ -21,8 +21,8 @@ per-agent pin:
 - Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict; swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
   that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
-  probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
-  escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+  probe). With it ON: depth 1 = free rotation -> `commandcode/z-ai/glm-5.3-flash`; depth 2 = `commandcode/z-ai/glm-5.3-flash`;
+  escalation = `opencode-go/deepseek-v4.1-flash` -> `commandcode/z-ai/glm-5.3-flash`.
 - **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent), never starting/stopping servers; worker dispatch chains are unaffected.
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
@@ -46,7 +46,7 @@ traffic and cannot see `opencode-go/*` requests, hence this dispatch-layer gate.
 - `tools/worker-model-select.ps1` evaluates the schedule via `tools/model-schedule/deepseek-peak-gate.ps1` and
   **omits every DeepSeek model from ALL emitted chains during peak** (free rotation, depth 1/2, escalation),
   reporting `deepseek_gate` (`allowed`, `reason_code`, `reason`, `gate_config_path`, `evaluated_at`). Peak
-  escalation = `opencode-go/hy4-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
+  escalation = `commandcode/z-ai/glm-5.3-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
   preferred. **Fail closed** on corrupt/missing config/calendar, invalid schedule or unparseable instant
   (`gate_error`).
 - **Manual/direct pins** bypass the selector: before pinning DeepSeek run
@@ -270,10 +270,10 @@ tools/worker-model-availability-probe-tests.ps1` (PowerShell 7).
   start/stop/unload/restart anything; `-ExcludeLocalModels` skips it; legacy llama.cpp probe params accepted for
   compatibility.
 - **Cheaper-model audit / cadence:** rank top 3 paid chat models by cost, capability, context, reliability,
-  excluding free, decision/embedding types and ambiguous pricing; `hy4-flash` is the audited top cheaper model
-  and first paid fallback. Periodic audit `pwsh tools/worker-model-audit.ps1` (scheduling is deployment-only).
+  excluding free, decision/embedding types and ambiguous pricing; `commandcode/z-ai/glm-5.3-flash` is the sole
+  paid (CHEAP) fallback. Periodic audit `pwsh tools/worker-model-audit.ps1` (scheduling is deployment-only).
 - **Selector:** `tools/worker-model-select.ps1 -Depth <1|2>` (or `-Escalation`) prints `depth`,
-  `selected_model`, `fallback_chain`, `tier` (`free-rotation`|`hy4-flash`|`local`|`none`),
+  `selected_model`, `fallback_chain`, `tier` (`free-rotation`|`glm-5.3-flash`|`local`|`none`),
   `exclude_local_models`, `deepseek_gate`, `rotation_index`, `rotation_count`, `provider_health`,
   `healthy_candidates`, `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`. Options:
   `-Escalation`, `-ExcludeModel`, `-ExcludeLocalModels`, `-GateConfigPath`, `-CooldownStatePath`,

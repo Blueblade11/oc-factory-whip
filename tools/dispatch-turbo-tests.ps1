@@ -123,7 +123,7 @@ try {
     Assert-True 'failure 1 of 2 does not escalate' ($r.out -match 'recorded failure 1/2')
     $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $escCfg = Read-JsonStrictSafe $cfgPath
-    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'commandcode/z-ai/glm-5.3-flash')
     $r = Run-Script $esc @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $restored2 = Read-JsonStrictSafe $cfgPath
     Assert-True 'escalate restore returns to 9b' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')

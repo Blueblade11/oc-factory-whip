@@ -331,6 +331,43 @@ $rT510 = $out | ConvertFrom-Json
 Assert 'T510 checker next_selection falls back to opencode-go/hy4-flash' ($rT510.next_selection.selected_model -eq 'opencode-go/hy4-flash' -and $rT510.next_selection.tier -eq 'free-rotation') "got=$($rT510.next_selection.selected_model)"
 Assert 'T510 checker chain excludes cooled earlier rotation entries' ((@($rT510.next_selection.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,basalt/qwen4-local')
 
+# --- T08b (owner 2026-12-19): free-tier no-progress timeout monitoring ------
+# Running subagent sessions on eligible+free opencode-go models whose last
+# message/tool activity is older than -TimeoutMinutes (default 20) are cooled
+# off for -CooldownMinutes and omitted from the selector chain; only running
+# free-tier sessions are monitored and no session is killed or interrupted.
+$toDir = Join-Path $work 'timeout-scan'
+$toMsg = Join-Path $toDir 'messages'
+New-Item -ItemType Directory -Force -Path $toMsg | Out-Null
+$toSessions = Join-Path $toDir 'sessions.json'
+$toActive = Join-Path $toDir 'active.json'
+$toSessionsJson = @"
+{ "data": [
+  { "id":"ses_stall", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":$u1000, "updated":$u1000 } },
+  { "id":"ses_fresh", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":$u1255, "updated":$u1259 } },
+  { "id":"ses_paid", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"paid-x", "providerID":"opencode-go" }, "time":{ "created":$u1000, "updated":$u1000 } }
+] }
+"@
+[System.IO.File]::WriteAllText($toSessions, $toSessionsJson)
+[System.IO.File]::WriteAllText($toActive, '{ "data": { "ses_stall": { "type":"running" }, "ses_fresh": { "type":"running" }, "ses_paid": { "type":"running" } } }')
+[System.IO.File]::WriteAllText((Join-Path $toMsg 'ses_stall.json'), '{ "data": [ { "id":"m1", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1000 + ', "completed":' + $u1000 + ' } } ] }')
+[System.IO.File]::WriteAllText((Join-Path $toMsg 'ses_fresh.json'), '{ "data": [ { "id":"m2", "type":"assistant", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1259 + ', "completed":' + $u1259 + ' } } ] }')
+[System.IO.File]::WriteAllText((Join-Path $toMsg 'ses_paid.json'), '{ "data": [ { "id":"m3", "type":"assistant", "model":{ "id":"paid-x", "providerID":"opencode-go" }, "time":{ "created":' + $u1000 + ', "completed":' + $u1000 + ' } } ] }')
+$cdTo = Join-Path $stateDir 'cooldown-timeout.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdTo -SessionsFixturePath $toSessions -ActiveFixturePath $toActive -MessagesFixtureDir $toMsg -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-timeout.json') -HostProfilePath $hostProfile 2>&1
+$rTo = $out | ConvertFrom-Json
+$stTo = Get-Content -LiteralPath $cdTo -Raw | ConvertFrom-Json
+Assert 'T08b timeout monitor cools stalled free-tier session for cooldown window (14:00Z)' ($rTo.timeouts_detected -eq 1 -and $stTo.models.'opencode-go/free-a' -ne $null -and $stTo.models.'opencode-go/free-a'.source -eq 'timeout:ses_stall' -and (IsoStr $stTo.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z') "detected=$($rTo.timeouts_detected)"
+Assert 'T08b stalled_sessions reports idle session, last_activity and timeout_minutes' (@($rTo.stalled_sessions).Count -eq 1 -and @($rTo.stalled_sessions)[0].session -eq 'ses_stall' -and (IsoStr @($rTo.stalled_sessions)[0].last_activity) -eq '2026-12-17T10:00:00Z' -and @($rTo.stalled_sessions)[0].timeout_minutes -eq 20 -and $rTo.timeout_minutes -eq 20) "stalled=$(@($rTo.stalled_sessions) | ConvertTo-Json -Compress)"
+Assert 'T08b fresh active free-tier session not cooled' ($null -eq $stTo.models.'opencode-go/free-b' -and @($rTo.stalled_sessions | Where-Object { $_.session -eq 'ses_fresh' }).Count -eq 0)
+Assert 'T08b paid/non-free model session not timeout-monitored' ($null -eq $stTo.models.'opencode-go/paid-x' -and @($rTo.stalled_sessions | Where-Object { $_.session -eq 'ses_paid' }).Count -eq 0)
+Assert 'T08b next_selection rotates off timed-out free model to next free' ($rTo.next_selection.selected_model -eq 'opencode-go/free-b' -and (@($rTo.next_selection.fallback_chain) -join ',') -notmatch 'free-a') "got=$($rTo.next_selection.selected_model)"
+$cdTo0 = Join-Path $stateDir 'cooldown-timeout-off.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdTo0 -SessionsFixturePath $toSessions -ActiveFixturePath $toActive -MessagesFixtureDir $toMsg -RegistryDir $regDir -TimeoutMinutes 0 -NoNextSelection 2>&1
+$rTo0 = $out | ConvertFrom-Json
+$stTo0 = Get-Content -LiteralPath $cdTo0 -Raw | ConvertFrom-Json
+Assert 'T08b -TimeoutMinutes 0 disables timeout monitoring' ($rTo0.timeout_minutes -eq 0 -and $rTo0.timeouts_detected -eq 0 -and @($stTo0.models.PSObject.Properties).Count -eq 0) "timeout_minutes=$($rTo0.timeout_minutes) detected=$($rTo0.timeouts_detected)"
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

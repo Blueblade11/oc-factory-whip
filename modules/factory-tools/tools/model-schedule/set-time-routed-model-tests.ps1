@@ -16,7 +16,7 @@
 
     Coverage:
       T01 off-peak apply        -> deepseek model, exit 2, backup, no other field touched
-      T02 peak apply            -> hy4 model, exit 3
+      T02 peak apply            -> peak model, exit 3
       T03 boundary sweep        -> 00:59/01:00/03:59/04:00/05:59/06:00/09:59/10:00 UTC
                                    on a non-holiday weekday (start-inclusive, end-exclusive)
       T04 weekend               -> Sat + Sun off-peak
@@ -55,9 +55,11 @@ function Assert {
     else { $script:fail++; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
-# ---- constants (must match the script defaults) ----------------------------
-$offModel = 'opencode-go/deepseek-v4.1-flash'
-$peakModel = 'opencode-go/hy4-flash'
+# ---- fixture model names (script defaults are both commandcode/z-ai/glm-5.3-flash
+# since the owner 2026-12-26 reroute, so the switch tests pass explicit distinct
+# -OffPeakModel / -PeakModel overrides; see Invoke-Sched/Invoke-SchedStatus).
+$offModel = 'fixture/model-alpha'
+$peakModel = 'fixture/model-beta'
 
 # ---- fixture (tab-indented, mirrors the live config shape) ------------------
 $fixtureTemplate = @"
@@ -104,7 +106,7 @@ $cfgPath = $null
 function Invoke-Sched {
     # Quiet apply run; returns exit code.
     param([hashtable]$Extra = @{})
-    $splat = @{ ConfigPath = $cfgPath; Quiet = $true } + $Extra
+    $splat = @{ ConfigPath = $cfgPath; Quiet = $true; OffPeakModel = $offModel; PeakModel = $peakModel } + $Extra
     & $scriptPath @splat
     return $LASTEXITCODE
 }
@@ -112,7 +114,7 @@ function Invoke-Sched {
 function Invoke-SchedStatus {
     # Read-only run capturing stdout; returns @{ Output; Exit }.
     param([hashtable]$Extra = @{})
-    $splat = @{ ConfigPath = $cfgPath } + $Extra
+    $splat = @{ ConfigPath = $cfgPath; OffPeakModel = $offModel; PeakModel = $peakModel } + $Extra
     $out = & $scriptPath @splat | Out-String
     return @{ Output = $out; Exit = $LASTEXITCODE }
 }
@@ -157,11 +159,11 @@ try {
     Assert 'T01 backup created' ($backups.Count -eq 1) "count=$($backups.Count)"
 
     # ---- T02: peak apply ----------------------------------------------------
-    Write-Host 'T02 peak apply -> hy4 model, exit 3'
+    Write-Host 'T02 peak apply -> peak model, exit 3'
     $cfgPath = New-TestConfig 't02.json' -Model $offModel
     $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t02') }
     Assert 'T02 exit 3 (peak applied)' ($code -eq 3) "got $code"
-    Assert 'T02 model = hy4 flash' ((Get-ModelOf $cfgPath) -eq $peakModel) "got '$(Get-ModelOf $cfgPath)'"
+    Assert 'T02 model = peak fixture model' ((Get-ModelOf $cfgPath) -eq $peakModel) "got '$(Get-ModelOf $cfgPath)'"
 
     # ---- T03: boundary sweep (Wed 2026-12-16, non-holiday) ------------------
     Write-Host 'T03 boundary sweep 00:59/01:00/03:59/04:00/05:59/06:00/09:59/10:00 UTC'
@@ -320,7 +322,7 @@ try {
     Write-Host 'T15 -AtBoundary tolerance: boundary+60s trigger + jitter accepted; far-off fails closed'
     # Observed failure case (2026-12-18 03:01 local = 10:01:00 UTC, Thu): post-peak
     # trigger fired at 10:00 boundary + 60s. With the old strict 60s gate any jitter
-    # failed (exit 1, no write, stale hy4-flash pin). The fix widens tolerance to
+    # failed (exit 1, no write, stale peak pin). The fix widens tolerance to
     # cover the 60s scheduled offset + jitter margin (default 120s) while keeping
     # fail-closed behaviour for far-off inputs.
 
@@ -402,7 +404,8 @@ try {
         $cfgPath = New-TestConfig 't14.json' -Model $peakModel
         $errPath = Join-Path $work 't14.err'
         $args14 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"",
-                    '-ConfigPath', "`"$cfgPath`"", '-AsOfUtc', '2026-12-16T12:00:00Z', '-Quiet')
+                    '-ConfigPath', "`"$cfgPath`"", '-OffPeakModel', $offModel, '-PeakModel', $peakModel,
+                    '-AsOfUtc', '2026-12-16T12:00:00Z', '-Quiet')
         $proc = Start-Process -FilePath $ps51 -ArgumentList $args14 -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
         $errText = if (Test-Path -LiteralPath $errPath) { Get-Content -LiteralPath $errPath -Raw } else { '' }
         Assert 'T14 PS 5.1 -File default GateConfigPath -> exit 2, off-peak model, no stderr' (

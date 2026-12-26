@@ -9,7 +9,7 @@
     suite itself proves it never touched the live user config.
 
     Coverage:
-      T01 Remote OK (both fields = opencode-go/hy4-flash) -> PASS / exit 0
+      T01 Remote OK (both fields = commandcode/z-ai/glm-5.3-flash) -> PASS / exit 0
       T02 Local OK (both fields = basalt/qwen4-local) -> PASS / exit 0
       T03 Mixed (Remote + Local, and Local + Remote) -> FAIL / exit 1
       T04 Unmanaged pin (llama-local/qwen3.5-9b in both, and in one field) -> FAIL
@@ -39,7 +39,7 @@ if (-not (Test-Path -LiteralPath $guard -PathType Leaf)) { throw "guard not foun
 $hostExe = (Get-Process -Id $PID).Path
 if ([string]::IsNullOrWhiteSpace($hostExe)) { throw 'cannot determine current PowerShell host executable' }
 
-$remoteModel = 'opencode-go/hy4-flash'
+$remoteModel = 'commandcode/z-ai/glm-5.3-flash'
 $localModel = 'basalt/qwen4-local'
 $pinModel = 'llama-local/qwen3.5-9b'
 
