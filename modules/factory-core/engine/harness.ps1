@@ -87,6 +87,12 @@ param(
     [string]$Failures,
     [string]$Assumptions,
     [string]$VerifyNeeds,
+    # T565 (issue #731): acceptance-criteria-to-artifact checklist - binds every
+    # acceptance criterion of the task to the artifact/evidence proving it.
+    # Format: ';' separated 'AC<index>=<artifact>' entries, e.g.
+    #   'AC1=harness-tests.ps1 13/0;AC2=.harness/evidence/checkpoints/T001/manifest.json'
+    # Validated fail closed at impl-done (see Get-AcceptanceChecklist).
+    [string]$AcceptanceChecklist,
     [string]$By,
     # FR-09 telemetry (complete/verify tokens, event verb)
     [string]$Tokens,
@@ -144,8 +150,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.6'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path
+$script:EngineVersion = '2.2.7'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
+# T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
+# completion/failure/block/reap so the task is immediately redispatchable.
+# T579 corrective (#513): robust repo-root resolution (source layout:
+# <repo>/modules/factory-core/engine -> <repo>; installed single-file layout:
+# <root>/orchestration/harness -> <root>). Never rely on a fragile single hop.
+function Resolve-TaskCompleteGuardScript {
+    # Module forwarder is the FIRST choice (installed layouts ship it); repo-root
+    # tools\ is the fallback so a missing forwarder never silently disables release.
+    $candidates = @(
+        (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent) 'tools\task-complete-guard.ps1'),
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'task-complete-guard.ps1')
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return [System.IO.Path]::GetFullPath($c) } }
+    return $null
+}
+$script:TaskCompleteGuardScript = Resolve-TaskCompleteGuardScript
 # T449 (#558): gh CLI seam (overridable for hermetic tests). Never call real gh in tests.
 $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 # T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
@@ -4033,6 +4056,22 @@ function Invoke-AgentBudget {
     return @{ Output = $out; ExitCode = $code }
 }
 
+function Release-TaskCompleteGuard {
+    param([string]$HarnessDir, [string]$TaskId)
+    if (-not $TaskId) { return }
+    $guardScript = $script:TaskCompleteGuardScript
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) {
+        $guardScript = Resolve-TaskCompleteGuardScript
+    }
+    if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
+    $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
+    if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
+    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }
+    finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+}
+
 function Acquire-AgentBudgetSlot {
     param([string]$HarnessDir, [string]$Kind, [string]$Owner, [string]$TaskId, [string]$ParentSlot)
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
@@ -4444,6 +4483,83 @@ function Assert-ImplDoneSyntax {
     }
 }
 
+function Get-AcceptanceChecklist {
+    # T565 (issue #731): parse + validate the impl-done acceptance-criteria-to-
+    # artifact checklist (-AcceptanceChecklist). Returns the NORMALIZED
+    # 'AC<index>=<artifact>' string (';' separated), or $null when no checklist
+    # was supplied. Throws on any malformed/uncovering input (fail closed, before
+    # any state/journal/manifest write; the caller journals the refusal).
+    #
+    # Semantics (the exact contract this engine implements):
+    #   1. Criteria source: the task's free-text `accept` field (declared at
+    #      `add -Accept`), split on ';' - trimmed, non-empty fragments are the
+    #      task's acceptance criteria, indexed AC1..ACn in order. A task with no
+    #      `accept` text declares NO criteria.
+    #   2. When criteria ARE declared, a supplied checklist MUST map every one:
+    #      keys are exactly AC1..ACn (each exactly once, none missing, no
+    #      extras; matching is case-insensitive) and every artifact must be
+    #      non-empty. An unmapped criterion is a REFUSAL whose diagnostic names
+    #      the missing key(s) - fail closed.
+    #   3. When NO criteria are declared, a supplied checklist is recorded
+    #      verbatim (free-form, unique keys) as advisory mapping evidence.
+    #   4. When no checklist is supplied and criteria ARE declared, impl-done
+    #      still proceeds (default behavior unchanged) but records the explicit
+    #      marker 'unmapped' on the handoff + checkpoint manifest, so the
+    #      acceptance-mapping gap (E4 class) is auditable instead of silently
+    #      allowed.
+    #   5. Per-entry validation (any failure refuses): exactly one '=', non-empty
+    #      trimmed key and artifact, unique keys, no quote/backtick/control
+    #      characters anywhere in the checklist, and no '..' path traversal in
+    #      an artifact.
+    param([string]$TaskAccept, [string]$Checklist, [string]$TaskId)
+    if ([string]::IsNullOrWhiteSpace($Checklist)) { return $null }
+    foreach ($ch in $Checklist.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -eq 39 -or $c -eq 34 -or $c -eq 96 -or $c -lt 32) {
+            throw "impl-done for '$TaskId': -AcceptanceChecklist contains unsupported quote/control characters."
+        }
+    }
+    $entries = @()
+    $seen = @{}
+    foreach ($raw in ($Checklist -split ';')) {
+        $parts = $raw.Split('=')
+        if ($parts.Count -ne 2) {
+            throw "impl-done for '$TaskId': malformed -AcceptanceChecklist entry '$($raw.Trim())' (expected 'key=artifact', ';' separated)."
+        }
+        $key = $parts[0].Trim()
+        $artifact = $parts[1].Trim()
+        if (-not $key -or -not $artifact) {
+            throw "impl-done for '$TaskId': malformed -AcceptanceChecklist entry '$($raw.Trim())' (key and artifact are both required)."
+        }
+        $keyLower = $key.ToLowerInvariant()
+        if ($seen.ContainsKey($keyLower)) {
+            throw "impl-done for '$TaskId': duplicate -AcceptanceChecklist key '$key' (each acceptance criterion must be mapped exactly once)."
+        }
+        $seen[$keyLower] = $true
+        if ($artifact -match '(^|/)\.\.(/|$)') {
+            throw "impl-done for '$TaskId': -AcceptanceChecklist artifact for '$key' contains path traversal ('..'): $artifact"
+        }
+        $entries += @{ key = $key; artifact = $artifact }
+    }
+    $criteria = @()
+    if (-not [string]::IsNullOrWhiteSpace($TaskAccept)) {
+        $criteria = @(($TaskAccept -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    if ($criteria.Count -gt 0) {
+        $expected = @(1..$criteria.Count | ForEach-Object { "AC$_" })
+        $keys = @($entries | ForEach-Object { $_.key })
+        $missing = @($expected | Where-Object { $_ -notin $keys })
+        if ($missing.Count -gt 0) {
+            throw "impl-done for '$TaskId': acceptance checklist does not cover every acceptance criterion - unmapped: $($missing -join ', ') (each criterion of the task's 'accept' field must be bound to a proving artifact via AC<index>=<artifact>)."
+        }
+        $extra = @($keys | Where-Object { $_ -notin $expected })
+        if ($extra.Count -gt 0) {
+            throw "impl-done for '$TaskId': acceptance checklist maps criteria the task does not declare - unknown: $($extra -join ', ') (declared criteria: $($expected -join ', '))."
+        }
+    }
+    return (@($entries | ForEach-Object { "$($_.key)=$($_.artifact)" }) -join ';')
+}
+
 function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
@@ -4487,6 +4603,24 @@ function Complete-Impl {
             throw "impl-done refused for '$($t.id)': tool-execution receipts incomplete - $verdictLine. Record the real receipts via the 'receipt' verb (dispatch/result/verify, artifact-backed where possible), or report via 'fail'. An UNVERIFIED or FAILED receipt outcome is never accepted as successful completion."
         }
     }
+    # T565 (issue #731): ACCEPTANCE-CRITERIA-TO-ARTIFACT CHECKLIST gate. Every
+    # acceptance criterion declared on the task (`accept` field) must be bound
+    # to the artifact/evidence proving it. A malformed or uncovering checklist
+    # is refused (fail closed) BEFORE any state/journal/manifest write; the
+    # refusal is journalled ('acceptance-gate') so the attempt stays auditable,
+    # mirroring the receipt-gate refusal contract. When no checklist is supplied
+    # and the task declares criteria, impl-done still proceeds (default behavior
+    # unchanged) but records the explicit 'unmapped' marker on the handoff +
+    # checkpoint manifest instead of silently allowing the gap.
+    $checklistNormalized = $null
+    try {
+        $checklistNormalized = Get-AcceptanceChecklist -TaskAccept ([string]$t.accept) -Checklist $AcceptanceChecklist -TaskId $Id
+    } catch {
+        Write-Journal $harnessDir 'acceptance-gate' $t.id "impl-done refused; $($_.Exception.Message)"
+        throw
+    }
+    $hasAcceptCriteria = -not [string]::IsNullOrWhiteSpace([string]$t.accept)
+    $acceptChecklist = if ($checklistNormalized) { $checklistNormalized } elseif ($hasAcceptCriteria) { 'unmapped' } else { $null }
     # I85E (A): the task's INTEGRATION identity (branch + full HEAD commit) is
     # recorded BEFORE integration - -Ref <branch> when given (resolved repo-wide,
     # hard error when unresolvable), else a best-effort probe of the project's
@@ -4525,10 +4659,12 @@ function Complete-Impl {
         branch      = $identity.branch   # I85E: integration identity on the handoff (task-linked)
         commit      = $identity.commit   # (Write-Checkpoint's probe is project-level, unlinked)
         receipts    = $(if ($rOps) { "COMPLETED ($($rOps.Count) op receipt-verified)" } else { $null })   # T032/#84
+        acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
         at          = (Get-Date).ToUniversalTime().ToString('o')
     }
     $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
     if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
+    if ($acceptChecklist) { $hd += " acceptChecklist='$acceptChecklist'" }   # T565/#731
     if ($VerifyNeeds) { $hd += " verifyNeeds='$VerifyNeeds'" }
     if ($Failures) { $hd += " failures='$Failures'" }
     # I85E (B): the per-task checkpoint manifest - the DURABLE artifact joining
@@ -4549,6 +4685,7 @@ function Complete-Impl {
         declaredFiles = @(Normalize-FileList -List ($t.files -join ','))
         changedFiles  = @(Normalize-FileList -List $Files)
         engineVersion = $script:EngineVersion
+        acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
         createdAt     = $manifestAt
         updatedAt     = $manifestAt
         merge         = $null     # stamped by the linkage paths: `event -Type merge`, merge-admission ACCEPT
@@ -5157,6 +5294,8 @@ function Complete-Task {
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
@@ -5242,6 +5381,8 @@ function Fail-Task {
     $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on fail.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.attempts = [int]$t.attempts + 1
     $t.claimedAt = $null
@@ -5415,6 +5556,8 @@ function Block-Task {
     $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Blocked' -Agent ([string]$t.assignedAgent) -Note $Reason
     # T076 (#168): release worker slot on block.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+    # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+    Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
     $t.agentSlot = $null
     $t.blockReason = $Reason
     Set-TaskStatus $State $t 'Blocked' $harnessDir 'block' "reason='$Reason'"
@@ -6463,6 +6606,8 @@ function Reap-StaleTasks {
         $why = [string]$cand.why
         # T076 (#168): release worker slot on reap.
         Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
+        # T579 (#513): release duplicate-dispatch guard in-flight entry + slot.
+        Release-TaskCompleteGuard -HarnessDir $harnessDir -TaskId $t.id
         $t.agentSlot = $null
         $t.status = 'Ready'
         $t.claimedAt = $null
@@ -7100,7 +7245,20 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             -Force requires -Reason - destructive/bypass class, reason journalled; I85B)
   start     -Project <path> -Id ..                      Assigned -> InProgress
   impl-done -Project <path> -Id .. -Files .. -Tests .. [-Commands ..] [-Failures ..]
-            [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]  InProgress -> AwaitingVerification
+            [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
+            [-AcceptanceChecklist AC1=<artifact>;AC2=<artifact>]  InProgress -> AwaitingVerification
+             T565/#731: acceptance-criteria-to-artifact checklist - binds every
+              acceptance criterion of the task's 'accept' field (split on ';',
+              indexed AC1..ACn) to the artifact/evidence proving it. When the
+              task declares criteria, a supplied checklist must cover ALL of
+              them (keys exactly AC1..ACn, each once) - an unmapped criterion
+              is REFUSED (fail closed) and the diagnostic names the missing
+              key(s); malformed entries (no '=', empty key/artifact, duplicate
+              key, unknown key, quote/control characters, '..' traversal) are
+              refused. Recorded on the handoff + checkpoint manifest
+              (acceptChecklist). When no checklist is supplied and the task
+              declares criteria, impl-done still proceeds but records the
+              explicit 'unmapped' marker so the gap stays auditable.
   doc-fix  -Project <path> -Id .. -Files <prose-only paths> -Reason <text> [-Commands ..]
             [-Failures ..] [-Assumptions ..] [-VerifyNeeds ..] [-Ref <branch>]
             T242/#334: orchestrator direct prose edit on an allowlisted prose-only
