@@ -44,17 +44,17 @@ entry denies the `basalt` provider for every session (`provider.use` deny);
 remove the policy and restore Basalt pins only after maintenance as a separate
 owner-directed step. Live agent model assignments (live config
 `%USERPROFILE%\.config\opencode\opencode.json`, verified 2026-12-26):
-- top-level `model` = `commandcode/z-ai/glm-5.3-flash`; `agents.orchestrator.model`,
-  `agents.build.model`, `agents.implementer.model` follow the same schedule-managed
-  pair (OFF-PEAK `commandcode/deepseek/deepseek-v4.1-flash`, peak `commandcode/z-ai/glm-5.3-flash`);
+- top-level `model`, `agents.orchestrator.model`, `agents.build.model`, and
+  `agents.implementer.model` follow the same schedule-managed pair (OFF-PEAK
+  `commandcode/deepseek/deepseek-v4.1-flash`, peak `commandcode/z-ai/glm-5.3-flash`);
 - `agents.plan.model` = `vercel/deepseek/deepseek-v4.1-flash-1214` (Perry
   external-model exception, owner directive 2026-12-26);
-- `agents.time-routed.model`, `agents.orchestrator.model`, `agents.build.model`,
+- top-level `model` (default-on, T912/#830; `-NoGlobalModel` escape hatch) plus
+  `agents.time-routed.model`, `agents.orchestrator.model`, `agents.build.model`,
   `agents.implementer.model` = managed by the scheduled switcher
   (`tools\model-schedule\set-time-routed-model.ps1 -AgentIds 'time-routed,orchestrator,build,implementer'`,
-  T908/#826): OFF-PEAK / holiday-exempt `commandcode/deepseek/deepseek-v4.1-flash`,
-  peak `commandcode/z-ai/glm-5.3-flash`;
-- live top-level `model` stays `commandcode/z-ai/glm-5.3-flash` (not schedule-managed);
+  T908/#826, extended T912/#830): OFF-PEAK / holiday-exempt
+  `commandcode/deepseek/deepseek-v4.1-flash`, peak `commandcode/z-ai/glm-5.3-flash`;
 - `agents.general.model`, `agents.explore.model`, `agents.verifier.model`,
   `agents.documenter.model` = `opencode-go/iceman-contributor-free` (default pin
   for unselected dispatches only);
