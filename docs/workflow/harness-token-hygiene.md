@@ -15,7 +15,7 @@ Always-loaded context is a per-turn tax: every dispatch, verification gate, and 
 | Godot / GUI tool checks | active host overlay skill (`headless-godot-policy` when active); resident `AGENTS.md` invariant 6 (`skills/harness-rules/SKILL.md` Godot overlay pointer) |
 | Human authorization / ledger | `human-auth` skill; `docs/workflow/human-auth.md` |
 | Token audit / context budget | `skills/harness-rules/events/token-audit.md`; `docs/workflow/context-budget.md`; `docs/workflow/cost-practices.md`; `.harness/evidence/token-audit/`; baseline `.harness/evidence/T522/TOKEN-OFFLOAD-REPORT.md` |
-| Credentials / diagnostics | `skills/harness-rules/events/credentials-diagnostics.md`; `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
+| Credentials / diagnostics | `skills/harness-rules/events/credential-safe-diagnostics.md`; `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
 | Defender / new project | `skills/harness-rules/events/new-project-defender.md`; live host `orchestration/docs/workflow/defender-operations.md` (portable: `docs/workflow/windows-defender-guidance.md`); `docs/workflow/project-onboarding.md` |
 | Shift-left investigation follow-through | `skills/harness-rules/events/shift-left.md` |
 
