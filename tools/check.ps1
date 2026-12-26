@@ -52,12 +52,8 @@ $Root = (Resolve-Path -LiteralPath $Root).Path
 #   - tools/worker-model-allocation-tests.ps1 (passes on current main)
 #   - tools/worker-model-availability-probe-tests.ps1 (passes on current main)
 #   - tools/worker-rate-limit-check-tests.ps1 (passes on current main)
-# Class B (env-dep on bare runner per #703; pass locally; kept quarantined until bare-runner proof):
-$script:QuarantinedSuites = @(
-    'tools/factory-project-tests.ps1',
-    'tools/project-scope-policy-tests.ps1',
-    'tools/worker-outage-alert-tests.ps1'
-)
+# Class B (proved hermetic on bare runner in #726 / T553):
+$script:QuarantinedSuites = @()
 function Get-CheckSuites {
     param([string]$Base)
     $found = @()
