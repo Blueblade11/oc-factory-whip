@@ -104,6 +104,9 @@ param(
                               # so a kept worktree branch resolves from the board's repo)
     [string]$Base,            # git base ref - diff derivation for merge-admission
     [string]$Head,            # git head ref - diff derivation for merge-admission
+    [string]$RepairReason,    # merge-admission (T564/#727): MANDATORY documented reason
+                              # for the post-Verified missing-handoff repair path (never
+                              # valid for unverified work; recorded + journalled on ACCEPT)
     # T032 (issue #84): tool-execution receipts (authoritative runtime evidence)
     [string]$ReceiptOps,      # add: expected tool operations (comma-separated;
                               #   each <name>[:verify][~artifact(|artifact)...]; :verify =
@@ -141,7 +144,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.5'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget
+$script:EngineVersion = '2.2.6'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
 # T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
 # completion/failure/block/reap so the task is immediately redispatchable.
@@ -3096,6 +3099,15 @@ function Invoke-MergeAdmission {
     #      paths; dependency manifests) - advisory, recorded on the record;
     #   3. test-coverage evidence: the owning task's impl-done handoff must
     #      carry 'tests' (missing = hard reject); 'commands' absence is a flag.
+    #      T564 (issue #727) repair path: a task that is ALREADY Verified (or
+    #      Completed) whose handoff was lost/incomplete (e.g. a journal rebuild
+    #      never reconstructs the handoff block) can be admitted through the
+    #      DOCUMENTED repair path - mandatory non-empty -RepairReason, a
+    #      post-Verified status, and surviving external verification records on
+    #      the task. The repair is recorded on the admission record and
+    #      journalled; every other missing-handoff case (never-verified /
+    #      in-progress / no reason) still hard-rejects, and repair NEVER
+    #      overrides other reject reasons (overlap, flags are unaffected).
     # Verdict ACCEPT/REJECT with reasons is persisted under
     # .harness\evidence\admission\<id>-<ref>\record.json (linked to task + ref,
     # independently reviewable). REJECT: record persisted (the refusal artifact),
@@ -3146,8 +3158,32 @@ function Invoke-MergeAdmission {
     }
 
     # 3. Test-coverage evidence on the owning task (impl-done handoff, FR-10).
+    #    T564 (issue #727): the repair path is eligible ONLY when the task is
+    #    post-Verified, carries external verification records, AND a mandatory
+    #    non-empty -RepairReason is supplied; anything ambiguous fails closed
+    #    into the normal coverage rejection (a supplied-but-ineligible repair
+    #    attempt is documented on the record, never silently ignored).
     $handoff = $t.handoff
-    if (-not ($handoff -and $handoff.tests)) { $reasons += 'coverage:missing-tests' }
+    $repair = $null
+    $repairAttempted = $false
+    if (-not ($handoff -and $handoff.tests)) {
+        $repairEligible = (
+            $t.status -in @('Verified', 'Completed') -and
+            @($t.verification).Count -gt 0 -and
+            -not [string]::IsNullOrWhiteSpace($RepairReason)
+        )
+        if ($repairEligible) {
+            $repair = [ordered]@{
+                reason         = (([string]$RepairReason).Trim() -replace '\s+', ' ')
+                taskStatus     = [string]$t.status
+                verifiedStages = @(@($t.verification | ForEach-Object { [int]$_['stage'] }) | Sort-Object -Unique)
+            }
+        }
+        else {
+            $reasons += 'coverage:missing-tests'
+            if (-not [string]::IsNullOrWhiteSpace($RepairReason)) { $repairAttempted = $true }
+        }
+    }
     if (-not ($handoff -and $handoff.commands)) { $flags += 'coverage:no-commands-recorded' }
 
     # Verdict + persisted record (the artifact - written for BOTH outcomes so a
@@ -3173,6 +3209,8 @@ function Invoke-MergeAdmission {
             tests    = $(if ($handoff) { [string]$handoff.tests } else { $null })
             commands = $(if ($handoff) { [string]$handoff.commands } else { $null })
         }
+        repair        = $(if ($repair) { $repair } else { $null })          # T564/#727: documented repair evidence (null = none)
+        repairAttempted = $repairAttempted                                 # T564/#727: -RepairReason supplied but ineligible (fail closed)
         reasons       = $reasons
         recordPath    = $recordRel
     }
@@ -3184,7 +3222,12 @@ function Invoke-MergeAdmission {
         throw "merge-admission REJECTED for task '$Id' ref '$Ref' (record: $recordRel): $($reasons -join '; '). Resolve the reasons and re-run."
     }
     # ACCEPT: journal the reference (FR-09 'event' pattern) - the only journal write.
-    Write-Journal $harnessDir 'event' $Id "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    # T564 (issue #727): a repair-path acceptance is auditable in the same event
+    # (repair=yes + the documented reason; quotes stripped, whitespace collapsed
+    # so the reason cannot forge journal structure).
+    $admEvt = "type=merge-admission verdict=ACCEPT ref=$Ref record=$recordRel overlaps=$($overlaps.Count) flags=$($flags.Count)"
+    if ($repair) { $admEvt += " repair=yes repairReason='$(([string]$repair.reason) -replace "'", '')'" }
+    Write-Journal $harnessDir 'event' $Id $admEvt
     # I85E (4.4): link the admission record to the task's checkpoint manifest when
     # one exists (task <-> admission <-> checkpoint linkage). Additive; journal-
     # first - the event above is the authoritative record, the manifest the derived
@@ -7202,7 +7245,13 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         evidence; persists .harness\evidence\admission\
                                                         <id>-<ref>\record.json; REJECT exits non-zero;
                                                         ACCEPT links the record to the task's checkpoint
-                                                        manifest (I85E) when one exists
+                                                        manifest (I85E) when one exists. T564/#727 repair
+                                                        path: a post-Verified task with a LOST impl-done
+                                                        handoff is admitted ONLY with a mandatory
+                                                        -RepairReason + surviving verification records
+                                                        (recorded + journalled); unverified work is never
+                                                        repairable and repair never overrides other
+                                                        reject reasons
   restore   -Project <path> -Id .. [-Check] [-Force -Reason <why>]
                                                         I85E: task-scoped restore of the task's OWNED
                                                         changes from its checkpoint manifest (branch +
