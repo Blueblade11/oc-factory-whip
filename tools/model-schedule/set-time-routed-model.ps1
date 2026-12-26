@@ -23,11 +23,11 @@
         STRICT-direction: dates outside a covered year are never holidays.
       * Everything else (including full weekends) is off-peak.
 
-    Mapping (owner-approved, D-029):
+    Mapping (owner directive 2026-12-26, T903/#812):
         off-peak / holiday-exempt  ->  agents.time-routed.model =
-                                      opencode-go/deepseek-v4.1-flash
+                                      commandcode/deepseek/deepseek-v4.1-flash
         peak window                ->  agents.time-routed.model =
-                                      opencode-go/hy4-flash
+                                      commandcode/z-ai/glm-5.3-flash
 
     Nothing else in the config is touched (precedent: tools\perry-fallback.ps1
     / D-019):
@@ -57,11 +57,12 @@
     Agent whose `model` field is managed. Default: time-routed.
 
 .PARAMETER OffPeakModel
-    Model used when DeepSeek is OFF-peak (or a covered holiday). Default:
-    opencode-go/deepseek-v4.1-flash.
+    Model used when the gate is OFF-peak (or a covered holiday). Default:
+    commandcode/deepseek/deepseek-v4.1-flash (off-peak DeepSeek takeover,
+    owner directive 2026-12-26, T903/#812).
 
 .PARAMETER PeakModel
-    Model used during a DeepSeek PEAK window. Default: opencode-go/hy4-flash.
+    Model used during a DeepSeek PEAK window. Default: commandcode/z-ai/glm-5.3-flash.
 
 .PARAMETER AsOfUtc
     Evaluate the schedule at this UTC instant instead of "now" (accepts
@@ -124,8 +125,8 @@ param(
     [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
     [string]$GateConfigPath = '',
     [string]$AgentId = 'time-routed',
-    [string]$OffPeakModel = 'opencode-go/deepseek-v4.1-flash',
-    [string]$PeakModel = 'opencode-go/hy4-flash',
+    [string]$OffPeakModel = 'commandcode/deepseek/deepseek-v4.1-flash',
+    [string]$PeakModel = 'commandcode/z-ai/glm-5.3-flash',
     [string]$AsOfUtc,
     [string]$Now,
     [switch]$AtBoundary,

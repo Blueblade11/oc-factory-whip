@@ -57,7 +57,7 @@ $fixture = @"
 		},
 		"plan": {
 			"steps": 500,
-			"model": "opencode-go/kimi-k3.1-pro"
+			"model": "vercel/deepseek/deepseek-v4.1-flash-1214"
 		},
 		"general": {
 			"steps": 500,
@@ -104,7 +104,7 @@ function Start-MockGo {
             while ($l.IsListening) {
                 try {
                     $ctx = $l.GetContext()
-                    $body = [System.Text.Encoding]::UTF8.GetBytes('{"data":[{"id":"kimi-k3.1-pro"}]}')
+                    $body = [System.Text.Encoding]::UTF8.GetBytes('{"data":[{"id":"deepseek-v4.1-flash"}]}')
                     $ctx.Response.StatusCode = 200
                     $ctx.Response.ContentType = 'application/json'
                     $ctx.Response.ContentLength64 = $body.Length
@@ -177,14 +177,14 @@ try {
     $code = Invoke-Fallback @{ ProbeUrl = $availableUrl; BackupDir = $bk }
     Assert 'T04 exit 3 (recovery applied)' ($code -eq 3) "got $code"
     $j = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
-    Assert 'T04 plan model = external' ($j.agents.plan.model -eq 'opencode-go/kimi-k3.1-pro') "got '$($j.agents.plan.model)'"
+    Assert 'T04 plan model = external' ($j.agents.plan.model -eq 'vercel/deepseek/deepseek-v4.1-flash-1214') "got '$($j.agents.plan.model)'"
     $t04Hash = Get-FileHashText $cfgPath
     $code = Invoke-Fallback @{ ProbeUrl = $availableUrl; BackupDir = $bk }
     Assert 'T04b steady-state no-op' ($code -eq 0 -and (Get-FileHashText $cfgPath) -eq $t04Hash) "got $code"
 
     # ---- T05: operator-pin guard --------------------------------------------
     Write-Host 'T05 operator-pin guard'
-    $fixtureCustom = $fixture.Replace('"opencode-go/kimi-k3.1-pro"', '"operator/custom-model"')
+    $fixtureCustom = $fixture.Replace('"vercel/deepseek/deepseek-v4.1-flash-1214"', '"operator/custom-model"')
     $cfgPath = New-TestConfig 't05.json' $fixtureCustom
     $h0 = Get-FileHashText $cfgPath
     $code = Invoke-Fallback @{ ProbeUrl = $unavailableUrl; TimeoutSec = 5; BackupDir = (Join-Path $work 'bk-t05') }

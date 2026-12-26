@@ -16,7 +16,7 @@
 
     Coverage:
       T01 off-peak apply        -> deepseek model, exit 2, backup, no other field touched
-      T02 peak apply            -> hy4 model, exit 3
+      T02 peak apply            -> glm-5.3-flash model, exit 3
       T03 boundary sweep        -> 00:59/01:00/03:59/04:00/05:59/06:00/09:59/10:00 UTC
                                    on a non-holiday weekday (start-inclusive, end-exclusive)
       T04 weekend               -> Sat + Sun off-peak
@@ -56,8 +56,8 @@ function Assert {
 }
 
 # ---- constants (must match the script defaults) ----------------------------
-$offModel = 'opencode-go/deepseek-v4.1-flash'
-$peakModel = 'opencode-go/hy4-flash'
+$offModel = 'commandcode/deepseek/deepseek-v4.1-flash'
+$peakModel = 'commandcode/z-ai/glm-5.3-flash'
 
 # ---- fixture (tab-indented, mirrors the live config shape) ------------------
 $fixtureTemplate = @"
@@ -157,11 +157,11 @@ try {
     Assert 'T01 backup created' ($backups.Count -eq 1) "count=$($backups.Count)"
 
     # ---- T02: peak apply ----------------------------------------------------
-    Write-Host 'T02 peak apply -> hy4 model, exit 3'
+    Write-Host 'T02 peak apply -> glm-5.3-flash model, exit 3'
     $cfgPath = New-TestConfig 't02.json' -Model $offModel
     $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t02') }
     Assert 'T02 exit 3 (peak applied)' ($code -eq 3) "got $code"
-    Assert 'T02 model = hy4 flash' ((Get-ModelOf $cfgPath) -eq $peakModel) "got '$(Get-ModelOf $cfgPath)'"
+    Assert 'T02 model = glm-5.3-flash' ((Get-ModelOf $cfgPath) -eq $peakModel) "got '$(Get-ModelOf $cfgPath)'"
 
     # ---- T03: boundary sweep (Wed 2026-12-16, non-holiday) ------------------
     Write-Host 'T03 boundary sweep 00:59/01:00/03:59/04:00/05:59/06:00/09:59/10:00 UTC'
@@ -320,7 +320,7 @@ try {
     Write-Host 'T15 -AtBoundary tolerance: boundary+60s trigger + jitter accepted; far-off fails closed'
     # Observed failure case (2026-12-18 03:01 local = 10:01:00 UTC, Thu): post-peak
     # trigger fired at 10:00 boundary + 60s. With the old strict 60s gate any jitter
-    # failed (exit 1, no write, stale hy4-flash pin). The fix widens tolerance to
+    # failed (exit 1, no write, stale peak-window pin). The fix widens tolerance to
     # cover the 60s scheduled offset + jitter margin (default 120s) while keeping
     # fail-closed behaviour for far-off inputs.
 

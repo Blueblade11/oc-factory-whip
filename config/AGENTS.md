@@ -13,25 +13,55 @@ layer (`config/local/llama-swap/`, router `:8090`, Basalt `:8080` direct
 recovery) with exclusive residency; multi-model dispatch is **disabled by
 default** and delegation is owner-controlled (`docs/workflow/bounded-delegation.md`).
 
-**Current dispatch model policy (owner 2026-12-18, current harness):** subagent
+**Current dispatch model policy (owner routing policy 2026-12-26, T903/#812; base policy 2026-12-19, T140/#261):** subagent
 models are selected **at dispatch time** — never a fixed per-agent pin — with
 `D:\oc-factory-whip\tools\worker-model-select.ps1 -Depth <1|2>`:
 - **Depth 1** (subagent dispatched by the orchestrator / top level): free
   `opencode-go` models in rotation (`opencode-go/beam-contributor`,
   `opencode-go/subq-savant-1.4-free`, `opencode-go/iceman-contributor-free`) →
-  `opencode-go/hy4-flash` → `llama-local/qwen3.5-4b` (local llama.cpp).
-- **Depth 2** (child spawned by a level-1 worker): `opencode-go/hy4-flash` →
-  `llama-local/qwen3.5-4b`.
+  **paid fallback, chosen by the DeepSeek gate schedule** (`tools\deepseek-gate\gate-config.json`):
+  `commandcode/deepseek/deepseek-v4.1-flash` when OFF-PEAK or holiday-exempt,
+  `commandcode/z-ai/glm-5.3-flash` during a peak window; gate unreadable fails
+  open to `glm-5.3-flash`.
+- **Depth 2** (child spawned by a level-1 worker): same shape — free `opencode-go`
+  rotation → the same peak/off-peak paid model.
+- **Escalation (`-Escalation`, hard engineering only):** the same single paid
+  model (off-peak `commandcode/deepseek/deepseek-v4.1-flash`, peak
+  `commandcode/z-ai/glm-5.3-flash`); never automatic, never the default.
+  `opencode-go/deepseek-v4.1-flash` was removed from every chain (owner directive
+  2026-12-26). Local llama.cpp workers (`llama-local/qwen3.5-4b`) are not in any
+  primary dispatch chain (owner directive 2026-12-20); when the desktop-local /
+  tunnel health probe succeeds, local candidates (`basalt/qwen4-local`, etc.) are
+  appended at the **tail** of the fallback chain only (T006/#649 interpretation).
 On a rate limit (429/quota) or model/provider failure, swap to the next entry in
 `fallback_chain` and retry the same brief; record the swap; escalate when the
-chain is exhausted. Full policy: `docs/workflow/worker-model-allocation.md`.
+chain is exhausted. Objective: cheapest, least capable model that reliably
+completes the task; keep briefs narrow / context limited; no worker is sole
+verifier of risky changes. Full policy: `docs/workflow/worker-model-allocation.md`.
 
 While Basalt-Ada maintenance is active, the live config's global `policies`
 entry denies the `basalt` provider for every session (`provider.use` deny);
 remove the policy and restore Basalt pins only after maintenance as a separate
-owner-directed step. The read-only `plan` (Perry) agent remains the documented
-external-model exception, pinned to `opencode-go/kimi-k3.1-pro` (owner directive
-2026-12-17).
+owner-directed step. Live agent model assignments (live config
+`%USERPROFILE%\.config\opencode\opencode.json`, verified 2026-12-26):
+- top-level `model` and `agents.orchestrator.model`, `agents.build.model`,
+  `agents.implementer.model` = `commandcode/z-ai/glm-5.3-flash`;
+- `agents.plan.model` = `vercel/deepseek/deepseek-v4.1-flash-1214` (Perry
+  external-model exception, owner directive 2026-12-26);
+- `agents.time-routed.model` = managed by the scheduled switcher
+  (`tools\model-schedule\set-time-routed-model.ps1`): OFF-PEAK / holiday-exempt
+  `commandcode/deepseek/deepseek-v4.1-flash`, peak `commandcode/z-ai/glm-5.3-flash`;
+- `agents.general.model`, `agents.explore.model`, `agents.verifier.model`,
+  `agents.documenter.model` = `opencode-go/iceman-contributor-free` (default pin
+  for unselected dispatches only);
+- `agents.title.model` = `commandcode/recursive/flint-v1.1:free`.
+- `experimental.subagent_depth` = 2; agent `steps` = 500 (plan/build/general/explore).
+
+The read-only `plan` (Perry) agent remains the documented external-model exception,
+now pinned to `vercel/deepseek/deepseek-v4.1-flash-1214` (Vercel AI Gateway;
+owner directive 2026-12-26, superseding `commandcode/z-ai/glm-5.3-flash` and
+earlier `opencode-go/deepseek-v4.1-flash` (2026-12-18) /
+`opencode-go/kimi-k3.1-pro` (2026-12-17) pins).
 
 ## Agent nicknames (personas)
 
@@ -49,8 +79,7 @@ have no nickname.
 
 | Alias (stable API/routing ID) | OpenCode display name | Pack (`%USERPROFILE%\Basalt-Ada\models\`) | Role |
 |---|---|---|---|
-| `qwen4-local` | `Qwen4 35B-A3B IQ3_XXS` | `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins, restored 2026-12-16 (owner directive); verified IQ3_XXS quantization; MTP drafting, spec 8 |
-| `qwen4-q5-legacy` | `Qwen4 35B-A3B UD-Q5_K_XL` | `Qwen4-35B-A3B-UD-Q5_K_XL.basalt` | Selectable legacy/rollback profile; verified UD-Q5_K_XL quantization; MTP + DFlash2 drafting, spec 8 |
+| `qwen4-local` | `Qwen4 IQ3_XXS (bartowski)` | `Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt` | **Oscar's production inference model** - top-level default `model` + agent pins; IQ3_XXS experts + DFlash 2 drafter, spec 8, kv int8, 262144 context. (Earlier `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt` pack retired 2026-12-20, T156/#268.) |
 | `qwen3.5-4b` (OPTIONAL) | `ggml-org/Qwen3.5-4B-GGUF` (Q4_K_XL blob) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 | `qwen3.5-9b` (OPTIONAL) | `unsloth/Qwen3.5-9B-GGUF` UD-Q4_K_XL (imatrix) — **not** a Basalt pack; served by llama.cpp via llama-swap (`config/local/llama-swap/swap.yaml`) | Bounded worker capability — agent definitions removed 2026-12-16 (issue #105); capability dormant, router entry preserved; delegation **disabled by default**, owner-controlled (D-012) |
 
@@ -58,9 +87,12 @@ Basalt-Ada install: `%USERPROFILE%\Basalt-Ada` (source checkout; start with
 `start-basalt.ps1`; config `basalt_config.json` v2; docs in `docs\`,
 notably `docs\configuration\models.md` for the multi-profile router).
 
-**Perry exception (2026-12-17):** the read-only `plan` agent is pinned to the
-external managed model `opencode-go/kimi-k3.1-pro` (paid) and does not use a Basalt
-profile. If OpenCode Go is unreachable/unavailable, revert `agents.plan.model` to
+**Perry exception (updated 2026-12-26):** the read-only
+`plan` agent is pinned to `vercel/deepseek/deepseek-v4.1-flash-1214` via the
+Vercel AI Gateway (owner directive 2026-12-26, T903/#812; previously
+`commandcode/z-ai/glm-5.3-flash`, earlier `opencode-go/deepseek-v4.1-flash` and
+`opencode-go/kimi-k3.1-pro`) and does not use a Basalt profile. If the Vercel
+gateway is unreachable/unavailable, revert `agents.plan.model` to
 `basalt/qwen4-local` - a one-line config edit; OpenCode hot-reloads. OpenCode v2 has
 no per-agent automatic fallback field; see "Agents".
 
@@ -86,17 +118,19 @@ no per-agent automatic fallback field; see "Agents".
 
 ## Agents
 
-**Model policy (owner 2026-12-18, current harness): every subagent model is
+**Model policy (owner routing policy 2026-12-26, T903/#812; base policy 2026-12-19, T140/#261): every subagent model is
 chosen at dispatch time from the depth chain** (see "Dispatch model policy"
-above; depth 1 free opencode-go rotation → `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`; depth 2 `opencode-go/hy4-flash` →
-`llama-local/qwen3.5-4b`), except the read-only `plan` (Perry) agent, pinned to
-the external `opencode-go/kimi-k3.1-pro`. Historical: the 2026-12-16 baseline
+above; depth 1 & 2: free opencode-go rotation → paid model = off-peak
+`commandcode/deepseek/deepseek-v4.1-flash` / peak `commandcode/z-ai/glm-5.3-flash`
+[gate-decided]; `-Escalation`: the same single paid model; local candidates only
+at the chain tail when the tunnel probe succeeds), except the read-only `plan`
+(Perry) agent, pinned to `vercel/deepseek/deepseek-v4.1-flash-1214`. Historical: the 2026-12-16 baseline
 ran every agent on `basalt/qwen4-local` (Qwen4-35B-A3B GSQ-RCO IQ3_XXS) and
 superseded the 2026-12-13 / 2026-12-18 Basalt profile swaps
 (`backups\q4-swap-20261213\`, `backups\model-restoration-20261216\`).
-`basalt/qwen4-q5-legacy` (UD-Q5_K_XL pack, display `Qwen4 35B-A3B UD-Q5_K_XL`)
-is the selectable legacy/rollback profile, never the default.
+`basalt/qwen4-iq3-legacy` is the remaining selectable legacy/rollback profile,
+never the default. (The `qwen4-q5-legacy` profile was retired and its
+UD-Q5_K_XL pack archived to D: on 2026-12-19.)
 
 - **Build** (implementation, testing, commands), **general** and **explore**
   models come from the dispatch-time chain for the dispatch depth (the
@@ -105,15 +139,16 @@ is the selectable legacy/rollback profile, never the default.
   dispatches — do not treat them as the policy and do not add further fixed
   per-agent model overrides; Perry is the only approved pinned exception.
 - **Plan / Perry** (`agents.plan.model` in `opencode.json`): pinned
-  `opencode-go/kimi-k3.1-pro` (external managed provider, paid; owner-approved
-  2026-12-17 because Perry is rarely called). **Fallback:** if OpenCode Go is
+  `vercel/deepseek/deepseek-v4.1-flash-1214` (Vercel AI Gateway; owner
+  directive 2026-12-26, T903/#812, superseding `commandcode/z-ai/glm-5.3-flash`
+  and earlier pins). **Fallback:** if the Vercel gateway is
   unreachable or unavailable, set `agents.plan.model` back to
   `basalt/qwen4-local` — a one-line edit; OpenCode hot-reloads config. OpenCode v2
   has no per-agent automatic model fallback field (the config schema defines agent
   `model` as single-valued), so the fallback is applied by the watcher script
-  `tools\perry-fallback.ps1` (T058, D-019) — probe OpenCode Go, rewrite only
-  `agents.plan.model`; the manual one-line revert remains the last-resort
-  override.
+  `tools\perry-fallback.ps1` (T058, D-019; probes
+  `https://ai-gateway.vercel.sh/v1/models`, rewrites only `agents.plan.model`); the
+  manual one-line revert remains the last-resort override.
 - **Orchestrator** (`agents\orchestrator.md`): mode all; does not delegate to
   Build/Plan directly. It selects the model for every subagent it dispatches
   from the depth-1 chain and swaps to the next entry on rate limit/failure.
@@ -122,7 +157,7 @@ is the selectable legacy/rollback profile, never the default.
   passed explicitly by the caller as the subagent `model`. With no explicit
   model they fall back to the configured agent default pin (a free model).
 - `basalt/qwen4-local` remains the historical production baseline and is blocked
-  during maintenance; `qwen4-q5-legacy` (Qwen4-35B-A3B UD-Q5_K_XL) is the
+  during maintenance; `qwen4-iq3-legacy` is the
   selectable legacy/rollback profile. Pack-specific rollback procedures live
   with the Basalt-Ada documentation.
 
@@ -132,7 +167,7 @@ still causes no Basalt router model swaps (and Perry does not consume Basalt VRA
 An existing session may still keep its stored model (reselect the model if a
 session was started on another profile).
 
-**Perry (`plan`) external-model exception + automatic Basalt fallback:** trigger `tools\perry-fallback.ps1` when OpenCode Go is unreachable (rewrites only `agents.plan.model`); see script header for deploy/operate. Manual revert: set `agents.plan.model` to `basalt/qwen4-local`.
+**Perry (`plan`) external-model exception + automatic Basalt fallback:** trigger `tools\perry-fallback.ps1` when the Vercel AI Gateway is unreachable (rewrites only `agents.plan.model` to `basalt/qwen4-local`; recovers when the gateway returns); see script header for deploy/operate. Manual revert: set `agents.plan.model` to `basalt/qwen4-local`.
 
 - The retired `specialist-light` / `specialist-coder` agents (Ollama-exclusive)
   are in `orchestration\retired\agents\` — do not use or re-point them;

@@ -7,17 +7,19 @@
 .DESCRIPTION
     OpenCode v2 defines an agent `model` as a single value - there is no per-agent
     fallback field, and an unavailable model fails with "Model unavailable".
-    OpenCode Go (`opencode-go`) is the one owner-approved external exception for
-    Perry (`opencode-go/kimi-k3.1-pro`, D-018); every other agent and the
-    top-level default stay on `basalt/qwen4-local`.
+    The Vercel AI Gateway (`vercel`) is the one owner-approved external exception
+    for Perry (`vercel/deepseek/deepseek-v4.1-flash-1214`, owner directive
+    2026-12-26, T903/#812, superseding the 2026-12-26 `commandcode/z-ai/glm-5.3-flash`
+    default and the earlier `opencode-go/deepseek-v4.1-flash` (2026-12-18) /
+    `opencode-go/kimi-k3.1-pro` (2026-12-17) pins); every other agent and the
+    top-level default stay on the local/default models.
 
-    This script probes OpenCode Go reachability with a FREE, no-inference GET of
-    the public models endpoint (https://opencode.ai/inference/go/v1/models -
-    no completions, no auth, no keys touched) and then rewrites exactly ONE
-    field of the OpenCode config:
+    This script probes the external provider reachability with a FREE,
+    no-inference GET of the provider's public models endpoint - no completions,
+    no auth, no keys touched; nothing else is touched:
 
-        agents.plan.model = <external model>   when OpenCode Go is reachable
-        agents.plan.model = <fallback model>   when OpenCode Go is unavailable
+        agents.plan.model = <external model>   when the gateway is reachable
+        agents.plan.model = <fallback model>   when the gateway is unavailable
 
     OpenCode watches its config files and hot-reloads them (no restart needed;
     same mechanism as the D-015 deepseek gate). Nothing else is touched:
@@ -52,13 +54,15 @@
     Agent whose `model` field is managed. Default: plan.
 
 .PARAMETER ExternalModel
-    Model used when OpenCode Go is reachable. Default: opencode-go/kimi-k3.1-pro.
+    Model used when the gateway is reachable. Default: vercel/deepseek/deepseek-v4.1-flash-1214
+    (Perry pin, owner directive 2026-12-26, T903/#812).
 
 .PARAMETER FallbackModel
-    Model used when OpenCode Go is unreachable. Default: basalt/qwen4-local.
+    Model used when the gateway is unreachable. Default: basalt/qwen4-local.
 
 .PARAMETER ProbeUrl
-    Reachability probe URL. Default: https://opencode.ai/inference/go/v1/models
+    Reachability probe URL. Default: https://ai-gateway.vercel.sh/v1/models
+    (free, unauthenticated GET; any 2xx = reachable).
     (public models listing; free; no inference). Override for offline tests
     (e.g. a local mock) or if the endpoint moves.
 
@@ -111,9 +115,9 @@
 param(
     [string]$ConfigPath = (Join-Path $env:USERPROFILE '.config\opencode\opencode.json'),
     [string]$AgentId = 'plan',
-    [string]$ExternalModel = 'opencode-go/kimi-k3.1-pro',
+    [string]$ExternalModel = 'vercel/deepseek/deepseek-v4.1-flash-1214',
     [string]$FallbackModel = 'basalt/qwen4-local',
-    [string]$ProbeUrl = 'https://opencode.ai/inference/go/v1/models',
+    [string]$ProbeUrl = 'https://ai-gateway.vercel.sh/v1/models',
     [int]$TimeoutSec = 10,
     [string]$BackupDir,
     [switch]$ProbeOnly,

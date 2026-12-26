@@ -81,7 +81,7 @@ Assert 'next_selection preview did not advance rotation' (-not (Test-Path -Liter
 
 # --- T02: selector honors the checker-written cooldown state ---
 [System.IO.File]::WriteAllText((Join-Path $work 'unreach.txt'), 'UNREACHABLE')
-$selOut = & $selectScript -RegistryDir $regDir -Now $now -WorkerHealthFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now -WorkerHealthFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 -LeaseStatePath (Join-Path $work 'lease-t02.json') 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'selector skips cooled free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
 Assert 'selector chain excludes cooled free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
@@ -136,11 +136,185 @@ $st7 = Get-Content -LiteralPath $cd7 -Raw | ConvertFrom-Json
 Assert 'expired entry pruned on write' ($null -eq $st7.models.'opencode-go/old-model')
 Assert 'new entry kept' ($st7.models.'opencode-go/free-a' -ne $null)
 
-# --- T07: next_selection for depth 1 skips cooling hy4 when free models also cooling ---
+# --- T07: next_selection for depth 1 skips cooling models (free rotation -> local worker -> hy4-flash fallback) ---
 $cd8 = Join-Path $stateDir 'cooldown8.json'
-$out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') 2>&1
+$out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','commandcode/z-ai/glm-5.3-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') 2>&1
 $r8 = $out | ConvertFrom-Json
-Assert 'next priority after cooling free+hy4 is local llama' ($r8.next_selection.selected_model -eq 'llama-local/qwen3.5-4b' -and $r8.next_selection.tier -eq 'local')
+Assert 'next priority after cooling free+hy4 is the off-peak paid fallback' ($r8.next_selection.selected_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $r8.next_selection.tier -eq 'deepseek-flash')
+$cd9 = Join-Path $stateDir 'cooldown9.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cd9 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','llama-local/qwen3.5-4b' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot9.json') 2>&1
+$r9 = $out | ConvertFrom-Json
+Assert 'next priority after cooling free+local is the off-peak paid fallback' ($r9.next_selection.selected_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $r9.next_selection.tier -eq 'deepseek-flash')
+
+Assert 'next priority after cooling free+local is the off-peak paid fallback (dup)' ($r9.next_selection.selected_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $r9.next_selection.tier -eq 'deepseek-flash')
+
+# --- T08: free-tier no-progress timeout (owner 2026-12-19) ---
+# ses_timeout = active subagent on free-a, last activity 12:30 (30 min before now)
+# ses_fresh  = active subagent on free-b, last activity 12:58 (2 min before now)
+$u1230 = UnixMs '2026-12-17T12:30:00Z'
+$sessionsTimeout = Join-Path $work 'sessions-timeout.json'
+$activeTimeout = Join-Path $work 'active-timeout.json'
+$msgTimeout = Join-Path $work 'messages-timeout'
+New-Item -ItemType Directory -Force -Path $msgTimeout | Out-Null
+[System.IO.File]::WriteAllText($sessionsTimeout, '{ "data": [
+  { "id":"ses_timeout", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1230 + ', "updated":' + $u1230 + ' } },
+  { "id":"ses_fresh", "parentID":"ses_parent", "agent":"verifier", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1258 + ', "updated":' + $u1258 + ' } },
+  { "id":"ses_root2", "parentID":null, "agent":"orchestrator", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1000 + ', "updated":' + $u1000 + ' } }
+] }')
+[System.IO.File]::WriteAllText($activeTimeout, '{ "data": { "ses_timeout":{ "type":"running" }, "ses_fresh":{ "type":"running" }, "ses_root2":{ "type":"running" } } }')
+[System.IO.File]::WriteAllText((Join-Path $msgTimeout 'ses_timeout.json'), '{ "data": [ { "id":"m1", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1230 + ', "completed":' + $u1230 + ' }, "content":[] } ] }')
+[System.IO.File]::WriteAllText((Join-Path $msgTimeout 'ses_fresh.json'), '{ "data": [ { "id":"m2", "type":"assistant", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1258 + ', "completed":' + $u1258 + ' }, "content":[] } ] }')
+$cdTimeout = Join-Path $stateDir 'cooldown-timeout.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdTimeout -SessionsFixturePath $sessionsTimeout -ActiveFixturePath $activeTimeout -MessagesFixtureDir $msgTimeout -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-timeout.json') -TimeoutMinutes 20 2>&1
+Assert 'timeout checker exits 0' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
+$rt = $out | ConvertFrom-Json
+Assert 'timeouts detected = 1' ($rt.timeouts_detected -eq 1) ("got=$($rt.timeouts_detected)")
+Assert 'stalled session recorded' ($rt.stalled_sessions[0].session -eq 'ses_timeout')
+Assert 'timeout cooled free-a' ((@($rt.cooled_this_check | ForEach-Object { $_.model })) -contains 'opencode-go/free-a')
+Assert 'timeout source = timeout:ses_timeout' ((Get-Content -LiteralPath $cdTimeout -Raw | ConvertFrom-Json).models.'opencode-go/free-a'.source -eq 'timeout:ses_timeout')
+Assert 'timeout cooldown = 60 min (14:00Z)' ((IsoStr (Get-Content -LiteralPath $cdTimeout -Raw | ConvertFrom-Json).models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
+Assert 'fresh free-b not cooled' ($null -eq (Get-Content -LiteralPath $cdTimeout -Raw | ConvertFrom-Json).models.'opencode-go/free-b')
+Assert 'root session not timed out' ((@($rt.stalled_sessions | ForEach-Object { $_.session })) -notcontains 'ses_root2')
+Assert 'next_selection rotates past stalled free-a' ($rt.next_selection.selected_model -eq 'opencode-go/free-b')
+Assert 'timeout note recorded' ((@($rt.notes) -join ' ') -match 'free-tier timeout')
+# -TimeoutMinutes 0 disables the monitor
+$cdDisabled = Join-Path $stateDir 'cooldown-timeout-off.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdDisabled -SessionsFixturePath $sessionsTimeout -ActiveFixturePath $activeTimeout -MessagesFixtureDir $msgTimeout -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-timeout-off.json') -TimeoutMinutes 0 -NoNextSelection 2>&1
+$rd = $out | ConvertFrom-Json
+Assert 'TimeoutMinutes 0 disables monitor' ($rd.timeouts_detected -eq 0 -and @($rd.cooled_this_check).Count -eq 0)
+# non-free model (hy4-flash) is not timeout-monitored
+$sessionsPaid = Join-Path $work 'sessions-paid.json'
+$activePaid = Join-Path $work 'active-paid.json'
+$msgPaid = Join-Path $work 'messages-paid'
+New-Item -ItemType Directory -Force -Path $msgPaid | Out-Null
+[System.IO.File]::WriteAllText($sessionsPaid, '{ "data": [ { "id":"ses_paid", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"hy4-flash", "providerID":"opencode-go" }, "time":{ "created":' + $u1230 + ', "updated":' + $u1230 + ' } } ] }')
+[System.IO.File]::WriteAllText($activePaid, '{ "data": { "ses_paid":{ "type":"running" } } }')
+[System.IO.File]::WriteAllText((Join-Path $msgPaid 'ses_paid.json'), '{ "data": [ { "id":"m3", "model":{ "id":"hy4-flash", "providerID":"opencode-go" }, "time":{ "created":' + $u1230 + ', "completed":' + $u1230 + ' }, "content":[] } ] }')
+$cdPaid = Join-Path $stateDir 'cooldown-paid.json'
+$out = & $checkScript -Now $now -CooldownStatePath $cdPaid -SessionsFixturePath $sessionsPaid -ActiveFixturePath $activePaid -MessagesFixtureDir $msgPaid -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-paid.json') -TimeoutMinutes 20 -NoNextSelection 2>&1
+$rp = $out | ConvertFrom-Json
+Assert 'paid model not timeout-monitored' ($rp.timeouts_detected -eq 0 -and @($rp.cooled_this_check).Count -eq 0)
+# already-cooling free model is not re-cooled by timeout
+$cdAlready = Join-Path $stateDir 'cooldown-already.json'
+[System.IO.File]::WriteAllText($cdAlready, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"2026-12-17T12:45:00Z","cool_off_until":"2026-12-17T13:30:00Z","source":"test" } } }')
+$out = & $checkScript -Now $now -CooldownStatePath $cdAlready -SessionsFixturePath $sessionsTimeout -ActiveFixturePath $activeTimeout -MessagesFixtureDir $msgTimeout -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-already.json') -TimeoutMinutes 20 -NoNextSelection 2>&1
+$ra = $out | ConvertFrom-Json
+Assert 'already-cooling model not re-cooled by timeout' ($ra.timeouts_detected -eq 0)
+Assert 'existing later expiry preserved' ((IsoStr (Get-Content -LiteralPath $cdAlready -Raw | ConvertFrom-Json).models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T13:30:00Z')
+
+# --- T843 (#941): automated swap for active 429 subagents (fixture + fake opencode binary) ---
+$fakeBin = Join-Path $work 'fake-opencode.ps1'
+$fakeCode = @'
+$cliArgs = @($args)
+$logPath = $env:OPENCODE_FAKE_LOG
+if ($logPath) { Add-Content -LiteralPath $logPath -Value ($cliArgs -join ' ') }
+if ($cliArgs -contains 'interrupt') { Write-Output '{"interrupted":true}'; return }
+if ($cliArgs -contains 'model') { return }
+if ($cliArgs -contains 'prompt') { Write-Output '{"data":{"id":"msg_autoswap_test"}}'; return }
+Write-Output '{}'
+'@
+[System.IO.File]::WriteAllText($fakeBin, $fakeCode)
+
+$swapSessions = Join-Path $work 'sessions-swap.json'
+$swapActive = Join-Path $work 'active-swap.json'
+$swapMsgDir = Join-Path $work 'messages-swap'
+New-Item -ItemType Directory -Force -Path $swapMsgDir | Out-Null
+[System.IO.File]::WriteAllText($swapSessions, '{ "data": [
+  { "id":"ses_swap", "parentID":"ses_parent", "agent":"implementer", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } },
+  { "id":"ses_short", "parentID":"ses_parent", "agent":"verifier", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } },
+  { "id":"ses_idle_429", "parentID":"ses_parent", "agent":"verifier", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }
+] }')
+[System.IO.File]::WriteAllText($swapActive, '{ "data": { "ses_swap":{ "type":"running" }, "ses_short":{ "type":"running" } } }')
+function Write-SwapMsg([string]$Sid, [long]$AtMs, [long]$RetryAfterMs) {
+    $json = '{ "data": [ ' +
+        '{ "id":"m0", "type":"user", "time":{ "created":' + $u1255 + ' }, "text":"TASK-BRIEF-T843 swap test brief" }, ' +
+        '{ "id":"m1", "type":"assistant", "agent":"implementer", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $AtMs + ' }, "retry":{ "attempt":9, "at":' + $AtMs + ', "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":' + $RetryAfterMs + ' } } } ' +
+        '] }'
+    [System.IO.File]::WriteAllText((Join-Path $swapMsgDir "$Sid.json"), $json)
+}
+Write-SwapMsg 'ses_swap' $u1258 10541000      # active subagent, 429 retry ~2.9h -> swap
+Write-SwapMsg 'ses_short' $u1258 30000        # active subagent, 429 retry 30s <= 2min threshold -> no swap
+Write-SwapMsg 'ses_idle_429' $u1258 9000000    # NOT active, long 429 -> cooled only, no swap
+$fakeLog = Join-Path $work 'fake-opencode.log'
+$env:OPENCODE_FAKE_LOG = $fakeLog
+$swapState = Join-Path $work 'worker-model-swaps.json'
+$swapLease = Join-Path $work 'worker-model-lease.json'
+$swapRot = Join-Path $work 'worker-model-rotation.json'
+$swapCd = Join-Path $work 'worker-model-cooldown.json'
+$out = & $checkScript -Now $now -CooldownStatePath $swapCd -SwapStatePath $swapState -LeaseStatePath $swapLease -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath $swapRot -OpenCodeBin $fakeBin -NoNextSelection 2>&1
+Assert 'swap checker exits 0' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
+$rs = $out | ConvertFrom-Json
+Assert 'swap: 3 rate limits detected' ($rs.rate_limits_detected -eq 3) ("got=$($rs.rate_limits_detected)")
+Assert 'swap: exactly 1 swap action (active long 429 only)' (@($rs.swaps).Count -eq 1) ("got=$(@($rs.swaps).Count)")
+$sw = @($rs.swaps)[0]
+Assert 'swap: session is ses_swap' ($sw.session -eq 'ses_swap')
+Assert 'swap: from free-a to free-b' ($sw.from_model -eq 'opencode-go/free-a' -and $sw.to_model -eq 'opencode-go/free-b')
+Assert 'swap: status swapped, interrupted, redispatched' ($sw.status -eq 'swapped' -and $sw.interrupted -eq $true -and $sw.redispatched -eq $true)
+Assert 'swap: short-retry active session not interrupted' (-not (@($rs.swaps | ForEach-Object { $_.session }) -contains 'ses_short'))
+Assert 'swap: inactive long-429 session not swapped' (-not (@($rs.swaps | ForEach-Object { $_.session }) -contains 'ses_idle_429'))
+Assert 'swap: fake log written' (Test-Path -LiteralPath $fakeLog)
+$fakeLines = @(Get-Content -LiteralPath $fakeLog)
+Assert 'swap: exactly 3 API calls recorded (interrupt, model, prompt)' ($fakeLines.Count -eq 3) ("got=$($fakeLines.Count): $($fakeLines -join ' || ')")
+Assert 'swap: interrupt call recorded' ($fakeLines[0] -match '^api post /api/session/ses_swap/interrupt$')
+Assert 'swap: model switch recorded with free-b' ($fakeLines[1] -match '^api post /api/session/ses_swap/model --data ' -and $fakeLines[1] -match '"providerID":"opencode-go"' -and $fakeLines[1] -match '"id":"free-b"')
+Assert 'swap: prompt resends brief verbatim with msg_ id' ($fakeLines[2] -match '^api post /api/session/ses_swap/prompt --data ' -and $fakeLines[2] -match 'TASK-BRIEF-T843 swap test brief' -and $fakeLines[2] -match '"id":"msg_autoswap_[0-9a-f]{12}"')
+Assert 'swap: swap journal state written' (Test-Path -LiteralPath $swapState)
+$swState = Get-Content -LiteralPath $swapState -Raw | ConvertFrom-Json
+Assert 'swap: journal records ses_swap swapped to free-b' ($swState.sessions.ses_swap.swaps[0].status -eq 'swapped' -and $swState.sessions.ses_swap.swaps[0].to_model -eq 'opencode-go/free-b' -and $swState.sessions.ses_swap.swaps[0].event_key.Length -gt 0)
+Assert 'swap: selector leased the handed-out free-b' ((Test-Path -LiteralPath $swapLease) -and ((Get-Content -LiteralPath $swapLease -Raw | ConvertFrom-Json).leases.'opencode-go/free-b'.model -eq 'opencode-go/free-b'))
+Assert 'swap: failed model free-a cooled' ((@($rs.cooled_this_check | ForEach-Object { $_.model })) -contains 'opencode-go/free-a')
+
+# idempotency: same 429 event on next tick is not swapped again (no duplicate API calls/state entries)
+$out = & $checkScript -Now $now -CooldownStatePath $swapCd -SwapStatePath $swapState -LeaseStatePath $swapLease -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath $swapRot -OpenCodeBin $fakeBin -NoNextSelection 2>&1
+$rs2 = $out | ConvertFrom-Json
+Assert 'swap: repeat tick exits 0' ($LASTEXITCODE -eq 0)
+Assert 'swap: repeat tick deduped as already_swapped' (@($rs2.swaps).Count -eq 1 -and @($rs2.swaps)[0].status -eq 'already_swapped' -and @($rs2.swaps)[0].interrupted -eq $false)
+Assert 'swap: repeat tick makes no new API calls' (@(Get-Content -LiteralPath $fakeLog).Count -eq 3) ("got=$(@(Get-Content -LiteralPath $fakeLog).Count)")
+$swState2 = Get-Content -LiteralPath $swapState -Raw | ConvertFrom-Json
+Assert 'swap: journal not duplicated on repeat tick' (@($swState2.sessions.ses_swap.swaps).Count -eq 1)
+
+# -NoSwap dry-run: detection + candidate reported, no interrupt/switch/prompt calls, no journal/lease
+$dryLog = Join-Path $work 'fake-opencode-dry.log'
+$env:OPENCODE_FAKE_LOG = $dryLog
+$dryState = Join-Path $work 'worker-model-swaps-dry.json'
+$dryCd = Join-Path $work 'worker-model-cooldown-dry.json'
+$out = & $checkScript -Now $now -CooldownStatePath $dryCd -SwapStatePath $dryState -LeaseStatePath (Join-Path $work 'lease-dry.json') -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-dry.json') -OpenCodeBin $fakeBin -NoSwap -NoNextSelection 2>&1
+Assert 'NoSwap checker exits 0' ($LASTEXITCODE -eq 0)
+$rdry = $out | ConvertFrom-Json
+Assert 'NoSwap reports dry_run swap candidate' (@($rdry.swaps).Count -eq 1 -and @($rdry.swaps)[0].status -eq 'dry_run' -and @($rdry.swaps)[0].to_model -eq $null -and $rdry.no_swap -eq $true)
+Assert 'NoSwap makes no API calls' (-not (Test-Path -LiteralPath $dryLog))
+Assert 'NoSwap writes no swap journal' (-not (Test-Path -LiteralPath $dryState))
+
+# fixture mode without explicit -OpenCodeBin is also read-only (safety)
+$noBinLog = Join-Path $work 'fake-opencode-nobin.log'
+$env:OPENCODE_FAKE_LOG = $noBinLog
+$out = & $checkScript -Now $now -CooldownStatePath (Join-Path $work 'cooldown-nobin.json') -SwapStatePath (Join-Path $work 'swaps-nobin.json') -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-nobin.json') -NoNextSelection 2>&1
+$rnb = $out | ConvertFrom-Json
+Assert 'fixture mode without -OpenCodeBin suppresses swap (dry_run)' ($LASTEXITCODE -eq 0 -and @($rnb.swaps).Count -eq 1 -and @($rnb.swaps)[0].status -eq 'dry_run')
+Assert 'fixture mode without -OpenCodeBin writes no journal/log' (-not (Test-Path -LiteralPath (Join-Path $work 'swaps-nobin.json')) -and -not (Test-Path -LiteralPath $noBinLog))
+
+# swap cap enforced: pre-seeded swap count at cap blocks further swaps
+$capState = Join-Path $work 'worker-model-swaps-cap.json'
+$capJson = '{ "schema_version":"1.0","updated_at":"' + $now + '","sessions":{ "ses_swap":{ "swaps":[ { "at":"' + $now + '","event_key":"older-event","from_model":"opencode-go/free-a","to_model":"opencode-go/free-b","status":"swapped","interrupted":true,"redispatched":true } ] } } }'
+[System.IO.File]::WriteAllText($capState, $capJson)
+$capLog = Join-Path $work 'fake-opencode-cap.log'
+$env:OPENCODE_FAKE_LOG = $capLog
+$out = & $checkScript -Now $now -CooldownStatePath (Join-Path $work 'cooldown-cap.json') -SwapStatePath $capState -LeaseStatePath (Join-Path $work 'lease-cap.json') -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-cap.json') -OpenCodeBin $fakeBin -MaxSwapsPerSession 1 -NoNextSelection 2>&1
+$rcap = $out | ConvertFrom-Json
+Assert 'swap cap: checker exits 0' ($LASTEXITCODE -eq 0)
+Assert 'swap cap: candidate capped, not swapped' (@($rcap.swaps).Count -eq 1 -and @($rcap.swaps)[0].status -eq 'capped' -and @($rcap.swaps)[0].to_model -eq $null)
+Assert 'swap cap: no API calls when capped' (-not (Test-Path -LiteralPath $capLog))
+Assert 'swap cap: journal unchanged when capped' ((Get-Content -LiteralPath $capState -Raw) -eq $capJson)
+Assert 'swap cap: note recorded' ((@($rcap.notes) -join ' ') -match 'swap capped')
+
+# default threshold 120000ms: retryAfterMs below threshold does not swap (explicit setting honored)
+$thrLog = Join-Path $work 'fake-opencode-thr.log'
+$env:OPENCODE_FAKE_LOG = $thrLog
+$out = & $checkScript -Now $now -CooldownStatePath (Join-Path $work 'cooldown-thr.json') -SwapStatePath (Join-Path $work 'swaps-thr.json') -LeaseStatePath (Join-Path $work 'lease-thr.json') -SessionsFixturePath $swapSessions -ActiveFixturePath $swapActive -MessagesFixtureDir $swapMsgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-thr.json') -OpenCodeBin $fakeBin -SwapThresholdMs 999999999 -NoNextSelection 2>&1
+$rthr = $out | ConvertFrom-Json
+Assert 'threshold: raising threshold suppresses swap candidate' ($LASTEXITCODE -eq 0 -and @($rthr.swaps).Count -eq 0 -and -not (Test-Path -LiteralPath $thrLog))
+
+Remove-Item Env:\OPENCODE_FAKE_LOG -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"

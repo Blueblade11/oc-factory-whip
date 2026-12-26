@@ -97,60 +97,60 @@ $workerHealthy = Join-Path $work 'worker_healthy.txt'
 $rotPath = Join-Path $work 'rotation-state.json'
 $noCooldown = Join-Path $work 'cooldown-none.json'
 
-# depth 1: free models in rotation, then hy4-flash, then local llama
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+# depth 1: free models in rotation, then glm-5.3-flash (local llama removed by owner directive 2026-12-20)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
 Assert 'selector exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
 Assert 'depth defaults to 1' ($sel.depth -eq 1)
 Assert 'depth1 tier free-rotation' ($sel.tier -eq 'free-rotation')
 Assert 'depth1 first free in registry order' ($sel.selected_model -eq 'opencode-go/free-a')
-Assert 'depth1 chain free-a,free-b,hy4,local' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'depth1 chain free-a,free-b,hy4' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,commandcode/z-ai/glm-5.3-flash')
 Assert 'depth1 rotation_index 0' ($sel.rotation_index -eq 0)
 Assert 'depth1 rotation_count 2' ($sel.rotation_count -eq 2)
 Assert 'depth1 local probe reachable recorded' ($sel.local_availability.llama.reachable -eq $true)
 
 # second call rotates cursor to the next free model
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'rotation advances selected model to free-b' ($sel.selected_model -eq 'opencode-go/free-b')
 Assert 'rotation advances rotation_index to 1' ($sel.rotation_index -eq 1)
-Assert 'rotated chain wraps around' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,opencode-go/free-a,opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'rotated chain wraps around' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,opencode-go/free-a,commandcode/z-ai/glm-5.3-flash')
 
 # third call wraps back to free-a
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'rotation wraps back to free-a' ($sel.selected_model -eq 'opencode-go/free-a')
 
 # exclude a rate-limited free model -> next free model selected, excluded model absent
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/free-a' 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/free-a' 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'excluded model skipped (free-b leads)' ($sel.selected_model -eq 'opencode-go/free-b')
 Assert 'excluded model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
 
-# depth 2: hy4-flash then local llama, never free models
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 2>&1
+# depth 2: free-model rotation, then glm-5.3-flash (owner directive 2026-12-20)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 2>&1
 Assert 'depth2 exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
-Assert 'depth2 tier hy4-flash' ($sel.tier -eq 'hy4-flash')
-Assert 'depth2 selected hy4-flash' ($sel.selected_model -eq 'opencode-go/hy4-flash')
-Assert 'depth2 chain hy4 then local only' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,llama-local/qwen3.5-4b')
-Assert 'depth2 excludes free models' ((@($sel.fallback_chain) -join ',') -notmatch 'free-')
-Assert 'depth2 rotation_index null' ($null -eq $sel.rotation_index)
+Assert 'depth2 tier free-rotation' ($sel.tier -eq 'free-rotation')
+Assert 'depth2 selected first free model' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'depth2 chain free-a,free-b,hy4' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,commandcode/z-ai/glm-5.3-flash')
+Assert 'depth2 has no local llama' ((@($sel.fallback_chain) -join ',') -notmatch 'llama-local')
+Assert 'depth2 rotation_index 0' ($sel.rotation_index -eq 0)
 
-# exclude hy4-flash at depth 2 -> local llama selected
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 -ExcludeModel 'opencode-go/hy4-flash' 2>&1
+# exclude a free model at depth 2 -> next free model selected
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -Depth 2 -ExcludeModel 'opencode-go/free-a' 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'depth2 hy4 excluded -> local selected' ($sel.selected_model -eq 'llama-local/qwen3.5-4b' -and $sel.tier -eq 'local')
+Assert 'depth2 free-a excluded -> free-b selected' ($sel.selected_model -eq 'opencode-go/free-b' -and $sel.tier -eq 'free-rotation')
 
-# no eligible free entry (empty registry) -> hy4-flash then local
+# no eligible free entry (empty registry) -> glm-5.3-flash fallback only
 $regNone = Join-Path $work 'regNone'
 New-Item -ItemType Directory -Force -Path $regNone | Out-Null
 '{ "schema_version":"1.0","max_age_days":7,"entries":[] }' | Set-Content (Join-Path $regNone 'infinite-quota-registry.json')
 '{ "schema_version":"1.0","max_age_days":7,"audit_at":"2020-01-01T00:00:00Z","top_three":[] }' | Set-Content (Join-Path $regNone 'cheaper-models-audit.json')
-$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerUnreach -RotationStatePath $rotPath 2>&1
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerUnreach -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'no free registry -> hy4-flash selected' ($sel.selected_model -eq 'opencode-go/hy4-flash' -and $sel.tier -eq 'hy4-flash')
-Assert 'no free registry -> chain hy4 then local' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,llama-local/qwen3.5-4b')
+Assert 'no free registry -> glm-5.3-flash selected' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+Assert 'no free registry -> chain hy4 only' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash')
 Assert 'unreachable local probe recorded' ($sel.local_availability.llama.reachable -eq $false)
 
 # stale tier1 entry is skipped (not in chain)
@@ -160,13 +160,13 @@ $infStale = Get-Content (Join-Path $regDir 'infinite-quota-registry.json') | Con
 foreach ($e in $infStale.entries) { if ($e.model_id -eq 'free-a') { $e.last_verified_at = '2020-01-01T00:00:00Z'; $e.eligibility_status='eligible' } else { $e.eligibility_status='ineligible' } }
 $infStale | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $regStale 'infinite-quota-registry.json')
 Copy-Item (Join-Path $regDir 'cheaper-models-audit.json') (Join-Path $regStale 'cheaper-models-audit.json')
-$selOut = & $selectScript -RegistryDir $regStale -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
+$selOut = & $selectScript -RegistryDir $regStale -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'stale tier1 skipped -> hy4-flash' ($sel.tier -eq 'hy4-flash')
+Assert 'stale tier1 skipped -> glm-5.3-flash fallback' ($sel.tier -eq 'glm-5.3-flash' -and $sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash')
 Assert 'stale free model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
 
 # exclude every candidate -> tier none, non-zero, escalate message
-$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'opencode-go/hy4-flash','llama-local/qwen3.5-4b' 2>&1
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -ExcludeModel 'commandcode/z-ai/glm-5.3-flash','llama-local/qwen3.5-4b' 2>&1
 Assert 'chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
 $sel = $selOut | ConvertFrom-Json
 Assert 'tier none when chain exhausted' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
@@ -175,54 +175,54 @@ Assert 'escalate message present' ((@($sel.reasons) -join ' ') -match 'escalate'
 # corrupt rotation state resets to cursor 0 and still succeeds
 $rotCorrupt = Join-Path $work 'rotation-corrupt.json'
 [System.IO.File]::WriteAllText($rotCorrupt, 'not-json')
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotCorrupt 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotCorrupt 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'corrupt rotation state resets to first free model' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.rotation_index -eq 0)
 Assert 'corrupt rotation state noted' ((@($sel.reasons) -join ' ') -match 'rotation state unreadable')
 
 # record path appends JSON records
 $recPath = Join-Path $work 'records\selection.jsonl'
-$null = & $selectScript -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -RecordPath $recPath 2>&1
+$null = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotPath -RecordPath $recPath 2>&1
 Assert 'record path written' ((Test-Path $recPath) -and ((Get-Content $recPath).Count -ge 1))
 
 # --- cooldown-state tests (T097: rate-limit cool-off up to 1h) ---
 $cdFuture = '2026-12-17T14:00:00Z'   # now2 is 13:00Z -> active
 $cdPast = '2026-12-17T12:00:00Z'     # before now2 -> expired
 $cdActive = Join-Path $work 'cooldown-active.json'
-$cdActiveJson = '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+$cdActiveJson = '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
 [System.IO.File]::WriteAllText($cdActive, $cdActiveJson)
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd1.json') -CooldownStatePath $cdActive 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd1.json') -CooldownStatePath $cdActive 2>&1
 Assert 'cooldown selector exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
 Assert 'cooldown free-a skipped -> free-b selected' ($sel.selected_model -eq 'opencode-go/free-b' -and $sel.tier -eq 'free-rotation')
-Assert 'cooldown cooled models absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a' -and (@($sel.fallback_chain) -join ',') -notmatch 'hy4-flash')
-Assert 'cooldown local remains as final priority' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b,llama-local/qwen3.5-4b')
-Assert 'cooldown active list recorded' ((@($sel.cooldown_state.active) -contains 'opencode-go/free-a') -and (@($sel.cooldown_state.active) -contains 'opencode-go/hy4-flash'))
+Assert 'cooldown cooled models absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a' -and (@($sel.fallback_chain) -join ',') -notmatch 'glm-5.3-flash')
+Assert 'cooldown chain is free-b only (hy4 cooled)' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-b')
+Assert 'cooldown active list recorded' ((@($sel.cooldown_state.active) -contains 'opencode-go/free-a') -and (@($sel.cooldown_state.active) -contains 'commandcode/z-ai/glm-5.3-flash'))
 Assert 'cooldown reasons mention cooling off' ((@($sel.reasons) -join ' ') -match 'cooling off')
 
 # expired cooldown ignored
 $cdExpired = Join-Path $work 'cooldown-expired.json'
 $cdExpiredJson = '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"2026-12-17T11:00:00Z","cool_off_until":"' + $cdPast + '","source":"test" } } }'
 [System.IO.File]::WriteAllText($cdExpired, $cdExpiredJson)
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-exp.json') -CooldownStatePath $cdExpired 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-exp.json') -CooldownStatePath $cdExpired 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'expired cooldown ignored -> free-a selected' ($sel.selected_model -eq 'opencode-go/free-a')
 Assert 'expired cooldown not in active list' (-not (@($sel.cooldown_state.active) -contains 'opencode-go/free-a'))
 
-# hy4-flash cooled at depth 2 -> next priority local llama selected
+# glm-5.3-flash cooled at depth 2 -> free rotation leads, hy4 absent
 $cdHy4 = Join-Path $work 'cooldown-hy4.json'
-$cdHy4Json = '{ "schema_version":"1.0","models": { "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+$cdHy4Json = '{ "schema_version":"1.0","models": { "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
 [System.IO.File]::WriteAllText($cdHy4, $cdHy4Json)
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-hy4.json') -CooldownStatePath $cdHy4 -Depth 2 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-hy4.json') -CooldownStatePath $cdHy4 -Depth 2 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'depth2 cooled hy4 -> local llama next priority' ($sel.selected_model -eq 'llama-local/qwen3.5-4b' -and $sel.tier -eq 'local')
-Assert 'depth2 cooled hy4 absent from chain' ((@($sel.fallback_chain) -join ',') -eq 'llama-local/qwen3.5-4b')
-Assert 'depth2 cooling reason recorded' ((@($sel.reasons) -join ' ') -match 'hy4-flash cooling off')
+Assert 'depth2 cooled hy4 -> free model leads' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.tier -eq 'free-rotation')
+Assert 'depth2 cooled hy4 absent from chain' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b')
+Assert 'depth2 cooling reason recorded' ((@($sel.reasons) -join ' ') -match 'commandcode/z-ai/glm-5.3-flash cooling off')
 
 # corrupt cooldown state ignored without blocking
 $cdCorrupt = Join-Path $work 'cooldown-corrupt.json'
 [System.IO.File]::WriteAllText($cdCorrupt, 'not-json')
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-bad.json') -CooldownStatePath $cdCorrupt 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-bad.json') -CooldownStatePath $cdCorrupt 2>&1
 Assert 'corrupt cooldown selector exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
 Assert 'corrupt cooldown ignored -> free-a selected' ($sel.selected_model -eq 'opencode-go/free-a')
@@ -231,28 +231,170 @@ Assert 'corrupt cooldown noted in reasons' ((@($sel.reasons) -join ' ') -match '
 # -NoRotationAdvance leaves rotation state untouched
 $rotNoAdv = Join-Path $work 'rot-noadvance.json'
 Remove-Item -LiteralPath $rotNoAdv -ErrorAction SilentlyContinue
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
 $sel1 = $selOut | ConvertFrom-Json
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath $rotNoAdv -NoRotationAdvance 2>&1
 $sel2 = $selOut | ConvertFrom-Json
 Assert 'NoRotationAdvance keeps same selected model twice' ($sel1.selected_model -eq 'opencode-go/free-a' -and $sel2.selected_model -eq 'opencode-go/free-a')
 Assert 'NoRotationAdvance creates no rotation state file' (-not (Test-Path -LiteralPath $rotNoAdv))
 
 # -SkipLocalProbe reports skipped probe
-$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-skip.json') -SkipLocalProbe 2>&1
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-skip.json') -SkipLocalProbe 2>&1
 $sel = $selOut | ConvertFrom-Json
 Assert 'SkipLocalProbe recorded' ((@($sel.reasons) -join ' ') -match 'health probe skipped')
 Assert 'SkipLocalProbe reachable null' ($null -eq $sel.local_availability.llama.reachable)
 
 # exhausted chain still reports cooldown_state (verifier minor fix)
 $cdAll = Join-Path $work 'cooldown-all.json'
-$cdAllJson = '{ "schema_version":"1.0","models": { "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "llama-local/qwen3.5-4b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
+$cdAllJson = '{ "schema_version":"1.0","models": { "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "llama-local/qwen3.5-4b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
 [System.IO.File]::WriteAllText($cdAll, $cdAllJson)
-$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-all.json') -CooldownStatePath $cdAll -Depth 2 2>&1
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cd-all.json') -CooldownStatePath $cdAll -Depth 2 2>&1
 Assert 'all-cooled chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
 $sel = $selOut | ConvertFrom-Json
 Assert 'all-cooled tier none' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
-Assert 'exhausted result still reports cooldown_state' ($null -ne $sel.cooldown_state -and (@($sel.cooldown_state.active) -contains 'opencode-go/hy4-flash') -and (@($sel.cooldown_state.active) -contains 'llama-local/qwen3.5-4b'))
+Assert 'exhausted result still reports cooldown_state' ($null -ne $sel.cooldown_state -and (@($sel.cooldown_state.active) -contains 'commandcode/z-ai/glm-5.3-flash') -and (@($sel.cooldown_state.active) -contains 'llama-local/qwen3.5-4b'))
+
+# --- owner routing policy 2026-12-19 (T140/#261): local default worker, hy4 fallback, explicit escalation ---
+# default probe URL is the live llama-swap endpoint
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-url.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'default WorkerUrl is local llama-swap 127.0.0.1:8090' ($sel.local_availability.llama.url -eq 'http://127.0.0.1:8090')
+
+# glm-5.3-flash leads the fallback chain when free models are absent
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'glm-5.3-flash leads when no free model' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+Assert 'hy4 only chain at depth 1' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash')
+
+# local cooling -> glm-5.3-flash fallback selected (depth 1 and depth 2)
+$cdLocal = Join-Path $work 'cooldown-local.json'
+[System.IO.File]::WriteAllText($cdLocal, '{ "schema_version":"1.0","models": { "llama-local/qwen3.5-4b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-cd.json') -CooldownStatePath $cdLocal 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'local cooling -> glm-5.3-flash fallback (depth 1)' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-local-cd2.json') -CooldownStatePath $cdLocal -Depth 2 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'local cooling -> glm-5.3-flash fallback (depth 2)' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+
+# -Escalation: explicit hard-engineering escalation chain (never automatic)
+$escalRot = Join-Path $work 'rot-escalation.json'
+Remove-Item -LiteralPath $escalRot -ErrorAction SilentlyContinue
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $escalRot -Escalation 2>&1
+Assert 'escalation exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'escalation selects glm-5.3-flash' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash')
+Assert 'escalation tier' ($sel.tier -eq 'glm-5.3-flash')
+Assert 'escalation chain glm only' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash')
+Assert 'escalation chain excludes free rotation' ((@($sel.fallback_chain) -join ',') -notmatch 'free-')
+Assert 'escalation does not advance rotation cursor' (-not (Test-Path -LiteralPath $escalRot))
+Assert 'escalation reason recorded' ((@($sel.reasons) -join ' ') -match 'hard-engineering escalation')
+# escalation fallback: exclude glm-5.3-flash -> empty chain, non-zero exhausted
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $escalRot -Escalation -ExcludeModel 'commandcode/z-ai/glm-5.3-flash' 2>&1
+Assert 'escalation excluded glm-5.3-flash -> non-zero exhausted' ($LASTEXITCODE -ne 0)
+# normal depth-1 sweep still starts with free rotation after escalation calls
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $escalRot 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'normal chain still starts with free rotation after escalation calls' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.tier -eq 'free-rotation')
+
+# --- T843 (#941): in-flight lease prevents duplicate free-model handout ---
+$leasePath = Join-Path $work 'lease-t843.json'
+$leaseRot = Join-Path $work 'rot-t843-lease.json'
+Remove-Item -LiteralPath $leasePath,$leaseRot -ErrorAction SilentlyContinue
+$leaseBase = @{ RegistryDir = $regDir; Now = $now2; CooldownStatePath = $noCooldown; WorkerHealthFixturePath = $workerHealthy; RotationStatePath = $leaseRot; LeaseStatePath = $leasePath; LeaseTtlMinutes = 10; PaidModel = 'commandcode/z-ai/glm-5.3-flash' }
+$selOut = & $selectScript @leaseBase 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: first concurrent dispatch gets free-a' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.tier -eq 'free-rotation')
+Assert 'lease: free-a recorded in lease state' ($sel.lease_state.acquired -eq 'opencode-go/free-a' -and (@($sel.lease_state.active) -contains 'opencode-go/free-a'))
+Assert 'lease: first call fallback chain free-a,free-b,hy4' ((@($sel.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b,commandcode/z-ai/glm-5.3-flash')
+$selOut = & $selectScript @leaseBase 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: second concurrent dispatch never receives leased free-a (gets free-b)' ($sel.selected_model -eq 'opencode-go/free-b' -and $sel.selected_model -ne 'opencode-go/free-a')
+Assert 'lease: leased free-a omitted with reason' ((@($sel.reasons) -join ' ') -match 'opencode-go/free-a leased until' -and (@($sel.reasons) -join ' ') -match 'omitted from rotation')
+Assert 'lease: lease state holds both in-flight models' ((@($sel.lease_state.active) -contains 'opencode-go/free-a') -and (@($sel.lease_state.active) -contains 'opencode-go/free-b'))
+$selOut = & $selectScript @leaseBase 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: third dispatch with free pool all leased gets glm-5.3-flash' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+Assert 'lease: chain is glm-5.3-flash when free pool leased' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash')
+Assert 'lease: paid fallback not leased' ($null -eq $sel.lease_state.acquired)
+Assert 'lease: lease state file written' (Test-Path -LiteralPath $leasePath)
+# lease expiry: after TTL (13:10Z) the model is selectable again
+$selOut = & $selectScript -RegistryDir $regDir -Now '2026-12-17T13:11:00Z' -LeaseTtlMinutes 10 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -LeaseStatePath $leasePath -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath $leaseRot 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: expired lease allows free-a again' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'lease: expired entries replaced, only new lease active' (@($sel.lease_state.active).Count -eq 1 -and (@($sel.lease_state.active) -contains 'opencode-go/free-a'))
+# LeaseTtlMinutes 0 disables lease read/write
+$noLeasePath = Join-Path $work 'lease-disabled-t843.json'
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -LeaseStatePath $noLeasePath -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-t843-nolease.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: LeaseTtlMinutes 0 disables leasing' ($sel.selected_model -eq 'opencode-go/free-a' -and $sel.lease_state.enabled -eq $false -and $null -eq $sel.lease_state.acquired)
+Assert 'lease: disabled lease writes no state file' (-not (Test-Path -LiteralPath $noLeasePath))
+# corrupt lease state ignored without blocking
+$badLease = Join-Path $work 'lease-corrupt-t843.json'
+[System.IO.File]::WriteAllText($badLease, 'not-json')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 10 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -LeaseStatePath $badLease -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-t843-badlease.json') 2>&1
+Assert 'lease: corrupt lease selector exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'lease: corrupt lease ignored -> free-a selected' ($sel.selected_model -eq 'opencode-go/free-a')
+Assert 'lease: corrupt lease noted in reasons' ((@($sel.reasons) -join ' ') -match 'lease state unreadable')
+
+# --- free pool unavailable -> chain stays glm-5.3-flash only (deepseek removed 2026-12-26) ---
+$cdCoolFree = Join-Path $work 'cooldown-cool-free.json'
+[System.IO.File]::WriteAllText($cdCoolFree, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/free-b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $cdCoolFree -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cool-free.json') 2>&1
+Assert 'free pool cooling exits 0' ($LASTEXITCODE -eq 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'free pool cooling -> glm-5.3-flash leads' ($sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+Assert 'free pool cooling -> chain is glm only' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash')
+Assert 'no deepseek escalation candidate anywhere in chain' ((@($sel.fallback_chain) -join ',') -notmatch 'deepseek')
+$cdCoolAllThree = Join-Path $work 'cooldown-cool-allthree.json'
+[System.IO.File]::WriteAllText($cdCoolAllThree, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/free-b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $cdCoolAllThree -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cool-allthree.json') 2>&1
+Assert 'free+hy4 cooling exits non-zero (explicit exhausted signal)' ($LASTEXITCODE -ne 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'free+hy4 cooling -> tier none' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+# all unavailable -> explicit exhausted signal tier none
+$cdCoolAllFour = Join-Path $work 'cooldown-cool-allfour.json'
+[System.IO.File]::WriteAllText($cdCoolAllFour, '{ "schema_version":"1.0","models": { "opencode-go/free-a": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/free-b": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "opencode-go/deepseek-v4.1-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }')
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -PaidModel 'commandcode/z-ai/glm-5.3-flash' -CooldownStatePath $cdCoolAllFour -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-cool-allfour.json') 2>&1
+Assert 'free+hy4+deepseek cooling exits non-zero (explicit exhausted signal)' ($LASTEXITCODE -ne 0)
+$sel = $selOut | ConvertFrom-Json
+Assert 'all cooling -> tier none' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+
+# --- owner directive 2026-12-26 (T903/#812): off-peak DeepSeek takeover of the paid fallback/escalation role ---
+# $now2 (2026-12-17T13:00:00Z, Wednesday) is OUTSIDE both DeepSeek peak windows -> off-peak.
+# Auto mode must resolve the deepseek paid model for both depths and escalation.
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-off.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'gate off-peak: paid model is deepseek' ($sel.paid_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $sel.selected_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $sel.tier -eq 'deepseek-flash')
+Assert 'gate off-peak reason recorded' ((@($sel.reasons) -join ' ') -match 'deepseek gate: off-peak')
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-off2.json') -Depth 2 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'gate off-peak depth2: paid model is deepseek' ($sel.selected_model -eq 'commandcode/deepseek/deepseek-v4.1-flash' -and $sel.tier -eq 'deepseek-flash')
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-off3.json') -Escalation 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'gate off-peak escalation: single deepseek candidate' ((@($sel.fallback_chain) -join ',') -eq 'commandcode/deepseek/deepseek-v4.1-flash')
+
+# Inside a DeepSeek peak window (Wed 07:00Z, within 06:00-10:00) auto mode must stay on glm-5.3-flash.
+$selOut = & $selectScript -RegistryDir $regNone -Now '2026-12-17T07:00:00Z' -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-peak.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'gate peak: paid model is glm-5.3-flash' ($sel.paid_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and $sel.tier -eq 'glm-5.3-flash')
+Assert 'gate peak reason recorded' ((@($sel.reasons) -join ' ') -match 'peak window')
+
+# Gate config missing -> fail open to the peak paid model.
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-missing.json') -GateConfigPath (Join-Path $work 'no-such-gate.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'gate missing: fail open to glm-5.3-flash' ($sel.paid_model -eq 'commandcode/z-ai/glm-5.3-flash')
+Assert 'gate missing reason recorded' ((@($sel.reasons) -join ' ') -match 'fail open')
+
+# Explicit -PaidModel override wins over the gate.
+$selOut = & $selectScript -RegistryDir $regNone -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-pin.json') -PaidModel 'commandcode/z-ai/glm-5.3-flash' 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'explicit PaidModel override wins' ($sel.paid_model -eq 'commandcode/z-ai/glm-5.3-flash' -and ((@($sel.reasons) -join ' ') -match 'pinned by -PaidModel'))
+
+# opencode-go/deepseek-v4.1-flash never appears (removed from all chains, owner directive 2026-12-26)
+$selOut = & $selectScript -RegistryDir $regDir -Now $now2 -LeaseTtlMinutes 0 -CooldownStatePath $noCooldown -WorkerHealthFixturePath $workerHealthy -RotationStatePath (Join-Path $work 'rot-gate-nogo.json') 2>&1
+$sel = $selOut | ConvertFrom-Json
+Assert 'opencode-go/deepseek-v4.1-flash never in any chain' ((@($sel.fallback_chain) -join ',') -notmatch 'opencode-go/deepseek')
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
