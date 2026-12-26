@@ -5893,6 +5893,109 @@ else {
     Write-Host "FAIL  T595a - exit=$($r595.Exit) parsed=$([bool]$parsed595) out=$($r595.Out)"
 }
 
+# ---------------------------------------------------------------- T565 (#731): impl-done acceptance-criteria-to-artifact checklist
+# Semantics under test (engine v2.2.7):
+#   - criteria = the task's 'accept' field split on ';' -> AC1..ACn (in order);
+#   - a supplied checklist must map EVERY declared criterion (keys exactly
+#     AC1..ACn, each once) with a non-empty artifact -> recorded on the handoff
+#     + checkpoint manifest + journal;
+#   - unmapped criterion -> REFUSED (fail closed), diagnostic names the missing
+#     key; refusal journalled ('acceptance-gate'), state untouched;
+#   - malformed checklist (no '=', empty artifact, duplicate key, unknown key,
+#     quote/control characters, '..' traversal) -> REFUSED;
+#   - no checklist + no criteria -> default behavior unchanged (nothing recorded);
+#   - no checklist + criteria declared -> proceeds with explicit 'unmapped'
+#     marker (default behavior preserved, gap auditable).
+$p565 = New-TestProject 'proj-t565'
+$null = Invoke-HFile $p565 @('init')
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 mapped', '-Files', 'src/x.txt', '-NoIssueCheck', '-Accept', 'checklist recorded on handoff; unmapped criterion refused fail closed')   # T001: 2 criteria
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 no criteria', '-Files', 'src/y.txt', '-NoIssueCheck')   # T002: no accept field
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 unmapped default', '-Files', 'src/z.txt', '-NoIssueCheck', '-Accept', 'single criterion')   # T003: 1 criterion
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 free-form', '-Files', 'src/w.txt', '-NoIssueCheck')   # T004: no accept field (free-form keys)
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 traversal', '-Files', 'src/v.txt', '-NoIssueCheck', '-Accept', 'criterion one')   # T005
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 badchars', '-Files', 'src/u.txt', '-NoIssueCheck', '-Accept', 'criterion one')   # T006
+$null = Invoke-HFile $p565 @('add', '-Title', 't565 malformed', '-Files', 'src/t.txt', '-NoIssueCheck', '-Accept', 'criterion one; criterion two')   # T007: 2 criteria
+foreach ($tid in @('T001', 'T002', 'T003', 'T004', 'T005', 'T006', 'T007')) {
+    $null = Invoke-HFile $p565 @('claim', '-Id', $tid, '-Agent', 'implementer')
+    $null = Invoke-HFile $p565 @('start', '-Id', $tid)
+}
+# a: mapped checklist recorded + accepted (handoff, checkpoint manifest, journal)
+$r565a = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T001', '-Files', 'src/x.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0')
+$st565 = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565a = ($st565.tasks | Where-Object { $_.id -eq 'T001' }).handoff
+$mf565a = $null
+try { $mf565a = Get-Content (Join-Path $p565 '.harness\evidence\checkpoints\T001\manifest.json') -Raw | ConvertFrom-Json } catch { }
+$jrn565 = @(Get-Content (Join-Path $p565 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"impl-done"*"task":"T001"*' } | ForEach-Object { $_ | ConvertFrom-Json })
+if (-not $r565a.Threw -and $h565a -and $h565a.acceptChecklist -eq 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0' -and
+    $mf565a -and $mf565a.acceptChecklist -eq 'AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0' -and
+    @($jrn565 | Where-Object { $_.detail -like "*acceptChecklist='AC1=evidence/t565/x.txt;AC2=harness-tests.ps1 13/0'*" }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T565a mapped checklist recorded on handoff + checkpoint manifest + journal'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565a'
+    Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
+}
+if ($mf565a.engineVersion -eq '2.2.7') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.7' }
+else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
+# b: unmapped criterion refused (fail closed), diagnostic names the missing key
+$h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
+$st565b = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$t565b = $st565b.tasks | Where-Object { $_.id -eq 'T007' }
+$jrnGate565b = @(Get-Content (Join-Path $p565 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"acceptance-gate"*"task":"T007"*' })
+if ($h565b.Threw -and $h565b.Err -like '*unmapped: AC2*' -and $t565b.status -eq 'InProgress' -and $jrnGate565b.Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T565b unmapped criterion refused (names AC2), state untouched, refusal journalled'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565b'
+    Write-Host "FAIL  T565b - threw=$($h565b.Threw) err=$($h565b.Err) status=$($t565b.status) gateJrn=$($jrnGate565b.Count)"
+}
+# b2: unknown criterion key refused (mapping must be total and exact)
+$h565b2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;AC2=b;AC9=c')
+if ($h565b2.Threw -and $h565b2.Err -like '*unknown: AC9*') {
+    $script:Pass++; Write-Host 'PASS  T565b2 unknown criterion key refused (names AC9)'
+}
+else { $script:Fail++; $script:Failures += 'T565b2'; Write-Host "FAIL  T565b2 - threw=$($h565b2.Threw) err=$($h565b2.Err)" }
+# b3: T007 is still InProgress (refusals above) - complete it properly now
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;AC2=b')
+Assert-Status 'T565b3 task accepted once every criterion is mapped' $p565 'T007' 'AwaitingVerification'
+# c: malformed checklists refused (missing '=', empty artifact, duplicate key)
+$h565c1 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;b')
+$h565c2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=')
+$h565c3 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=a;ac1=b')
+$h565c4 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T005', '-Files', 'src/v.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=../secrets/x')
+$h565c5 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T006', '-Files', 'src/u.txt', '-Tests', 'suite green', '-AcceptanceChecklist', "AC1=it's;quoted")
+if ($h565c1.Threw -and $h565c2.Threw -and $h565c3.Threw -and $h565c4.Threw -and $h565c5.Threw) {
+    $script:Pass++; Write-Host 'PASS  T565c malformed checklists refused (no =, empty artifact, duplicate key, traversal, quote char)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T565c'
+    Write-Host "FAIL  T565c - eq=$($h565c1.Threw) empty=$($h565c2.Threw) dup=$($h565c3.Threw) trav=$($h565c4.Threw) quote=$($h565c5.Threw)"
+}
+# d: default behavior unchanged - no checklist + no criteria => nothing recorded, accepted
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T002', '-Files', 'src/y.txt', '-Tests', 'suite green')
+$st565d = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565d = ($st565d.tasks | Where-Object { $_.id -eq 'T002' }).handoff
+if ($st565d.tasks[1].status -eq 'AwaitingVerification' -and $h565d -and -not $h565d.acceptChecklist) {
+    $script:Pass++; Write-Host 'PASS  T565d default (no checklist, no criteria) unchanged - no marker recorded'
+}
+else { $script:Fail++; $script:Failures += 'T565d'; Write-Host "FAIL  T565d - status=$($st565d.tasks[1].status) marker=$($h565d.acceptChecklist)" }
+# d2: no checklist + criteria declared => proceeds (default preserved) with 'unmapped' marker
+$h565d2 = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T003', '-Files', 'src/z.txt', '-Tests', 'suite green')
+$st565d2 = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565d2h = ($st565d2.tasks | Where-Object { $_.id -eq 'T003' }).handoff
+if (-not $h565d2.Threw -and $st565d2.tasks[2].status -eq 'AwaitingVerification' -and $h565d2h.acceptChecklist -eq 'unmapped') {
+    $script:Pass++; Write-Host 'PASS  T565d2 no checklist + criteria => accepted with explicit unmapped marker'
+}
+else { $script:Fail++; $script:Failures += 'T565d2'; Write-Host "FAIL  T565d2 - threw=$($h565d2.Threw) marker=$($h565d2h.acceptChecklist)" }
+# e: no criteria declared => supplied checklist recorded verbatim (free-form keys)
+$null = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T004', '-Files', 'src/w.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'tests-green=harness-tests.ps1 13/0')
+$st565e = Read-StateJson (Join-Path $p565 '.harness\tasks.json')
+$h565e = ($st565e.tasks | Where-Object { $_.id -eq 'T004' }).handoff
+if ($st565e.tasks[3].status -eq 'AwaitingVerification' -and $h565e.acceptChecklist -eq 'tests-green=harness-tests.ps1 13/0') {
+    $script:Pass++; Write-Host 'PASS  T565e free-form checklist recorded verbatim when no criteria declared'
+}
+else { $script:Fail++; $script:Failures += 'T565e'; Write-Host "FAIL  T565e - status=$($st565e.tasks[3].status) checklist=$($h565e.acceptChecklist)" }
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
