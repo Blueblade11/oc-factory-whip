@@ -18,14 +18,28 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# Single shared budget-state-path resolver (T579 / #513): the -Acquire and
+# -Release paths MUST use identical resolution. Precedence: explicit param,
+# recorded budgetStatePath on the in-flight entry, env override (matching
+# harness.ps1 Get-AgentBudgetStatePath), then per-state-dir default.
+function Resolve-GuardBudgetStatePath {
+    param([string]$Explicit, [string]$StatePath, $InFlightEntry)
+    if ($Explicit) { return $Explicit }
+    if ($InFlightEntry -and $InFlightEntry.budgetStatePath) { return [string]$InFlightEntry.budgetStatePath }
+    if ($env:AGENT_BUDGET_STATE_PATH -and -not $StatePath) { return $env:AGENT_BUDGET_STATE_PATH }
+    $stateDir = Split-Path -Parent $StatePath
+    if ($stateDir) { return (Join-Path $stateDir 'agent-budget.json') }
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\agent-budget.json')
+}
+
 $abShim = Join-Path $PSScriptRoot 'agent-budget.ps1'
 if (-not (Test-Path -LiteralPath $abShim)) { Write-Error "agent-budget shim not found: $abShim"; exit 2 }
 $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
 
 function Invoke-Budget([string[]]$Arguments) {
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$abShim) + $Arguments
-    if ($BudgetStatePath) { $argList += @('-StatePath',$BudgetStatePath) }
     if ($GateVerdictFixture) { $argList += @('-GateVerdictFixture',$GateVerdictFixture) }
+    if ($arguments -notcontains '-StatePath') { $argList += @('-StatePath',(Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $null)) }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
     try {
         $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -64,6 +78,8 @@ try {
     $state = Read-Registry $StatePath
     if ($null -eq $state) { $state = [pscustomobject]@{ inFlight = @() } }
     $inFlight = @(); if ($state.inFlight) { $inFlight = @($state.inFlight) }
+    $releaseEntries = if ($Release) { @($inFlight | Where-Object { ([string]$_.taskId) -eq ([string]$TaskId) -and (-not $Owner -or ([string]$_.owner) -eq ([string]$Owner)) }) } else { @() }
+
     # Normalize PowerShell 5.1 serialised DateTimeOffset values to ISO-8601 UTC
     foreach ($e in @($inFlight)) {
         if ($null -ne $e.timestamp -and $e.timestamp -is [datetime]) {
@@ -73,6 +89,29 @@ try {
         }
     }
     $now = [DateTimeOffset]::UtcNow
+    if ($Release) {
+        # Release path: release exact target entries + their real budget slots,
+        # then remove the entries. TTL/liveness stale reaping is skipped here so
+        # the deterministic release always operates on the recorded entry.
+        $releasedCount = 0
+        foreach ($e in @($releaseEntries)) {
+            $slotBudgetPath = Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $e
+            if ($e.slotId) { Invoke-Budget -Arguments @('-Release','-Slot',[string]$e.slotId,'-StatePath',$slotBudgetPath) | Out-Null }
+            $relStatus = Invoke-Budget -Arguments @('-Status','-StatePath',$slotBudgetPath)
+            if ($relStatus.ExitCode -eq 0 -and $relStatus.Out) {
+                try {
+                    foreach ($s in @(($relStatus.Out | ConvertFrom-Json).slots)) {
+                        if ($s -and $s.task_id -eq $TaskId -and $s.slot_id) { Invoke-Budget -Arguments @('-Release','-Slot',[string]$s.slot_id,'-StatePath',$slotBudgetPath) | Out-Null }
+                    }
+                } catch {}
+            }
+            $releasedCount++
+        }
+        $remaining = @($inFlight | Where-Object { -not (([string]$_.taskId) -eq ([string]$TaskId) -and (-not $Owner -or ([string]$_.owner) -eq ([string]$Owner))) })
+        $state.inFlight = @($remaining)
+        Write-Registry $StatePath $state
+        Write-Host "released:$TaskId"; exit 0
+    }
 
     # TTL / stale expiry: prune entries older than TtlSec, reap real budget slots
     $kept = [System.Collections.Generic.List[object]]::new()
@@ -93,51 +132,35 @@ try {
     }
     # Cross-check liveness against real agent-budget slots: an entry whose slot
     # was released/reaped externally is stale, not in-flight. TTL still governs
-    # registry entry age.
-    if ($kept.Count -gt 0) {
-        $liveStatus = Invoke-Budget -Arguments @('-Status')
-        if ($liveStatus.ExitCode -eq 0 -and $liveStatus.Out) {
-            try {
-                $liveIds = @{}
-                foreach ($s in @(($liveStatus.Out | ConvertFrom-Json).slots)) { if ($s -and $s.slot_id) { $liveIds[[string]$s.slot_id] = $true } }
-                $alive = [System.Collections.Generic.List[object]]::new()
-                foreach ($e in @($kept.ToArray())) {
-                    if ($e.slotId -and -not $liveIds.ContainsKey([string]$e.slotId)) { $expired.Add($e) }
-                    else { $alive.Add($e) }
-                }
-                $kept = $alive
-            } catch {}
+    # registry entry age. Skipped on -Release (the target entry is authoritative).
+    if ($kept.Count -gt 0 -and -not $Release) {
+        $alive = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($kept.ToArray())) {
+            $entryBudget = Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $e
+            $liveStatus = Invoke-Budget -Arguments @('-Status','-StatePath',$entryBudget)
+            $liveIds = @{}
+            if ($liveStatus.ExitCode -eq 0 -and $liveStatus.Out) {
+                try { foreach ($s in @(($liveStatus.Out | ConvertFrom-Json).slots)) { if ($s -and $s.slot_id) { $liveIds[[string]$s.slot_id] = $true } } } catch {}
+            }
+            if ($e.slotId -and -not $liveIds.ContainsKey([string]$e.slotId)) { $expired.Add($e) }
+            else { $alive.Add($e) }
         }
+        $kept = $alive
     }
     $keptArr = @($kept.ToArray())
-    if ($expired.Count -gt 0) {
+    if ($expired.Count -gt 0 -and -not $Release) {
         Invoke-Budget -Arguments @('-Reap') | Out-Null
         $inFlight = $keptArr; $state.inFlight = $keptArr
         Write-Registry $StatePath $state
     }
 
+    $targetEntry = @($inFlight | Where-Object { $_.taskId -eq $TaskId -and (-not $Owner -or $_.owner -eq $Owner) }) | Select-Object -First 1
+    $effectiveBudgetState = Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $targetEntry
+
     if ($Status) {
-        $budget = Invoke-Budget -Arguments @('-Status')
+        $budget = Invoke-Budget -Arguments @('-Status','-StatePath',$effectiveBudgetState)
         Write-Output ([pscustomobject]@{ task_id=$TaskId; in_flight=@($inFlight | Where-Object { $_.taskId -eq $TaskId }).Count; expired_pruned=$($expired.Count); budget_state=($budget.Out | ConvertFrom-Json) } | ConvertTo-Json -Depth 8)
         exit 0
-    }
-
-    if ($Release) {
-        foreach ($e in @($inFlight | Where-Object { $_.taskId -eq $TaskId -and $_.owner -eq $Owner })) {
-            if ($e.slotId) { Invoke-Budget -Arguments @('-Release','-Slot',[string]$e.slotId) | Out-Null }
-        }
-        $relStatus = Invoke-Budget -Arguments @('-Status')
-        if ($relStatus.ExitCode -eq 0 -and $relStatus.Out) {
-            try {
-                foreach ($s in @(($relStatus.Out | ConvertFrom-Json).slots)) {
-                    if ($s -and $s.task_id -eq $TaskId -and $s.slot_id) { Invoke-Budget -Arguments @('-Release','-Slot',[string]$s.slot_id) | Out-Null }
-                }
-            } catch {}
-        }
-        $inFlight = @($inFlight | Where-Object { -not ($_.taskId -eq $TaskId -and $_.owner -eq $Owner) })
-        $state.inFlight = @($inFlight)
-        Write-Registry $StatePath $state
-        Write-Host "released:$TaskId"; exit 0
     }
 
     # Duplicate check against in-flight registry
@@ -148,10 +171,10 @@ try {
     }
 
     # Acquire real agent-budget slot BEFORE recording in-flight
-    $acq = Invoke-Budget -Arguments @('-Acquire','-Kind','top-level','-Owner',$Owner,'-TaskId',$TaskId)
+    $acq = Invoke-Budget -Arguments @('-Acquire','-Kind','top-level','-Owner',$Owner,'-TaskId',$TaskId,'-StatePath',$effectiveBudgetState)
     if ($acq.ExitCode -ne 0 -or -not $acq.Out) { Write-Host "duplicate-dispatch guard: budget acquire denied: $($acq.Err)"; exit 2 }
     if (-not $SessionId) { $SessionId = 'pending' }
-    $entry = [pscustomobject]@{ taskId=$TaskId; owner=$Owner; sessionId=$SessionId; slotId=$acq.Out; timestamp=$now.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ',[System.Globalization.CultureInfo]::InvariantCulture) }
+    $entry = [pscustomobject]@{ taskId=$TaskId; owner=$Owner; sessionId=$SessionId; slotId=$acq.Out; budgetStatePath=$effectiveBudgetState; timestamp=$now.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ',[System.Globalization.CultureInfo]::InvariantCulture) }
     $inFlight = @($inFlight + $entry); $state.inFlight = @($inFlight)
     Write-Registry $StatePath $state
     Write-Host "allowed:$TaskId slot=$($acq.Out)"; exit 0

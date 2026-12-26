@@ -124,6 +124,37 @@ try {
     Assert 'UNGATED different task T2 allowed' ($u3.actions[0].action -eq 'requeued')
     Assert 'UNGATED two tasks hold two real slots' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots).Count -eq 2)
 
+    # (h) T579: REAL COMPLETION/FAILURE PATH release end-to-end.
+    # Complete T1 via tools/task-complete-guard.ps1 (the release helper invoked
+    # by harness.ps1 complete/fail/block/reap). Entry + slot freed, redispatch allowed.
+    # Verify the REAL harness completion path is wired (not just the helper).
+    $engine = Join-Path $PSScriptRoot '..\modules\factory-core\engine\harness.ps1'
+    $engineSrc = Get-Content -LiteralPath $engine -Raw
+    Assert 'engine complete/fail/block/reap call Release-TaskCompleteGuard' (([regex]::Matches($engineSrc, 'Release-TaskCompleteGuard -HarnessDir \$harnessDir -TaskId \$t\.id')).Count -ge 4)
+    $relScript = Join-Path $PSScriptRoot 'task-complete-guard.ps1'
+    $relOut = & $ps '-NoProfile' '-ExecutionPolicy' 'Bypass' '-File' $relScript '-TaskId' 'T1' '-HarnessDir' $uDir '-GateVerdictFixture' $fixture 2>&1
+    Assert 'completion path reports release' (($relOut -join "`n") -match 'released:T1') ($relOut -join "`n")
+    $regAfter = Get-Content $uState -Raw | ConvertFrom-Json
+    Assert 'completion path clears in-flight entry' (@($regAfter.inFlight | Where-Object { $_.taskId -eq 'T1' }).Count -eq 0)
+    Assert 'completion path frees real budget slot' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots | Where-Object { $_.task_id -eq 'T1' }).Count -eq 0)
+    $u4 = & $ps (@($uCommon) + @('-Task','T1')) 2>&1 | Out-String | ConvertFrom-Json
+    # guard allows redispatch (no duplicate-refused); retry queue idempotency may
+    # report already-queued for the same failure fingerprint, which is expected.
+    Assert 'T1 immediately redispatchable after completion (no duplicate-refused)' ($u4.actions[0].action -ne 'duplicate-refused' -and $u4.actions[0].action -ne 'guard-error') ($u4.actions[0] | ConvertTo-Json -Compress)
+    Assert 'redispatch after completion holds a fresh real budget slot' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots | Where-Object { $_.task_id -eq 'T1' }).Count -eq 1)
+
+    # (i) T579: budget-state-path consistency - recorded budgetStatePath honored
+    $cState = Join-Path $tmp 'consistent\dispatch-inflight.json'
+    $cBudget = Join-Path $tmp 'consistent\alt-budget.json'
+    $c1 = Invoke-Guard @('-TaskId','TC','-Owner','w1','-StatePath',$cState,'-BudgetStatePath',$cBudget)
+    Assert 'consistent: acquire with alternate budget path allowed' ($c1.Code -eq 0) ("got=$($c1.Code)")
+    Assert 'consistent: in-flight entry records budgetStatePath' ((Get-Content $cState -Raw | ConvertFrom-Json).inFlight[0].budgetStatePath -eq $cBudget)
+    # release WITHOUT passing -BudgetStatePath: must resolve via recorded entry
+    $cRel = Invoke-Guard @('-TaskId','TC','-Owner','w1','-StatePath',$cState,'-Release')
+    Assert 'consistent: release resolves recorded budget path' ($cRel.Code -eq 0)
+    Assert 'consistent: alternate budget slot freed' (@((Get-Content $cBudget -Raw | ConvertFrom-Json).slots).Count -eq 0)
+    Assert 'consistent: in-flight entry cleared' (@((Get-Content $cState -Raw | ConvertFrom-Json).inFlight).Count -eq 0)
+
     Write-Host "RESULTS: $pass passed, $fail failed"
     if ($fail -gt 0) { exit 1 }
 } finally {
