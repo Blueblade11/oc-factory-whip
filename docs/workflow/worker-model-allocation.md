@@ -121,7 +121,7 @@ model:
 - Commands:
   `pwsh tools/worker-rate-limit-check.ps1` (periodic/manual check);
   `pwsh tools/worker-rate-limit-check.ps1 -MarkRateLimited opencode-go/beam-contributor -SkipDetection`
-  (immediate mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (34
+  (immediate mark); `pwsh tools/worker-rate-limit-check-tests.ps1` (82
   assertions, PS 7 + PS 5.1).
 
 **Windowless scheduled-task launch (T107, issue #221).** The task runs as the
