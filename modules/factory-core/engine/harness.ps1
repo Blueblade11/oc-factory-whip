@@ -1701,9 +1701,8 @@ function Sync-Issues {
             ) -join "`n"
             $newNum = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
             $t.issue = [int]$newNum
-            if (-not $t.PSObject.Properties['issueRepo']) {
-                $t | Add-Member -NotePropertyName issueRepo -NotePropertyValue $tracker.repo -Force
-            } else { $t.issueRepo = $tracker.repo }
+            if ($t -is [System.Collections.IDictionary]) { $t['issueRepo'] = $tracker.repo }
+            else { $t | Add-Member -NotePropertyName issueRepo -NotePropertyValue $tracker.repo -Force }
             # Also annotate description
             $tag = "Issue: $($tracker.repo)#$newNum"
             if (-not $t.description) { $t.description = $tag }
@@ -2116,14 +2115,30 @@ function Get-HarnessGhAuthoritative {
     return ($script:SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1'))
 }
 
+function Get-TaskField {
+    # T907 (#825): read a task field from BOTH dictionary keys and PSObject
+    # properties. Read-State parses tasks.json with ConvertFrom-Json -AsHashtable
+    # on PS 7+ (OrderedHashtable), where PSObject.Properties['issue'] is $null even
+    # though the key exists; PS 5.1 / hand-built task objects are PSCustomObject.
+    param([object]$Task, [string]$Name)
+    if ($null -eq $Task) { return $null }
+    if ($Task -is [System.Collections.IDictionary]) {
+        if ($Task.Contains($Name)) { return $Task[$Name] }
+        return $null
+    }
+    $p = $Task.PSObject.Properties[$Name]
+    if ($null -ne $p) { return $p.Value }
+    return $null
+}
+
 function Resolve-TaskIssueNumber {
     # Returns positive int issue number, or 0 when none.
     param([object]$Task)
     if ($null -ne $Task) {
-        $ip = $Task.PSObject.Properties['issue']
-        if ($ip -and $null -ne $ip.Value -and [string]$ip.Value -ne '') {
+        $iv = Get-TaskField -Task $Task -Name 'issue'
+        if ($null -ne $iv -and [string]$iv -ne '') {
             $n = 0
-            try { $n = [int]$ip.Value } catch { $n = 0 }
+            try { $n = [int]$iv } catch { $n = 0 }
             if ($n -gt 0) { return $n }
         }
         $desc = [string]$Task.description
@@ -2139,9 +2154,9 @@ function Resolve-TaskIssueRepo {
     # Resolve repo slug for a task. Priority: task.issueRepo, explicit -IssueRepo, project tracker, git origin.
     param([string]$ProjectPath, [object]$Task)
     if ($null -ne $Task) {
-        $rp = $Task.PSObject.Properties['issueRepo']
-        if ($rp -and $rp.Value) {
-            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+        $rv = Get-TaskField -Task $Task -Name 'issueRepo'
+        if ($rv) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rv)
             if ($slug) { return $slug }
         }
     }
@@ -2167,9 +2182,9 @@ function Test-IsTaskIssueBacked {
     try { $cfg = Read-IssueTrackerConfig -ProjectPath $ProjectPath } catch { $cfg = $null }
     if ($cfg) { return $true }
     if ($null -ne $Task) {
-        $rp = $Task.PSObject.Properties['issueRepo']
-        if ($rp -and $rp.Value) {
-            $slug = ConvertTo-GitRemoteSlug ([string]$rp.Value)
+        $rv = Get-TaskField -Task $Task -Name 'issueRepo'
+        if ($rv) {
+            $slug = ConvertTo-GitRemoteSlug ([string]$rv)
             if ($slug) { return $true }
         }
         # Explicit issue number is issue-backed only when a repo is resolvable.

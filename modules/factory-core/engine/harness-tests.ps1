@@ -5734,6 +5734,89 @@ if ((-not $r538f.Threw) -and $t538f1.status -eq 'InProgress' -and $t538f2.status
     $script:Fail++; $script:Failures += 'T538f'; Write-Host "FAIL  T538f - exit=$($r538f.Exit) t1=$($t538f1.status) t2=$($t538f2.status) out=$out538f"
 }
 
+# T907 (#825): Resolve-TaskIssueNumber/Resolve-TaskIssueRepo/Test-IsTaskIssueBacked must read
+# OrderedHashtable task records (Read-State parses tasks.json with ConvertFrom-Json -AsHashtable
+# on PS 7+), where PSObject.Properties['issue'] is $null even though the key exists.
+# End-to-end: task linked ONLY via the JSON issue/issueRepo keys (description has no
+# 'Issue: ...' tag, so the legacy description fallback cannot mask the defect) must
+# claim/start/impl-done/verify/complete with GitHub propagation on issue #825.
+$p907 = New-TestProject 't907'
+$mock907 = New-T538MockGh -Dir $p907 -Name 'mock-gh-t907.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 825; state = 'open'; title = 'T001: OrderedHashtable issue resolution'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock907.state
+Assert-Ok 'T907a init (project tracker configured)' $p907 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+Assert-Ok 'T907a add task with issue/issueRepo keys' $p907 @('add', '-Title', 'OrderedHashtable issue resolution', '-Issue', '825', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Files', 'a.txt') 'T001 ->'
+# Strip the add-command's 'Issue: ...' description tag and confirm the task record is a hashtable.
+$statePath907 = Join-Path $p907 '.harness/tasks.json'
+$st907raw = Get-Content -LiteralPath $statePath907 -Raw | ConvertFrom-Json
+$t907edit = $st907raw.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$t907edit.description = 'plain description without an issue tag'
+$st907raw | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $statePath907 -Encoding UTF8
+$ht907 = $null
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    $ht907 = Get-Content -LiteralPath $statePath907 -Raw | ConvertFrom-Json -AsHashtable
+    $htTask907 = @($ht907.tasks | Where-Object { $_['id'] -eq 'T001' })[0]
+    if ($htTask907 -is [System.Collections.IDictionary] -and $htTask907['issue'] -eq 825 -and $null -eq $htTask907.PSObject.Properties['issue']) {
+        $script:Pass++; Write-Host 'PASS  T907b premise: tasks.json task is OrderedHashtable with issue key invisible to PSObject.Properties'
+    } else {
+        $script:Fail++; $script:Failures += 'T907b'; Write-Host "FAIL  T907b - type=$($htTask907.GetType().FullName) issue=$($htTask907['issue']) prop=$(($null -ne $htTask907.PSObject.Properties['issue']))"
+    }
+} else {
+    $script:Pass++; Write-Host 'PASS  T907b premise skipped on PS 5.1 (hashtable conversion path has no OrderedHashtable)'
+}
+$r907claim = Invoke-HInProcess $p907 @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock907.mock)
+$r907start = Invoke-HInProcess $p907 @('start', '-Id', 'T001', '-GhExe', $mock907.mock)
+$r907impl = Invoke-HInProcess $p907 @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green')
+$r907verify = @()
+for ($s907 = 1; $s907 -le 6; $s907++) {
+    $r907verify += Invoke-HInProcess $p907 @('verify', '-Id', 'T001', '-Stage', "$s907", '-Result', 'pass', '-By', 'external-verifier', '-GhExe', $mock907.mock)
+}
+$r907complete = Invoke-HInProcess $p907 @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-GhExe', $mock907.mock)
+$st907 = Get-Content -LiteralPath $statePath907 -Raw | ConvertFrom-Json
+$t907 = $st907.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh907 = Get-Content -LiteralPath $mock907.state -Raw | ConvertFrom-Json
+$calls907 = @($gh907.calls | ForEach-Object { [string]$_ })
+$verifyThrew907 = @($r907verify | Where-Object { $_.Threw }).Count
+$claimed825 = @($calls907 | Where-Object { $_ -match 'issue\s+(view|edit|comment)\s+825\b' }).Count
+$claimedAssign = @($calls907 | Where-Object { $_ -match 'issue\s+edit\s+825\b.*--add-assignee' }).Count
+$claimedComment = @($calls907 | Where-Object { $_ -match 'issue\s+comment\s+825\b.*--body' }).Count
+if ((-not $r907claim.Threw) -and (-not $r907start.Threw) -and (-not $r907impl.Threw) -and ($verifyThrew907 -eq 0) -and (-not $r907complete.Threw) -and
+    $t907.status -eq 'Completed' -and $claimed825 -gt 0 -and $claimedAssign -ge 1 -and $claimedComment -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T907a OrderedHashtable issue/issueRepo: claim/verify/complete resolve #825 and propagate to GitHub'
+} else {
+    $script:Fail++; $script:Failures += 'T907a'; Write-Host "FAIL  T907a - status=$($t907.status) claimThrew=$($r907claim.Threw) startThrew=$($r907start.Threw) implThrew=$($r907impl.Threw) verifyThrew=$verifyThrew907 completeThrew=$($r907complete.Threw) calls825=$claimed825 assign=$claimedAssign comment=$claimedComment claimErr=$($r907claim.Err) verifyErr=$(@($r907verify | Where-Object { $_.Threw } | ForEach-Object { $_.Err }) -join ';') completeErr=$($r907complete.Err)"
+}
+
+# T907c: no project tracker - issue-backed resolution comes ONLY from the task's
+# OrderedHashtable 'issueRepo' key (exercises Get-TaskField in Resolve-TaskIssueRepo
+# and Test-IsTaskIssueBacked).
+$p907c = New-TestProject 't907repo'
+$mock907c = New-T538MockGh -Dir $p907c -Name 'mock-gh-t907c.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 825; state = 'open'; title = 'T001: task-key repo resolution'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock907c.state
+Assert-Ok 'T907c init (no project tracker)' $p907c @('init')
+Assert-Ok 'T907c add task with issue/issueRepo keys' $p907c @('add', '-Title', 'task-key repo resolution', '-Issue', '825', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Files', 'a.txt') 'T001 ->'
+$state907c = Join-Path $p907c '.harness/tasks.json'
+$st907craw = Get-Content -LiteralPath $state907c -Raw | ConvertFrom-Json
+$t907cedit = $st907craw.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$t907cedit.description = 'plain description without an issue tag'
+$st907craw | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $state907c -Encoding UTF8
+$r907c = Invoke-HInProcess $p907c @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock907c.mock)
+$gh907c = Get-Content -LiteralPath $mock907c.state -Raw | ConvertFrom-Json
+$calls907c = @($gh907c.calls | ForEach-Object { [string]$_ })
+$calls907c825 = @($calls907c | Where-Object { $_ -match 'issue\s+(view|edit|comment)\s+825\b' }).Count
+if ((-not $r907c.Threw) -and $calls907c825 -gt 0) {
+    $script:Pass++; Write-Host 'PASS  T907c task-key issueRepo on OrderedHashtable resolves repo and propagates claim to #825'
+} else {
+    $script:Fail++; $script:Failures += 'T907c'; Write-Host "FAIL  T907c - threw=$($r907c.Threw) calls825=$calls907c825 err=$($r907c.Err)"
+}
+
 Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
 
 # cleanup env
