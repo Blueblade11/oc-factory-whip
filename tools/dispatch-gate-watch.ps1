@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Zero-token watcher for dispatch-gate.ps1 (oc-factory-whip #795).
