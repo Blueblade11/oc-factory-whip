@@ -18,6 +18,12 @@
 #   -MaxTotal         global cap (default 20)
 #   -MaxChildrenPerParent  per-parent child cap (default 2)
 #   -LeaseSeconds     lease TTL (default 3600)
+#   -RequestedModel / -RequestedProvider  T588/T900 (#785): requested dispatch
+#                     model/provider forwarded verbatim to dispatch-gate.ps1
+#                     (-RequestedModel/-RequestedProvider) so the gate's
+#                     resident-model check sees the pin. Empty = legacy call.
+#                     With -DispatchExempt and a requested model/provider the
+#                     gate still runs (residency BLOCK is never exempt).
 
 [CmdletBinding()]
 param(
@@ -40,7 +46,9 @@ param(
     [int]$LeaseSeconds = 3600,
     [switch]$DispatchExempt,
     [string]$GateScriptPath,
-    [string]$GateVerdictFixture
+    [string]$GateVerdictFixture,
+    [string]$RequestedModel = '',
+    [string]$RequestedProvider = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,7 +91,10 @@ function Invoke-DispatchGateCheck {
     )
     # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
     # Honored locally so missing gate script cannot block an exempt caller.
-    if ($DispatchExempt) { return }
+    # T588/T900 (#785): exemption does NOT skip the gate when a requested
+    # model/provider is supplied - the gate runs with -DispatchExempt and its
+    # resident-model BLOCK still applies (safety class, not load throttle).
+    if ($DispatchExempt -and [string]::IsNullOrWhiteSpace($RequestedModel) -and [string]::IsNullOrWhiteSpace($RequestedProvider)) { return }
 
     # Hermetic test hook (T503 / #650): a verdict fixture JSON file stands in for
     # the live gate probe. Format: {"verdict":"GO","reason":"..."} (or HOLD).
@@ -120,6 +131,8 @@ function Invoke-DispatchGateCheck {
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-Json', '-NoRecord')
     if ($DispatchExempt) { $gateArgs += '-DispatchExempt' }
+    if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) { $gateArgs += @('-RequestedModel', $RequestedModel) }
+    if (-not [string]::IsNullOrWhiteSpace($RequestedProvider)) { $gateArgs += @('-RequestedProvider', $RequestedProvider) }
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     try {
