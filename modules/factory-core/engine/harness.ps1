@@ -6942,9 +6942,12 @@ try {
             else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
         }
         'sync-from-github' { Sync-FromGitHub -ProjectPath $Project }
-        'list'       { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; List-Tasks -ProjectPath $Project }
-        'next'       { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; Get-NextTasks -ProjectPath $Project }
-        'claim'      { if (Get-HarnessGhAuthoritative) { Sync-FromGitHub -ProjectPath $Project -Quiet }; Claim-Task -ProjectPath $Project }
+        # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
+        # hashtable otherwise leaks into the success stream and corrupts `-Json` output
+        # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
+        'list'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
+        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project }
+        'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
         'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
