@@ -46,7 +46,7 @@
     {
       "src": "engine/README.md",
       "dest": "orchestration/harness/README.md",
-      "sha256": "0400BD161ADFEB6E4F542BDFEF466C28B27461410A05F0D6C7E0ABC4927A6882"
+      "sha256": "538A33B121ED60374E8EC2ED97A420552F872CEA55A4010D1CC5634EA3E8E344"
     },
     {
       "src": "engine/templates/DECISIONS.md",
