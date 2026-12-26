@@ -19,7 +19,7 @@
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "2E58E88D5E2A6B4CE08325219D42AA55B3C6F5BD5DBBFAD945E820AD126A3BE7"
+      "sha256": "DD4431C825229F2305D68C3E1445280D8EC3E94A0592BA09DA6551CE8E26493B"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -364,7 +364,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "5B43FD349DAAB4CA033DA966F838B5DF0F1E9A263D0941FC556C53F750E75180"
+      "sha256": "1B41EBE4D23F870F0A025D2F9B67CB79385A8DCC073B16197145FABB4DF422DC"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",

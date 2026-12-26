@@ -379,9 +379,17 @@ function Get-LocalProfileProviders {
     foreach ($p in @($providers)) { if ($p) { $out.Add([string]$p) } }
     return $out.ToArray()
 }
+function Test-OccupiedResidentStatus {
+    # T588/T900 (#785): one occupied-status set across guard, dispatch-gate and
+    # selector. A model in any of these states holds/claims GPU residency.
+    param([string]$StatusValue)
+    if ([string]::IsNullOrWhiteSpace($StatusValue)) { return $false }
+    $v = $StatusValue.Trim().ToLowerInvariant()
+    return (@('loaded', 'loading', 'active', 'resident', 'running') -contains $v)
+}
 function Get-LoadedResidentIds {
-    # Loaded/loading model ids from a local /v1/models response (data[] or
-    # models[]; status.value loaded or loading). Generic, no host names.
+    # Occupied model ids from a local /v1/models response (data[] or models[];
+    # occupied status set). Generic, no host names.
     param($Response)
     $ids = New-Object System.Collections.Generic.List[string]
     if ($null -eq $Response) { return @() }
@@ -395,7 +403,7 @@ function Get-LoadedResidentIds {
             $st = Get-JsonPropertyValue $entry 'status'
             $val = ''
             if ($null -ne $st) { $val = [string](Get-JsonPropertyValue $st 'value') }
-            if (($val -ieq 'loaded') -or ($val -ieq 'loading')) {
+            if (Test-OccupiedResidentStatus $val) {
                 if (-not ($ids -contains $id)) { $ids.Add($id) }
             }
         }
@@ -1158,7 +1166,9 @@ function Test-LocalModelId {
 function Get-LocalCandidateKind {
     # T588 (#785) classification for local candidates:
     #   gpu-local - would spawn/claim a separate GPU model (opt-in + residency-checked)
-    #   resident  - served by the already-resident local endpoint (safe when matching)
+    #   resident  - served by the resident server (safe when matching; replacing
+    #               the loaded resident is reported as a resident-replacing
+    #               request, not mislabelled GPU-local - T900/F7)
     param([string]$ModelId)
     $base = Get-BaseModelId $ModelId
     $prov = Get-ProviderKeyFromModel $base
@@ -1174,7 +1184,18 @@ function Get-LocalCandidateKind {
         if ([string]::IsNullOrWhiteSpace($rid)) { continue }
         if (($base -ieq $rid) -or ($base -match ('/' + [regex]::Escape($rid) + '$'))) { return 'resident' }
     }
-    if (@($loadedResidentIds).Count -gt 0) { return 'gpu-local' }
+    if (@($loadedResidentIds).Count -gt 0) {
+        # Same provider as the loaded resident model => resident-replacing request.
+        foreach ($rid in @($loadedResidentIds)) {
+            if ([string]::IsNullOrWhiteSpace($rid)) { continue }
+            foreach ($e in (Get-BucketEntries 'local')) {
+                if ($e.model -match ('/' + [regex]::Escape($rid) + '$')) {
+                    if ((Get-ProviderKeyFromModel $e.model) -eq $prov) { return 'resident' }
+                }
+            }
+        }
+        return 'gpu-local'
+    }
     return 'resident'
 }
 function Add-ChainCandidate {

@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,11 +121,16 @@ class _MockBasaltHandler(BaseHTTPRequestHandler):
         if state.mode == "garbage":
             self._send(200, b"not-json")
             return
-        if state.mode == "loaded":
-            entry = {"id": state.resident_id, "status": {"value": "loaded"}}
-            payload = {"object": "list", "data": [entry], "models": [entry]}
-        elif state.mode == "asleep":
-            entry = {"id": state.resident_id, "status": {"value": "asleep"}}
+        if state.mode in (
+            "loaded",
+            "loading",
+            "asleep",
+            "unloaded",
+            "active",
+            "resident",
+            "running",
+        ):
+            entry = {"id": state.resident_id, "status": {"value": state.mode}}
             payload = {"object": "list", "data": [entry], "models": [entry]}
         else:  # none
             payload = {"object": "list", "data": [], "models": []}
@@ -158,7 +164,14 @@ def closed_port_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def run_gate(tmp: Path, basalt_url: str, key_file: Path, extra=(), env=None):
+def run_gate(
+    tmp: Path,
+    basalt_url: str,
+    key_file: Path,
+    extra=(),
+    env=None,
+    gate_script=DISPATCH_GATE,
+):
     pwsh = _pwsh()
     if not pwsh:
         raise AssertionError("PowerShell host (pwsh) not found")
@@ -168,7 +181,7 @@ def run_gate(tmp: Path, basalt_url: str, key_file: Path, extra=(), env=None):
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        str(DISPATCH_GATE),
+        str(gate_script),
         "-Json",
         "-NoRecord",
         "-OwnerStatePath",
@@ -455,6 +468,76 @@ def test_dispatch_gate_no_requested_model_keeps_legacy_behaviour_no_probe():
             assert state.requests == 0, "residency probe must not run without a requested model"
 
 
+def test_dispatch_gate_malformed_llama_local_ids_block():
+    # T900/F4: malformed/alias ids must classify GPU-local and BLOCK.
+    malformed_ids = [
+        "local/llama-local/qwen3.5-4b",
+        "llama-local",
+        "local/llama-local/qwen3.5-9b",
+        "meta/local/llama-local/qwen3.5-4b#low",
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loaded", "qwen4-local") as (url, _state):
+            for model_id in malformed_ids:
+                rc, out, err = run_gate(tmp, url, key, ["-RequestedModel", model_id])
+                assert rc == 3, f"{model_id!r} must BLOCK exit 3, got {rc}; out={out} err={err}"
+                payload = _parse_json(out)
+                assert payload["verdict"] == "BLOCK", model_id
+                assert "resident-model conflict" in payload["reason"], model_id
+
+
+def test_dispatch_gate_malformed_bare_llama_local_provider_blocks():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loaded", "qwen4-local") as (url, _state):
+            rc, out, _err = run_gate(
+                tmp,
+                url,
+                key,
+                [
+                    "-RequestedProvider",
+                    "llama-local",
+                    "-RequestedModel",
+                    "qwen3.5-9b",
+                    "-DispatchExempt",
+                ],
+            )
+            assert rc == 3, f"malformed/provider-only id must BLOCK even with exempt; rc={rc}; out={out}"
+            payload = _parse_json(out)
+            assert payload["verdict"] == "BLOCK"
+
+
+def test_dispatch_gate_wrappers_forward_requested_model():
+    fast = REPO_ROOT / "tools" / "dispatch-gate-fast.ps1"
+    exempt = REPO_ROOT / "tools" / "dispatch-gate-exempt.ps1"
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loaded", "qwen4-local") as (url, state):
+            rc, out, err = run_gate(
+                tmp,
+                url,
+                key,
+                ["-RequestedModel", "llama-local/qwen3.5-4b"],
+                gate_script=fast,
+            )
+            assert rc == 3, f"dispatch-gate-fast must forward -RequestedModel; rc={rc}; out={out} err={err}"
+            assert _parse_json(out)["verdict"] == "BLOCK"
+            assert state.requests >= 1
+            rc2, out2, err2 = run_gate(
+                tmp,
+                url,
+                key,
+                ["-RequestedModel", "llama-local/qwen3.5-4b"],
+                gate_script=exempt,
+            )
+            assert rc2 == 3, f"dispatch-gate-exempt must forward -RequestedModel; rc={rc2}; out={out2} err={err2}"
+            assert _parse_json(out2)["verdict"] == "BLOCK"
+
+
 # ---------------------------------------------------------------------------
 # 2. llama-gpu-guard.ps1: refuse to launch llama-server while resident loaded
 # ---------------------------------------------------------------------------
@@ -553,6 +636,163 @@ def test_llama_gpu_guard_whatif_check_allows_when_no_resident(capsys=None):
             assert "ALLOW-CHECK" in log_text
 
 
+def test_llama_gpu_guard_refuses_when_resident_loading_fixture():
+    # T900/F2: 'loading' is an occupied status and must REFUSE exit 3.
+    guard = _guard_path()
+    if guard is None:
+        _skip(f"llama-gpu-guard.ps1 not found at {DEFAULT_GUARD}")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        fixture = tmp / "models-loading.json"
+        fixture.write_text(
+            json.dumps(
+                {
+                    "object": "list",
+                    "data": [
+                        {"id": "qwen4-local", "status": {"value": "loading"}}
+                    ],
+                    "models": [
+                        {"id": "qwen4-local", "status": {"value": "loading"}}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        log_path = tmp / "gpu-guard.log"
+        pwsh = _pwsh()
+        rc, out, err = _run(
+            [
+                pwsh,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(guard),
+                "-WhatIf",
+                "-StatusFixturePath",
+                str(fixture),
+                "-LogPath",
+                str(log_path),
+            ]
+        )
+        log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+        assert rc == 3, f"loading status must REFUSE exit 3, got {rc}; out={out} err={err}"
+        assert "[REFUSE]" in log_text
+        assert "resident-model conflict: Basalt 'qwen4-local' is loaded on :8080" in log_text
+
+
+# ---------------------------------------------------------------------------
+# 2b. basalt-resident-watchdog.ps1: read-only process-level watchdog (F1)
+# ---------------------------------------------------------------------------
+
+WATCHDOG = REPO_ROOT / "tools" / "basalt-resident-watchdog.ps1"
+
+
+def run_watchdog(
+    tmp: Path,
+    basalt_url: str,
+    key_file: Path,
+    process_names=None,
+    extra=(),
+):
+    pwsh = _pwsh()
+    if not pwsh:
+        raise AssertionError("PowerShell host (pwsh) not found")
+    proc_fixture = tmp / "processes.txt"
+    if process_names is not None:
+        proc_fixture.write_text("\n".join(process_names) + ("\n" if process_names else ""), encoding="utf-8")
+    log_path = tmp / "watchdog.log"
+    cmd = [
+        pwsh,
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(WATCHDOG),
+        "-Json",
+        "-BasaltUrl",
+        basalt_url,
+        "-BasaltKeyFile",
+        str(key_file),
+        "-ProcessListFixturePath",
+        str(proc_fixture),
+        "-LogPath",
+        str(log_path),
+        *extra,
+    ]
+    rc, out, err = _run(cmd)
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    return rc, out, err, log_text
+
+
+def test_watchdog_alerts_when_resident_occupied_and_llama_server_running():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loaded", "qwen4-local") as (url, _state):
+            rc, out, err, log_text = run_watchdog(
+                tmp, url, key, ["python.exe", "llama-server.exe", "explorer.exe"]
+            )
+            assert rc == 2, f"expected ALERT exit 2, got {rc}; out={out} err={err}"
+            payload = _parse_json(out)
+            assert payload["verdict"] == "ALERT"
+            assert "qwen4-local" in payload["basalt_occupied"]
+            assert "llama-server.exe" in payload["llama_server_processes"]
+            assert "[basalt-resident-watchdog] ALERT" in log_text
+            assert "resident-conflict: Basalt 'qwen4-local' is occupied on :8080 AND llama-server process running" in log_text
+            assert log_text.rstrip().endswith("read-only alert (no action taken)")
+
+
+def test_watchdog_clean_when_resident_occupied_but_no_llama_server():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loaded", "qwen4-local") as (url, _state):
+            rc, out, err, log_text = run_watchdog(tmp, url, key, ["python.exe", "pwsh.exe"])
+            assert rc == 0, f"no conflicting process => clean exit 0; rc={rc}; out={out} err={err}"
+            payload = _parse_json(out)
+            assert payload["verdict"] == "OK"
+            assert payload["llama_server_processes"] == []
+            assert "ALERT" not in log_text
+
+
+def test_watchdog_clean_when_no_resident_but_llama_server_running():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("none") as (url, _state):
+            rc, out, err, log_text = run_watchdog(tmp, url, key, ["llama-server.exe"])
+            assert rc == 0, f"no occupied resident => clean exit 0; rc={rc}; out={out} err={err}"
+            payload = _parse_json(out)
+            assert payload["verdict"] == "OK"
+            assert payload["basalt_occupied"] == []
+            assert "ALERT" not in log_text
+
+
+def test_watchdog_loading_status_counts_as_occupied_and_alerts():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        with mock_basalt("loading", "qwen4-local") as (url, _state):
+            rc, out, err, log_text = run_watchdog(tmp, url, key, ["llama-server.exe"])
+            assert rc == 2, f"loading + llama-server must ALERT exit 2, got {rc}; out={out} err={err}"
+            payload = _parse_json(out)
+            assert payload["verdict"] == "ALERT"
+            assert "qwen4-local" in payload["basalt_occupied"]
+            assert "ALERT" in log_text
+
+
+def test_watchdog_unknown_when_basalt_unreachable():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        key = _write_key(tmp)
+        rc, out, err, log_text = run_watchdog(tmp, closed_port_url(), key, ["llama-server.exe"])
+        assert rc == 3, f"unverifiable basalt => UNKNOWN exit 3; rc={rc}; out={out} err={err}"
+        payload = _parse_json(out)
+        assert payload["verdict"] == "UNKNOWN"
+        assert "UNKNOWN" in log_text
+
+
 # ---------------------------------------------------------------------------
 # 3. worker-model-select.ps1: residency-safe opt-in GPU-local candidates
 # ---------------------------------------------------------------------------
@@ -576,6 +816,11 @@ def test_selector_excludes_llama_local_when_resident_loaded():
             assert "llama-local/qwen3.5-4b" in rc_info["excluded"]
             assert "resident_conflict" in rc_info["reason"]
             assert any("resident_conflict" in r for r in payload["reasons"])
+            # T900/F7: resident-replacing request is reported as such, not gpu-local.
+            assert "basalt/qwen4-workers" not in chain
+            assert "basalt/qwen4-workers" in rc_info["excluded"]
+            assert "would be replaced by basalt/qwen4-workers" in rc_info["reason"]
+            assert "GPU-local basalt/qwen4-workers" not in rc_info["reason"]
 
 
 def test_selector_gpu_local_requires_opt_in_even_when_no_resident():
@@ -654,6 +899,168 @@ def test_selector_backward_compatible_output_shape_for_normal_selection():
                 assert field in payload, f"missing backward-compatible field {field}"
             assert payload["selected_model"] == "basalt/qwen4-local"
             assert payload["tier"] == "local"
+
+
+# ---------------------------------------------------------------------------
+# 4. Dispatch call-site wiring (T900/F3): auto-dispatch + agent-budget forward
+#    the requested model to dispatch-gate.ps1.
+# ---------------------------------------------------------------------------
+
+
+def _ps_quote(text: str) -> str:
+    return text.replace("'", "''")
+
+
+def _write_gate_stub(root: Path, record_path: Path, exit_code: int, verdict="GO", reason="stub"):
+    tools_dir = root / "tools"
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    gate = tools_dir / "dispatch-gate.ps1"
+    body = (
+        "$argList = @($args)\n"
+        f"[System.IO.File]::WriteAllText('{_ps_quote(str(record_path))}', ($argList -join \"`n\"))\n"
+        f"Write-Output '{_ps_quote(json.dumps({'verdict': verdict, 'reason': reason}))}'\n"
+        f"exit {exit_code}\n"
+    )
+    gate.write_text(body, encoding="utf-8")
+    return gate
+
+
+def test_auto_dispatch_forwards_requested_model_provider_to_gate():
+    source = (REPO_ROOT / "tools" / "auto-dispatch.ps1").read_text(encoding="utf-8")
+    assert "Invoke-AdDispatchGateFast -RepoRoot $repoRoot -RequestedModel $rm" in source
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        # GO path
+        root_go = tmp / "root-go"
+        rec_go = root_go / "recorded.txt"
+        _write_gate_stub(root_go, rec_go, 0)
+        snippet_go = (
+            f". '{_ps_quote(str(REPO_ROOT / 'tools' / 'auto-dispatch.ps1'))}'\n"
+            f"$v = Invoke-AdDispatchGateFast -RepoRoot '{_ps_quote(str(root_go))}' "
+            "-RequestedModel 'llama-local/qwen3.5-4b' -RequestedProvider 'llama-local'\n"
+            "Write-Output \"VERDICT=$v\"\n"
+        )
+        rc, out, err = _run(
+            [_pwsh(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", snippet_go]
+        )
+        assert rc == 0, f"auto-dispatch snippet failed rc={rc}; out={out} err={err}"
+        assert "VERDICT=GO" in out, out
+        recorded = rec_go.read_text(encoding="utf-8").splitlines()
+        assert "-RequestedModel" in recorded and "llama-local/qwen3.5-4b" in recorded, recorded
+        assert "-RequestedProvider" in recorded and "llama-local" in recorded, recorded
+        # BLOCK (gate exit 3) -> auto-dispatch HOLD
+        root_block = tmp / "root-block"
+        rec_block = root_block / "recorded.txt"
+        _write_gate_stub(root_block, rec_block, 3, verdict="BLOCK", reason="resident-model conflict")
+        snippet_block = (
+            f". '{_ps_quote(str(REPO_ROOT / 'tools' / 'auto-dispatch.ps1'))}'\n"
+            f"$v = Invoke-AdDispatchGateFast -RepoRoot '{_ps_quote(str(root_block))}' "
+            "-RequestedModel 'local/llama-local/qwen3.5-4b'\n"
+            "Write-Output \"VERDICT=$v\"\n"
+        )
+        rc2, out2, err2 = _run(
+            [_pwsh(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", snippet_block]
+        )
+        assert rc2 == 0, f"auto-dispatch snippet failed rc={rc2}; out={out2} err={err2}"
+        assert "VERDICT=HOLD" in out2, out2
+        recorded_block = rec_block.read_text(encoding="utf-8").splitlines()
+        assert "local/llama-local/qwen3.5-4b" in recorded_block, recorded_block
+        # Legacy call with no requested model passes no requested flags
+        root_legacy = tmp / "root-legacy"
+        rec_legacy = root_legacy / "recorded.txt"
+        _write_gate_stub(root_legacy, rec_legacy, 0)
+        snippet_legacy = (
+            f". '{_ps_quote(str(REPO_ROOT / 'tools' / 'auto-dispatch.ps1'))}'\n"
+            f"$v = Invoke-AdDispatchGateFast -RepoRoot '{_ps_quote(str(root_legacy))}'\n"
+            "Write-Output \"VERDICT=$v\"\n"
+        )
+        rc3, out3, err3 = _run(
+            [_pwsh(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", snippet_legacy]
+        )
+        assert rc3 == 0 and "VERDICT=GO" in out3, f"rc={rc3}; out={out3} err={err3}"
+        legacy_args = rec_legacy.read_text(encoding="utf-8").splitlines()
+        assert "-NoRecord" in legacy_args and "-ChildKind" in legacy_args, legacy_args
+        assert "-RequestedModel" not in legacy_args and "-RequestedProvider" not in legacy_args, legacy_args
+
+
+def _run_agent_budget(tmp: Path, gate_stub: Path, extra_args):
+    state_path = tmp / f"budget-{uuid.uuid4().hex[:10]}.json"
+    cmd = [
+        _pwsh(),
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(REPO_ROOT / "tools" / "agent-budget.ps1"),
+        "-Acquire",
+        "-Kind",
+        "top-level",
+        "-Owner",
+        "t588-owner",
+        "-TaskId",
+        "T588-T",
+        "-StatePath",
+        str(state_path),
+        "-GateScriptPath",
+        str(gate_stub),
+        *extra_args,
+    ]
+    rc, out, err = _run(cmd)
+    return rc, out, err, state_path
+
+
+def test_agent_budget_forwards_requested_model_and_provider_to_gate():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        rec = tmp / "gate-args.txt"
+        gate = _write_gate_stub(tmp / "stub-repo", rec, 0)
+        rc, out, err, _state = _run_agent_budget(
+            tmp,
+            gate,
+            ["-RequestedModel", "llama-local/qwen3.5-4b", "-RequestedProvider", "llama-local"],
+        )
+        assert rc == 0, f"agent-budget GO acquire failed rc={rc}; out={out} err={err}"
+        assert "slot-" in out, out
+        recorded = rec.read_text(encoding="utf-8").splitlines()
+        assert "-RequestedModel" in recorded and "llama-local/qwen3.5-4b" in recorded, recorded
+        assert "-RequestedProvider" in recorded and "llama-local" in recorded, recorded
+
+
+def test_agent_budget_requested_model_block_refused_even_with_dispatch_exempt():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        rec = tmp / "gate-args-block.txt"
+        gate = _write_gate_stub(
+            tmp / "stub-block",
+            rec,
+            3,
+            verdict="BLOCK",
+            reason="resident-model conflict: Basalt 'qwen4-local' is loaded on :8080; one-model-resident invariant",
+        )
+        rc, out, err, state = _run_agent_budget(
+            tmp,
+            gate,
+            ["-DispatchExempt", "-RequestedModel", "llama-local/qwen3.5-4b"],
+        )
+        combined = out + "\n" + err
+        assert rc == 2, f"BLOCK should refuse acquire exit 2, got rc={rc}; out={combined}"
+        assert "resident-model conflict" in combined, combined
+        recorded = rec.read_text(encoding="utf-8").splitlines()
+        assert "-DispatchExempt" in recorded and "-RequestedModel" in recorded, recorded
+        if state.exists():
+            state_obj = json.loads(state.read_text(encoding="utf-8"))
+            assert not state_obj.get("slots"), "no slot may be granted on residency BLOCK"
+
+
+def test_agent_budget_dispatch_exempt_without_requested_model_skips_gate():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        rec = tmp / "gate-args-exempt-legacy.txt"
+        gate = _write_gate_stub(tmp / "stub-legacy", rec, 0)
+        rc, out, err, _state = _run_agent_budget(tmp, gate, ["-DispatchExempt"])
+        assert rc == 0, f"legacy exempt acquire must succeed rc={rc}; out={out} err={err}"
+        assert "slot-" in out, out
+        assert not rec.exists(), "legacy -DispatchExempt (no requested model) must not invoke the gate"
 
 
 if __name__ == "__main__":

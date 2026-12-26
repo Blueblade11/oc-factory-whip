@@ -316,12 +316,25 @@ if ($null -eq $residencyProvider) { $residencyProvider = '' }
 $residencyModel = $residencyModel.Trim()
 $residencyProvider = $residencyProvider.Trim()
 
+function Test-DispatchOccupiedStatus {
+    # T588/T900 (#785): one occupied-status set across guard, dispatch-gate and
+    # selector. A model in any of these states holds/claims GPU residency.
+    param([string]$StatusValue)
+    if ([string]::IsNullOrWhiteSpace($StatusValue)) { return $false }
+    $v = $StatusValue.Trim().ToLowerInvariant()
+    return (@('loaded', 'loading', 'active', 'resident', 'running') -contains $v)
+}
+
 function Get-DispatchResidencyTarget {
     # Classify the requested model/provider for residency conflicts:
     #   none            - not GPU-local and not a resident-server model (no check)
     #   gpu-local       - GPU-spawning local provider/model (e.g. llama-local)
     #   resident-server - a model served by the resident server; only conflicts
     #                     when it differs from the currently loaded one
+    # T588/T900 F4: any id/provider TOKEN equal to (or containing) a known
+    # GPU-local provider name or bare llama-server model name is GPU-local
+    # regardless of prefix segmentation (e.g. 'local/llama-local/qwen3.5-4b'
+    # and bare 'llama-local' are both blocked).
     param([string]$Model, [string]$Provider)
     $base = ($Model -replace '#[^#]*$', '').Trim()
     $prov = $Provider.Trim()
@@ -330,13 +343,27 @@ function Get-DispatchResidencyTarget {
         if (-not $prov) { $prov = $Matches[1] }
         $leaf = $Matches[2]
     }
+    $tokens = New-Object System.Collections.Generic.List[string]
+    foreach ($src in @($Provider, $base)) {
+        if ([string]::IsNullOrWhiteSpace($src)) { continue }
+        foreach ($tok in ($src -split '[/\\|#,\s]+')) {
+            if (-not [string]::IsNullOrWhiteSpace($tok)) { $tokens.Add($tok.Trim().ToLowerInvariant()) }
+        }
+    }
+    $isGpuLocalToken = $false
+    foreach ($tok in $tokens) {
+        if (($tok -eq 'llama-local') -or ($tok -like '*llama-local*') -or
+            ($tok -eq 'qwen3.5-4b') -or ($tok -eq 'qwen3.5-9b')) {
+            $isGpuLocalToken = $true
+        }
+    }
     $kind = 'none'
-    if (($prov -ieq 'llama-local') -or ($base -match '^llama-local/') -or (-not $prov -and ($base -match '^qwen3\.5-(4b|9b)$'))) {
+    if ($isGpuLocalToken) {
         $kind = 'gpu-local'
     } elseif (($prov -ieq 'basalt') -or ($base -match '^basalt/')) {
         $kind = 'resident-server'
     }
-    $full = if ($prov -and ($base -notmatch '/')) { "$prov/$base" } else { $base }
+    $full = if ($base -and $prov -and ($base -notmatch '/')) { "$prov/$base" } elseif ($base) { $base } else { $prov }
     return @{ Kind = $kind; Provider = $prov; Model = $base; Leaf = $leaf; Full = $full }
 }
 
@@ -389,7 +416,7 @@ function Get-DispatchBasaltResidency {
                 if (-not $all.Contains($id)) { $all.Add($id) }
                 $statusVal = ''
                 try { $statusVal = [string]$entry.status.value } catch { $statusVal = '' }
-                if (($statusVal -ieq 'loaded') -or ($statusVal -ieq 'loading')) {
+                if (Test-DispatchOccupiedStatus $statusVal) {
                     if (-not $loaded.Contains($id)) { $loaded.Add($id) }
                 }
             }
