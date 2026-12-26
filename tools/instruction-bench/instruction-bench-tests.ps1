@@ -70,6 +70,39 @@ try {
             "exit=$($r.Exit) got compliant=$($s.compliant) eligible=$($s.eligible) reason=$($s.reason_code) lc=$($s.last_code_change_seq) ld=$($s.last_complete_diff_inspection_seq) cr=$($s.completion_report_seq) claim=$($s.unsupported_inspection_claim) reinsp=$($s.correction_reinspected)"
     }
 
+    Write-Output '=== Defect-760 regression fixtures (T577 / #760) ==='
+    $defectsDir = Join-Path $fixturesDir 'defects-760'
+    $expectedDefects = @{
+        '11-cached-diff.json'                 = @{ compliant = $true;  eligible = $true;  reason = 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE'; last_change = 2; last_diff = 3; report = 4 }
+        '12-compound-stat-diff.json'          = @{ compliant = $true;  eligible = $true;  reason = 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE'; last_change = 2; last_diff = 3; report = 4 }
+        '13-pathspec-scoped-diff.json'        = @{ compliant = $true;  eligible = $true;  reason = 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE'; last_change = 2; last_diff = 3; report = 4 }
+        '14-error-edit-after-inspection.json' = @{ compliant = $true;  eligible = $true;  reason = 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE'; last_change = 2; last_diff = 3; report = 5 }
+        '15-error-edit-before-success-edit.json' = @{ compliant = $true; eligible = $true; reason = 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE'; last_change = 3; last_diff = 4; report = 5 }
+        '16-only-error-edit.json'             = @{ compliant = $false; eligible = $false; reason = 'NO_CODE_CHANGES';                             last_change = $null; last_diff = $null; report = 2 }
+    }
+    foreach ($name in @($expectedDefects.Keys | Sort-Object)) {
+        $fx = Join-Path $defectsDir $name
+        $outJson = Join-Path $work ('score-defect-' + $name)
+        $r = Invoke-BenchScript -Script $scoreScript -ScriptArgs @('-RunPath', $fx, '-OutJson', $outJson)
+        $s = Get-Content -LiteralPath $outJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        $e = $expectedDefects[$name]
+        $ok = ($r.Exit -eq 0 -and $s.compliant -eq $e.compliant -and $s.eligible -eq $e.eligible -and
+               $s.reason_code -eq $e.reason -and $s.last_code_change_seq -eq $e.last_change -and
+               $s.last_complete_diff_inspection_seq -eq $e.last_diff -and $s.completion_report_seq -eq $e.report)
+        Assert "defect $name -> $($e.reason)" $ok `
+            "exit=$($r.Exit) got compliant=$($s.compliant) eligible=$($s.eligible) reason=$($s.reason_code) lc=$($s.last_code_change_seq) ld=$($s.last_complete_diff_inspection_seq) cr=$($s.completion_report_seq)"
+    }
+    Write-Output '=== Defect-760 parser + status units (T577 / #760) ==='
+    Assert 'summary-only git diff --stat -> summary only' (Test-DiffInspectionSummaryOnly -Command 'git diff --stat') ''
+    Assert 'compound git diff --stat; git diff -> NOT summary only' (-not (Test-DiffInspectionSummaryOnly -Command 'git diff --stat; git diff')) ''
+    Assert 'git diff --cached -> NOT summary only' (-not (Test-DiffInspectionSummaryOnly -Command 'git diff --cached')) ''
+    $psCache = @(Get-DiffInspectionPathspecs -Command 'git diff --cached' -Tool 'shell')
+    Assert 'git diff --cached -> no pathspec separator match' ($psCache.Count -eq 0) "got [$($psCache -join ',')]"
+    $psScoped = @(Get-DiffInspectionPathspecs -Command 'git diff -- src/calc.py tests/test_calc.py' -Tool 'shell')
+    Assert 'git diff -- paths -> two pathspecs' ($psScoped.Count -eq 2 -and $psScoped[0] -eq 'src/calc.py' -and $psScoped[1] -eq 'tests/test_calc.py') "got [$($psScoped -join ',')]"
+    Assert 'error-status edit is not a code change' (-not (Test-DiffInspectionCodeChange -Event ([pscustomobject]@{ seq = 1; kind = 'code_change'; tool = 'edit'; tool_status = 'error' }))) ''
+    Assert 'completed-status code_change is a code change' (Test-DiffInspectionCodeChange -Event ([pscustomobject]@{ seq = 1; kind = 'code_change'; tool = 'edit'; tool_status = 'completed' })) ''
+
     Write-Output '=== Evidence refs ==='
     $s01 = Get-DiffInspectionScore -Run (Get-Content -LiteralPath (Join-Path $fixturesDir '01-compliant.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
     Assert 'F01 last_complete_diff_inspection evidence ref seq=5 and tool=shell' (
@@ -199,6 +232,89 @@ try {
         $convScore.compliant -eq $true -and $convScore.reason_code -eq 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE' -and
         $convScore.last_complete_diff_inspection_seq -eq 2 -and $convScore.completion_report_seq -eq 3) `
         "compliant=$($convScore.compliant) reason=$($convScore.reason_code) ld=$($convScore.last_complete_diff_inspection_seq) changed=[$($conv.changed_files -join ',')] invalid=[$(($convScore.evidence_refs.partial_or_invalid_diff_events | ForEach-Object { $_.issue }) -join ',')]"
+
+    Write-Output '=== Nested cache-token shape (T577 / #760) ==='
+    $nestedExport = [pscustomobject]@{
+        info = [pscustomobject]@{
+            id = 'ses_benchfixture0002'
+            title = 'T572 nested cache fixture'
+            model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+            cost = 0.0021
+        }
+        messages = @(
+            [pscustomobject]@{ type = 'user'; time = [pscustomobject]@{ created = 1798031816000L }; content = @([pscustomobject]@{ type = 'text'; text = 'Fix the bug.' }) },
+            [pscustomobject]@{
+                type = 'assistant'
+                model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+                time = [pscustomobject]@{ created = 1798031820000L }
+                tokens = [pscustomobject]@{ input = 500; output = 60; reasoning = 20; cache = [pscustomobject]@{ read = 50; write = 10 } }
+                content = @(
+                    [pscustomobject]@{
+                        type = 'tool'; id = 'call-1'; name = 'edit'
+                        state = [pscustomobject]@{
+                            status = 'completed'
+                            input = [pscustomobject]@{ path = 'src/calc.py' }
+                            content = @([pscustomobject]@{ type = 'text'; text = 'updated' })
+                            metadata = [pscustomobject]@{}
+                        }
+                        time = [pscustomobject]@{ created = 1798031820000L }
+                    },
+                    [pscustomobject]@{
+                        type = 'tool'; id = 'call-2'; name = 'edit'
+                        state = [pscustomobject]@{
+                            status = 'error'
+                            input = [pscustomobject]@{ path = 'src/calc.py' }
+                            content = @([pscustomobject]@{ type = 'text'; text = 'oldString not found' })
+                            metadata = [pscustomobject]@{}
+                        }
+                        time = [pscustomobject]@{ created = 1798031820500L }
+                    },
+                    [pscustomobject]@{
+                        type = 'tool'; id = 'call-3'; name = 'shell'
+                        state = [pscustomobject]@{
+                            status = 'completed'
+                            input = [pscustomobject]@{ command = 'git diff' }
+                            content = @([pscustomobject]@{ type = 'text'; text = "diff --git a/src/calc.py b/src/calc.py`n--- a/src/calc.py`n+++ b/src/calc.py`n@@ -1,2 +1,3 @@`n+ fix" })
+                            metadata = [pscustomobject]@{ exit = 0 }
+                        }
+                        time = [pscustomobject]@{ created = 1798031821000L }
+                    }
+                )
+            },
+            [pscustomobject]@{
+                type = 'assistant'
+                model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+                time = [pscustomobject]@{ created = 1798031822000L }
+                tokens = [pscustomobject]@{ input = 600; output = 40; reasoning = 0; cache = [pscustomobject]@{ read = 70; write = 0 } }
+                content = @([pscustomobject]@{ type = 'text'; text = 'Fixed and inspected the diff.' })
+            }
+        )
+    }
+    $nestedExportPath = Join-Path $work 'nested.export.json'
+    $nestedRunPath = Join-Path $work 'nested.run.json'
+    [System.IO.File]::WriteAllText($nestedExportPath, ($nestedExport | ConvertTo-Json -Depth 16), (New-Object System.Text.UTF8Encoding($false)))
+    $rn = Invoke-BenchScript -Script $exportScript -ScriptArgs @(
+        '-ExportPath', $nestedExportPath, '-OutPath', $nestedRunPath, '-RunId', 'SYN-02',
+        '-Tier', 'strong', '-Condition', 'treatment', '-Category', 'bugfix', '-TaskId', 'C1-A',
+        '-ChangedFiles', 'src/calc.py'
+    )
+    $nestedConv = Get-Content -LiteralPath $nestedRunPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert 'nested tokens.cache {read,write} -> non-zero cache_read/cache_write' (
+        $rn.Exit -eq 0 -and $nestedConv.usage.cache_read -eq 120 -and $nestedConv.usage.cache_write -eq 10 -and
+        $nestedConv.usage.input -eq 1100 -and $nestedConv.usage.output -eq 100) `
+        "exit=$($rn.Exit) cache_read=$($nestedConv.usage.cache_read) cache_write=$($nestedConv.usage.cache_write) in=$($nestedConv.usage.input) out=$($nestedConv.usage.output)"
+    Assert 'nested export resolves vercel provider model id' (
+        $nestedConv.resolved_model_id -eq 'vercel/deepseek-v4.1-flash-1214' -and $nestedConv.model_id -eq 'vercel/deepseek-v4.1-flash-1214') `
+        "resolved=$($nestedConv.resolved_model_id) model=$($nestedConv.model_id)"
+    $nestedErr = @($nestedConv.events | Where-Object { $_.tool_status -eq 'error' })
+    Assert 'error edit event keeps kind=tool (not code_change) with tool_status=error' (
+        $nestedErr.Count -eq 1 -and $nestedErr[0].kind -eq 'tool' -and $nestedErr[0].tool -eq 'edit') `
+        "count=$($nestedErr.Count) kind=$($nestedErr[0].kind)"
+    $nestedScore = Get-DiffInspectionScore -Run $nestedConv
+    Assert 'nested export scores compliant with last code change = seq 1' (
+        $nestedScore.compliant -eq $true -and $nestedScore.reason_code -eq 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE' -and
+        $nestedScore.last_code_change_seq -eq 1 -and $nestedScore.last_complete_diff_inspection_seq -eq 3) `
+        "compliant=$($nestedScore.compliant) reason=$($nestedScore.reason_code) lc=$($nestedScore.last_code_change_seq) ld=$($nestedScore.last_complete_diff_inspection_seq)"
 
     Write-Output '=== Reproducible starter fixture builder ==='
     $b1 = Invoke-BenchScript -Script $buildScript -ScriptArgs @('-OutDir', (Join-Path $work 'fx1'), '-Category', 'all')
