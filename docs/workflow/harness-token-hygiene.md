@@ -6,19 +6,20 @@ Always-loaded context is a per-turn tax: every dispatch, verification gate, and 
 
 | When X | Load Y |
 |---|---|
-| Dispatch / model selection / 429 / quota | `skills/harness-rules/SKILL.md` §Model routing; `docs/workflow/worker-model-allocation.md`; `tools/worker-model-select.ps1`; `tools/dispatch-gate.ps1` |
-| Stop-all / cancel wave | `skills/harness-rules/SKILL.md` §Stop-all (full trigger/non-trigger list, `session.interrupt` loop, T238 rationale) |
-| Merge / G1-G8 / gates | `skills/harness-rules/SKILL.md` §Merge & GitHub; `docs/workflow/autonomous-merge-policy.md`; `human-auth` skill (D-220 owned-repo waiver) |
-| G7 path / owner review / decision | `skills/harness-rules/SKILL.md` §G7 & owner decisions; `docs/workflow/owner-decisions.md` (`question` tool) |
-| Issue / PR filing | `skills/harness-rules/SKILL.md` §Issue targets; `upstream-pr-identity` skill; `docs/workflow/github-identity.md` |
-| Deploy / restore / profile restart | `environment-reference` skill; `BACKUP_AND_RECOVERY.md`; `docs/workflow/harness-token-hygiene.md` |
-| Godot / GUI tool checks | active host overlay skill (`headless-godot-policy` when active); `skills/harness-rules/SKILL.md` §Godot overlay |
+| Dispatch / model selection / 429 / quota | `skills/harness-rules/events/dispatch-model-routing.md`; `skills/harness-rules/events/harness-loop.md`; `docs/workflow/worker-model-allocation.md`; `tools/worker-model-select.ps1`; `tools/dispatch-gate.ps1` |
+| Stop-all / cancel wave | `skills/harness-rules/events/stop-all.md` (full trigger/non-trigger list, `session.interrupt` loop, T238 rationale) |
+| Merge / G1-G8 / gates | `skills/harness-rules/events/merge-github.md`; `docs/workflow/autonomous-merge-policy.md`; `human-auth` skill (D-220 owned-repo waiver) |
+| G7 path / owner review / decision | `skills/harness-rules/events/g7-owner-decisions.md`; `docs/workflow/owner-decisions.md` (`question` tool) |
+| Issue / PR filing | `skills/harness-rules/events/issue-targets.md`; `upstream-pr-identity` skill; `docs/workflow/github-identity.md` |
+| Deploy / restore / profile restart | `skills/harness-rules/events/deploy-restore.md`; `environment-reference` skill; `BACKUP_AND_RECOVERY.md`; `docs/workflow/harness-token-hygiene.md` |
+| Godot / GUI tool checks | active host overlay skill (`headless-godot-policy` when active); resident `AGENTS.md` invariant 6 (`skills/harness-rules/SKILL.md` Godot overlay pointer) |
 | Human authorization / ledger | `human-auth` skill; `docs/workflow/human-auth.md` |
-| Token audit / context budget | `docs/workflow/context-budget.md`; `docs/workflow/cost-practices.md`; `.harness/evidence/token-audit/`; baseline `.harness/evidence/T522/TOKEN-OFFLOAD-REPORT.md` |
-| Credentials / diagnostics | `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
-| Defender / new project | `orchestration/docs/workflow/defender-operations.md` (or `docs/workflow/windows-defender-guidance.md`); `docs/workflow/project-onboarding.md` |
+| Token audit / context budget | `skills/harness-rules/events/token-audit.md`; `docs/workflow/context-budget.md`; `docs/workflow/cost-practices.md`; `.harness/evidence/token-audit/`; baseline `.harness/evidence/T522/TOKEN-OFFLOAD-REPORT.md` |
+| Credentials / diagnostics | `skills/harness-rules/events/credential-safe-diagnostics.md`; `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
+| Defender / new project | `skills/harness-rules/events/new-project-defender.md`; live host `orchestration/docs/workflow/defender-operations.md` (portable: `docs/workflow/windows-defender-guidance.md`); `docs/workflow/project-onboarding.md` |
+| Shift-left investigation follow-through | `skills/harness-rules/events/shift-left.md` |
 
-All 6 hard invariants remain enforceable in the resident core; exact chains, edge cases, incident rationale, and verbatim host overlays live in `skills/harness-rules/SKILL.md` and the linked docs. Zero invariant loss.
+All 6 hard invariants remain enforceable in the resident core; exact chains, edge cases, incident rationale, and verbatim host overlays live in the resident `AGENTS.md`, the per-event chunks in `skills/harness-rules/events/` (indexed by `skills/harness-rules/SKILL.md`), and the linked docs. Zero invariant loss.
 
 ## Complementary levers (per-turn spend)
 
