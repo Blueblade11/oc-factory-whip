@@ -28,6 +28,8 @@ directive): 1,048,576 context, $0.15 in / $0.50 out / $0.03 cache read per 1M, G
 $100, `/chat/completions` + `/messages`, `variants: []`, `default_variant: null`. `z-ai/glm-5.3-flashx`
 and all other Command Code paid models are deliberately NOT added.
 
+**Temporary depth-1 lead (T590/#786, owner directive 2026-12-26, reversible):** this same model is also the top-level `lead` in `model-category-buckets.json`, so depth-1 dispatch tries it FIRST before the FREE rotation. Cooldown/exclude still applies and the free rotation cursor is unchanged. Remove the `lead` key to restore the previous free-first chain (no code change).
+
 Cheapest paid chat audit on the catalog (input + 3×output per 1M): `tencent/hy4.1-flash` and
 `tencent/hy4-flash` at $0.07 / $0.281 (composite $0.913) are the per-token cheapest; GLM-5.3 Flash
 (composite $1.65) is the value pick because of the $100 GOAT allowance. Owner reported a `503

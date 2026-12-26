@@ -636,14 +636,15 @@ Assert 'T584 FREE bucket includes the 4 commandcode free entries' ((@($freeShipp
 Assert 'T576 shipped bucket file never lists an opencode/* model entry' (-not ($bucketFileText -match '"model"\s*:\s*"opencode/'))
 Assert 'T584 shipped bucket free providers are opencode-go + commandcode' ((@($bucketShipped.buckets.free.providers) -join ',') -eq 'opencode-go,commandcode')
 
-# depth 1 with buckets: free rotation (with thinking variants) -> local -> cheap
+# depth 1 with buckets: temporary lead/first_pick (T590/#786) -> free rotation -> local -> cheap
 $selCat = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat1.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat1.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance | ConvertFrom-Json)
 Assert 'T576 depth1 bucket selector exits 0' ($LASTEXITCODE -eq 0)
-Assert 'T576 depth1 selected beam-contributor#low (free, thinking low)' ($selCat.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selCat.selected_model)"
-Assert 'T576 depth1 selected_category free' ($selCat.selected_category -eq 'free')
-Assert 'T576 depth1 tier free-rotation' ($selCat.tier -eq 'free-rotation')
+Assert 'T590 depth1 selected lead commandcode/z-ai/glm-5.3-flash first' ($selCat.selected_model -eq 'commandcode/z-ai/glm-5.3-flash') "got=$($selCat.selected_model)"
+Assert 'T590 depth1 selected_category is lead' ($selCat.selected_category -eq 'lead') "got=$($selCat.selected_category)"
+Assert 'T590 depth1 tier reflects lead category' ($selCat.tier -eq 'lead') "got=$($selCat.tier)"
 $catChain = @($selCat.fallback_chain) -join ','
-Assert 'T576 depth1 chain order free -> local -> cheap' ($catChain -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash') "got=$catChain"
+Assert 'T590 depth1 chain order lead -> free -> local -> cheap' ($catChain -eq 'commandcode/z-ai/glm-5.3-flash,opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none') "got=$catChain"
+Assert 'T590 depth1 lead reason recorded' ((@($selCat.reasons) -join ' ') -match 'lead/first_pick override .*commandcode/z-ai/glm-5.3-flash')
 Assert 'T576 depth1 chain never contains an opencode/* model' (-not ($catChain -match '(^|,)opencode/'))
 Assert 'T576 depth1 chain routes deepseek through vercel only' (-not ($catChain -match 'opencode-go/deepseek')) -and (-not ($catChain -match '(^|,)deepseek/')) -and (@(@($selCat.fallback_chain) | Where-Object { $_ -match 'deepseek' -and $_ -notmatch '^vercel/deepseek/' }).Count -eq 0)
 Assert 'T576 depth1 rejected umbrella opencode entry with reason' ((@($selCat.reasons) -join ' ') -match "opencode/hy4-flash-free omitted from rotation: umbrella provider 'opencode/'")
@@ -654,8 +655,10 @@ Assert 'T576 inactive fallback reported as metadata + reason' ((@($selCat.catego
 Assert 'T576 category_buckets.cheap excludes inactive standalone deepseek/* by default' (-not ((@($selCat.category_buckets.cheap) -join ',') -match '^deepseek/|,deepseek/'))
 Assert 'T576 depth1 candidates carry category labels' ((@($selCat.candidates | Where-Object { -not $_.category }).Count -eq 0) -and @($selCat.candidates).Count -eq 11) "count=$(@($selCat.candidates).Count)"
 $candByModel = @{}; foreach ($c in @($selCat.candidates)) { $candByModel[$c.model] = $c }
+Assert 'T590 lead candidate labeled lead' ($candByModel['commandcode/z-ai/glm-5.3-flash'].category -eq 'lead') "got=$($candByModel['commandcode/z-ai/glm-5.3-flash'].category)"
 Assert 'T576 cheap candidates labeled cheap' ($candByModel['vercel/deepseek/deepseek-v4.1-flash#none'].category -eq 'cheap' -and $candByModel['vercel/deepseek/deepseek-v4-flash#none'].category -eq 'cheap')
 Assert 'T576 local candidates labeled local' ($candByModel['basalt/qwen4-local'].category -eq 'local' -and $candByModel['basalt/qwen4-workers'].category -eq 'local' -and $candByModel['llama-local/qwen3.5-4b'].category -eq 'local' -and $candByModel['llama-local/qwen3.5-9b'].category -eq 'local')
+Assert 'T590 category_buckets.lead reports lead' ((@($selCat.category_buckets.lead) -join ',') -eq 'commandcode/z-ai/glm-5.3-flash') "got=$((@($selCat.category_buckets.lead) -join ','))"
 Assert 'T576 free candidates labeled free' ($candByModel['opencode-go/beam-contributor#low'].category -eq 'free' -and $candByModel['opencode-go/iceman-contributor-free'].category -eq 'free')
 Assert 'T576 candidate_categories map populated' ($selCat.candidate_categories.'vercel/deepseek/deepseek-v4.1-flash' -eq 'cheap' -and $selCat.candidate_categories.'basalt/qwen4-local' -eq 'local')
 Assert 'T576 category_buckets output enabled + path + order' ($selCat.category_buckets.enabled -eq $true -and $selCat.category_buckets.path -eq (Join-Path $regCat 'model-category-buckets.json') -and ((@($selCat.category_buckets.order) -join ',') -eq 'free,local,cheap'))
@@ -673,23 +676,23 @@ Assert 'T576 all deepseek candidates are vercel/deepseek/* with #none thinking d
 Assert 'T576 local candidates keep default thinking (no # suffix)' (@(@($selCat.candidates) | Where-Object { $_.category -eq 'local' -and $_.model -match '#' }).Count -eq 0)
 Assert 'T576 local candidate variant field is null' ($candByModel['basalt/qwen4-local'].variant -eq $null -and $candByModel['llama-local/qwen3.5-4b'].variant -eq $null)
 
-# rotation cursor preserved with variant-suffixed free candidates
+# rotation cursor preserved with variant-suffixed free candidates (T590 lead stays first; free rotation advances underneath)
 $rotCat = Join-Path $work 'rot-cat-adv.json'
 $catR1 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath $rotCat -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-r1.json') -LocalModelsFixturePath $localHealthy | ConvertFrom-Json)
 $catR2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath $rotCat -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-r2.json') -LocalModelsFixturePath $localHealthy | ConvertFrom-Json)
-Assert 'T576 rotation step 1 selects beam-contributor#low' ($catR1.selected_model -eq 'opencode-go/beam-contributor#low' -and $catR1.rotation_index -eq 0 -and $catR1.rotation_count -eq 3) "got=$($catR1.selected_model)"
-Assert 'T576 rotation step 2 rotates to iceman-contributor-free' ($catR2.selected_model -eq 'opencode-go/iceman-contributor-free' -and $catR2.rotation_index -eq 1) "got=$($catR2.selected_model)"
-Assert 'T576 rotated chain wraps free candidates' ((@($catR2.fallback_chain) -join ',') -match '^opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,opencode-go/beam-contributor#low,')
+Assert 'T576/T590 rotation step 1: lead first, free rotation at beam-contributor#low (cursor 0)' ($catR1.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($catR1.fallback_chain)[1] -eq 'opencode-go/beam-contributor#low' -and $catR1.rotation_index -eq 0 -and $catR1.rotation_count -eq 3) "got=$($catR1.selected_model);first_free=$(@($catR1.fallback_chain)[1])"
+Assert 'T576/T590 rotation step 2: lead still first, free rotation advances to iceman-contributor-free' ($catR2.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($catR2.fallback_chain)[1] -eq 'opencode-go/iceman-contributor-free' -and $catR2.rotation_index -eq 1) "got=$($catR2.selected_model);first_free=$(@($catR2.fallback_chain)[1])"
+Assert 'T576 rotated chain wraps free candidates after lead' ((@($catR2.fallback_chain) -join ',') -match '^commandcode/z-ai/glm-5.3-flash,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,opencode-go/beam-contributor#low,')
 
-# excluded free base id skips its variant-suffixed candidate
+# excluded free base id skips its variant-suffixed candidate (lead still first)
 $selCatEx = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath $rotCat -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-ex.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance -ExcludeModel 'opencode-go/beam-contributor' | ConvertFrom-Json)
-Assert 'T576 ExcludeModel on base id skips beam-contributor#low' ($selCatEx.selected_model -eq 'opencode-go/iceman-contributor-free' -and -not ((@($selCatEx.fallback_chain) -join ',') -match 'beam-contributor')) "got=$($selCatEx.selected_model)"
+Assert 'T576/T590 ExcludeModel on base id skips beam-contributor#low (lead still first)' ($selCatEx.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($selCatEx.fallback_chain)[1] -eq 'opencode-go/iceman-contributor-free' -and -not ((@($selCatEx.fallback_chain) -join ',') -match 'beam-contributor')) "got=$($selCatEx.selected_model)"
 
-# cooling keyed on base id skips the variant-suffixed candidate
+# cooling keyed on base id skips the variant-suffixed candidate (lead still first)
 $cdCat = Join-Path $work 'cooldown-cat.json'
 [System.IO.File]::WriteAllText($cdCat, '{ "schema_version":"1.0","models": { "opencode-go/iceman-contributor-free": { "cool_off_until":"2026-12-25T13:00:00Z","source":"test" }, "opencode-go/beam-contributor": { "cool_off_until":"2026-12-25T13:00:00Z","source":"test" } } }')
 $selCatCd = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $cdCat -RotationStatePath (Join-Path $work 'rot-cat-cd.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-cd.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance | ConvertFrom-Json)
-Assert 'T576 cooled free entries (base key) skipped -> hy4-flash#none selected' ($selCatCd.selected_model -eq 'opencode-go/hy4-flash#none' -and $selCatCd.selected_category -eq 'free') "got=$($selCatCd.selected_model)"
+Assert 'T576/T590 cooled free entries (base key) skipped but lead still selected' ($selCatCd.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and (@($selCatCd.fallback_chain) -contains 'opencode-go/hy4-flash#none') -and -not ((@($selCatCd.fallback_chain) -join ',') -match 'beam-contributor') -and -not ((@($selCatCd.fallback_chain) -join ',') -match 'iceman-contributor-free')) "got=$($selCatCd.selected_model)"
 Assert 'T576 cooled base entries absent from chain' (-not ((@($selCatCd.fallback_chain) -join ',') -match 'beam-contributor') -and -not ((@($selCatCd.fallback_chain) -join ',') -match 'iceman-contributor-free'))
 
 # depth 2 with buckets: local -> cheap, free rotation excluded, every candidate categorized
@@ -754,8 +757,8 @@ Assert 'T576 bucket entry explicit #variant preserved' ($selCatCustom.selected_m
 # inactive standalone deepseek/* fallback activates ONLY with explicit -AllowStandaloneDeepseek opt-in
 $selCatOptIn = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance -AllowStandaloneDeepseek | ConvertFrom-Json)
 $optInChain = @($selCatOptIn.fallback_chain) -join ','
-Assert 'T576 opt-in keeps active vercel deepseek path and appends standalone under it' ($optInChain -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash,deepseek/deepseek-flash#none') "got=$optInChain"
-Assert 'T576 opt-in never lets standalone deepseek lead selection' ($selCatOptIn.selected_model -eq 'opencode-go/beam-contributor#low' -and $selCatOptIn.selected_category -eq 'free')
+Assert 'T590 opt-in keeps lead first, then free->local->cheap, and appends standalone deepseek under vercel path' ($optInChain -eq 'commandcode/z-ai/glm-5.3-flash,opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,deepseek/deepseek-flash#none') "got=$optInChain"
+Assert 'T576 opt-in never lets standalone deepseek lead selection' ($selCatOptIn.selected_model -ne 'deepseek/deepseek-flash#none' -and $selCatOptIn.selected_category -ne 'deepseek')
 Assert 'T576 opt-in never emits opencode-go/deepseek' (-not ($optInChain -match 'opencode-go/deepseek'))
 Assert 'T576 opt-in cheap bucket metadata includes standalone fallback' (@($selCatOptIn.category_buckets.cheap) -contains 'deepseek/deepseek-flash#none' -and @($selCatOptIn.category_buckets.inactive_fallbacks) -contains 'deepseek/deepseek-flash#none')
 $selCatOptInD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin-d2.json') -LocalModelsFixturePath $localHealthy -Depth 2 -AllowStandaloneDeepseek | ConvertFrom-Json)
@@ -767,6 +770,43 @@ $badBuckets = Join-Path $work 'bad-buckets.json'
 $selCatBad = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -CategoryBucketsPath $badBuckets -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-bad.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-bad.json') -LocalModelsFixturePath $localHealthy -Depth 2 2>&1 | Out-String | ConvertFrom-Json)
 Assert 'T576 corrupt bucket file degrades to legacy chain' ((@($selCatBad.fallback_chain) -join ',') -eq 'basalt/qwen4-local,opencode-go/hy4-flash')
 Assert 'T576 corrupt bucket file noted in reasons' ((@($selCatBad.reasons) -join ' ') -match 'category buckets unreadable')
+
+# --- T590 (#786): temporary lead/first_pick before FREE rotation (reversible, data-driven) ---
+# Uses shipped bucket file (which now carries lead=commandcode/z-ai/glm-5.3-flash) in regCat.
+# A) Removing lead key restores previous free-first behaviour (no code change).
+$regNoLead = Join-Path $work 'reg-no-lead'
+New-Item -ItemType Directory -Force -Path $regNoLead | Out-Null
+Copy-Item -LiteralPath (Join-Path $regCat 'infinite-quota-registry.json') -Destination (Join-Path $regNoLead 'infinite-quota-registry.json')
+$bucketNoLead = Get-Content -LiteralPath (Join-Path $shippedRegDir 'model-category-buckets.json') -Raw | ConvertFrom-Json
+$bucketNoLead.PSObject.Properties.Remove('lead')
+[System.IO.File]::WriteAllText((Join-Path $regNoLead 'model-category-buckets.json'), ($bucketNoLead | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
+$selNoLead = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regNoLead -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-nolead.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\nolead.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance | ConvertFrom-Json)
+Assert 'T590 no-lead restores free-first selected_model' ($selNoLead.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selNoLead.selected_model)"
+Assert 'T590 no-lead selected_category is free' ($selNoLead.selected_category -eq 'free') "got=$($selNoLead.selected_category)"
+Assert 'T590 no-lead chain is previous free->local->cheap' ((@($selNoLead.fallback_chain) -join ',') -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash') "got=$((@($selNoLead.fallback_chain) -join ','))"
+Assert 'T590 no-lead has no lead reason' (-not ((@($selNoLead.reasons) -join ' ') -match 'lead/first_pick override'))
+Assert 'T590 no-lead category_buckets.lead empty' ((@($selNoLead.category_buckets.lead).Count -eq 0)) "got=$((@($selNoLead.category_buckets.lead) -join ','))"
+
+# B) Lead excluded by -ExcludeModel falls back to free rotation (lead not in chain head).
+$selLeadExcluded = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-lead-excl.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\lead-excl.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance -ExcludeModel 'commandcode/z-ai/glm-5.3-flash' | ConvertFrom-Json)
+Assert 'T590 lead excluded falls back to free rotation first' ($selLeadExcluded.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selLeadExcluded.selected_model)"
+Assert 'T590 lead excluded selected_category is free' ($selLeadExcluded.selected_category -eq 'free') "got=$($selLeadExcluded.selected_category)"
+Assert 'T590 lead excluded reason recorded' ((@($selLeadExcluded.reasons) -join ' ') -match 'commandcode/z-ai/glm-5.3-flash excluded by -ExcludeModel')
+Assert 'T590 lead excluded chain still contains free rotation then locals then vercel cheap (no commandcode glm)' ((@($selLeadExcluded.fallback_chain) -join ',') -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none') "got=$((@($selLeadExcluded.fallback_chain) -join ','))"
+
+# C) Lead cooling off falls back to free rotation.
+$cdLead = Join-Path $work 'cooldown-lead.json'
+$cdLeadJson = '{ "schema_version":"1.0","models": { "commandcode/z-ai/glm-5.3-flash": { "rate_limited_at":"2026-12-25T11:50:00Z","cool_off_until":"2026-12-25T13:00:00Z","source":"test" } } }'
+[System.IO.File]::WriteAllText($cdLead, $cdLeadJson)
+$selLeadCooling = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $cdLead -RotationStatePath (Join-Path $work 'rot-lead-cool.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\lead-cool.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance | ConvertFrom-Json)
+Assert 'T590 lead cooling falls back to free rotation first' ($selLeadCooling.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selLeadCooling.selected_model)"
+Assert 'T590 lead cooling reason recorded' ((@($selLeadCooling.reasons) -join ' ') -match 'commandcode/z-ai/glm-5.3-flash cooling off until')
+
+# D) Lead does not affect depth 2 (depth 2 unchanged, no free rotation).
+$selLeadD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-lead-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\lead-d2.json') -LocalModelsFixturePath $localHealthy -Depth 2 | ConvertFrom-Json)
+Assert 'T590 lead does not affect depth 2 selected' ($selLeadD2.selected_model -eq 'basalt/qwen4-local') "got=$($selLeadD2.selected_model)"
+Assert 'T590 lead does not appear in depth 2 chain' (-not ((@($selLeadD2.fallback_chain) -join ',') -match '(^|,)commandcode/z-ai/glm-5.3-flash(,|$)' -and (@($selLeadD2.fallback_chain)[0] -eq 'commandcode/z-ai/glm-5.3-flash')))
+Assert 'T590 depth 2 chain unchanged by lead' ((@($selLeadD2.fallback_chain) -join ',') -eq 'basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,opencode-go/hy4-flash#none,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash') "got=$((@($selLeadD2.fallback_chain) -join ','))"
 
 # --- T584 (#775): Command Code free rotation + sole GLM-5.3 Flash CHEAP pin ---
 $regCC = Join-Path $work 'reg-commandcode'
@@ -799,18 +839,18 @@ Assert 'T584 rotation pool has 7 free models (3 opencode-go + 4 commandcode)' ($
 $ccFreeBases = @($ccFreeOut | ForEach-Object { $_ -replace '#.*$' })
 Assert 'T584 all 4 commandcode free models appear in FREE rotation' (@($ccFreeBases | Where-Object { $ccFreeIds -contains $_ }).Count -eq 4) "got=$($ccFreeOut -join ',')"
 Assert 'T584 opencode-go free rotation order unchanged at head' ((@($ccFreeBases | Where-Object { $_ -like 'opencode-go/*' }) -join ',') -eq 'opencode-go/iceman-contributor-free,opencode-go/beam-contributor,opencode-go/hy4-flash') "got=$($ccFreeOut -join ',')"
-Assert 'T584 first selected model is unchanged opencode-go/iceman-contributor-free' ($selCC.selected_model -eq 'opencode-go/iceman-contributor-free')
+Assert 'T584/T590 first selected model is temporary lead (free rotation still starts at iceman after lead)' ($selCC.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($selCC.fallback_chain)[1] -eq 'opencode-go/iceman-contributor-free' -and $selCC.rotation_index -eq 0) "got=$($selCC.selected_model);rot=$($selCC.rotation_index);first_free=$(@($selCC.fallback_chain)[1])"
 Assert 'T584 commandcode free models emitted as-is (no #variant suffix)' (@($selCC.fallback_chain | Where-Object { $_ -like 'commandcode/*:free*' -and $_ -match '#' }).Count -eq 0)
 Assert 'T584 commandcode free models not dropped by pin validation or health gating' (@($selCC.reasons | Where-Object { $_ -match 'commandcode/.*(omitted|excluded|validation)' }).Count -eq 0)
 Assert 'T584 commandcode free candidates labeled free' (@($selCC.candidates | Where-Object { $_.base_model -like 'commandcode/*:free' -and $_.category -eq 'free' }).Count -eq 4)
-Assert 'T584 GLM-5.3 Flash appears in CHEAP chain and category_buckets.cheap' ((@($selCC.fallback_chain) -contains 'commandcode/z-ai/glm-5.3-flash') -and (@($selCC.category_buckets.cheap) -contains 'commandcode/z-ai/glm-5.3-flash') -and (@($selCC.candidates | Where-Object { $_.model -eq 'commandcode/z-ai/glm-5.3-flash' -and $_.category -eq 'cheap' }).Count -eq 1))
+Assert 'T584 GLM-5.3 Flash appears in chain (lead) and category_buckets.cheap' ((@($selCC.fallback_chain) -contains 'commandcode/z-ai/glm-5.3-flash') -and (@($selCC.category_buckets.cheap) -contains 'commandcode/z-ai/glm-5.3-flash') -and (@($selCC.candidates | Where-Object { $_.model -eq 'commandcode/z-ai/glm-5.3-flash' }).Count -eq 1))
 Assert 'T584 no other commandcode paid model in CHEAP chain' (@(@($selCC.fallback_chain) | Where-Object { $_ -like 'commandcode/*' -and $_ -notlike 'commandcode/*:free' -and $_ -ne 'commandcode/z-ai/glm-5.3-flash' }).Count -eq 0)
 $selCC2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCC -Now $nowCC -CooldownStatePath $noCooldown -RotationStatePath $rotCC -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cc2.json') -LocalModelsFixturePath $localHealthy | ConvertFrom-Json)
-Assert 'T584 rotation advances from first opencode-go model to second' ($selCC2.selected_model -eq 'opencode-go/beam-contributor#low' -and $selCC2.rotation_index -eq 1)
+Assert 'T584/T590 rotation advances (lead still first; free rotation moves to beam)' ($selCC2.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($selCC2.fallback_chain)[1] -eq 'opencode-go/beam-contributor#low' -and $selCC2.rotation_index -eq 1) "got=$($selCC2.selected_model);rot=$($selCC2.rotation_index);first_free=$(@($selCC2.fallback_chain)[1])"
 $rotCC3 = Join-Path $work 'rot-commandcode-3.json'
 [System.IO.File]::WriteAllText($rotCC3, '{"cursor":3}')
 $selCC3 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCC -Now $nowCC -CooldownStatePath $noCooldown -RotationStatePath $rotCC3 -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cc3.json') -LocalModelsFixturePath $localHealthy | ConvertFrom-Json)
-Assert 'T584 rotation cursor reaches commandcode free model and selects it' ($selCC3.selected_model -eq 'commandcode/recursive/flint-v1.1:free' -and $selCC3.selected_category -eq 'free' -and $selCC3.tier -eq 'free-rotation') "got=$($selCC3.selected_model)"
+Assert 'T584/T590 rotation cursor reaches commandcode free model (lead still first; free slot is commandcode)' ($selCC3.selected_model -eq 'commandcode/z-ai/glm-5.3-flash' -and @($selCC3.fallback_chain)[1] -eq 'commandcode/recursive/flint-v1.1:free' -and $selCC3.tier -eq 'lead') "got=$($selCC3.selected_model);first_free=$(@($selCC3.fallback_chain)[1]);tier=$($selCC3.tier)"
 $selCCD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCC -Now $nowCC -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cc-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cc-d2.json') -LocalModelsFixturePath $localHealthy -Depth 2 | ConvertFrom-Json)
 Assert 'T584 depth2 excludes commandcode free rotation but keeps GLM CHEAP pin' (@(@($selCCD2.fallback_chain) | Where-Object { $_ -like 'commandcode/*:free' }).Count -eq 0 -and (@($selCCD2.fallback_chain) -contains 'commandcode/z-ai/glm-5.3-flash'))
 

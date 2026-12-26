@@ -602,6 +602,53 @@ function Get-FreeBucketVariantMap {
     }
     return $map
 }
+function Get-LeadBucketModels {
+    # T590/#786 temporary owner override: optional top-level "lead" / "first_pick"
+    # (object or list) naming a model to emit FIRST at depth 1, before the FREE
+    # rotation. Reversible by removing the key (no code change). Validation:
+    # must resolve to an existing ACTIVE bucket entry (any category) so its
+    # default_variant is applied; inactive/unknown entries are skipped with a
+    # reason (fail-closed for the lead slot only). NOT part of rotation cursor
+    # math; cooldown/exclude/lease are enforced by Add-ChainCandidate.
+    $out = New-Object System.Collections.Generic.List[object]
+    if (-not $categoryBucketsEnabled -or -not $categoryBuckets) { return @() }
+    $rawLead = Get-JsonPropertyValue $categoryBuckets 'lead'
+    if ($null -eq $rawLead) { $rawLead = Get-JsonPropertyValue $categoryBuckets 'first_pick' }
+    foreach ($item in @($rawLead)) {
+        if ($null -eq $item) { continue }
+        $leadModel = $null
+        $leadVariant = $null
+        if ($item -is [string]) {
+            $leadModel = [string]$item
+        } else {
+            $leadModel = [string](Get-JsonPropertyValue $item 'model')
+            $leadVariant = [string](Get-JsonPropertyValue $item 'default_variant')
+        }
+        if (-not $leadModel) { continue }
+        $leadBase = Get-BaseModelId $leadModel
+        if (-not $leadVariant) { $leadVariant = [string](Get-VariantOfModel $leadModel) }
+        # validate: must be an existing ACTIVE bucket entry (any category)
+        $matched = $null
+        $matchedCat = $null
+        foreach ($cat in @('free', 'cheap', 'local')) {
+            foreach ($e in (Get-BucketEntries $cat)) {
+                if ($e.model -eq $leadBase) { $matched = $e; $matchedCat = $cat; break }
+            }
+            if ($matched) { break }
+        }
+        if (-not $matched) {
+            $reasons.Add("lead/first_pick ignored: '$leadBase' is not an existing bucket entry (remove or fix the lead key)")
+            continue
+        }
+        if (-not $matched.active) {
+            $reasons.Add("lead/first_pick ignored: '$leadBase' is not an active bucket entry")
+            continue
+        }
+        $dv = if ($leadVariant) { $leadVariant } else { [string]$matched.default_variant }
+        $out.Add([pscustomobject]@{ model = $leadBase; default_variant = $dv; category = $matchedCat; emitted = (Format-BucketCandidate $leadBase $dv) })
+    }
+    return ,@($out.ToArray())
+}
 
 # Fail closed on a fresh deployment with neither a host profile nor a model
 # registry: never synthesize host-specific chains or endpoints.
@@ -1176,11 +1223,27 @@ function Add-ResidualHostChain {
         $presentBase[$slotBase] = $true
     }
 }
+# Resolve lead/first_pick once (T590/#786). Reversible data-driven override.
+$leadResolved = @()
+if ($categoryBucketsEnabled) { $leadResolved = @(Get-LeadBucketModels | Where-Object { $_ -and $_.emitted }) }
+
 if ($Escalation) {
     $escalationSlots = @(Get-ProfileChain 'escalation')
     $reasons.Add("escalation: hard-engineering chain ($($escalationSlots -join ' -> '))")
     foreach ($m in $escalationSlots) { Add-ChainCandidate $m }
 } elseif ($Depth -eq 1) {
+    # T590/#786 temporary owner override: lead/first_pick emitted before FREE rotation.
+    # NOT part of rotation cursor math; cooldown/exclude/lease honoured by Add-ChainCandidate.
+    # Absent -> previous behaviour (no code change needed to revert; remove bucket lead key).
+    $leadModels = @()
+    foreach ($lead in @($leadResolved)) {
+        if (-not $lead -or -not $lead.emitted) { continue }
+        $leadModels += $lead.emitted
+        Add-ChainCandidate $lead.emitted -Category 'lead'
+    }
+    if ($leadModels.Count -gt 0) {
+        $reasons.Add("depth 1: lead/first_pick override (temporary, data-driven; remove bucket 'lead' key to restore free-first): $($leadModels -join ' -> ')")
+    }
     foreach ($m in $freeOrdered) { Add-ChainCandidate $m -Category 'free' }
     $providerNote = if ($freeProviders.Count -gt 0) { " (providers: $($freeProviders -join ', '))" } else { ' (all registry providers)' }
     if ($categoryBucketsEnabled -and $freeBucketProviders.Count -gt 0) { $providerNote = " (bucket providers: $($freeBucketProviders -join ', '))" }
@@ -1254,6 +1317,7 @@ function Get-CategoryBucketSummary {
         enabled           = [bool]$categoryBucketsEnabled
         path              = $categoryBucketsResolvedPath
         order             = @($categoryOrder)
+        lead              = @()
         free              = @()
         cheap             = @()
         local             = @()
@@ -1261,6 +1325,7 @@ function Get-CategoryBucketSummary {
     }
     if ($categoryBucketsEnabled) {
         $summary.free = @($freeCandidates.ToArray())
+        foreach ($lead in @($leadResolved)) { $summary.lead += $lead.emitted }
         foreach ($cat in @('cheap', 'local')) {
             $list = New-Object System.Collections.Generic.List[string]
             foreach ($e in (Get-BucketEntries $cat)) {
