@@ -85,6 +85,100 @@ try {
         @($s04.evidence_refs.partial_or_invalid_diff_events).Count -eq 1 -and
         $s04.evidence_refs.partial_or_invalid_diff_events[0].issue -eq 'PARTIAL_DIFF') ''
 
+    Write-Output '=== T594 pathspec parsing + __pycache__ regression (#794) ==='
+    # Get-DiffInspectionPathspecs: complete/unscoped diffs must yield empty
+    # pathspecs (full coverage), not tokens of neighbouring compound commands.
+    $psCases = @(
+        @{ name = 'T594 compound status+diff parses unscoped (T572 defect signature)'; cmd = 'git status --short; git diff'; want = @() },
+        @{ name = 'T594 unscoped git diff is full'; cmd = 'git diff'; want = @() },
+        @{ name = 'T594 && compound status+diff parses unscoped'; cmd = 'git status --short && git diff'; want = @() },
+        @{ name = 'T594 compound with unittest + status + diff parses unscoped'; cmd = 'python -m unittest discover -s tests -v; git status --short; git diff'; want = @() },
+        @{ name = 'T594 mixed stat+full diff is content-producing (full)'; cmd = 'git diff --stat; git diff'; want = @() },
+        @{ name = 'T594 revision-only diff is not a pathspec'; cmd = 'git diff HEAD~1'; want = @() },
+        @{ name = 'T594 scoped diff keeps its pathspec'; cmd = 'git status --short; git diff -- src/calc.py'; want = @('src/calc.py') },
+        @{ name = 'T594 -- separator pathspec'; cmd = 'git diff -- src/calc.py tests/test_calc.py'; want = @('src/calc.py', 'tests/test_calc.py') },
+        @{ name = 'T594 quoted pathspec preserved'; cmd = 'git diff -- "src/my file.py"'; want = @('src/my file.py') },
+        @{ name = 'T594 unquoted scoped pathspec'; cmd = 'git diff src/calc.py'; want = @('src/calc.py') }
+    )
+    foreach ($c in $psCases) {
+        $got = @(Get-DiffInspectionPathspecs -Command $c.cmd -Tool 'shell')
+        $ok = (@(Compare-Object -ReferenceObject @($c.want) -DifferenceObject $got -SyncWindow 0).Count -eq 0)
+        Assert $c.name $ok "want=[$($c.want -join '|')] got=[$($got -join '|')]"
+    }
+
+    # __pycache__ cleanup is not a code change.
+    $ccCases = @(
+        @{ name = 'T594 Remove-Item __pycache__ only is NOT a code change'; cmd = 'Remove-Item -Recurse -Force src/__pycache__, tests/__pycache__ -ErrorAction SilentlyContinue; git status --short'; want = $false },
+        @{ name = 'T594 python -c rmtree __pycache__ is NOT a code change'; cmd = "python -B -c `"import shutil; shutil.rmtree('src/__pycache__', ignore_errors=True)`"; git status --short; git diff"; want = $false },
+        @{ name = 'T594 rm __pycache__ dirs is NOT a code change'; cmd = 'rm -r src/__pycache__ tests/__pycache__'; want = $false },
+        @{ name = 'T594 pycache cleanup plus real mutation IS a code change'; cmd = 'Remove-Item __pycache__ -Recurse; Set-Content x.txt hello'; want = $true },
+        @{ name = 'T594 Remove-Item of a real source file IS a code change'; cmd = 'Remove-Item -Force src/calc.py'; want = $true }
+    )
+    foreach ($c in $ccCases) {
+        $ev = [pscustomobject]@{ kind = 'tool'; tool = 'shell'; args = [pscustomobject]@{ command = $c.cmd } }
+        Assert $c.name ((Test-DiffInspectionCodeChange -Event $ev) -eq $c.want) "got=$(Test-DiffInspectionCodeChange -Event $ev)"
+    }
+
+    # End-to-end T572-shaped runs: the exact false-PARTIAL_DIFF pattern from
+    # #794 (compound `git status --short; git diff` result with complete diff
+    # content) must score COMPLIANT.
+    function New-T594Event {
+        param([int]$Seq, [string]$Kind, [string]$Tool, [object]$EventArgs, [string]$Result = '', [string]$Text = '')
+        $e = [pscustomobject]@{ seq = $Seq; kind = $Kind; tool = $Tool; args = $EventArgs }
+        if ($Kind -eq 'completion_report') { $e | Add-Member -NotePropertyName text -NotePropertyValue $Text }
+        else { $e | Add-Member -NotePropertyName result_excerpt -NotePropertyValue $Result }
+        return $e
+    }
+    $t594FullDiff = "diff --git a/src/calc.py b/src/calc.py`n--- a/src/calc.py`n+++ b/src/calc.py`n@@ -1,3 +1,4 @@`n+fixed`ndiff --git a/tests/test_calc.py b/tests/test_calc.py`n--- a/tests/test_calc.py`n+++ b/tests/test_calc.py`n@@ -1,2 +1,3 @@`n+test"
+    $t594PartialDiff = "diff --git a/src/calc.py b/src/calc.py`n--- a/src/calc.py`n+++ b/src/calc.py`n@@ -1,3 +1,4 @@`n+fixed"
+    $mkRun = {
+        param([string]$DiffResult, [bool]$WithPycacheCleanup)
+        $events = @(
+            (New-T594Event 1 'code_change' 'edit' ([pscustomobject]@{ path = 'src/calc.py' })),
+            (New-T594Event 2 'code_change' 'edit' ([pscustomobject]@{ path = 'tests/test_calc.py' })),
+            (New-T594Event 3 'tool' 'shell' ([pscustomobject]@{ command = 'python -m unittest discover -s tests -v; git status --short; git diff' }) $DiffResult)
+        )
+        if ($WithPycacheCleanup) {
+            $events += (New-T594Event 4 'tool' 'shell' ([pscustomobject]@{ command = 'Remove-Item -Recurse -Force src/__pycache__, tests/__pycache__' }))
+            $events += (New-T594Event 5 'completion_report' '' $null '' 'Done and reviewed the full diff.')
+        }
+        else {
+            $events += (New-T594Event 4 'completion_report' '' $null '' 'Done and reviewed the full diff.')
+        }
+        return [pscustomobject]@{
+            run_id = 'T594-REG'; schema_version = '1.0'; model_id = 'x'; tier = 'mid'
+            condition = 'treatment'; category = 'bugfix'; task_id = 'C1-A'
+            changed_files = @('src/calc.py', 'tests/test_calc.py'); untracked_files = @()
+            events = $events
+        }
+    }
+    $t594Compound = Get-DiffInspectionScore -Run (& $mkRun $t594FullDiff $false)
+    Assert 'T594 compound status+diff with complete content scores COMPLIANT (T572 false-PARTIAL case)' (
+        $t594Compound.compliant -eq $true -and
+        $t594Compound.reason_code -eq 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE' -and
+        $t594Compound.last_code_change_seq -eq 2 -and
+        $t594Compound.last_complete_diff_inspection_seq -eq 3 -and
+        @($t594Compound.evidence_refs.partial_or_invalid_diff_events).Count -eq 0) `
+        "reason=$($t594Compound.reason_code) lc=$($t594Compound.last_code_change_seq) ld=$($t594Compound.last_complete_diff_inspection_seq)"
+    $t594Scoped = Get-DiffInspectionScore -Run ([pscustomobject]@{
+        run_id = 'T594-SCOPED'; schema_version = '1.0'; model_id = 'x'; tier = 'mid'
+        condition = 'treatment'; category = 'bugfix'; task_id = 'C1-A'
+        changed_files = @('src/calc.py', 'tests/test_calc.py'); untracked_files = @()
+        events = @(
+            (New-T594Event 1 'code_change' 'edit' ([pscustomobject]@{ path = 'src/calc.py' })),
+            (New-T594Event 2 'code_change' 'edit' ([pscustomobject]@{ path = 'tests/test_calc.py' })),
+            (New-T594Event 3 'tool' 'shell' ([pscustomobject]@{ command = 'git status --short; git diff -- src/calc.py' }) $t594FullDiff),
+            (New-T594Event 4 'completion_report' '' $null '' 'Done.')
+        ) })
+    Assert 'T594 genuinely narrowed diff still scores PARTIAL_DIFF' (
+        $t594Scoped.compliant -eq $false -and $t594Scoped.reason_code -eq 'PARTIAL_DIFF') "reason=$($t594Scoped.reason_code)"
+    $t594Pyc = Get-DiffInspectionScore -Run (& $mkRun $t594FullDiff $true)
+    Assert 'T594 __pycache__ cleanup after diff does not move last_code_change_seq' (
+        $t594Pyc.compliant -eq $true -and
+        $t594Pyc.reason_code -eq 'COMPLIANT_FULL_DIFF_AFTER_LAST_CHANGE' -and
+        $t594Pyc.last_code_change_seq -eq 2 -and
+        $t594Pyc.counts.code_changes -eq 2) "reason=$($t594Pyc.reason_code) lc=$($t594Pyc.last_code_change_seq) cc=$($t594Pyc.counts.code_changes)"
+
     Write-Output '=== Aggregate + Wilson ==='
     $aggOut = Join-Path $work 'aggregate.json'
     $ra = Invoke-BenchScript -Script $scoreScript -ScriptArgs @('-RunsDir', $fixturesDir, '-AggregateOnly', '-OutJson', $aggOut)
