@@ -92,6 +92,55 @@
     `healthy_candidates`.
 
     Exits non-zero with tier 'none' when the chain is empty -> escalate.
+
+    Model category buckets (T576, #756; owner policy 2026-12-25):
+    Depth 1/2 subagents draw models from explicit category buckets:
+      FREE  - free models of the active paid provider, populated live from the
+              infinite-quota registry (worker-model-audit.ps1 refresh), rotated
+              by the durable cursor; thinking variant LOW/NONE where available.
+      CHEAP - approved paid cheap models (the cheap provider candidates in
+              the bucket data file); thinking variant LOW/NONE where available.
+      LOCAL - approved local models (local-resident + local llama.cpp/swap);
+              default thinking kept (no variant suffix).
+    Bucket data lives in a data file, NOT in this code: by default
+      <RegistryDir>/model-category-buckets.json
+    overridable with -CategoryBucketsPath and disabled with -NoCategoryBuckets.
+    The file is the auditable approved-now list with a documented refresh
+    procedure; FREE itself is dynamic (registry-driven). Bucket order comes from
+    the file ("order", default free -> local -> cheap); FREE rotation still
+    leads depth 1; escalation chains are NOT bucket-driven. When the buckets
+    file is absent (e.g. fixtures) the legacy host-profile chains are used
+    unchanged. Host profiles may opt out with model_categories.enabled=false or
+    append bucket entries under model_categories.buckets.<category>.
+
+    Thinking-variant defaults: paid and free bucket candidates are emitted with
+    a '#none' or '#low' suffix (e.g. "provider/model#none") so the caller can
+    pass the emitted string straight to the subagent model parameter and keep
+    reasoning cost down; a model with no thinking variants is emitted as-is and
+    local models keep the provider default. Availability: a local candidate
+    whose provider is health-gated/circuit-open or whose advisory endpoint probe
+    reports unreachable is skipped with an explicit reason and the chain
+    continues (graceful degradation, never a hard fail).
+
+    Hard environment fact (issue #756 policy correction, 2026-12-25): models
+    under the umbrella `opencode/` provider (e.g. opencode/*-free) are rejected
+    in this environment ("OpenCode Go is active..."). They are NEVER emitted in
+    any bucket and are defensively dropped at selection time.
+
+    Owner provider rule (issue #756 correction 2026-12-25 + clarification
+    2026-12-26): the ACTIVE DeepSeek path is the `vercel` provider ONLY - DeepSeek
+    never routes through the paid provider (paid-provider DeepSeek candidates
+    are removed and defensively dropped). Standalone `deepseek/*` entries are retained as
+    INACTIVE fallback metadata in the bucket file (emergency use only) and are
+    emitted only when the caller passes -AllowStandaloneDeepseek; by default
+    they are never selected nor placed in fallback_chain. Primary cheap DeepSeek
+    is vercel/deepseek/deepseek-v4.1-flash with thinking #none.
+
+    Output JSON adds (additive; selected_model + fallback_chain unchanged):
+      selected_category     - category label of selected_model (or null)
+      candidates            - ordered [{ model, base_model, category, variant }]
+      candidate_categories  - map base_model -> category for emitted candidates
+      category_buckets      - { enabled, path, order, free[], cheap[], local[] }
 #>
 [CmdletBinding()]
 param(
@@ -118,7 +167,10 @@ param(
     [string]$RecordTransportFailure = '',           # record a provider.transport failure for <provider/model|provider>
     [string]$TransportFailureReason = '',           # ECONNREFUSED / ENOTFOUND / EAI_AGAIN / provider.transport / 5xx
     [int]$TransportFailureStatus = 0,               # HTTP status (5xx opens circuit; 429 never does)
-    [string[]]$ExcludeModel = @()
+    [string[]]$ExcludeModel = @(),
+    [string]$CategoryBucketsPath = '',              # category buckets JSON (default: <RegistryDir>/model-category-buckets.json)
+    [switch]$NoCategoryBuckets,                     # legacy mode: no category buckets, no thinking-variant rewrite
+    [switch]$AllowStandaloneDeepseek                # opt-in: activate standalone deepseek/* fallback entries (inactive by default)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -242,6 +294,10 @@ if ($profilePath) {
                 host_profile = $hostProfileInfo
                 selected_model = $null
                 fallback_chain = @()
+                selected_category = $null
+                candidates = @()
+                candidate_categories = [ordered]@{}
+                category_buckets = [ordered]@{ enabled = $false; path = $null; order = @(); free = @(); cheap = @(); local = @() }
                 tier = 'none'
                 rotation_index = $null
                 rotation_count = 0
@@ -390,6 +446,163 @@ elseif ($cheapReg -and $cheapReg.max_age_days) { $maxAge = [int]$cheapReg.max_ag
 $reasons = New-Object System.Collections.Generic.List[string]
 $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRoot 'pin-validate.ps1')
 
+# --- T576 (#756): model category buckets (FREE / CHEAP / LOCAL) ---------------
+# See the .DESCRIPTION header for the policy. Bucket definitions are DATA
+# (model-category-buckets.json), not code constants: FREE is populated live
+# from the infinite-quota registry at dispatch time; CHEAP/LOCAL come from the
+# auditable approved-now list (refresh procedure documented in that file).
+# Variant suffix rule: paid and free candidates carry '#none'/'#low' when the
+# model exposes it; local candidates keep the provider default (no suffix).
+# Hard environment fact: umbrella `opencode/` provider models are rejected in
+# this environment and are NEVER selected, in any bucket.
+$categoryBucketsEnabled = $false
+$categoryBucketsResolvedPath = $null
+$categoryBuckets = $null
+$categoryBucketsError = $null
+$categoryOrder = @('free', 'local', 'cheap')
+$modelCategory = @{}    # base model id -> category label ('free'/'local'/'cheap'/'host')
+$freeBaseIds = New-Object System.Collections.Generic.List[string]
+if (-not $NoCategoryBuckets) {
+    $bucketCandidate = if ($CategoryBucketsPath) { $CategoryBucketsPath } else { Join-Path $RegistryDir 'model-category-buckets.json' }
+    if (Test-Path -LiteralPath $bucketCandidate -PathType Leaf) {
+        $categoryBucketsResolvedPath = $bucketCandidate
+        try {
+            $bucketRaw = [System.IO.File]::ReadAllText($categoryBucketsResolvedPath)
+            if ([string]::IsNullOrWhiteSpace($bucketRaw)) { throw 'category buckets file is empty' }
+            $categoryBuckets = $bucketRaw | ConvertFrom-Json
+            $categoryBucketsEnabled = $true
+            $orderList = New-Object System.Collections.Generic.List[string]
+            foreach ($o in @(Get-JsonPropertyValue $categoryBuckets 'order')) {
+                if ($o -and (@('free', 'local', 'cheap') -contains ([string]$o)) -and -not ($orderList -contains [string]$o)) { $orderList.Add([string]$o) }
+            }
+            foreach ($cat in @('free', 'local', 'cheap')) { if (-not ($orderList -contains $cat)) { $orderList.Add($cat) } }
+            $categoryOrder = $orderList.ToArray()
+        } catch {
+            $categoryBuckets = $null
+            $categoryBucketsEnabled = $false
+            $categoryBucketsError = "$($_.Exception.Message)"
+            $reasons.Add("category buckets unreadable; legacy host-profile chains only ($categoryBucketsResolvedPath): $categoryBucketsError")
+        }
+    } elseif ($CategoryBucketsPath) {
+        $categoryBucketsError = 'category buckets file not found'
+        $reasons.Add("category buckets file not found; legacy host-profile chains only ($bucketCandidate)")
+    }
+}
+if ($categoryBucketsEnabled -and $hostProfile) {
+    $mc = Get-JsonPropertyValue $hostProfile 'model_categories'
+    if ($mc) {
+        $mcEnabled = Get-JsonPropertyValue $mc 'enabled'
+        if ($null -ne $mcEnabled -and -not [bool]$mcEnabled) {
+            $categoryBucketsEnabled = $false
+            $reasons.Add('category buckets disabled by host profile model_categories.enabled=false')
+        }
+    }
+}
+function Get-BaseModelId {
+    # strip a '#variant' thinking suffix (if present)
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return '' }
+    if ($ModelId -match '^(.*)#[^#]+$') { return $Matches[1] }
+    return $ModelId
+}
+function Get-VariantOfModel {
+    param([string]$ModelId)
+    if ($ModelId -match '^.*#([^#]+)$') { return $Matches[1] }
+    return $null
+}
+function Test-UmbrellaOpencodeModel {
+    # Hard environment fact (#756): umbrella-provider `opencode/*` models are
+    # rejected by the runtime; never emit them in any bucket.
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
+    return ((Get-BaseModelId $ModelId) -match '^opencode/')
+}
+function Get-BucketEntries {
+    # normalized entries of a bucket: [{ model, default_variant, variants, note }]
+    param([string]$Category)
+    $out = New-Object System.Collections.Generic.List[object]
+    if (-not $categoryBucketsEnabled -or -not $categoryBuckets) { return ,$out }
+    $buckets = Get-JsonPropertyValue $categoryBuckets 'buckets'
+    $bucket = Get-JsonPropertyValue $buckets $Category
+    foreach ($e in @(Get-JsonPropertyValue $bucket 'entries')) {
+        if ($null -eq $e) { continue }
+        if ($e -is [string]) {
+            $mid = [string]$e
+            if ($mid) {
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = $null; active = $true })
+            }
+        } else {
+            $mid = [string](Get-JsonPropertyValue $e 'model')
+            if (-not $mid) { continue }
+            $dv = [string](Get-JsonPropertyValue $e 'default_variant')
+            if (-not $dv) { $dv = [string](Get-VariantOfModel $mid) }
+            $out.Add([pscustomobject]@{
+                model           = (Get-BaseModelId $mid)
+                default_variant = $dv
+                variants        = @(Get-JsonPropertyValue $e 'variants')
+                note            = (Get-JsonPropertyValue $e 'note')
+                active          = $true
+            })
+        }
+    }
+    # documented inactive fallback entries (e.g. standalone deepseek/*): kept as
+    # metadata; emitted only with the explicit -AllowStandaloneDeepseek opt-in.
+    foreach ($e in @(Get-JsonPropertyValue $bucket 'fallback_entries')) {
+        if ($null -eq $e) { continue }
+        if ($e -is [string]) {
+            $mid = [string]$e
+            if ($mid) {
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'fallback'; active = $false })
+            }
+        } else {
+            $mid = [string](Get-JsonPropertyValue $e 'model')
+            if (-not $mid) { continue }
+            $dv = [string](Get-JsonPropertyValue $e 'default_variant')
+            if (-not $dv) { $dv = [string](Get-VariantOfModel $mid) }
+            $out.Add([pscustomobject]@{
+                model           = (Get-BaseModelId $mid)
+                default_variant = $dv
+                variants        = @(Get-JsonPropertyValue $e 'variants')
+                note            = (Get-JsonPropertyValue $e 'note')
+                active          = $false
+            })
+        }
+    }
+    # host profile may append entries per category (model_categories.buckets.<cat>)
+    if ($hostProfile) {
+        $mc = Get-JsonPropertyValue $hostProfile 'model_categories'
+        $mcBuckets = Get-JsonPropertyValue $mc 'buckets'
+        foreach ($item in @(Get-JsonPropertyValue $mcBuckets $Category)) {
+            if (-not $item) { continue }
+            $mid = [string]$item
+            if ($mid) {
+                $out.Add([pscustomobject]@{ model = (Get-BaseModelId $mid); default_variant = (Get-VariantOfModel $mid); variants = @(); note = 'host-profile'; active = $true })
+            }
+        }
+    }
+    return ,$out
+}
+function Format-BucketCandidate {
+    param([string]$BaseModel, [string]$Variant)
+    if ($Variant) { return "$BaseModel#$Variant" }
+    return $BaseModel
+}
+function Get-FreeBucketProviders {
+    $out = New-Object System.Collections.Generic.List[string]
+    if (-not $categoryBucketsEnabled -or -not $categoryBuckets) { return $out.ToArray() }
+    $buckets = Get-JsonPropertyValue $categoryBuckets 'buckets'
+    $free = Get-JsonPropertyValue $buckets 'free'
+    foreach ($p in @(Get-JsonPropertyValue $free 'providers')) { if ($p) { $out.Add([string]$p) } }
+    return $out.ToArray()
+}
+function Get-FreeBucketVariantMap {
+    $map = @{}
+    foreach ($e in (Get-BucketEntries 'free')) {
+        if ($e.model) { $map[$e.model] = [string]$e.default_variant }
+    }
+    return $map
+}
+
 # Fail closed on a fresh deployment with neither a host profile nor a model
 # registry: never synthesize host-specific chains or endpoints.
 if (-not $hostProfile -and -not $infReg -and -not $cheapReg) {
@@ -402,6 +615,10 @@ if (-not $hostProfile -and -not $infReg -and -not $cheapReg) {
         host_profile                = $hostProfileInfo
         selected_model              = $null
         fallback_chain              = @()
+        selected_category           = $null
+        candidates                  = @()
+        candidate_categories        = [ordered]@{}
+        category_buckets            = [ordered]@{ enabled = $false; path = $null; order = @(); free = @(); cheap = @(); local = @() }
         tier                        = 'none'
         rotation_index              = $null
         rotation_count              = 0
@@ -741,6 +958,9 @@ $localSnapshot = [ordered]@{
 
 # --- free models in rotation (eligible + fresh), provider-agnostic -----------
 $freeProviders = @(Get-FreeRotationProviders)
+$freeBucketProviders = @(Get-FreeBucketProviders)
+$freeVariantMap = @{}
+if ($categoryBucketsEnabled) { $freeVariantMap = Get-FreeBucketVariantMap }
 $freeCandidates = New-Object System.Collections.Generic.List[string]
 $freeEvidence = $null
 if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
@@ -748,10 +968,24 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if ($e.eligibility_status -ne 'eligible') { continue }
         $entryProvider = [string]$e.provider
         if (-not $entryProvider) { $entryProvider = [string]$infReg.provider }
-        if ($freeProviders.Count -gt 0 -and ($freeProviders -notcontains $entryProvider)) { continue }
         $mid = [string]$e.model_id
         if (-not $mid) { continue }
         $id = if ($entryProvider) { "$entryProvider/$mid" } else { $mid }
+        if (Test-UmbrellaOpencodeModel $id) {
+            $reasons.Add("$id omitted from rotation: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+            continue
+        }
+        # owner provider rule (#756 correction + clarification): the active
+        # DeepSeek path is provider vercel only; standalone deepseek/* is
+        # fallback-only metadata (never emitted without -AllowStandaloneDeepseek)
+        if ($categoryBucketsEnabled -and (Test-DeepSeekModelId $id) -and ((Get-ProviderKeyFromModel $id) -ne 'vercel')) {
+            $reasons.Add("$id omitted from rotation: active DeepSeek must route through provider vercel (#756 owner directive); standalone deepseek/* is fallback-only")
+            continue
+        }
+        if ($categoryBucketsEnabled) {
+            # FREE bucket: provider allowlist from the bucket data (policy: free pool only)
+            if ($freeBucketProviders.Count -gt 0 -and ($freeBucketProviders -notcontains $entryProvider)) { continue }
+        } elseif ($freeProviders.Count -gt 0 -and ($freeProviders -notcontains $entryProvider)) { continue }
         if ($ExcludeModel -contains $id) { continue }
         $ts = $e.last_verified_at
         if (-not $ts) { $ts = $e.retrieved_at }
@@ -775,7 +1009,17 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
                 continue
             }
         }
-        if (-not ($freeCandidates -contains $id)) { $freeCandidates.Add($id) }
+        # thinking-variant default: free models carry #none/#low where the model
+        # exposes the variant (bucket mapping); otherwise emitted as-is.
+        $emittedId = $id
+        if ($categoryBucketsEnabled -and $freeVariantMap.ContainsKey($id) -and $freeVariantMap[$id]) {
+            $emittedId = Format-BucketCandidate $id $freeVariantMap[$id]
+        }
+        if (-not ($freeCandidates -contains $emittedId)) {
+            $freeCandidates.Add($emittedId)
+            if (-not ($freeBaseIds -contains $id)) { $freeBaseIds.Add($id) }
+            $modelCategory[$id] = 'free'
+        }
         if (-not $freeEvidence) { $freeEvidence = $ts }
     }
 }
@@ -816,20 +1060,52 @@ if (-not $hostProfile) {
 }
 function Test-LocalModelId {
     param([string]$ModelId)
-    if ($localProviders.Count -eq 0) { return $false }
-    return ($localProviders -contains (Get-ProviderKeyFromModel $ModelId))
+    $base = Get-BaseModelId $ModelId
+    if ($localProviders.Count -gt 0 -and ($localProviders -contains (Get-ProviderKeyFromModel $base))) { return $true }
+    if ($modelCategory.ContainsKey($base) -and $modelCategory[$base] -eq 'local') { return $true }
+    return $false
 }
 function Add-ChainCandidate {
-    param([string]$ModelId)
+    param([string]$ModelId, [string]$Category = 'host')
     if (-not $ModelId) { return }
-    if ($ExcludeModel -contains $ModelId) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
-    if ($ExcludeLocalModels -and (Test-LocalModelId $ModelId)) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
-    if ($cooling.ContainsKey($ModelId)) { $reasons.Add("$ModelId cooling off until $(Iso $cooling[$ModelId]) (rate limited); skipped"); return }
-    if (-not $deepseekAllowed -and (Test-DeepSeekModelId $ModelId)) {
+    if ($chain -contains $ModelId) { return }
+    $base = Get-BaseModelId $ModelId
+    if (Test-UmbrellaOpencodeModel $ModelId) {
+        $reasons.Add("$ModelId excluded: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+        return
+    }
+    # OWNER PROVIDER RULE STOP
+    # Owner provider rule (#756 correction 2026-12-25 + clarification 2026-12-26):
+    # the active DeepSeek path is provider vercel; paid-provider DeepSeek names
+    # are never allowed, and standalone deepseek/* is fallback-only (emitted
+    # only through the explicit -AllowStandaloneDeepseek opt-in). Bucket-routed
+    # DeepSeek candidates from any other provider are dropped even if a future
+    # catalog sync adds them.
+    if ($categoryBucketsEnabled -and (@('free', 'cheap', 'local') -contains $Category) -and (Test-DeepSeekModelId $base)) {
+        $deepseekProv = Get-ProviderKeyFromModel $base
+        $standaloneAllowed = ($AllowStandaloneDeepseek -and $deepseekProv -eq 'deepseek' -and $Category -eq 'cheap')
+        if ($deepseekProv -ne 'vercel' -and -not $standaloneAllowed) {
+            $reasons.Add("$ModelId excluded: active DeepSeek must route through provider vercel (#756 owner directive); standalone deepseek/* is fallback-only (-AllowStandaloneDeepseek); got provider '$deepseekProv'")
+            return
+        }
+    }
+    if (($ExcludeModel -contains $ModelId) -or ($ExcludeModel -contains $base)) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
+    if ($ExcludeLocalModels -and ((Test-LocalModelId $ModelId) -or $Category -eq 'local')) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
+    # graceful local degradation (#756): an explicitly unreachable local endpoint
+    # skips local bucket candidates with a reason; the chain continues to CHEAP.
+    if ($categoryBucketsEnabled -and $Category -eq 'local' -and $localReachable -eq $false) {
+        $reasons.Add("$ModelId skipped: local endpoint unreachable per advisory probe (graceful degrade; chain continues)")
+        return
+    }
+    if ($cooling.ContainsKey($ModelId) -or $cooling.ContainsKey($base)) {
+        $until = if ($cooling.ContainsKey($ModelId)) { $cooling[$ModelId] } else { $cooling[$base] }
+        $reasons.Add("$ModelId cooling off until $(Iso $until) (rate limited); skipped"); return
+    }
+    if (-not $deepseekAllowed -and (Test-DeepSeekModelId $base)) {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
         return
     }
-    $prov = Get-ProviderKeyFromModel $ModelId
+    $prov = Get-ProviderKeyFromModel $base
     $c = Get-CircuitRecord $prov
     if ($c.state -eq 'open') {
         $lastReason = if ($c.failures -and $c.failures.Count -gt 0) { $c.failures[$c.failures.Count - 1].reason } else { 'transport' }
@@ -850,23 +1126,88 @@ function Add-ChainCandidate {
         }
     }
     $chain.Add($ModelId)
+    if (-not $modelCategory.ContainsKey($base)) { $modelCategory[$base] = $Category }
+}
+function Add-BucketCandidates {
+    # Append candidate buckets in configured order. FREE rotation already led
+    # depth 1 (freeOrdered); the remaining categories come from bucket data.
+    param([string]$ForDepth)
+    foreach ($cat in $categoryOrder) {
+        if ($cat -eq 'free') {
+            if ($ForDepth -eq '1') { foreach ($m in $freeOrdered) { Add-ChainCandidate $m -Category 'free' } }
+            continue
+        }
+        foreach ($e in (Get-BucketEntries $cat)) {
+            if (-not $e.active) {
+                if (-not $AllowStandaloneDeepseek) {
+                    $fi = Format-BucketCandidate $e.model $e.default_variant
+                    if (-not ($reasons -contains "inactive fallback entry not emitted: $fi (pass -AllowStandaloneDeepseek to activate)")) {
+                        $reasons.Add("inactive fallback entry not emitted: $fi (pass -AllowStandaloneDeepseek to activate)")
+                    }
+                    continue
+                }
+            }
+            Add-ChainCandidate (Format-BucketCandidate $e.model $e.default_variant) -Category $cat
+        }
+    }
+}
+function Test-BucketManagedBase {
+    # true when the base model id is governed by the bucket layer (so a host
+    # chain slot for it must not be re-added behind a bucket-level skip)
+    param([string]$Base)
+    if ($freeBaseIds -contains $Base) { return $true }
+    foreach ($cat in @('free', 'cheap', 'local')) {
+        foreach ($e in (Get-BucketEntries $cat)) { if ($e.model -eq $Base) { return $true } }
+    }
+    return $false
+}
+function Add-ResidualHostChain {
+    # host-profile chain entries not already represented (by base model id) and
+    # not bucket-managed are appended as legacy extras behind the buckets.
+    param([string[]]$Slots)
+    $presentBase = @{}
+    foreach ($m in $chain) { $presentBase[(Get-BaseModelId $m)] = $true }
+    foreach ($m in @($Slots)) {
+        if (-not $m) { continue }
+        $slotBase = Get-BaseModelId $m
+        if ($presentBase.ContainsKey($slotBase)) { continue }
+        if (Test-BucketManagedBase $slotBase) { continue }
+        Add-ChainCandidate $m -Category 'host'
+        $presentBase[$slotBase] = $true
+    }
 }
 if ($Escalation) {
     $escalationSlots = @(Get-ProfileChain 'escalation')
     $reasons.Add("escalation: hard-engineering chain ($($escalationSlots -join ' -> '))")
     foreach ($m in $escalationSlots) { Add-ChainCandidate $m }
 } elseif ($Depth -eq 1) {
-    foreach ($m in $freeOrdered) { Add-ChainCandidate $m }
+    foreach ($m in $freeOrdered) { Add-ChainCandidate $m -Category 'free' }
     $providerNote = if ($freeProviders.Count -gt 0) { " (providers: $($freeProviders -join ', '))" } else { ' (all registry providers)' }
+    if ($categoryBucketsEnabled -and $freeBucketProviders.Count -gt 0) { $providerNote = " (bucket providers: $($freeBucketProviders -join ', '))" }
     if ($freeOrdered.Count -gt 0) {
         $reasons.Add("depth 1: free models in rotation$providerNote (cursor $rotationIndex of $($freeOrdered.Count)): $($freeOrdered -join ' -> ')")
     } else {
         $reasons.Add("depth 1: no eligible+fresh (non-cooling) free model in the infinite-quota registry$providerNote")
     }
-    foreach ($m in @(Get-ProfileChain 'depth1')) { Add-ChainCandidate $m }
+    if ($categoryBucketsEnabled) {
+        Add-BucketCandidates -ForDepth '1'
+        Add-ResidualHostChain -Slots @(Get-ProfileChain 'depth1')
+        $reasons.Add("depth 1: category buckets enabled ($($categoryOrder -join ' -> ')); candidates: $($chain -join ' -> ')")
+    } else {
+        foreach ($m in @(Get-ProfileChain 'depth1')) { Add-ChainCandidate $m }
+    }
 } else {
     $reasons.Add('depth 2: free-model rotation is not used at depth 2')
-    foreach ($m in @(Get-ProfileChain 'depth2')) { Add-ChainCandidate $m }
+    if ($categoryBucketsEnabled) {
+        # FREE rotation stays depth-1 only (pre-existing rotation contract); the
+        # depth-2 pool is the LOCAL + CHEAP buckets (FREE is still reported in
+        # category_buckets as a bucket definition).
+        Add-BucketCandidates -ForDepth '2'
+        Add-ResidualHostChain -Slots @(Get-ProfileChain 'depth2')
+        $reasons.Add("depth 2: category buckets enabled ($($categoryOrder -join ' -> ')); candidates: $($chain -join ' -> ')")
+    } else {
+        foreach ($m in @(Get-ProfileChain 'depth2')) { Add-ChainCandidate $m }
+    }
 }
 
 # dedupe preserving order (defensive)
@@ -877,8 +1218,64 @@ foreach ($m in $chain) { if (-not $seen.ContainsKey($m)) { $seen[$m] = $true; $o
 function Get-Tier {
     param([string]$ModelId)
     if (-not $ModelId) { return 'none' }
-    if ($freeCandidates -contains $ModelId) { return 'free-rotation' }
-    return (Get-ProfileTier $ModelId)
+    $base = Get-BaseModelId $ModelId
+    if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return 'free-rotation' }
+    $profileTier = Get-ProfileTier $base
+    if ($profileTier -and $profileTier -ne 'fallback') { return $profileTier }
+    if ($modelCategory.ContainsKey($base)) { return [string]$modelCategory[$base] }
+    return $profileTier
+}
+
+# additive category projection for the output JSON (#756)
+function Get-CategoryOutput {
+    param([string[]]$Ordered)
+    $candList = New-Object System.Collections.Generic.List[object]
+    $catMap = [ordered]@{}
+    foreach ($m in @($Ordered)) {
+        if (-not $m) { continue }
+        $b = Get-BaseModelId $m
+        $cat = if ($modelCategory.ContainsKey($b)) { [string]$modelCategory[$b] } else { $null }
+        $candList.Add([ordered]@{
+            model      = $m
+            base_model = $b
+            category   = $cat
+            variant    = (Get-VariantOfModel $m)
+        })
+        if ($cat -and -not $catMap.Contains($b)) { $catMap[$b] = $cat }
+    }
+    return [ordered]@{
+        selected_category    = if ($candList.Count -gt 0) { $candList[0].category } else { $null }
+        candidates           = @($candList.ToArray())
+        candidate_categories = $catMap
+    }
+}
+function Get-CategoryBucketSummary {
+    $summary = [ordered]@{
+        enabled           = [bool]$categoryBucketsEnabled
+        path              = $categoryBucketsResolvedPath
+        order             = @($categoryOrder)
+        free              = @()
+        cheap             = @()
+        local             = @()
+        inactive_fallbacks = @()
+    }
+    if ($categoryBucketsEnabled) {
+        $summary.free = @($freeCandidates.ToArray())
+        foreach ($cat in @('cheap', 'local')) {
+            $list = New-Object System.Collections.Generic.List[string]
+            foreach ($e in (Get-BucketEntries $cat)) {
+                $emitted = Format-BucketCandidate $e.model $e.default_variant
+                if (Test-UmbrellaOpencodeModel $emitted) { continue }
+                if (-not $e.active) {
+                    if (-not ($summary.inactive_fallbacks -contains $emitted)) { $summary.inactive_fallbacks += $emitted }
+                    if (-not $AllowStandaloneDeepseek) { continue }
+                }
+                if (-not ($list -contains $emitted)) { $list.Add($emitted) }
+            }
+            $summary[$cat] = @($list.ToArray())
+        }
+    }
+    return $summary
 }
 
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
@@ -888,6 +1285,8 @@ $cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys
 
 if ($ordered.Count -eq 0) {
     $reasons.Add('no eligible worker model - escalate to Oscar/owner')
+    $emptyCatOut = Get-CategoryOutput @()
+    $emptyBucketSummary = Get-CategoryBucketSummary
     $result = [ordered]@{
         depth = $Depth
         escalation = [bool]$Escalation
@@ -895,6 +1294,10 @@ if ($ordered.Count -eq 0) {
         host_profile = $hostProfileInfo
         selected_model = $null
         fallback_chain = @()
+        selected_category = $null
+        candidates = @()
+        candidate_categories = [ordered]@{}
+        category_buckets = $emptyBucketSummary
         tier = 'none'
         rotation_index = $null
         rotation_count = 0
@@ -932,8 +1335,10 @@ $selected = $ordered[0]
 if ($SkipLocalProbe) { }
 elseif ($null -eq $localReachable) { }
 elseif ($localReachable) { $reasons.Add('local inference probe reachable') }
-else { $reasons.Add('local inference probe unreachable (fallback remains in chain; dispatch attempt decides)') }
+else { $reasons.Add('local inference probe unreachable (local candidates skipped; remote candidates remain; dispatch attempt decides)') }
 
+$catOut = Get-CategoryOutput @($ordered.ToArray())
+$bucketSummary = Get-CategoryBucketSummary
 $result = [ordered]@{
     depth = $Depth
     escalation = [bool]$Escalation
@@ -941,6 +1346,10 @@ $result = [ordered]@{
     host_profile = $hostProfileInfo
     selected_model = $selected
     fallback_chain = @($ordered)
+    selected_category = $catOut.selected_category
+    candidates = @($catOut.candidates)
+    candidate_categories = $catOut.candidate_categories
+    category_buckets = $bucketSummary
     tier = Get-Tier $selected
     rotation_index = $rotationIndex
     rotation_count = $freeCandidates.Count
