@@ -1,4 +1,4 @@
-# tools/check.ps1 - the single repository check script (issue #211 / T099).
+﻿# tools/check.ps1 - the single repository check script (issue #211 / T099).
 #
 # Purpose: one script that both the harness verify process and CI call. It
 # auto-discovers every self-test suite in the tree and runs each in a child
