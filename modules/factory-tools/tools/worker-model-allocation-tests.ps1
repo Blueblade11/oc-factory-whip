@@ -637,7 +637,9 @@ Assert 'T576 shipped bucket file never lists an opencode/* model entry' (-not ($
 Assert 'T584 shipped bucket free providers are opencode-go + commandcode' ((@($bucketShipped.buckets.free.providers) -join ',') -eq 'opencode-go,commandcode')
 
 # depth 1 with buckets: free rotation (with thinking variants) -> local -> cheap
-$selCat = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat1.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat1.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance | ConvertFrom-Json)
+# T588 (#785): GPU-spawning local bucket entries are opt-in (-AllowLocalGpu);
+# the localHealthy fixture reports no loaded resident, so the opt-in is allowed.
+$selCat = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat1.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat1.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -NoRotationAdvance | ConvertFrom-Json)
 Assert 'T576 depth1 bucket selector exits 0' ($LASTEXITCODE -eq 0)
 Assert 'T576 depth1 selected beam-contributor#low (free, thinking low)' ($selCat.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selCat.selected_model)"
 Assert 'T576 depth1 selected_category free' ($selCat.selected_category -eq 'free')
@@ -693,7 +695,7 @@ Assert 'T576 cooled free entries (base key) skipped -> hy4-flash#none selected' 
 Assert 'T576 cooled base entries absent from chain' (-not ((@($selCatCd.fallback_chain) -join ',') -match 'beam-contributor') -and -not ((@($selCatCd.fallback_chain) -join ',') -match 'iceman-contributor-free'))
 
 # depth 2 with buckets: local -> cheap, free rotation excluded, every candidate categorized
-$selCatD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-d2.json') -LocalModelsFixturePath $localHealthy -Depth 2 | ConvertFrom-Json)
+$selCatD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-d2.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -Depth 2 | ConvertFrom-Json)
 Assert 'T576 depth2 selected basalt/qwen4-local (local first)' ($selCatD2.selected_model -eq 'basalt/qwen4-local' -and $selCatD2.selected_category -eq 'local') "got=$($selCatD2.selected_model)"
 Assert 'T576 depth2 chain local -> cheap' ((@($selCatD2.fallback_chain) -join ',') -eq 'basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,opencode-go/hy4-flash#none,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash') "got=$((@($selCatD2.fallback_chain) -join ','))"
 Assert 'T576 depth2 excludes free rotation' (@($selCatD2.candidates | Where-Object { $_.category -eq 'free' }).Count -eq 0)
@@ -702,7 +704,7 @@ Assert 'T576 depth2 chain routes deepseek through vercel only' (-not ((@($selCat
 Assert 'T576 depth2 rotation_index null / rotation_count 0' ($null -eq $selCatD2.rotation_index -and $selCatD2.rotation_count -eq 0)
 
 # local graceful degradation: llama-local health gate unhealthy -> llama skipped, basalt stays, chain continues
-$selCatLlamaDown = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-lm.json') -ProviderHealthFixturePath $fxBadLocal -ProviderHealthStatePath (Join-Path $work 'state\cat-ldown.json') -LocalModelsFixturePath $localHealthy -Depth 2 2>&1 | Out-String | ConvertFrom-Json)
+$selCatLlamaDown = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-lm.json') -ProviderHealthFixturePath $fxBadLocal -ProviderHealthStatePath (Join-Path $work 'state\cat-ldown.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -Depth 2 2>&1 | Out-String | ConvertFrom-Json)
 Assert 'T576 llama down: selector still exits 0' ($LASTEXITCODE -eq 0)
 Assert 'T576 llama down: llama-local candidates skipped with reason' (-not ((@($selCatLlamaDown.fallback_chain) -join ',') -match 'llama-local/') -and ((@($selCatLlamaDown.reasons) -join ' ') -match "llama-local/qwen3.5-4b excluded: health probe 'local_llama' unhealthy"))
 Assert 'T576 llama down: basalt remains and vercel deepseek cheap stays fallback' ($selCatLlamaDown.selected_model -eq 'basalt/qwen4-local' -and (@($selCatLlamaDown.fallback_chain) -contains 'vercel/deepseek/deepseek-v4.1-flash#none'))
@@ -752,7 +754,7 @@ Assert 'T576 category_buckets reports custom order' ((@($selCatCustom.category_b
 Assert 'T576 bucket entry explicit #variant preserved' ($selCatCustom.selected_model -eq 'opencode-go/hy4-flash#none' -and (@($selCatCustom.fallback_chain) -contains 'vercel/deepseek/deepseek-v4.1-flash#max'))
 
 # inactive standalone deepseek/* fallback activates ONLY with explicit -AllowStandaloneDeepseek opt-in
-$selCatOptIn = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin.json') -LocalModelsFixturePath $localHealthy -NoRotationAdvance -AllowStandaloneDeepseek | ConvertFrom-Json)
+$selCatOptIn = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat-optin.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat-optin.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -NoRotationAdvance -AllowStandaloneDeepseek | ConvertFrom-Json)
 $optInChain = @($selCatOptIn.fallback_chain) -join ','
 Assert 'T576 opt-in keeps active vercel deepseek path and appends standalone under it' ($optInChain -eq 'opencode-go/beam-contributor#low,opencode-go/iceman-contributor-free,opencode-go/hy4-flash#none,basalt/qwen4-local,basalt/qwen4-workers,llama-local/qwen3.5-4b,llama-local/qwen3.5-9b,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none,commandcode/z-ai/glm-5.3-flash,deepseek/deepseek-flash#none') "got=$optInChain"
 Assert 'T576 opt-in never lets standalone deepseek lead selection' ($selCatOptIn.selected_model -eq 'opencode-go/beam-contributor#low' -and $selCatOptIn.selected_category -eq 'free')
