@@ -14,7 +14,8 @@
                             ],
     "source_urls":  [
                         "https://opencode.ai/inference/go/v1/models",
-                        "https://opencode.ai/docs/go/"
+                        "https://opencode.ai/docs/go/",
+                        "https://api.commandcode.ai/provider/v1/models"
                     ],
     "entries":  [
                     {
@@ -913,6 +914,79 @@
                                         "non-chat type (decision) - not eligible for worker grunt work"
                                     ],
                         "docs_corroboration":  null
+                    },
+                    {
+                        "model_id":  "recursive/flint-v1.1:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Flint 1.1, ctx 262144 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "reflection/beam-contributor:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Beam 1.0 Contributor, ctx 1048576 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "stealth/glyph-cluster:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Glyph Cluster, ctx 256000 (T584/#775)"
+                    },
+                    {
+                        "model_id":  "stealth/crux-alpha:free",
+                        "provider":  "commandcode",
+                        "type":  "chat",
+                        "eligibility_status":  "eligible",
+                        "cost_input_per_1m":  0,
+                        "cost_output_per_1m":  0,
+                        "monthly_usage":  null,
+                        "source_urls":  [
+                                            "https://api.commandcode.ai/provider/v1/models"
+                                        ],
+                        "evidence":  "free tier (:free id) - $0 per request",
+                        "retrieved_at":  "2026-12-26T02:45:00Z",
+                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "caveats":  [
+                                        "free only until 00:00 UTC 2026-01-05"
+                                    ],
+                        "docs_corroboration":  "Command Code public provider catalog: Crux Alpha, ctx 1048576 (T584/#775)"
                     }
                 ]
 }
