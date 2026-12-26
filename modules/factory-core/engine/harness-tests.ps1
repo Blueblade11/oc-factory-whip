@@ -3,6 +3,12 @@
 # Exit code 0 = all pass, 1 = at least one failure.
 
 $ErrorActionPreference = 'Stop'
+# T595 (#799): the suite is hermetic against the ambient HARNESS_GH_AUTHORITATIVE
+# switch (persisted at User level per the 2026-12-25 owner handoff). It forces
+# GitHub-authoritative auto-sync on claim/next/list; T595a sets it explicitly for
+# its own regression test, then restores the ambient value at suite end.
+$script:PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
 # T076: isolate the global agent budget to a temp file for the whole suite
 if (-not $env:AGENT_BUDGET_STATE_PATH) { $env:AGENT_BUDGET_STATE_PATH = Join-Path $env:TEMP "harness-agent-budget-$PID.json" }
 @{ version=1; maxTotal=1000; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_STATE_PATH
@@ -1689,6 +1695,89 @@ Assert-Status 'T-85l4 board untouched by admission' $p 'T001' 'AwaitingVerificat
 $toolL = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T001', '-AdmissionRef', 't85l')
 if ($toolL.Out -like '*PASS*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85l5 merge-readiness admission gate passes on an ACCEPT record' }
 else { $script:Fail++; $script:Failures += 'T-85l5'; Write-Host "FAIL  T-85l5 - out=$($toolL.Out)" }
+
+# ---------------------------------------------------------------- T-85r (T564 / issue #727): post-Verified missing-handoff repair path
+# A task can reach Verified without a surviving impl-done handoff (e.g. a journal
+# rebuild never reconstructs the handoff block). merge-admission must hard-reject
+# the coverage gap by default, but admit through a DOCUMENTED repair path when
+# the task is post-Verified AND carries external verification records AND a
+# mandatory non-empty -RepairReason is supplied. Unverified work is never
+# repairable; repair never overrides other reject reasons; the repair is recorded
+# on the admission record and journalled.
+# T005 = the post-Verified repair fixture (Verified via the normal impl-done +
+# 6-stage verify path, then the handoff is lost out-of-band - the exact scenario
+# the T897 board patch resolved manually).
+Run-H $p @('add', '-Title', 'verified task, handoff later lost', '-Files', 'src/owner5.txt')   # T005
+Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer')
+Run-H $p @('start', '-Id', 'T005')
+Run-H $p @('impl-done', '-Id', 'T005', '-Files', 'src/owner5.txt', '-Tests', 'suite green')
+for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T005', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+Assert-Status 'T-85r0 repair fixture reached Verified legitimately' $p 'T005' 'Verified'
+# a2: a Verified task with an INTACT handoff is still admitted normally (the
+# normal handoff path is unchanged by the repair path).
+Assert-Ok 'T-85r0b Verified task with intact handoff admitted normally' $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r0', '-Files', 'src/owner5.txt') 'merge-admission ACCEPT'
+# LOSE the handoff (out-of-band tasks.json surgery - the documented loss mode;
+# the engine itself never nulls a handoff).
+$rState = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+foreach ($rt in $rState.tasks) { if ($rt.id -eq 'T005') { $rt.handoff = $null } }
+$rState | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $p '.harness\tasks.json') -Encoding UTF8
+# a: post-Verified + lost handoff WITHOUT -RepairReason -> hard reject (fail closed).
+$hR1 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r1', '-Files', 'src/owner5.txt')
+$recR1 = Get-Content (Join-Path $admissionDir 'T005-t85r1\record.json') -Raw | ConvertFrom-Json
+if ($hR1.Threw -and $recR1.verdict -eq 'REJECT' -and ((@($recR1.reasons) -join ';') -like '*coverage:missing-tests*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r1 post-Verified lost handoff without -RepairReason still hard-rejects'
+}
+else { $script:Fail++; $script:Failures += 'T-85r1'; Write-Host "FAIL  T-85r1 - threw=$($hR1.Threw) verdict=$($recR1.verdict) reasons=$(@($recR1.reasons) -join ';')" }
+# b: the SAME gap with a mandatory documented -RepairReason -> ACCEPT via the
+# repair path; the repair evidence (reason + status + verified stages) is on the
+# record and the journal event names the repair.
+$hR2 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r2', '-Files', 'src/owner5.txt', '-RepairReason', 'handoff lost to journal rebuild (T897 analogue); verifier evidence intact on the task row')
+$recR2 = Get-Content (Join-Path $admissionDir 'T005-t85r2\record.json') -Raw | ConvertFrom-Json
+if (-not $hR2.Threw -and $recR2.verdict -eq 'ACCEPT' -and $recR2.repair -and $recR2.repair.taskStatus -eq 'Verified' -and $recR2.repair.reason) {
+    $script:Pass++; Write-Host 'PASS  T-85r2 post-Verified lost handoff admitted via the documented repair path'
+}
+else { $script:Fail++; $script:Failures += 'T-85r2'; Write-Host "FAIL  T-85r2 - threw=$($hR2.Threw) verdict=$($recR2.verdict) repair=$($recR2.repair | ConvertTo-Json -Compress)" }
+if (@($recR2.repair.verifiedStages).Count -ge 6) { $script:Pass++; Write-Host 'PASS  T-85r2b repair evidence carries the surviving verification stages' }
+else { $script:Fail++; $script:Failures += 'T-85r2b'; Write-Host "FAIL  T-85r2b - stages=$(@($recR2.repair.verifiedStages) -join ',')" }
+$jrnR = @(Get-Content $jrnPath | Where-Object { $_ -like '*"cmd":"event"*' -and $_ -like '*merge-admission*' -and $_ -like '*T005-t85r2*' -and $_ -like '*repair=yes*' })
+if ($jrnR.Count -ge 1) { $script:Pass++; Write-Host 'PASS  T-85r2c repair acceptance journalled with repair=yes' }
+else { $script:Fail++; $script:Failures += 'T-85r2c'; Write-Host 'FAIL  T-85r2c - no repair journal event' }
+$toolR2 = Run-Tool @('-Pr', '1', '-Project', $p, '-AdmissionTask', 'T005', '-AdmissionRef', 't85r2')
+if ($toolR2.Out -like '*PASS*Admission record*') { $script:Pass++; Write-Host 'PASS  T-85r2d merge-readiness accepts a repair-path ACCEPT record' }
+else { $script:Fail++; $script:Failures += 'T-85r2d'; Write-Host "FAIL  T-85r2d - out=$($toolR2.Out)" }
+# c: a NON-Verified task without a handoff is still hard-rejected even when
+# -RepairReason is supplied (repair evidence never bypasses unverified work;
+# the attempt is documented on the record, not silently ignored).
+$hR3 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T004', '-Ref', 't85r3', '-Base', $base, '-Head', $head, '-RepairReason', 'attempted bypass')
+$recR3 = Get-Content (Join-Path $admissionDir 'T004-t85r3\record.json') -Raw | ConvertFrom-Json
+if ($hR3.Threw -and $recR3.verdict -eq 'REJECT' -and $recR3.repairAttempted -eq $true) {
+    $script:Pass++; Write-Host 'PASS  T-85r3 non-Verified task refused even WITH -RepairReason (attempt documented)'
+}
+else { $script:Fail++; $script:Failures += 'T-85r3'; Write-Host "FAIL  T-85r3 - threw=$($hR3.Threw) verdict=$($recR3.verdict) attempted=$($recR3.repairAttempted)" }
+# d: an in-progress task without a handoff is equally refused (the T897-shaped
+# in-flight claimant can never repair its way to admission).
+$hR4 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T002', '-Ref', 't85r4', '-Files', 'src/owner.txt', '-RepairReason', 'in-flight no handoff')
+$recR4 = Get-Content (Join-Path $admissionDir 'T002-t85r4\record.json') -Raw | ConvertFrom-Json
+if ($hR4.Threw -and $recR4.verdict -eq 'REJECT' -and ((@($recR4.reasons) -join ';') -like '*coverage:missing-tests*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r4 in-progress task without handoff refused via the repair path'
+}
+else { $script:Fail++; $script:Failures += 'T-85r4'; Write-Host "FAIL  T-85r4 - threw=$($hR4.Threw) verdict=$($recR4.verdict)" }
+# e: an empty/whitespace -RepairReason is no reason at all -> hard reject
+# (mandatory means non-empty; no silent empty-evidence bypass).
+$hR5 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r5', '-Files', 'src/owner5.txt', '-RepairReason', '   ')
+$recR5 = Get-Content (Join-Path $admissionDir 'T005-t85r5\record.json') -Raw | ConvertFrom-Json
+if ($hR5.Threw -and $recR5.verdict -eq 'REJECT') {
+    $script:Pass++; Write-Host 'PASS  T-85r5 whitespace-only -RepairReason is refused (mandatory evidence enforced)'
+}
+else { $script:Fail++; $script:Failures += 'T-85r5'; Write-Host "FAIL  T-85r5 - threw=$($hR5.Threw) verdict=$($recR5.verdict)" }
+# f: repair NEVER overrides other reject reasons - an overlapping diff with a
+# valid repair reason still rejects on the overlap.
+$hR6 = Invoke-HInProcess $p @('merge-admission', '-Id', 'T005', '-Ref', 't85r6', '-Files', 'src/a.txt', '-RepairReason', 'handoff lost to journal rebuild')
+$recR6 = Get-Content (Join-Path $admissionDir 'T005-t85r6\record.json') -Raw | ConvertFrom-Json
+if ($hR6.Threw -and $recR6.verdict -eq 'REJECT' -and ((@($recR6.reasons) -join ';') -like '*overlap:T002:src/a.txt*')) {
+    $script:Pass++; Write-Host 'PASS  T-85r6 repair does not override overlap rejection'
+}
+else { $script:Fail++; $script:Failures += 'T-85r6'; Write-Host "FAIL  T-85r6 - threw=$($hR6.Threw) verdict=$($recR6.verdict) reasons=$(@($recR6.reasons) -join ';')" }
 
 # ---------------------------------------------------------------- T-85m journal-first ordering guards, ALL state-changing paths (I85D, issue #85 batch 3)
 # Inventory 3.2/3.3: the three remaining state-first outliers (init base state, the
@@ -5781,6 +5870,27 @@ if ($procC.ExitCode -eq 0 -and $procD.ExitCode -eq 0 -and $stateC -and $stateD -
 else {
     $script:Fail++; $script:Failures += 'T563e'
     Write-Host "FAIL  T563e - exitC=$($procC.ExitCode) exitD=$($procD.ExitCode) countC=$(@($stateC.tasks).Count) countD=$(@($stateD.tasks).Count)"
+}
+
+# ---------------------------------------------------------------- T595 (#799): -Json output with HARNESS_GH_AUTHORITATIVE=1
+# The suite clears HARNESS_GH_AUTHORITATIVE at start (hermetic); this test sets it
+# explicitly and proves the Sync-FromGitHub return hashtable no longer leaks into
+# the success stream and corrupts `next -Json` output.
+$p595 = New-TestProject 'proj-t595'
+$null = Invoke-HFile $p595 @('init')
+$null = Invoke-HFile $p595 @('add', '-Title', 'json output task', '-Files', 'a.txt', '-NoIssueCheck')
+$env:HARNESS_GH_AUTHORITATIVE = '1'
+$r595 = Invoke-HFile $p595 @('next', '-Json')
+if ($null -eq $script:PrevGhAuthoritative) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GH_AUTHORITATIVE = $script:PrevGhAuthoritative }
+$parsed595 = $null
+try { $parsed595 = ($r595.Out | ConvertFrom-Json) } catch { $parsed595 = $null }
+if ($r595.Exit -eq 0 -and $parsed595 -and (@($parsed595.tasks).Count -ge 1) -and ($r595.Out -notmatch 'divergences')) {
+    $script:Pass++; Write-Host 'PASS  T595a next -Json output parses cleanly with HARNESS_GH_AUTHORITATIVE=1'
+}
+else {
+    $script:Fail++; $script:Failures += 'T595a'
+    Write-Host "FAIL  T595a - exit=$($r595.Exit) parsed=$([bool]$parsed595) out=$($r595.Out)"
 }
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
