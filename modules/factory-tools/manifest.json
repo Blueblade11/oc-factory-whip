@@ -259,7 +259,7 @@
     {
       "src": "tools/paid-routing-guard.ps1",
       "dest": "tools/paid-routing-guard.ps1",
-      "sha256": "7F66058C4FD3A7201B51BDD6D71EF606E48EE9926B5E12AB3AD81A120EDFB486"
+      "sha256": "F2C2D4B0601E8BE448112A1879E22E77492390D702334FF984120118605646AF"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
