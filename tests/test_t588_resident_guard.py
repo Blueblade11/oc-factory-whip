@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from datetime import datetime, timezone
 import os
 import shutil
 import socket
@@ -175,6 +176,24 @@ def run_gate(
     pwsh = _pwsh()
     if not pwsh:
         raise AssertionError("PowerShell host (pwsh) not found")
+    # T569 (#748): default-on owner lease - the gate now fails closed with
+    # verdict NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live
+    # owner fixture matching the explicit caller identity so the residency
+    # assertions below reach the throttle/probe branches.
+    owner_path = tmp / "owner-live.json"
+    owner_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    owner_path.write_text(
+        json.dumps(
+            {
+                "sessionID": "t588-suite",
+                "host": "t588-test-host",
+                "pid": 0,
+                "acquiredAt": owner_now,
+                "heartbeatAt": owner_now,
+            }
+        ),
+        encoding="utf-8",
+    )
     cmd = [
         pwsh,
         "-NoProfile",
@@ -185,7 +204,9 @@ def run_gate(
         "-Json",
         "-NoRecord",
         "-OwnerStatePath",
-        str(tmp / "no-owner.json"),
+        str(owner_path),
+        "-SessionID",
+        "t588-suite",
         "-TurboPolicyPath",
         str(tmp / "no-turbo.json"),
         "-StatePath",

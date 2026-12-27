@@ -212,11 +212,13 @@ try {
 
         # P18: explicit caller override (hermetic dispatch/tests only) allows same-project add
         $env:OPENCODE_FACTORY_CALLER = $regTarget
+        $prevOpenCodeSessionId18 = $env:OPENCODE_SESSION_ID
+        $env:OPENCODE_SESSION_ID = 'project-scope-policy-tests-suite'
         try {
             $o18 = ''
             try { $o18 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $regTarget -Title 'local task' 2>&1 | Out-String }
             catch { $o18 = $_.Exception.Message }
-        } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue }
+        } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue; $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId18 }
         Assert 'P18 caller override allows same-project add (hermetic)' (
             (-not $o18.Contains('REFUSAL')) -and ($o18 -match 'T001')) $o18
 
