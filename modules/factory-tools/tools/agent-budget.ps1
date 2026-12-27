@@ -323,6 +323,20 @@ try {
         exit 0
     }
 
+    function Release-GateReservationBestEffort {
+        param([string]$ReservationId)
+        # T948/#875 corrective: best-effort release for orphan-prevention on early exits.
+        # Swallows errors; gate TTL is the backstop.
+        if ([string]::IsNullOrWhiteSpace($ReservationId)) { return }
+        if (-not (Test-Path -LiteralPath $GateScriptPath)) { return }
+        try {
+            $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+            $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$ReservationId, '-Json')
+            $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+            try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+        } catch { }
+    }
+
     if ($Release) {
         if (-not $Slot) { throw "Missing -Slot" }
         # T948/#875: release any heavy reservation recorded for this slot (best-effort).
@@ -332,14 +346,7 @@ try {
             if ($slotRec -is [System.Collections.IDictionary]) { $resId = $slotRec['reservation_id'] }
             elseif ($slotRec.PSObject.Properties['reservation_id']) { $resId = $slotRec.reservation_id }
         }
-        if (-not [string]::IsNullOrWhiteSpace([string]$resId) -and (Test-Path -LiteralPath $GateScriptPath)) {
-            try {
-                $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
-                $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$resId, '-Json')
-                $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-                try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
-            } catch { }
-        }
+        Release-GateReservationBestEffort -ReservationId ([string]$resId)
         $state.slots = @($state.slots | Where-Object { $_.slot_id -ne $Slot })
         Write-StateFile -Path $StatePath -State $state
         Write-Output "released"
@@ -349,7 +356,10 @@ try {
     if ($Renew) {
         if (-not $Slot) { throw "Missing -Slot" }
         # Re-check the gate on renew: a long lease must not outlive a saturated host.
-        Invoke-DispatchGateCheck -Action 'renew'
+        # T948 corrective: renew is not an admission; release any reservation the gate
+        # may have created when metadata is supplied (best-effort, TTL backstop).
+        $renewReservationId = Invoke-DispatchGateCheck -Action 'renew'
+        Release-GateReservationBestEffort -ReservationId ([string]$renewReservationId)
         $found = $false
         $newExpiry = (Get-Date).ToUniversalTime().AddSeconds($LeaseSeconds).ToString('o')
         foreach ($s in @($state.slots)) {
@@ -385,6 +395,8 @@ try {
                     if ($s.parent_slot -ne $ParentSlot) { $parentMatch = $false }
                 }
                 if ($parentMatch) {
+                    # T948 corrective: do not leak a reservation on idempotent no-op acquire.
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
                     Write-StateFile -Path $StatePath -State $state
                     Write-Output $s.slot_id
                     exit 0
@@ -394,6 +406,8 @@ try {
 
         # global capacity
         if (@($state.slots).Count -ge $state.maxTotal) {
+            # T948 corrective: release reservation before failing capacity.
+            Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
             Write-StateFile -Path $StatePath -State $state
             Write-Error "capacity exhausted: global active-agent budget ($($state.maxTotal)) full"
             exit 1
@@ -403,12 +417,23 @@ try {
         $depth = 0
         $parent = $null
         if ($Kind -eq 'child') {
-            if (-not $ParentSlot) { throw "child acquire requires -ParentSlot" }
+            if (-not $ParentSlot) {
+                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                throw "child acquire requires -ParentSlot"
+            }
             $parent = @($state.slots | Where-Object { $_.slot_id -eq $ParentSlot }) | Select-Object -First 1
-            if (-not $parent) { throw "parent slot not found or expired: $ParentSlot" }
-            if ($parent.kind -ne 'top-level') { throw "child cannot parent: slot $ParentSlot is not top-level" }
+            if (-not $parent) {
+                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                throw "parent slot not found or expired: $ParentSlot"
+            }
+            if ($parent.kind -ne 'top-level') {
+                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                throw "child cannot parent: slot $ParentSlot is not top-level"
+            }
             $childCount = @($state.slots | Where-Object { $_.kind -eq 'child' -and $_.parent_slot -eq $ParentSlot }).Count
             if ($childCount -ge $state.maxChildrenPerParent) {
+                # T948 corrective: release reservation before failing child-cap.
+                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
                 Write-StateFile -Path $StatePath -State $state
                 Write-Error "capacity exhausted: parent $ParentSlot already has $childCount child(ren) (max $($state.maxChildrenPerParent))"
                 exit 1

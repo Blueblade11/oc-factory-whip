@@ -404,6 +404,75 @@ $log948b = if (Test-Path $gateLog) { Get-Content -LiteralPath $gateLog -Raw } el
 Assert-True 'T948 release invoked gate ReleaseReservation' ($log948b -match 'ReleaseReservation')
 Remove-Item -LiteralPath $gateLog,$gateScript -Force -ErrorAction SilentlyContinue
 
+# T948 corrective: reservation released on idempotent re-acquire / capacity / child-validation / renew
+function New-ReservationGate {
+    param([string]$LogPath)
+    $p = Join-Path $env:TEMP "ab-gate-res-$([guid]::NewGuid()).ps1"
+    $content = @"
+param([switch]`$Json,[switch]`$NoRecord,[switch]`$DispatchExempt,[string]`$ReleaseReservation,[string]`$TaskJson,[string]`$ModelLocalityJson,[string]`$Agent,[string]`$TaskKind,[string]`$Locality,[string]`$RequestedModel,[string]`$RequestedProvider)
+Add-Content -LiteralPath '$LogPath' -Value ((`$PSBoundParameters.GetEnumerator() | Sort-Object Key | ForEach-Object { "{0}={1}" -f `$_.Key,`$_.Value }) -join ';')
+if (`$ReleaseReservation) {
+  if (`$Json) { [ordered]@{ verdict='HOLD'; released=`$true; reservationId=`$ReleaseReservation } | ConvertTo-Json -Compress } else { "released=$ReleaseReservation" }
+  exit 0
+}
+`$rid = ''
+if (`$TaskJson) { `$rid = 'hr-test-res' }
+if (`$Json) { [ordered]@{ verdict='GO'; reason='ok-meta'; reservationId=`$rid } | ConvertTo-Json -Compress } else { '[GO] ok-meta' }
+exit 0
+"@
+    Set-Content -LiteralPath $p -Value $content -Encoding UTF8
+    return $p
+}
+
+# idempotent re-acquire releases newly-returned reservation
+$sp = New-TempState
+$log = Join-Path $env:TEMP "ab-log-idem-$([guid]::NewGuid()).txt"
+$g = New-ReservationGate -LogPath $log
+$taskJson = '{"id":"T948","agent":"implementer","files":["tools/agent-budget.ps1"],"taskKind":"harness"}'
+$r1 = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','w1','-TaskId','T948','-StatePath',$sp,'-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+$s1 = ($r1.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r2 = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','w1','-TaskId','T948','-StatePath',$sp,'-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+$s2 = ($r2.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+Assert-True 'T948-corrective idempotent returns same slot' ($s1 -eq $s2 -and $s1 -match '^slot-')
+Assert-True 'T948-corrective idempotent releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
+Remove-Item -LiteralPath $log,$g -Force -ErrorAction SilentlyContinue
+
+# capacity exhausted releases reservation
+$sp = New-TempState
+$log = Join-Path $env:TEMP "ab-log-cap-$([guid]::NewGuid()).txt"
+$g = New-ReservationGate -LogPath $log
+$r0 = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T1','-StatePath',$sp,'-MaxTotal','1','-GateScriptPath',$g)
+Assert-True 'T948-corrective cap setup acquired' ($r0.Code -eq 0)
+$rCap = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','b','-TaskId','T2','-StatePath',$sp,'-MaxTotal','1','-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+$logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+Assert-True 'T948-corrective capacity exhausted exits nonzero' ($rCap.Code -ne 0)
+Assert-True 'T948-corrective capacity exhausted releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
+Remove-Item -LiteralPath $log,$g -Force -ErrorAction SilentlyContinue
+
+# child-validation failure releases reservation
+$sp = New-TempState
+$log = Join-Path $env:TEMP "ab-log-child-$([guid]::NewGuid()).txt"
+$g = New-ReservationGate -LogPath $log
+$rChild = Invoke-Budget @('-Acquire','-Kind','child','-Owner','c1','-TaskId','Tchild','-StatePath',$sp,'-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+$logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+Assert-True 'T948-corrective child-validation fails without parent' ($rChild.Code -ne 0)
+Assert-True 'T948-corrective child-validation releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
+Remove-Item -LiteralPath $log,$g -Force -ErrorAction SilentlyContinue
+
+# renew releases returned reservation (no admission leak)
+$sp = New-TempState
+$log = Join-Path $env:TEMP "ab-log-renew-$([guid]::NewGuid()).txt"
+$g = New-ReservationGate -LogPath $log
+$rA = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','w1','-TaskId','T948','-StatePath',$sp,'-GateScriptPath',$g)
+$slot = ($rA.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+# renew with metadata-capable gate (returns reservation) should release it
+$rRen = Invoke-Budget @('-Renew','-Slot',$slot,'-StatePath',$sp,'-LeaseSeconds','300','-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+$logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+Assert-True 'T948-corrective renew exits 0' ($rRen.Code -eq 0)
+Assert-True 'T948-corrective renew releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
+Remove-Item -LiteralPath $log,$g -Force -ErrorAction SilentlyContinue
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 
