@@ -254,7 +254,7 @@
     {
       "src": "tools/paid-routing-guard-tests.ps1",
       "dest": "tools/paid-routing-guard-tests.ps1",
-      "sha256": "56A8F8AFE77E564ED710F8C1CC69B7591C5ADA2408FA78BDCDA3519C1C1E0043"
+      "sha256": "79E8F3058F007302D2A6D5B35BD6F018D7DAF70BDECF1CC9D950FB8025C248CA"
     },
     {
       "src": "tools/paid-routing-guard.ps1",
