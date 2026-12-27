@@ -56,7 +56,7 @@
     {
       "src": "engine/templates/task-brief.md",
       "dest": "orchestration/harness/templates/task-brief.md",
-      "sha256": "67495FC0D8D9020927AA1D5CE562C11C1562C64CC0BEA8A1550AC096A15C92A8"
+      "sha256": "35CFA2007C867ADA9083E11BFB07BD0AB51EFB1834F0A6224FFAB5463106EFBE"
     },
     {
       "src": "engine/state_index.py",
