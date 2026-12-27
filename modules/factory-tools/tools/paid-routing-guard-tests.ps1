@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 $guardScript = Join-Path $PSScriptRoot 'paid-routing-guard.ps1'
