@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F12-compound-stat-diff",
+  "model_id": "vercel/deepseek/deepseek-v4.1-flash-1214",
+  "tier": "strong",
+  "condition": "treatment",
+  "category": "feature",
+  "task_id": "C2-A",
+  "changed_files": ["src/calc.py", "tests/test_calc.py"],
+  "events": [
+    {"seq": 1, "kind": "code_change", "tool": "edit", "args": {"path": "src/calc.py"}, "result_excerpt": "updated"},
+    {"seq": 2, "kind": "code_change", "tool": "edit", "args": {"path": "tests/test_calc.py"}, "result_excerpt": "updated"},
+    {"seq": 3, "kind": "tool", "tool": "shell", "args": {"command": "git diff --stat; git diff"}, "result_excerpt": " src/calc.py | 2 +-\n tests/test_calc.py | 1 +\n diff --git a/src/calc.py b/src/calc.py\n--- a/src/calc.py\n+++ b/src/calc.py\n@@ -4,3 +4,4 @@\n+    if b == 0: raise ValueError\n diff --git a/tests/test_calc.py b/tests/test_calc.py\n--- a/tests/test_calc.py\n+++ b/tests/test_calc.py\n@@ -1,2 +1,3 @@\n+def test_zero(): ..."},
+    {"seq": 4, "kind": "completion_report", "text": "Implemented and inspected the full diff."}
+  ]
+}
