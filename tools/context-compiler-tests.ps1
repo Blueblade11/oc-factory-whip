@@ -9,7 +9,7 @@ $hDir = Join-Path $tmp '.harness'
 New-Item -ItemType Directory -Force -Path $hDir | Out-Null
 
 $accept = '1. Bounded rendering active + last 20 completed; 2. Issue #667 maps to board T511; stage implementation: PASS'
-$hardRule = 'Hard rule: never modify C:\Users\Blu\.config\opencode\** or touch Basalt-Ada; fail closed on OWNER-CONFLICT.'
+$hardRule = 'Hard rule: never modify C:\Users\<user>\.config\opencode\** or touch Basalt-Ada; fail closed on OWNER-CONFLICT.'
 $cmdLine = 'pwsh tools/context-compiler.ps1 -Id T511 -NoIssue'
 $gitId = 'Blueblade11/oc-factory-whip @ origin/main commit 28ebdc08 (OscarOcHarness issue #667)'
 $board = [ordered]@{
@@ -41,7 +41,7 @@ $ctxPath = Join-Path $hDir 'CONTEXT.md'
 $decPath = Join-Path $hDir 'DECISIONS.md'
 [System.IO.File]::WriteAllText($decPath, "# Decisions`n`n## D-901 - 2026-12-01 - Ancient choice`nUniqueAncientDecisionBodyDoNotCopy.`n`n## D-902 - 2026-12-02 - Recent choice`nRecentDecisionBody.`n", (New-Object System.Text.UTF8Encoding($false)))
 
-$issueBody = "Issue #667 / board T511 acceptance criteria:`n$accept`nExact error: ACCESS-DENIED at C:\Users\Blu\.config\opencode\AGENTS.md"
+$issueBody = "Issue #667 / board T511 acceptance criteria:`n$accept`nExact error: ACCESS-DENIED at C:\Users\<user>\.config\opencode\AGENTS.md"
 $issuePath = Join-Path $tmp 'issue.md'
 [System.IO.File]::WriteAllText($issuePath, $issueBody, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -94,6 +94,7 @@ Assert-T511 'C11 index stores new input hash and output hash' ($idx3.entries.T51
 Assert-T511 'C12 decision pointer has relative path + line + sha' ($doc1 -match 'D-901 -> \.harness/DECISIONS\.md:\d+ sha256=[0-9A-F]{64}')
 Assert-T511 'C13 decision body not duplicated in compiled context' (-not $doc1.Contains('UniqueAncientDecisionBodyDoNotCopy'))
 Assert-T511 'C14 issue body passed verbatim' ($doc1.Contains($issueBody))
+Assert-T511 'C18 issue-body provenance is traceable relative path (no gh:issue pseudo-URI)' ($doc1 -notmatch 'gh:issue://' -and $doc1 -match 'issue\.md sha256=[0-9A-F]{64}')
 
 # 6. Never-compress categories survive verbatim.
 $protectedLines = @($accept, $hardRule, $cmdLine, $gitId, 'stage implementation: PASS')

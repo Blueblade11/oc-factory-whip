@@ -9,7 +9,7 @@ Review input: .harness/evidence/T588/verifier.md (findings F1-F7)
 | Finding | Status | Change |
 |---|---|---|
 | F1 watchdog | FIXED | New read-only `tools/basalt-resident-watchdog.ps1`: detects Basalt occupied resident (shared occupied-status set) AND running `llama-server` process; writes ALERT line to log/evidence path + exit 2; clean exit 0; probe failure writes UNKNOWN + exit 3. No kill, no unload, no service control. Hermetic test hooks: `-BasaltModelsFixturePath`, `-ProcessListFixturePath`, `-LogPath`, `-Json`. Covered in `tests/test_t588_resident_guard.py` (5 watchdog tests). |
-| F2 guard fail-open | FIXED | `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` now treats the shared occupied-status set (`loaded`, `loading`, `active`, `resident`, `running`) as occupied and REFUSEs exit 3. Same predicate in `tools/dispatch-gate.ps1` (`Test-DispatchOccupiedStatus`), `modules/factory-tools/tools/worker-model-select.ps1` (`Test-OccupiedResidentStatus`) and the watchdog (`Test-OccupiedStatus`). Guard `loading` fixture regression test added. |
+| F2 guard fail-open | FIXED | `C:\Users\<user>\llama-swap\llama-gpu-guard.ps1` now treats the shared occupied-status set (`loaded`, `loading`, `active`, `resident`, `running`) as occupied and REFUSEs exit 3. Same predicate in `tools/dispatch-gate.ps1` (`Test-DispatchOccupiedStatus`), `modules/factory-tools/tools/worker-model-select.ps1` (`Test-OccupiedResidentStatus`) and the watchdog (`Test-OccupiedStatus`). Guard `loading` fixture regression test added. |
 | F3 unwired / docs | FIXED | `tools/auto-dispatch.ps1`: `Invoke-AdDispatchGateFast` accepts `-RequestedModel`/`-RequestedProvider` and forwards them to `dispatch-gate-fast.ps1`/`dispatch-gate.ps1`; `Get-AutoDispatchPlan` passes the selector model hint plus any explicit task/brief model pin fields (`model`, `requestedModel`, `requested_model`, `modelHint`) to the gate (no known model => legacy call with no flags). `modules/factory-tools/tools/agent-budget.ps1`: new `-RequestedModel`/`-RequestedProvider` params forwarded to the gate at Acquire/Renew; with `-DispatchExempt` plus a requested model/provider the gate still runs (residency BLOCK not exempt); legacy exempt without requested model unchanged. `docs/workflow/worker-model-allocation.md` updated (no longer "host-load-only"), plus `skills/harness-rules/SKILL.md` and `docs/workflow/agent-orchestration-policy.md`. Hermetic wiring tests added. |
 | F4 malformed-id classification | FIXED | `Get-DispatchResidencyTarget` tokenizes model/provider on `/ \\ | # , whitespace`; any token containing `llama-local` or equal to bare `qwen3.5-4b`/`qwen3.5-9b` classifies GPU-local regardless of prefix segmentation. `local/llama-local/qwen3.5-4b` and bare `llama-local` now BLOCK exit 3. Regression tests added. |
 | F5 llama-swap runtime | DEFERRED (unchanged) | llama-swap stays DOWN by owner direction; swap.yaml landed as config, validated by YAML parse + direct guard exercise. |
@@ -31,8 +31,8 @@ Review input: .harness/evidence/T588/verifier.md (findings F1-F7)
 - `.harness/evidence/T900/implementation.md` (this file)
 
 Host file outside repo (edited in place):
-- `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` (F2: shared occupied-status set; `loading`/`active`/`resident`/`running` also REFUSE exit 3).
-- `C:\Users\Blu\llama-swap\swap.yaml` unchanged since T588 commit (backup `swap.yaml.bak-20261226-t588` intact).
+- `C:\Users\<user>\llama-swap\llama-gpu-guard.ps1` (F2: shared occupied-status set; `loading`/`active`/`resident`/`running` also REFUSE exit 3).
+- `C:\Users\<user>\llama-swap\swap.yaml` unchanged since T588 commit (backup `swap.yaml.bak-20261226-t588` intact).
 
 ## Exercise outcomes (live Basalt, read-only; llama-swap/llama-server NOT started)
 

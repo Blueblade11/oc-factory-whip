@@ -232,7 +232,9 @@ param(
     [string]$BriefHash = '',
     [string]$TurboPolicyPath = '',
     # T500 (#645): owner-lease conflict guard (fail closed on cross-session conflict).
-    [string]$SessionID = '',
+    # T569 (#748): -SessionID defaults to $env:OPENCODE_SESSION_ID so the caller's
+    # session identity is compared against the lease without an explicit flag.
+    [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
     [int]$OwnerTtlMinutes = 15,
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
@@ -250,9 +252,72 @@ param(
     [string]$BasaltUrl = '',
     [string]$BasaltKeyFile = '',
     [string]$BasaltModelsFixturePath = '',
-    [int]$ResidencyTimeoutSec = 5
+    [int]$ResidencyTimeoutSec = 5,
+    # ---- T947 / #874: class-aware dispatch admission + heavy reservations ----
+    # Task metadata + model locality feed Get-DispatchTaskWeight (absent/unknown
+    # fails closed to 'standard', never light). Heavy reservations are atomic in
+    # the gate state file with a TTL; release with -ReleaseReservation <id>.
+    [string]$TaskJson = '',
+    [string]$ModelLocalityJson = '',
+    [string]$Agent = '',
+    [string]$TaskKind = '',
+    [string[]]$Verify = @(),
+    [string[]]$Files = @(),
+    [string]$ResourceClass = '',
+    [string]$SelectedModel = '',
+    [string]$SelectedCategory = '',
+    [string]$ModelProvider = '',
+    [string]$Locality = '',
+    [switch]$LocalModel,
+    [switch]$GpuLocal,
+    [switch]$ResidentConflict,
+    [string]$ReservationId = '',
+    [string]$ReleaseReservation = '',
+    [int]$ReservationTtlSec = 300,
+    [int]$HeavyReserveRamMB = 2048,
+    [double]$HeavyThreadFactor = 2.0,
+    [double]$HeavyThreadHardFactor = 3.5,
+    [int]$LightExtremeCpuPercent = 95,
+    [int]$LightSafetyFreeMB = 1024,
+    [double]$LightSafetyFreePercent = 5,
+    [int]$LightStaggerSec = 1,
+    [int]$LockTimeoutMs = 5000
 )
 $ErrorActionPreference = 'Stop'
+# T947 / #874: reservation release mode runs first (before residency/owner/
+# exempt/turbo guards and host probing): a caller or agent-budget slot release
+# must always be able to free its heavy reservation. Atomic (lock + TTL).
+if (-not [string]::IsNullOrWhiteSpace($ReleaseReservation)) {
+    $relThrottlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
+    if (-not (Test-Path -LiteralPath $relThrottlePath)) { Write-Error "dispatch throttle helper not found: $relThrottlePath"; exit 2 }
+    . $relThrottlePath
+    $relStatePath = $StatePath
+    if (-not $relStatePath) { $relStatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
+    $relClock = $Clock
+    if (-not $relClock) { $relClock = $Now }
+    $relResult = $null
+    $relError = ''
+    try { $relResult = Release-DispatchReservation -Path $relStatePath -Id $ReleaseReservation -Now $relClock -LockTimeoutMs $LockTimeoutMs }
+    catch { $relError = $_.Exception.Message }
+    if ($relError) {
+        if ($Json) { [ordered]@{ verdict = 'HOLD'; released = $false; reservationId = $ReleaseReservation; reason = "reservation release failed: $relError"; statePath = $relStatePath } | ConvertTo-Json -Depth 4 }
+        else { "[HOLD] reservation release failed: $relError" }
+        exit 2
+    }
+    if ($Json) {
+        [ordered]@{
+            verdict              = 'OK'
+            released             = [bool]$relResult.Released
+            reservationId        = $ReleaseReservation
+            removed              = [int]$relResult.Removed
+            activeReservations   = [int]$relResult.ActiveReservations
+            activeHeavyThreads   = [int]$relResult.ActiveHeavyThreads
+            statePath            = $relStatePath
+        } | ConvertTo-Json -Depth 5
+    }
+    else { "[OK] released=$($relResult.Released) reservation=$ReleaseReservation active=$($relResult.ActiveReservations) threads=$($relResult.ActiveHeavyThreads)" }
+    exit 0
+}
 # T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
 # OpenCode default model. Non-blocking WARN only: the guard never writes, and
 # any guard/parse/host error fails OPEN so this check cannot turn dispatch-gate
@@ -491,8 +556,20 @@ if ($residencyTarget.Kind -ne 'none') {
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
 # circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
 # Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
+# T569 (#748): default-on lease - a MISSING or STALE lease emits a distinct
+# NO-OWNER verdict (non-zero exit / HOLD by design) so the orchestrator acquires
+# the lease (harness.ps1 owner -Action acquire -SessionID <id>, or simply let the
+# engine auto-acquire on its first board mutation) before dispatching. Exempt
+# mode never bypasses this guard, same as OWNER-CONFLICT.
 $ownerConflict = $null
+$ownerNoOwner = $null
 $ownerStateResolved = $OwnerStatePath
+if ([string]::IsNullOrWhiteSpace($ownerStateResolved) -and -not [string]::IsNullOrWhiteSpace($env:HARNESS_OWNER_STATE_PATH)) {
+    # T569 (#748): engine-internal probes (claim -> agent-budget -> gate) run with
+    # a CWD that is NOT the probed project; the engine points this env at the
+    # project's owner.json so the lease check targets the right board.
+    $ownerStateResolved = $env:HARNESS_OWNER_STATE_PATH
+}
 if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
     $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
 }
@@ -525,8 +602,15 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
             if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
                 $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
             }
+        } else {
+            $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
+                elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
+                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+            $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }
+} else {
+    $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
     $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
@@ -548,6 +632,30 @@ if ($null -ne $ownerConflict) {
         } | ConvertTo-Json -Depth 5
     } else {
         "[OWNER-CONFLICT] $ownerReason"
+    }
+    Write-ModelDriftWarn
+    exit 2
+}
+if ($null -ne $ownerNoOwner) {
+    $ownerReason = "NO-OWNER: $ownerNoOwner. Single-owner guarantee is not active for this board; acquire the lease before dispatching."
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'NO-OWNER'
+            recommendedDelaySec = 0
+            reason              = $ownerReason
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            ownerStatePath      = $ownerStateResolved
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 5
+    } else {
+        "[NO-OWNER] $ownerReason"
     }
     Write-ModelDriftWarn
     exit 2
@@ -657,6 +765,34 @@ if (-not (Test-Path -LiteralPath $telemetryHelperPath)) {
 if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
 if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
+
+# T947 / #874: classify the dispatch weight from task metadata + model locality.
+# Pure classifier (Get-DispatchTaskWeight), fail closed: absent/unknown metadata
+# => 'standard' (legacy host-load policy, never light). A caller cannot claim
+# light via -ChildKind; only metadata/locality can.
+function ConvertFrom-GateMetadataArg {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $t = $Text.Trim()
+    if (Test-Path -LiteralPath $t -PathType Leaf) { return (Get-Content -LiteralPath $t -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) }
+    return ($t | ConvertFrom-Json -ErrorAction Stop)
+}
+$taskMetadataObj = $null
+if ($TaskJson) {
+    try { $taskMetadataObj = ConvertFrom-GateMetadataArg $TaskJson }
+    catch { Write-Error "invalid -TaskJson: $($_.Exception.Message)"; exit 2 }
+}
+$modelLocalityObj = $null
+if ($ModelLocalityJson) {
+    try { $modelLocalityObj = ConvertFrom-GateMetadataArg $ModelLocalityJson }
+    catch { Write-Error "invalid -ModelLocalityJson: $($_.Exception.Message)"; exit 2 }
+}
+$taskWeightLocal = if ($LocalModel) { $true } else { $null }
+$taskWeightGpu = if ($GpuLocal) { $true } else { $null }
+$taskWeightConflict = if ($ResidentConflict) { $true } else { $null }
+$taskWeight = Get-DispatchTaskWeight -Task $taskMetadataObj -Agent $Agent -TaskKind $TaskKind -Verify $Verify -Files $Files `
+    -ResourceClass $ResourceClass -ModelLocality $modelLocalityObj -SelectedModel $SelectedModel -SelectedCategory $SelectedCategory `
+    -ModelProvider $ModelProvider -LocalModel $taskWeightLocal -GpuLocal $taskWeightGpu -ResidentConflict $taskWeightConflict -Locality $Locality
 
 # T541 / #695 item 2: merge env-based waiter exclusion (DISPATCH_GATE_IGNORE_PIDS)
 # into -IgnorePids. Backward compatible: gate copies without T541 ignore the env
@@ -963,7 +1099,11 @@ $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCou
     -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
     -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
     -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
-    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
+    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec `
+    -TaskWeight $taskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
+    -HeavyReserveRamMB $HeavyReserveRamMB -HeavyThreadFactor $HeavyThreadFactor -HeavyThreadHardFactor $HeavyThreadHardFactor `
+    -LightExtremeCpuPercent $LightExtremeCpuPercent -LightSafetyFreeMB $LightSafetyFreeMB -LightSafetyFreePercent $LightSafetyFreePercent `
+    -LightStaggerSec $LightStaggerSec -LockTimeoutMs $LockTimeoutMs
 
 $topWave = @($waveActive | Select-Object -First 5 | ForEach-Object {
     [ordered]@{
@@ -989,6 +1129,17 @@ $result = [ordered]@{
     childKinds            = @($decision.ChildKinds)
     childThreads          = $decision.ChildThreads
     costClass             = $decision.CostClass
+    taskClass             = $decision.TaskClass
+    predictedCpuThreads   = $decision.PredictedCpuThreads
+    predictedRamMB        = $decision.PredictedRamMB
+    gpuLocal              = [bool]$decision.GpuLocal
+    taskWeightSource      = $decision.TaskWeightSource
+    reservationId         = $decision.ReservationId
+    reservationExpiresAt  = $decision.ReservationExpiresAt
+    activeHeavyReservations = $decision.ActiveHeavyReservations
+    activeHeavyThreads    = $decision.ActiveHeavyThreads
+    heavyThreadHeadroomCap = $decision.HeavyThreadHeadroomCap
+    heavyThreadHardCap    = $decision.HeavyThreadHardCap
     recommendedDelaySec   = $decision.RecommendedDelaySec
     cooldownRemainingSec  = $decision.CooldownRemainingSec
     rampUp                = [bool]$decision.RampUp

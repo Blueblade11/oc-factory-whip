@@ -1,6 +1,6 @@
 ---
 name: game-project-deployment
-description: "How the oc-factory-whip harness deploys game-project skills (game-design and godot) into a Godot or other game project. Use when onboarding a game project, refreshing its skills, or checking which game skills bootstrap installs."
+description: "How the oc-factory-whip harness deploys game-project skills (game-design and godot) into a Godot or other game project. Use when onboarding a game project, refreshing its skills, or checking the current bootstrap/manifest deployment status."
 tags: [game, godot, gamedev, deployment]
 date: 2026-12-25
 ---
@@ -22,11 +22,15 @@ non-game projects' workflows; they simply become available when relevant.
 
 ## Deployment path
 
-`tools/bootstrap.ps1` recursively copies every file under `skills/` into
-`<LiveDir>/skills/` (C7/G7 note: `bootstrap.ps1` itself is a G7 path and is not
-modified by this change). After a bootstrap, `skills/game-design/`,
-`skills/godot/`, and this guide are present in the live global skills
-directory. No separate game-project installer is required.
+`tools/bootstrap.ps1` deploys the bundle automatically via
+`modules/factory-skills/manifest.json` v1.1.0, which now lists `game-design/`,
+`godot/`, and this guide; no separate game-project installer is required.
+After a bootstrap run, `game-design/`, `godot/`, and this guide are present in
+the live global skills directory.
+
+Project-local install (e.g. when using `npx skills@latest add saschb2b/skills
+--skill game-design` / `--skill godot`) remains available into
+`<project>\.agents\skills\`.
 
 To verify a deployment:
 
@@ -86,7 +90,9 @@ inactive unless their trigger conditions match.
 
 ## Cross-links
 
-- Issue: `Blueblade11/oc-factory-whip#710` (board T540).
+- Issue: `Blueblade11/oc-factory-whip#710` (board T540); manifest follow-up
+  `Blueblade11/oc-factory-whip#766` resolved by T581 / #767.
 - `docs/workflow/project-onboarding.md` — existing-project onboarding and
   engine sync procedure.
-- `tools/bootstrap.ps1` — deploys `skills/` recursively.
+- `tools/bootstrap.ps1` — deploys `modules/factory-skills/manifest.json`
+  entries, including the game bundle (v1.1.0).

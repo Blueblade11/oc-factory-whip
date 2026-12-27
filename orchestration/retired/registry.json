@@ -10,14 +10,14 @@
     "display_name": "Qwen4-35B-A3B UD-Q5_K_XL",
     "api": {
       "base_url": "http://127.0.0.1:8080",
-      "key_file": "C:/Users/Blu/AppData/Local/Basalt-Ada/api-key.txt",
+      "key_file": "C:/Users/<user>/AppData/Local/Basalt-Ada/api-key.txt",
       "models_endpoint": "/v1/models",
       "status_endpoint": "/v1/status",
       "health_endpoint": "/health",
       "load_endpoint": "/v1/load",
       "unload_endpoint": "/v1/unload"
     },
-    "notes": "Basalt-Ada serves the primary model. It is the only engine allowed to run the orchestrator. Basalt config: C:/Users/Blu/Basalt-Ada/basalt_config.json (max-running=1 serializes its own requests)."
+    "notes": "Basalt-Ada serves the primary model. It is the only engine allowed to run the orchestrator. Basalt config: C:/Users/<user>/Basalt-Ada/basalt_config.json (max-running=1 serializes its own requests)."
   },
   "specialists": {
     "light": {
@@ -92,9 +92,9 @@
   "policy": {
     "single_active_model": true,
     "no_concurrent_inference": true,
-    "state_root": "C:/Users/Blu/.config/opencode/orchestration/state",
+    "state_root": "C:/Users/<user>/.config/opencode/orchestration/state",
     "lock": {
-      "path": "C:/Users/Blu/.config/opencode/orchestration/state/_global.lock",
+      "path": "C:/Users/<user>/.config/opencode/orchestration/state/_global.lock",
       "stale_after_minutes": 90,
       "$comment": "One global lock: the GPU is a single shared physical resource. Held for the duration of one delegation; recorded inside the lock file with project, task and owner."
     },
@@ -145,8 +145,8 @@
   },
   "engines": {
     "basalt": {
-      "config_file": "C:/Users/Blu/Basalt-Ada/basalt_config.json",
-      "server_start_script": "C:/Users/Blu/Basalt-Ada/start-basalt.ps1",
+      "config_file": "C:/Users/<user>/Basalt-Ada/basalt_config.json",
+      "server_start_script": "C:/Users/<user>/Basalt-Ada/start-basalt.ps1",
       "restart_required_for_config_changes": true,
       "multi_model_router": "supported (one model loaded at a time; requests for another alias trigger an automatic swap; clients wait through it)",
       "runtime_switch_endpoints": ["POST /v1/load", "POST /v1/unload", "GET /v1/models", "GET /v1/status", "GET /health"]

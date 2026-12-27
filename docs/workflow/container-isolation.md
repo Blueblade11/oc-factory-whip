@@ -46,7 +46,7 @@ isolated:
 - **Network:** unrestricted egress as the host user; Basalt-Ada binds
   `0.0.0.0:8080`. No firewall allowlist for workers.
 - **Credentials:** Basalt-Ada API key at
-  `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`; `gh` tokens for
+  `C:\Users\<user>\AppData\Local\Basalt-Ada\api-key.txt`; `gh` tokens for
   `OscarOcHarness` and `Blueblade11` in the OS keyring (scopes include `repo`,
   `workflow`); SSH keys under `%USERPROFILE%\.ssh`. All workers can read the
   shared keyring/key file.
@@ -166,7 +166,7 @@ exactly:
 
 ### 4.3 Current worktree flow
 
-- The Basalt-Ada API key file (`C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`)
+- The Basalt-Ada API key file (`C:\Users\<user>\AppData\Local\Basalt-Ada\api-key.txt`)
   is readable **only by the orchestrator account**; workers must not be able to
   read it.
 - Workers receive a **scoped token via env** (e.g. `BASALT_API_KEY` set in the

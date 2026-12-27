@@ -28,7 +28,7 @@ model resident.
 ## Enable sequence
 
 1. Confirm intent briefly if ambiguous ("Enable overnight turbo + qwen3.5-9b?").
-2. Start llama-swap if needed (`C:\Users\Blu\llama-swap\llama-swap.exe`), verify
+2. Start llama-swap if needed (`C:\Users\<user>\llama-swap\llama-swap.exe`), verify
    `http://127.0.0.1:8090/v1/models` responds.
 3. Enable the active residency guard BEFORE switching Oscar:
    - `pwsh tools/basalt-residency-guard.ps1 -Watch` (or register cron

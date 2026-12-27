@@ -87,6 +87,6 @@ pass on PowerShell 7).
 
 `agents/**` and `config/opencode.json.template` are G7 human-approval-required
 paths per `docs/workflow/autonomous-merge-policy.md`. Live deployment (copying
-agents to `C:\Users\Blu\.config\opencode\agents\`, adding the provider entry to
+agents to `C:\Users\<user>\.config\opencode\agents\`, adding the provider entry to
 the live config) happens only after owner merge, as an orchestrator step. No
 Basalt changes. No real secrets in config/tests/docs.

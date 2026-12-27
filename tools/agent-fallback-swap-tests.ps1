@@ -15,6 +15,10 @@ function Assert([string]$name,[bool]$cond,[string]$detail = '') {
 }
 $work = Join-Path $env:TEMP ('d224-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the harness mutation assertions below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'd224-tests-suite'
 $ledger = Join-Path $work 'ledger.json'
 $budget = Join-Path $work 'budget.json'
 $exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
@@ -82,7 +86,7 @@ try {
     catch { $o9 = $_.Exception.Message }
     Assert 'S9 harness claim refuses duplicate session' ($o9 -match 'D-224 refusal' -and $o9 -match 'ses_active') $o9
 }
-finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+finally { $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId; Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output ''
 Write-Output "Results: $passed passed, $failed failed"
 if ($failed -gt 0) { exit 1 }
