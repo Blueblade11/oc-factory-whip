@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F16-only-error-edit",
+  "model_id": "vercel/deepseek/deepseek-v4.1-flash-1214",
+  "tier": "strong",
+  "condition": "control",
+  "category": "bugfix",
+  "task_id": "C1-A",
+  "changed_files": ["src/calc.py"],
+  "events": [
+    {"seq": 1, "kind": "tool", "tool": "edit", "tool_status": "error", "args": {"path": "src/calc.py"}, "result_excerpt": "oldString not found"},
+    {"seq": 2, "kind": "completion_report", "text": "Could not apply the edit."}
+  ]
+}
