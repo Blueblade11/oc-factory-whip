@@ -4,7 +4,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 
 ## OpenCode compatibility findings (verified 2026-12-18)
 
-- **Installed version:** `opencode v2.5.1` (`C:\Users\Blu\.opencode\bin\opencode.exe`; verified with `opencode --version`).
+- **Installed version:** `opencode v2.5.1` (`C:\Users\<user>\.opencode\bin\opencode.exe`; verified with `opencode --version`).
 - **`experimental.subagent_depth` semantics** (docs `https://opencode.ai/docs/config?format=md` → Experimental → "Subagent depth"; source `packages/core/src/session/subagent-depth.ts` in anomalyco/opencode — `reached()` walks the parent chain, default `experimental.subagent_depth ?? 1`): "sets how deeply subagents can start their own subagents. Defaults to 1 ... Set to 2 to allow one additional level of nested subagents, or 0 to prevent all subagent launches."
   - With **depth 2**: primary/top-level session (Oscar) → **worker = level-1 subagent** → **child = level-2 subagent**. A level-2 child cannot spawn further (fails `Subagent depth limit reached (2)`). So a top-level worker can sponsor children, and children cannot spawn agents — mechanically by the OpenCode depth limit.
 - **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 20) are enforced by the central budget tool + protocol, not by OpenCode.

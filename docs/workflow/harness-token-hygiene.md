@@ -27,11 +27,11 @@ All 6 hard invariants remain enforceable in the resident core; exact chains, edg
 - **Reports:** emit evidence file paths + counts, not raw log dumps; avoid repeating 13-session status tables every turn.
 - **`harness.ps1 report`:** prefer compact summary plus `.harness/{PROJECT,DECISIONS,TEST_RESULTS,CHANGELOG}.md` references.
 - **DECISIONS.md:** read the tail (`Get-Content -Tail`), never inline the full 184k-char history into a turn.
-- **Measurement:** char count / 4 approximates tokens; cite the method and exact paths in each audit entry so the daily cron (#682/T523, `.harness/evidence/token-audit/`) has a comparable series.
+- **Measurement:** char count / 4 approximates tokens; cite the method and exact paths in each audit entry so the daily cron (#682/T523, `.harness/evidence/token-audit/`) has a comparable series. The daily audit runs zero-token shell-only via `tools/rules-token-audit.ps1` (cron `daily-rules-token-audit` in `config/cron-registry.json`), compares against the previous dated report, flags >10% growth / threshold breaches and lists offload candidates per the trigger table above; it never edits live config.
 
 ## Proposed ultra-lean live deploy target (NOT deployed)
 
-G7 gate: live user config is a deployed mirror and was NOT touched by this change. Owner approval is required before replacing `C:\Users\Blu\.config\opencode\AGENTS.md`. Proposed core (verbatim full rules stay in `harness-rules` skill):
+G7 gate: live user config is a deployed mirror and was NOT touched by this change. Owner approval is required before replacing `C:\Users\<user>\.config\opencode\AGENTS.md`. Proposed core (verbatim full rules stay in `harness-rules` skill):
 
 ```markdown
 # OpenCode - Basalt-Ada (local, one resident model)

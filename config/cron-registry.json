@@ -18,7 +18,7 @@
       "name": "deepseek-pricegate-watchdog",
       "id": "aut_2a7cf600d001MBtF0AZgcsFgRi",
       "cron": "*/5 * * * *",
-      "shell": "tools/deepseek-gate/watchdog.ps1 -PythonExe \"C:\\Users\\BLULAP23\\AppData\\Local\\Programs\\Python\\Python312\\pythonw.exe\"",
+      "shell": "tools/deepseek-gate/watchdog.ps1 -PythonExe \"C:\\Users\\<user>\\AppData\\Local\\Programs\\Python\\Python312\\pythonw.exe\"",
       "legacyTaskName": "DeepSeek-PriceGate-Watchdog",
       "doc": "docs/deepseek-price-gate.md:229-279",
       "note": "Cron runs only while opencode service is up; AtLogOn recovery requires service autostart. -PythonExe required on this machine because python.exe on PATH is the WindowsApps stub with no sibling pythonw.exe."
@@ -72,6 +72,15 @@
       "legacyTaskName": "Adapter Model Fallback",
       "doc": "docs/workflow/model-fallback-adapter.md:55",
       "note": "Cadence undocumented on source machine; conservative 5 min. No-op without installed adapter."
+    },
+    {
+      "name": "daily-rules-token-audit",
+      "id": null,
+      "cron": "0 9 * * *",
+      "shell": "tools/rules-token-audit.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/harness-token-hygiene.md",
+      "note": "T523/#682: shell-only 0-model-token read-only audit of always-loaded instruction context; writes dated trend reports under .harness/evidence/token-audit/. Replaces prompt automation aut_2aac3e3d5001AD9EGAAu6z9Cgw (Daily harness-rules token audit). id is filled in by the orchestrator when the OpenCode automation is created; retire the old prompt automation then."
     },
     {
       "name": "token-spend-alert",

@@ -30,12 +30,12 @@ the worker on CPU or running two models concurrently:
 
 ## Cached quants (verified 2026-12-21)
 
-Both current worker quants live under `C:\Users\Blu\llama.cpp\models\` (no downloads):
+Both current worker quants live under `C:\Users\<user>\llama.cpp\models\` (no downloads):
 
 | model | file | bytes | SHA-256 |
 |---|---|---:|---|
-| Qwen3.5-4B (IQ4_XS) | `C:\Users\Blu\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf` | 2,477,053,088 | `658A9E7E406DEB06D0179755E3C14F6A82915A4BE4962A2F92A64D948D2E572F` |
-| Qwen3.5-9B (UD-Q4_K_XL) | `C:\Users\Blu\llama.cpp\models\qwen3.5-9b\Qwen3.5-9B-UD-Q4_K_XL.gguf` | 5,966,095,584 | `6F5D30666C2D8AE16A306E616D95341DCF3CC46810DF84D7E6F5A7D1E4C1B293` |
+| Qwen3.5-4B (IQ4_XS) | `C:\Users\<user>\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf` | 2,477,053,088 | `658A9E7E406DEB06D0179755E3C14F6A82915A4BE4962A2F92A64D948D2E572F` |
+| Qwen3.5-9B (UD-Q4_K_XL) | `C:\Users\<user>\llama.cpp\models\qwen3.5-9b\Qwen3.5-9B-UD-Q4_K_XL.gguf` | 5,966,095,584 | `6F5D30666C2D8AE16A306E616D95341DCF3CC46810DF84D7E6F5A7D1E4C1B293` |
 
 Both files have `GGUF` magic (checked by reading the first four bytes). The
 script default `GgufPath`/`ExpectedSize`/`ExpectedSha256` still refer to the older
@@ -59,7 +59,7 @@ One config at a time: unload → verify → start → requests → stop (verifie
 PID + process name) → restore in `finally` → `GET /v1/models` confirmation.
 Do not run a second engine or benchmark on the GPU during a worker window.
 Concurrency/memory cap and measured fan-out results are in the T315 hill-climb
-workspace: `C:\Users\Blu\Basalt-Ada-hillclimb\concurrent\` (`PLAN.md`, `THEORY.md`,
+workspace: `C:\Users\<user>\Basalt-Ada-hillclimb\concurrent\` (`PLAN.md`, `THEORY.md`,
 `REPORT.md`, `ledger.jsonl`, `configs/`, `concurrency_harness.py`, `run_sweep.ps1`),
 with raw outputs under `.harness\evidence\T315\` in this repo. See issue #367 /
 task T315. **No speed or fan-out claim is made here** — results belong in that
@@ -73,14 +73,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps
 
 # Manual start (caller manages unload/restore) -- use -Parallel for concurrent slots
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action start -Parallel 4 -CtxSize 8192 `
-  -GgufPath 'C:\Users\Blu\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf' `
+  -GgufPath 'C:\Users\<user>\llama.cpp\models\qwen3.5-4b\Qwen3.5-4B-IQ4_XS.gguf' `
   -ExpectedSize 2477053088 -ExpectedSha256 '658A9E7E406DEB06D0179755E3C14F6A82915A4BE4962A2F92A64D948D2E572F'
 
 # Stop a previously started worker by recorded PID
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools\qwen35-worker\worker-swap.ps1 -Action stop
 ```
 
-The script reads the API key from `C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt`
+The script reads the API key from `C:\Users\<user>\AppData\Local\Basalt-Ada\api-key.txt`
 and never prints it. It sends `Authorization: Bearer <key>`.
 
 ## Lifecycle (Option B)

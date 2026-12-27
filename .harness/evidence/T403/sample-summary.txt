@@ -4,9 +4,9 @@
 - verdict: suspected-hung
 
 ## Inputs
-- tasks.json: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\.harness\tasks.json (4 record(s), readable)
-- agent-budget.json: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\agent-budget.json (5 record(s), readable)
-- journal.jsonl: C:\Users\Blu\AppData\Local\Temp\hws-demo-c580b3\.harness\journal.jsonl (5 event(s), 0 bad line(s), last 2026-01-01T11:30:00.0000000Z, readable)
+- tasks.json: C:\Users\<user>\AppData\Local\Temp\hws-demo-c580b3\.harness\tasks.json (4 record(s), readable)
+- agent-budget.json: C:\Users\<user>\AppData\Local\Temp\hws-demo-c580b3\agent-budget.json (5 record(s), readable)
+- journal.jsonl: C:\Users\<user>\AppData\Local\Temp\hws-demo-c580b3\.harness\journal.jsonl (5 event(s), 0 bad line(s), last 2026-01-01T11:30:00.0000000Z, readable)
 
 ## Summary
 - active tasks: 4 (paused/held: 1)

@@ -11,9 +11,11 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** — orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (incl. `commandcode/z-ai/glm-5.3-flash`) |
-| **2** — child of a level-1 worker | `commandcode/z-ai/glm-5.3-flash` |
+| **1** - orchestrator / top-level | **temporary lead/first_pick** (`commandcode/z-ai/glm-5.3-flash`, data-driven; T590/#786, reversible) -> **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (remaining) |
+| **2** - child of a level-1 worker | `commandcode/z-ai/glm-5.3-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `commandcode/z-ai/glm-5.3-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
+
+- **Temporary depth-1 lead (T590/#786, owner directive 2026-12-26, reversible):** top-level `lead` (or `first_pick`) in `docs/registries/worker-models/model-category-buckets.json` names a model dispatched FIRST at depth 1, before the FREE rotation. It must resolve to an existing ACTIVE bucket entry (its `default_variant` is applied); removing the `lead` key restores the previous free-first chain with NO code change. The lead is NOT part of the rotation cursor math; cooldown / lease / `-ExcludeModel` still apply (if the lead is cooling/excluded, selection continues to the free rotation). Depth 2 and escalation are unchanged.
 
 **Reasoning-effort policy (T915 / #832, owner directive 2026-12-26):** all models should be low or
 none reasoning where possible; high reasoning only when the owner explicitly directs. Every model
@@ -32,7 +34,6 @@ bucket-mode escalation/host slots. Explicit inline `#variant` data overrides and
 `-NoCategoryBuckets` chains are preserved. Live `opencode.json` agent pins use
 `agents.<id>.variant` (`low`/`none`) or the `#low`/`#none` model suffix (documented host edits,
 never applied by the implementer).
-
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
   is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
   `basalt/qwen4-local` and `llama-local/qwen3.5-4b` are no longer in the default dispatch chains (#279).
@@ -164,7 +165,7 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
   `BLOCK`, exit 3); an unreachable/key-missing Basalt fails closed with the same BLOCK. Matching-resident
   requests and remote models pass; calls with no requested model keep the legacy host-load-only 0/2 contract.
   Callers that know the model pass it through (`tools/auto-dispatch.ps1`, `tools/agent-budget.ps1
-  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` refuses
+  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\<user>\llama-swap\llama-gpu-guard.ps1` refuses
   llama-server spawn while a resident is occupied (loaded/loading/active/resident/running), and the read-only
   `tools/basalt-resident-watchdog.ps1` alerts (exit 2 + log line, never kills/unloads) when a resident is
   occupied AND a `llama-server` process is running.

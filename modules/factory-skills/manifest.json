@@ -16,7 +16,7 @@
     {
       "src": "skills/gate-turbo-mode/SKILL.md",
       "dest": "skills/gate-turbo-mode/SKILL.md",
-      "sha256": "A462DA46E4E95716F058991488985DD4FF2CC9D45B7439A1F533B05466BD694A"
+      "sha256": "062075DCEE243EF76C9241F15EED13085707C3B5A182E2451BCFFC6F7D729F5E"
     },
     {
       "src": "skills/human-auth/human-auth-tests.ps1",
