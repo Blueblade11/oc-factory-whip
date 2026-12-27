@@ -65,7 +65,6 @@ Apply to `C:\Users\<user>\.config\opencode\opencode.json` after backing it up
    "providers": {
      "commandcode": {
        "models": {
-         "z-ai/glm-5.3-flash": { "limit": { "context": 180000, "output": 16384 } },
          "deepseek/deepseek-v4.1-flash": { "limit": { "context": 180000, "output": 16384 } }
        }
      },
