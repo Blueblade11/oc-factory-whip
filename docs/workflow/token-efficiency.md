@@ -25,6 +25,13 @@ Why:
 Effective ceiling after the change: a 180k model context with a 10% buffer
 auto-compacts near **~162k** prompt tokens and keeps ~8k recent tokens.
 
+Invariant (T938 / #868): for any model entry declaring `limit.context`,
+`limit.input` and `limit.output`, `input + output <= context`. Capped paid
+entries therefore set `input = context - output` (180000 - 16384 = 163616).
+The 180k ceiling itself is unchanged (compaction trigger ~162k, keep 8k).
+The live config edit to apply this (input 172032 -> 163616 on the three
+capped models) needs owner approval and is NOT applied by this change.
+
 The repo template (`config/opencode.json.template`, mirrored byte-identically
 at `modules/factory-config/template/opencode.json.template`) carries the
 tightened `compaction` and `tool_output` blocks. It stays provider-neutral, so
@@ -65,13 +72,13 @@ Apply to `C:\Users\Blu\.config\opencode\opencode.json` after backing it up
    "providers": {
      "commandcode": {
        "models": {
-         "z-ai/glm-5.3-flash": { "limit": { "context": 180000, "output": 16384 } },
+         "z-ai/glm-5.3-flash": { "limit": { "context": 180000, "input": 163616, "output": 16384 } },
          "deepseek/deepseek-v4.1-flash": { "limit": { "context": 180000, "output": 16384 } }
        }
      },
      "vercel": {
        "models": {
-         "deepseek/deepseek-v4.1-flash-1214": { "limit": { "context": 180000, "output": 16384 } }
+         "deepseek/deepseek-v4.1-flash-1214": { "limit": { "context": 180000, "input": 163616, "output": 16384 } }
        }
      }
    }
@@ -109,7 +116,9 @@ fix is two-part:
 
 `tools/token-budget-drift-check.ps1` asserts the budget contract
 (`buffer <= 10%`, `keep.tokens <= 8000`, `max_bytes <= 8192`,
-`max_lines <= 150`) on the repo template and, when present, the live config.
+`max_lines <= 150`) and the model-limit invariant
+(`input + output <= context` for any entry declaring all three) on the repo
+template and, when present, the live config.
 
 ```powershell
 pwsh -NoProfile -File tools/token-budget-drift-check.ps1            # template + live
