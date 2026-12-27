@@ -123,6 +123,8 @@ param(
     [string]$Base,            # git base ref - diff derivation for merge-admission
     [string]$Head,            # git head ref - diff derivation for merge-admission
     [string]$RepairReason,    # merge-admission (T564/#727): MANDATORY documented reason
+    [Alias('NoMergeProofReason','NoPr','NoMergeProof','NoPREscape','NoPrEscapeReason')]
+    [string]$NoPrReason,      # T925 (#847): explicit no-PR escape reason for doc/audit tasks with no merge proof (complete)
                               # for the post-Verified missing-handoff repair path (never
                               # valid for unverified work; recorded + journalled on ACCEPT)
     # T032 (issue #84): tool-execution receipts (authoritative runtime evidence)
@@ -997,6 +999,16 @@ function Repair-StateFromJournal {
                 # rebuild). An archive event never alters task state.
                 $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
+            }
+            'merge-proof-gate' {
+                # T925/#847: complete-time merge-proof gate audit event. Refusals
+                # and -NoPrReason escapes are journal-only; an accepted escape
+                # restores the task's noPrReason marker so a rebuild keeps the
+                # no-PR provenance. Strict detail validation (fail closed).
+                $acc = [regex]::Match($detail, "^complete accepted via -NoPrReason escape; issue #(\d+); reason='(.*)'$")
+                $ref = [regex]::Match($detail, '^complete refused; linked issue #\d+; .+$')
+                if (-not $acc.Success -and -not $ref.Success) { throw "Recovery refused: unparseable 'merge-proof-gate' journal event for '$id': $detail" }
+                if ($acc.Success -and $t) { $t['noPrReason'] = $acc.Groups[2].Value }
             }
             { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
                 # Journal-only events: no snapshot effect (the health probe cache
@@ -5466,6 +5478,57 @@ function Complete-Task {
         $impl = $impl.Trim()
         if ($impl -and ($rb -ieq $impl)) {
             throw "refusing to complete '$($t.id)': stage $($rr.stage) verification verifier '$rb' equals implementer identity '$impl' (same-agent)."
+        }
+    }
+
+    # T925 (issue #847): completion requires merge proof when the task has a
+    # linked issue/PR. Refuse unless an ACCEPT admission record exists under
+    # .harness/evidence/admission/, a merge ('event -Type merge') or
+    # 'merge-admission' ACCEPT journal event exists for the task, or an explicit
+    # no-PR escape reason is supplied (-NoPrReason / aliases) for doc/audit
+    # tasks with no PR.
+    $tIssueNum = 0
+    $rawIssue = $null
+    if ($null -ne $t) { try { $rawIssue = $t.issue } catch { $rawIssue = $null } }
+    if ($null -ne $rawIssue -and ([string]$rawIssue) -match '(\d+)') { $tIssueNum = [int]$Matches[1] }
+    if ($tIssueNum -gt 0) {
+        $mergeProof = $false
+        $admRoot = Join-Path $harnessDir 'evidence\admission'
+        if (Test-Path -LiteralPath $admRoot) {
+            foreach ($d in @(Get-ChildItem -LiteralPath $admRoot -Directory -ErrorAction SilentlyContinue)) {
+                if ($d.Name -ne $t.id -and $d.Name -notlike ($t.id + '-*')) { continue }
+                $recPath = Join-Path $d.FullName 'record.json'
+                if (-not (Test-Path -LiteralPath $recPath -PathType Leaf)) { continue }
+                $rec = $null
+                try { $rec = Get-Content -LiteralPath $recPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
+                if ($null -eq $rec -or [string]$rec.verdict -ne 'ACCEPT') { continue }
+                if ($rec.PSObject.Properties['task'] -and [string]$rec.task -ne [string]$t.id) { continue }
+                $mergeProof = $true; break
+            }
+        }
+        if (-not $mergeProof) {
+            $jrnPath = Join-Path $harnessDir 'journal.jsonl'
+            if (Test-Path -LiteralPath $jrnPath) {
+                foreach ($jl in @(Get-Content -LiteralPath $jrnPath -ErrorAction SilentlyContinue)) {
+                    if (-not $jl.Trim()) { continue }
+                    try { $je = $jl | ConvertFrom-Json } catch { continue }
+                    if ([string]$je.task -ne [string]$t.id) { continue }
+                    if ([string]$je.cmd -ne 'event') { continue }
+                    $jd = [string]$je.detail
+                    if ($jd -match '^type=merge(\s|$)' -or $jd -match '^type=merge-admission\s+verdict=ACCEPT(\s|$)') { $mergeProof = $true; break }
+                }
+            }
+        }
+        $escapeReason = ''
+        if (-not [string]::IsNullOrWhiteSpace($NoPrReason)) { $escapeReason = ([string]$NoPrReason).Trim() }
+        if (-not $mergeProof -and -not $escapeReason) {
+            Write-Journal $harnessDir 'merge-proof-gate' $t.id "complete refused; linked issue #$tIssueNum; no admission record/merge event; -NoPrReason not provided"
+            throw "refusing to complete '$($t.id)': linked issue #$tIssueNum requires merge proof (ACCEPT admission record under .harness/evidence/admission/, a 'merge'/'merge-admission' journal event, or -NoPrReason <reason> for doc/audit tasks with no PR)."
+        }
+        if ($escapeReason) {
+            $t.noPrReason = $escapeReason
+            $jr = (($escapeReason -replace "'", '') -replace '\s+', ' ').Trim()
+            Write-Journal $harnessDir 'merge-proof-gate' $t.id "complete accepted via -NoPrReason escape; issue #$tIssueNum; reason='$jr'"
         }
     }
 

@@ -11,11 +11,12 @@ per-agent pin:
 
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
-| **1** - orchestrator / top-level | **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (remaining) |
+| **1** - orchestrator / top-level | **temporary lead/first_pick** (`basalt/qwen4-local#low`, data-driven; T590/#786, reassigned T953/#890, reversible) -> **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (remaining) |
 | **2** - child of a level-1 worker | `opencode-go/hy4-flash` |
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
-- **No lead/CHEAP pin (T952/#888, owner directive 2026-12-27):** the temporary `commandcode/z-ai` lead/first_pick override and the CHEAP pin were removed from `model-category-buckets.json` because the model was too expensive. Depth-1 dispatch is free-first again with NO selector code change; cooldown / lease / `-ExcludeModel` still apply. The paid fallback is `commandcode/deepseek/deepseek-v4.1-flash` (180k-capped). Depth 2 and escalation are unchanged.
+- **Temporary depth-1 lead (T590/#786, owner directive 2026-12-26; reassigned T953/#890, owner directive 2026-12-27, reversible):** top-level `lead` (or `first_pick`) in `docs/registries/worker-models/model-category-buckets.json` names a model dispatched FIRST at depth 1, before the FREE rotation. It currently names `basalt/qwen4-local` (emitted as `basalt/qwen4-local#low` via the LOCAL entry's `default_variant`) to saturate the resident 6-slot local server; it supersedes the former expensive Command Code lead (removed by T952/#888). It must resolve to an existing ACTIVE bucket entry (its `default_variant` is applied); removing the `lead` key restores the previous free-first chain with NO code change. The lead is NOT part of the rotation cursor math; cooldown / lease / `-ExcludeModel` still apply (if the lead is cooling/excluded, selection continues to the free rotation). Depth 2 and escalation are unchanged.
+- **No Command Code CHEAP pin (T952/#888, owner directive 2026-12-27):** the expensive Command Code lead/first_pick override and CHEAP pin were removed from `model-category-buckets.json`; no Command Code paid entry remains in CHEAP. Removing the `lead` key gives free-first dispatch with NO selector code change; cooldown / lease / `-ExcludeModel` still apply. The paid fallback is `commandcode/deepseek/deepseek-v4.1-flash` (180k-capped).
 
 **Reasoning-effort policy (T915 / #832, owner directive 2026-12-26):** all models should be low or
 none reasoning where possible; high reasoning only when the owner explicitly directs. Every model
@@ -229,9 +230,9 @@ tools/worker-model-availability-probe-tests.ps1` (PowerShell 7).
 
 ## Command Code provider (T584, #775)
 
-4 `commandcode` `:free` models rotate in FREE; there is no lead/CHEAP pin (removed by T952/#888, too
-expensive) — depth-1 is free-first, and the paid fallback is `commandcode/deepseek/deepseek-v4.1-flash`
-(180k-capped).
+4 `commandcode` `:free` models rotate in FREE; there is no Command Code CHEAP pin (removed by T952/#888,
+too expensive), and the temporary depth-1 lead is `basalt/qwen4-local#low` (T953/#890; remove the `lead`
+key to restore free-first). The paid fallback is `commandcode/deepseek/deepseek-v4.1-flash` (180k-capped).
 `tools/worker-model-commandcode-refresh.ps1` diffs the public catalog daily, snapshots changes and refreshes
 `last_verified_at` (7d max age). Full table, tests, daily Scheduled Task instructions
 (no live task in T584): [`worker-model-commandcode-refresh.md`](worker-model-commandcode-refresh.md).
