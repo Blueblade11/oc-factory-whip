@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "name": "paid-routing-policy",
+  "description": "T920/#837: restrict expensive paid routes and cap paid spend. Consumed by worker-model-select.ps1 and paid-routing-guard.ps1.",
+  "enforce_restricted_models": true,
+  "enforce_budgets": true,
+  "restricted_paid_models": [
+    "vercel/deepseek/deepseek-v4.1-flash-1214",
+    "commandcode/deepseek/deepseek-v4.1-flash-fast"
+  ],
+  "restricted_model_patterns": [],
+  "per_task_paid_budget_usd": 1.00,
+  "per_session_paid_budget_usd": 3.00,
+  "daily_paid_budget_usd": 5.00,
+  "daily_cost_alert_usd": 5.0,
+  "median_prompt_threshold": 150000,
+  "notes": "Restricted routes from T916 audit R4 (issue #833/#837): vercel-1214 median prompt 144k $8.94/48h, commandcode-flash-fast median prompt 242k $3.44/48h. Budgets are conservative defaults; tune with evidence."
+}
