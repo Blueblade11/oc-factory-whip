@@ -1,20 +1,15 @@
 # DeepSeek Price Gate (DSG001, GitHub issue #103)
-
 Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests**
 through a UTC price gate, so no request is ever sent to `api.deepseek.com`
 during DeepSeek's official peak hours. Python standard library only
 (Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on
 PowerShell 7 (`pwsh`).
-
 Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
 and in the runbook below.
-
 Related (TR002, #181): [`model-time-routing.md`](model-time-routing.md)
 covers the `agents.time-routed` template block on the managed `opencode-go/*`
 endpoint, which this gate does not touch (it governs direct DeepSeek traffic).
-
 ## Dispatch-layer enforcement (#304)
-
 The proxy is not the only gate. Every dispatched worker model comes from
 `tools/worker-model-select.ps1`, which evaluates the same schedule
 (`gate-config.json` + `holidays-cn.json`) through
@@ -27,18 +22,14 @@ selector, run
 `pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>`
 first: exit 0 = allowed, exit 3 = blocked. Rule and details:
 [`docs/workflow/worker-model-allocation.md`](workflow/worker-model-allocation.md).
-
 ## Purpose
-
 DeepSeek prices API usage lower off-peak. The owner (Blueblade11) confirmed
 on 2026-12-16 that DeepSeek requests must **never be sent during peak
 hours**. This gate enforces that locally: OpenCode's `deepseek` provider is
 repointed at `http://127.0.0.1:8791/v1`; the proxy forwards requests only
 when the UTC clock is off-peak (or the day is a covered Chinese public
 holiday), and otherwise answers HTTP 402 without touching the network.
-
 ## Architecture (request flow)
-
 ```
 OpenCode (deepseek provider, baseURL http://127.0.0.1:8791/v1)
    |  POST /v1/chat/completions  (Authorization: Bearer sk-...)
@@ -64,7 +55,6 @@ proxy.py  -- loopback-only ThreadingHTTPServer (127.0.0.1:8791)
    |                  direct fall-through)
    +-- every decision -> logs/gate.jsonl (fixed schema, no headers/keys)
 ```
-
 Clock injection: the server takes a `now()` callable (default
 `lambda: datetime.now(timezone.utc)`), so tests fully control time.
 
