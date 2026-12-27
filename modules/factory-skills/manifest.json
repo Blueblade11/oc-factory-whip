@@ -51,12 +51,12 @@
     {
       "src": "skills/local-remote-toggle/SKILL.md",
       "dest": "skills/local-remote-toggle/SKILL.md",
-      "sha256": "3E028D7A2E5633CC8339372A07C8758A3F6905E06900EA10BC67F0D3C88E4BFC"
+      "sha256": "81D80042EAE99059C5555A97E0470AF5F288119E28BA18513E7AF6B91516E5E4"
     },
     {
       "src": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote-tests.ps1",
-      "sha256": "1E94D70E8BD43B5FD786BFE85842D539D09F1DD8356BFF5D681E74CA1BC41859"
+      "sha256": "90058F9C3C6226402693C27238727A8D43F2A66C4544599EB065381457B7F442"
     },
     {
       "src": "skills/local-remote-toggle/toggle-local-remote.ps1",

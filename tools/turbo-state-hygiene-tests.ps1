@@ -62,6 +62,16 @@ $now = '2026-12-22T10:00:00Z'
 # capture merges into the output and ConvertFrom-Json then rejects (same
 # contamination class as the T541/#695 N9 failure, fixed in a10fa77).
 $guardNoop = Join-Path $env:TEMP 'no-such-guard.ps1'
+# T569 (#748): default-on owner lease - pin a hermetic live owner fixture so
+# the gate assertions below exercise their branches (env restored in finally).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'turbo-state-hygiene-tests'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'turbo-state-hygiene-tests'
 
 try {
     Write-Host 'A. repo hygiene'
@@ -125,6 +135,8 @@ try {
     Assert 'C5 gate run did not create repo turbo state' (-not (Test-Path -LiteralPath (Join-Path $root 'dispatch-turbo.json')))
 }
 finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
