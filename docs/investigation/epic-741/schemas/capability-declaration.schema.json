@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/epic-741/capability-declaration.schema.json",
+  "title": "Factory Capability Declaration v1",
+  "description": "Provider-independent declaration of model capabilities for capability-based routing. Contains measured properties only: no provider, model, endpoint or secret identity. Economic tier excludes premium/high-cost models per epic #741.",
+  "type": "object",
+  "required": [
+    "schemaVersion", "declarationId", "economicTier", "endpointClass",
+    "context", "tools", "structuredOutput", "instructionFollowing",
+    "codingAndReasoning", "latency", "cost", "measurement"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "declarationId": {
+      "type": "string",
+      "description": "Opaque registry key for this capability record; not a model identifier."
+    },
+    "endpointClass": {
+      "type": "string",
+      "enum": ["local", "hosted", "hybrid", "none"],
+      "description": "Where inference executes, independent of vendor."
+    },
+    "economicTier": {
+      "type": "string",
+      "enum": ["local", "free", "economic"],
+      "description": "Approved economic pool only; premium/high-cost tier is forbidden by policy."
+    },
+    "context": {
+      "type": "object",
+      "description": "Context capacity and long-context quality.",
+      "required": ["maxContextTokens", "usableContextTokens", "maxOutputTokens"],
+      "additionalProperties": false,
+      "properties": {
+        "maxContextTokens": { "type": "integer", "minimum": 1 },
+        "usableContextTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Measured effective capacity before retrieval/instruction degradation. Coordinator roles require >= 196000."
+        },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "longContextDegradation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "atTokens": { "type": "integer", "minimum": 1 },
+            "retrievalScore": { "$ref": "#/$defs/unitScore" },
+            "instructionRetentionScore": { "$ref": "#/$defs/unitScore" }
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "description": "Tool-calling capability and reliability.",
+      "required": ["supported", "reliabilityScore"],
+      "additionalProperties": false,
+      "properties": {
+        "supported": { "type": "boolean" },
+        "parallelCalls": { "type": "boolean" },
+        "maxToolsPerRequest": { "type": "integer", "minimum": 0 },
+        "strictSchemas": { "type": "boolean" },
+        "reliabilityScore": { "$ref": "#/$defs/unitScore" }
+      }
+    },
+    "structuredOutput": {
+      "type": "object",
+      "description": "Structured / JSON Schema output support.",
+      "required": ["supported", "reliabilityScore"],
+      "additionalProperties": false,
+      "properties": {
+        "supported": { "type": "boolean" },
+        "jsonSchemaMode": { "type": "boolean" },
+        "reliabilityScore": { "$ref": "#/$defs/unitScore" }
+      }
+    },
+    "instructionFollowing": {
+      "type": "object",
+      "description": "Adherence to role and protocol instructions.",
+      "required": ["score"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unitScore" },
+        "longContextScore": { "$ref": "#/$defs/unitScore" },
+        "recoveryBehavior": {
+          "type": "string",
+          "enum": ["verified", "partial", "unverified"]
+        }
+      }
+    },
+    "codingAndReasoning": {
+      "type": "object",
+      "description": "Coding and reasoning strength on representative tasks.",
+      "required": ["codingScore", "reasoningScore"],
+      "additionalProperties": false,
+      "properties": {
+        "codingScore": { "$ref": "#/$defs/unitScore" },
+        "reasoningScore": { "$ref": "#/$defs/unitScore" },
+        "benchmarkRef": { "type": "string" },
+        "evidenceConfidence": { "$ref": "#/$defs/unitScore" }
+      }
+    },
+    "latency": {
+      "type": "object",
+      "description": "Observed latency and throughput.",
+      "required": ["p50Ms", "p95Ms", "tokensPerSecond"],
+      "additionalProperties": false,
+      "properties": {
+        "p50Ms": { "type": "number", "minimum": 0 },
+        "p95Ms": { "type": "number", "minimum": 0 },
+        "ttftMs": { "type": "number", "minimum": 0 },
+        "tokensPerSecond": { "type": "number", "minimum": 0 }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "description": "Marginal inference cost and host resource footprint.",
+      "required": ["costClass", "currency"],
+      "additionalProperties": false,
+      "properties": {
+        "costClass": { "type": "string", "enum": ["zero", "metered", "host_resource"] },
+        "currency": { "type": "string", "minLength": 1 },
+        "inputPerMillionTokens": { "type": "number", "minimum": 0 },
+        "outputPerMillionTokens": { "type": "number", "minimum": 0 },
+        "localResource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vramGb": { "type": "number", "minimum": 0 },
+            "ramGb": { "type": "number", "minimum": 0 },
+            "kvCacheGbAtUsableContext": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "description": "Provenance for all scores and timings.",
+      "required": ["method", "capturedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "type": "string", "minLength": 1 },
+        "capturedAt": { "type": "string", "format": "date-time" },
+        "sampleSize": { "type": "integer", "minimum": 1 },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "description": "Operational constraints relevant to scheduling.",
+      "additionalProperties": false,
+      "properties": {
+        "maxConcurrentRequests": { "type": "integer", "minimum": 1 },
+        "residencyConstraint": {
+          "type": "string",
+          "enum": ["none", "single_resident", "coordinated_swap"]
+        },
+        "requiresRestartToSwap": { "type": "boolean" }
+      }
+    }
+  },
+  "$defs": {
+    "unitScore": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}

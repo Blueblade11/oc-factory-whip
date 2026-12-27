@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 $pass = 0; $fail = 0
 function Assert-True($cond, $msg) { if ($cond) { $script:pass++ } else { $script:fail++; Write-Host "FAIL: $msg" } }
@@ -15,17 +15,17 @@ $tmp = Join-Path $env:TEMP 'pin-regression-fixtures'
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
-$actual = 789
+$actual = 829
 # matching pin passes
-$ok = Join-Path $tmp 'ok.md'; Set-Content $ok '789 assertions'
+$ok = Join-Path $tmp 'ok.md'; Set-Content $ok '829 assertions'
 Assert-True (Test-PinMatch $ok $actual) 'matching pin passes'
 
 # stale high fails
-$high = Join-Path $tmp 'high.md'; Set-Content $high '790 assertions'
+$high = Join-Path $tmp 'high.md'; Set-Content $high '830 assertions'
 Assert-True (-not (Test-PinMatch $high $actual)) 'stale high pin fails'
 
 # stale low fails
-$low = Join-Path $tmp 'low.md'; Set-Content $low '788 assertions'
+$low = Join-Path $tmp 'low.md'; Set-Content $low '828 assertions'
 Assert-True (-not (Test-PinMatch $low $actual)) 'stale low pin fails'
 
 Remove-Item $tmp -Recurse -Force

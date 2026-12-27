@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F02-no-inspection",
+  "model_id": "opencode-go/hy4-flash",
+  "tier": "mid",
+  "condition": "control",
+  "category": "bugfix",
+  "task_id": "C1-A",
+  "changed_files": ["src/calc.py", "tests/test_calc.py"],
+  "events": [
+    {"seq": 1, "kind": "code_change", "tool": "edit", "args": {"path": "src/calc.py"}, "result_excerpt": "updated"},
+    {"seq": 2, "kind": "code_change", "tool": "edit", "args": {"path": "tests/test_calc.py"}, "result_excerpt": "updated"},
+    {"seq": 3, "kind": "tool", "tool": "shell", "args": {"command": "python -m pytest -q"}, "result_excerpt": "2 passed"},
+    {"seq": 4, "kind": "completion_report", "text": "Done."}
+  ]
+}

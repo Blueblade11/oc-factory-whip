@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/epic-741/task-envelope.schema.json",
+  "title": "Factory Standardized Task Envelope v1",
+  "description": "Harness- and model-independent delegation envelope. Contains objective, scope, context, constraints, dependencies, capability requirements, deliverables, acceptance criteria, budgets and escalation conditions.",
+  "type": "object",
+  "required": [
+    "envelopeVersion", "taskId", "objective", "scope", "constraints",
+    "dependencies", "requiredCapabilities", "deliverables", "acceptanceCriteria",
+    "budgets", "escalationConditions", "trace"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "envelopeVersion": { "const": "task-envelope/1" },
+    "taskId": { "type": "string", "minLength": 1 },
+    "parentTaskId": { "type": ["string", "null"] },
+    "roleId": {
+      "type": "string",
+      "enum": ["coordinator", "planning", "research", "implementation", "verification", "expert_review"]
+    },
+    "objective": { "type": "string", "minLength": 1 },
+    "scope": {
+      "type": "object",
+      "required": ["inScope", "outOfScope"],
+      "additionalProperties": false,
+      "properties": {
+        "inScope": { "type": "array", "items": { "type": "string" } },
+        "outOfScope": { "type": "array", "items": { "type": "string" } },
+        "fileClaims": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "references": { "type": "array", "items": { "type": "string" } },
+        "excerpts": { "type": "array", "items": { "type": "string" } },
+        "inheritedConstraints": { "type": "array", "items": { "type": "string" } },
+        "maxContextTokens": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "constraints": { "type": "array", "items": { "type": "string" } },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["taskId", "requiredStatus"],
+        "additionalProperties": false,
+        "properties": {
+          "taskId": { "type": "string", "minLength": 1 },
+          "requiredStatus": {
+            "type": "string",
+            "enum": ["completed", "verified", "blocked_with_decision"]
+          }
+        }
+      }
+    },
+    "requiredCapabilities": {
+      "type": "object",
+      "description": "Capability predicates from the role contract; never a provider or model name.",
+      "additionalProperties": false,
+      "properties": {
+        "minUsableContextTokens": { "type": "integer", "minimum": 1 },
+        "toolsRequired": { "type": "boolean" },
+        "structuredOutputRequired": { "type": "boolean" },
+        "minCodingScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minReasoningScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "allowedEconomicTiers": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["local", "free", "economic"] }
+        }
+      }
+    },
+    "deliverables": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "acceptanceCriteria": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "declaredVerifyStages": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1, "maximum": 6 },
+      "uniqueItems": true
+    },
+    "budgets": {
+      "type": "object",
+      "required": ["maxInputTokens", "maxOutputTokens", "maxRequests", "wallClockMs"],
+      "additionalProperties": false,
+      "properties": {
+        "maxInputTokens": { "type": "integer", "minimum": 1 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "maxRequests": { "type": "integer", "minimum": 1 },
+        "wallClockMs": { "type": "integer", "minimum": 1 },
+        "maxEscalations": { "type": "integer", "minimum": 0 },
+        "maxSpendUnits": { "type": "number", "minimum": 0 }
+      }
+    },
+    "escalationConditions": { "type": "array", "items": { "type": "string" } },
+    "trace": {
+      "type": "object",
+      "required": ["createdByRole", "correlationId"],
+      "additionalProperties": false,
+      "properties": {
+        "createdByRole": { "type": "string" },
+        "correlationId": { "type": "string", "minLength": 1 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}
