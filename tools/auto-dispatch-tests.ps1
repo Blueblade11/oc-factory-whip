@@ -24,6 +24,18 @@ function Assert {
 
 $work = Join-Path $env:TEMP ('auto-dispatch-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity and
+# a hermetic live owner fixture for the engine/gate calls below (restored in the
+# finally block). Without the fixture the repo-root gate would emit NO-OWNER and
+# the plan would be globally HOLD.
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$env:OPENCODE_SESSION_ID = 'auto-dispatch-tests-suite'
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'auto-dispatch-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
 
 function New-Board {
     param([string]$Name)
@@ -191,6 +203,8 @@ try {
     Assert 'T8 dot-sourced plan is deterministic' ((ConvertTo-AdCanonicalJson -Obj $dsPlan) -match '"id":"T002"')
 }
 finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
     if ($hadPause -and $pauseBackup -ne $null) { [System.IO.File]::WriteAllText($gpFile, $pauseBackup) }
     elseif (Test-Path -LiteralPath $gpFile) { Remove-Item -LiteralPath $gpFile -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

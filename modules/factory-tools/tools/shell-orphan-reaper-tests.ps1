@@ -29,6 +29,10 @@ function Assert {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('sor-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the harness mutation assertion below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'shell-orphan-reaper-tests-suite'
 
 $Now = '2026-01-01T12:00:00Z'
 $Old = '2026-01-01T11:00:00Z'   # 60 min old
@@ -718,6 +722,7 @@ try {
 
 }
 finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
