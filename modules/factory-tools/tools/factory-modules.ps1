@@ -41,10 +41,11 @@ $ErrorActionPreference = 'Stop'
 # The canonical module set of this repository (used by doctor's presence check).
 $script:FactoryExpectedModules = @(
     'factory-core', 'factory-agents', 'factory-tools', 'factory-config',
-    'factory-skills', 'factory-commands', 'factory-adapters', 'factory-themes'
+    'factory-skills', 'factory-commands', 'factory-adapters', 'factory-themes',
+    'factory-monitor'
 )
 
-$script:FactoryModuleKinds = @('core', 'agents', 'tools', 'config', 'skills', 'commands', 'adapter', 'themes')
+$script:FactoryModuleKinds = @('core', 'agents', 'tools', 'config', 'skills', 'commands', 'adapter', 'themes', 'monitor')
 
 # Installed-destination roots each module kind may write to (global LiveDir-relative).
 $script:FactoryDestPrefixes = @{
@@ -56,6 +57,7 @@ $script:FactoryDestPrefixes = @{
     commands = @('commands/')
     adapter  = @('factory/adapters/')
     themes   = @('themes/')
+    monitor  = @('tools/dashboard/')
 }
 
 # Compatibility path in the module source tree: the engine and its self-tests

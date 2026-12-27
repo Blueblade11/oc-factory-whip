@@ -111,7 +111,7 @@ try {
     Write-Host 'A. clean repository module tree verifies'
     $repoVerify = Invoke-FactoryModuleVerify -ModulesRoot $repoModulesRoot -ExpectedModules $script:FactoryExpectedModules
     Assert 'A1 repo verify OK' ($repoVerify.Ok) ((@($repoVerify.Errors) -join '; '))
-    Assert 'A2 repo has the 8 canonical modules' (@($repoVerify.Modules).Count -eq 8)
+    Assert 'A2 repo has the 9 canonical modules' (@($repoVerify.Modules).Count -eq 9)
     Assert 'A3 repo file set is non-trivial' (@($repoVerify.Modules | ForEach-Object { $_.Files }).Count -ge 100)
     $coreModule = @($repoVerify.Modules | Where-Object { $_.Name -eq 'factory-core' })[0]
     $engineVersion = (Select-String -LiteralPath (Join-Path $repoModulesRoot 'factory-core\engine\harness.ps1') -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1).Matches[0].Groups[1].Value
@@ -126,13 +126,14 @@ try {
     Assert 'B1 list exits 0' ($listCode -eq 0)
     Assert 'B2 list JSON parses' ($null -ne $listed)
     $names = @($listed | ForEach-Object { $_.name })
-    Assert 'B3 list has all 8 names' (@($script:FactoryExpectedModules | Where-Object { $names -notcontains $_ }).Count -eq 0)
+    Assert 'B3 list has all 9 names' (@($script:FactoryExpectedModules | Where-Object { $names -notcontains $_ }).Count -eq 0)
     $kinds = @{}
     foreach ($m in @($listed)) { $kinds[$m.name] = $m.kind }
     $kindOk = ($kinds['factory-core'] -eq 'core') -and ($kinds['factory-agents'] -eq 'agents') -and
               ($kinds['factory-tools'] -eq 'tools') -and ($kinds['factory-config'] -eq 'config') -and
               ($kinds['factory-skills'] -eq 'skills') -and ($kinds['factory-commands'] -eq 'commands') -and
-              ($kinds['factory-adapters'] -eq 'adapter') -and ($kinds['factory-themes'] -eq 'themes')
+              ($kinds['factory-adapters'] -eq 'adapter') -and ($kinds['factory-themes'] -eq 'themes') -and
+              ($kinds['factory-monitor'] -eq 'monitor')
     Assert 'B4 kinds match the module taxonomy' $kindOk
     $toolsEntry = @($listed | Where-Object { $_.name -eq 'factory-tools' })[0]
     $toolsReq = @($toolsEntry.requires) -join ','
