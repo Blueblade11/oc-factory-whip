@@ -129,7 +129,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "E0898C3D43E8F934E1821458D98C6B0F65C40042A3438B22ACF3AD414253DEC4"
+      "sha256": "4BECEE22CA01DB58A0D11D7DEFB15BCDA8E431EA78CA7CA7C9185FD2DD01CA33"
     },
     {
       "src": "tools/factory-project-tests.ps1",
@@ -249,7 +249,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "7FAB8F64278757219DAD67962CF1AECBE559A3CDAB269485F1DE3C5E656C9007"
+      "sha256": "BAB8EC80F4F9E5ED31684F727F2377B13A7507759524CEBE638AB229017269E8"
     },
     {
       "src": "tools/paid-routing-guard-tests.ps1",
