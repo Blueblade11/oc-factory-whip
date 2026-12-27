@@ -41,7 +41,8 @@ You are working as the **{{ROLE}}** agent on task **{{TASK_ID}}** of project **{
    (`Tnnn: Category - Description`). Do not call `gh issue*` yourself; report
    GitHub-relevant facts (status changes, blockers, evidence) to Oscar in your
    report and he updates the issue.
-7. Dispatch model selection (owner 2026-12-18): if you spawn a child subagent
+7. **GPU exclusivity (bench/serve on a shared host):** if this task starts a server or runs benchmarks on a host with a live production model server, the brief MUST state the exclusivity protocol - unload production via API only (`/v1/unload`; NEVER kill Basalt-Ada processes; if 409 `model_busy`, STOP and wait for an owner-granted exclusive window), confirm VRAM free (`nvidia-smi`), bench exclusively, restore (`/v1/load`). Two engines cannot share one GPU for same-model loads; concurrent runs invalidate A/B timings. See `docs/workflow/bench-gpu-exclusivity.md`.
+8. Dispatch model selection (owner 2026-12-18): if you spawn a child subagent
    (depth 2 - one level only), run `tools/worker-model-select.ps1 -Depth 2` and
    pass `selected_model` as the child's `model`; on a rate limit (429/quota) or
    model/provider failure swap to the next `fallback_chain` entry and retry the
