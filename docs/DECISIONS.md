@@ -60,7 +60,7 @@ candidates; move nothing without explicit human approval.
 
 ## D-006 · 2026-12-14 · Repository boundaries
 
-**Context:** The live harness lives in `C:\Users\Blu\.config\opencode\` (config, agents,
+**Context:** The live harness lives in `C:\Users\<user>\.config\opencode\` (config, agents,
 orchestration). The repository must become the version-controlled, portable source without
 disturbing the live installation.
 **Decision:**

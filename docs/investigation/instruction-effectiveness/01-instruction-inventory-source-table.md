@@ -7,7 +7,7 @@ Hash = SHA-256 (first 12 hex chars shown; full hash in `01-instructions.json`). 
 
 | id | path | scope | lines | tokens | instr | sha256:12 | mtime |
 |---|---|---|---:|---:|---:|---|---|
-| `S001` | `C:\Users\Blu\.config\opencode\AGENTS.md` | `global-live` | 17 | 857 | 10 | `4fcf7a54cdd8` | 2026-12-24T08:37:19 |
+| `S001` | `C:\Users\<user>\.config\opencode\AGENTS.md` | `global-live` | 17 | 857 | 10 | `4fcf7a54cdd8` | 2026-12-24T08:37:19 |
 | `S002` | `config\AGENTS.md` | `global-canonical` | 26 | 575 | 18 | `0497bbd6c1b6` | 2026-12-25T15:27:53 |
 | `S003` | `modules\factory-config\config\AGENTS.md` | `global-canonical` | 26 | 575 | 18 | `0497bbd6c1b6` | 2026-12-25T15:27:58 |
 | `S004` | `modules\factory-agents\agents\orchestrator.md` | `role-canonical:orchestrator` | 27 | 870 | 11 | `e61002a1cb20` | 2026-12-25T15:27:58 |
@@ -15,34 +15,34 @@ Hash = SHA-256 (first 12 hex chars shown; full hash in `01-instructions.json`). 
 | `S006` | `modules\factory-agents\agents\verifier.md` | `role-canonical:verifier` | 76 | 1045 | 13 | `bb65353a66fd` | 2026-12-25T15:27:58 |
 | `S007` | `modules\factory-agents\agents\documenter.md` | `role-canonical:documenter` | 35 | 433 | 11 | `375786c5c17a` | 2026-12-25T15:27:58 |
 | `S008` | `modules\factory-agents\agents\time-routed.md` | `role-canonical:time-routed` | 58 | 824 | 11 | `fb1979540a99` | 2026-12-25T15:27:58 |
-| `S009` | `C:\Users\Blu\.config\opencode\agents\documenter.md` | `role-live:documenter` | 35 | 435 | 11 | `736c6276ff06` | 2026-12-20T17:51:58 |
-| `S010` | `C:\Users\Blu\.config\opencode\agents\implementer.md` | `role-live:implementer` | 37 | 489 | 9 | `7f526870a708` | 2026-12-20T17:51:58 |
-| `S011` | `C:\Users\Blu\.config\opencode\agents\orchestrator.md` | `role-live:orchestrator` | 22 | 627 | 7 | `13a19b6ff4b6` | 2026-12-20T17:51:58 |
-| `S012` | `C:\Users\Blu\.config\opencode\agents\time-routed.md` | `role-live:time-routed` | 16 | 438 | 6 | `482db233cc6c` | 2026-12-19T18:24:09 |
-| `S013` | `C:\Users\Blu\.config\opencode\agents\verifier.md` | `role-live:verifier` | 25 | 472 | 12 | `f588fcaa34ad` | 2026-12-19T18:24:09 |
+| `S009` | `C:\Users\<user>\.config\opencode\agents\documenter.md` | `role-live:documenter` | 35 | 435 | 11 | `736c6276ff06` | 2026-12-20T17:51:58 |
+| `S010` | `C:\Users\<user>\.config\opencode\agents\implementer.md` | `role-live:implementer` | 37 | 489 | 9 | `7f526870a708` | 2026-12-20T17:51:58 |
+| `S011` | `C:\Users\<user>\.config\opencode\agents\orchestrator.md` | `role-live:orchestrator` | 22 | 627 | 7 | `13a19b6ff4b6` | 2026-12-20T17:51:58 |
+| `S012` | `C:\Users\<user>\.config\opencode\agents\time-routed.md` | `role-live:time-routed` | 16 | 438 | 6 | `482db233cc6c` | 2026-12-19T18:24:09 |
+| `S013` | `C:\Users\<user>\.config\opencode\agents\verifier.md` | `role-live:verifier` | 25 | 472 | 12 | `f588fcaa34ad` | 2026-12-19T18:24:09 |
 | `S014` | `config\opencode.json.template` | `config-template` | 64 | 765 | 0 | `bd4c185b571d` | 2026-12-25T15:27:53 |
-| `S015` | `C:\Users\Blu\.config\opencode\skills\basalt-release-update\SKILL.md` | `skill-live:basalt-release-update` | 108 | 1419 | 19 | `175ce77c9cd7` | 2026-12-24T05:45:58 |
-| `S016` | `C:\Users\Blu\.config\opencode\skills\build-onto-steam-deck\SKILL.md` | `skill-live:build-onto-steam-deck` | 62 | 1250 | 15 | `c3aeab3dba05` | 2026-12-23T20:41:57 |
-| `S017` | `C:\Users\Blu\.config\opencode\skills\codebase-investigation\SKILL.md` | `skill-live:codebase-investigation` | 30 | 436 | 12 | `1fcf113a2b2c` | 2026-12-21T16:04:44 |
-| `S018` | `C:\Users\Blu\.config\opencode\skills\documentation-maintenance\SKILL.md` | `skill-live:documentation-maintenance` | 28 | 456 | 12 | `ea18e6ad61d9` | 2026-12-21T16:04:00 |
-| `S019` | `C:\Users\Blu\.config\opencode\skills\environment-reference\SKILL.md` | `skill-live:environment-reference` | 24 | 591 | 3 | `7d43da7d8870` | 2026-12-21T16:17:00 |
-| `S020` | `C:\Users\Blu\.config\opencode\skills\game-dev-dictionary\SKILL.md` | `skill-live:game-dev-dictionary` | 27 | 290 | 3 | `f71a542585ad` | 2026-12-21T16:02:47 |
-| `S021` | `C:\Users\Blu\.config\opencode\skills\git-workflow\SKILL.md` | `skill-live:git-workflow` | 26 | 423 | 11 | `ba86c4f5051b` | 2026-12-21T16:05:48 |
-| `S022` | `C:\Users\Blu\.config\opencode\skills\harness-rules\SKILL.md` | `skill-live:harness-rules` | 58 | 1637 | 25 | `0e09dafedc98` | 2026-12-25T03:35:14 |
-| `S023` | `C:\Users\Blu\.config\opencode\skills\headless-godot-policy\SKILL.md` | `skill-live:headless-godot-policy` | 46 | 581 | 6 | `37fcaaa56f06` | 2026-12-24T06:27:31 |
-| `S024` | `C:\Users\Blu\.config\opencode\skills\human-auth\SKILL.md` | `skill-live:human-auth` | 44 | 489 | 17 | `3f3a3f95ec45` | 2026-12-21T16:02:47 |
-| `S025` | `C:\Users\Blu\.config\opencode\skills\implementation-workflow\SKILL.md` | `skill-live:implementation-workflow` | 29 | 438 | 13 | `14f69a806860` | 2026-12-21T16:06:17 |
-| `S026` | `C:\Users\Blu\.config\opencode\skills\inference-optimisation\SKILL.md` | `skill-live:inference-optimisation` | 79 | 1521 | 33 | `b8ccb7b5bc4c` | 2026-12-21T15:53:53 |
-| `S027` | `C:\Users\Blu\.config\opencode\skills\livestream-setup\SKILL.md` | `skill-live:livestream-setup` | 32 | 378 | 13 | `0d476e1c46e2` | 2026-12-21T15:55:18 |
-| `S028` | `C:\Users\Blu\.config\opencode\skills\local-remote-toggle\SKILL.md` | `skill-live:local-remote-toggle` | 40 | 557 | 3 | `94636814d69a` | 2026-12-21T16:16:41 |
-| `S029` | `C:\Users\Blu\.config\opencode\skills\model-archive\SKILL.md` | `skill-live:model-archive` | 47 | 1035 | 15 | `583ca65be85c` | 2026-12-21T16:12:02 |
-| `S030` | `C:\Users\Blu\.config\opencode\skills\systematic-debugging\SKILL.md` | `skill-live:systematic-debugging` | 33 | 571 | 14 | `07b0306162b3` | 2026-12-21T16:01:26 |
-| `S031` | `C:\Users\Blu\.config\opencode\skills\task-decomposition\SKILL.md` | `skill-live:task-decomposition` | 38 | 571 | 13 | `c9257e997481` | 2026-12-21T16:01:26 |
-| `S032` | `C:\Users\Blu\.config\opencode\skills\thanos-snap\SKILL.md` | `skill-live:thanos-snap` | 54 | 788 | 20 | `a4b1d8bd5b15` | 2026-12-21T17:36:27 |
-| `S033` | `C:\Users\Blu\.config\opencode\skills\upstream-pr-identity\SKILL.md` | `skill-live:upstream-pr-identity` | 38 | 539 | 13 | `0c26cf57b4ce` | 2026-12-21T16:08:36 |
-| `S034` | `C:\Users\Blu\.config\opencode\skills\verify-work\SKILL.md` | `skill-live:verify-work` | 34 | 541 | 11 | `a8d2506afa70` | 2026-12-21T16:01:26 |
-| `S035` | `C:\Users\Blu\.config\opencode\skills\working-copy-cleanup\SKILL.md` | `skill-live:working-copy-cleanup` | 70 | 969 | 18 | `9cd8cb59de82` | 2026-12-21T15:53:53 |
-| `S036` | `C:\Users\Blu\.config\opencode\skills\xqc-swarm\SKILL.md` | `skill-live:xqc-swarm` | 19 | 554 | 7 | `97b6c724329f` | 2026-12-21T16:02:48 |
+| `S015` | `C:\Users\<user>\.config\opencode\skills\basalt-release-update\SKILL.md` | `skill-live:basalt-release-update` | 108 | 1419 | 19 | `175ce77c9cd7` | 2026-12-24T05:45:58 |
+| `S016` | `C:\Users\<user>\.config\opencode\skills\build-onto-steam-deck\SKILL.md` | `skill-live:build-onto-steam-deck` | 62 | 1250 | 15 | `c3aeab3dba05` | 2026-12-23T20:41:57 |
+| `S017` | `C:\Users\<user>\.config\opencode\skills\codebase-investigation\SKILL.md` | `skill-live:codebase-investigation` | 30 | 436 | 12 | `1fcf113a2b2c` | 2026-12-21T16:04:44 |
+| `S018` | `C:\Users\<user>\.config\opencode\skills\documentation-maintenance\SKILL.md` | `skill-live:documentation-maintenance` | 28 | 456 | 12 | `ea18e6ad61d9` | 2026-12-21T16:04:00 |
+| `S019` | `C:\Users\<user>\.config\opencode\skills\environment-reference\SKILL.md` | `skill-live:environment-reference` | 24 | 591 | 3 | `7d43da7d8870` | 2026-12-21T16:17:00 |
+| `S020` | `C:\Users\<user>\.config\opencode\skills\game-dev-dictionary\SKILL.md` | `skill-live:game-dev-dictionary` | 27 | 290 | 3 | `f71a542585ad` | 2026-12-21T16:02:47 |
+| `S021` | `C:\Users\<user>\.config\opencode\skills\git-workflow\SKILL.md` | `skill-live:git-workflow` | 26 | 423 | 11 | `ba86c4f5051b` | 2026-12-21T16:05:48 |
+| `S022` | `C:\Users\<user>\.config\opencode\skills\harness-rules\SKILL.md` | `skill-live:harness-rules` | 58 | 1637 | 25 | `0e09dafedc98` | 2026-12-25T03:35:14 |
+| `S023` | `C:\Users\<user>\.config\opencode\skills\headless-godot-policy\SKILL.md` | `skill-live:headless-godot-policy` | 46 | 581 | 6 | `37fcaaa56f06` | 2026-12-24T06:27:31 |
+| `S024` | `C:\Users\<user>\.config\opencode\skills\human-auth\SKILL.md` | `skill-live:human-auth` | 44 | 489 | 17 | `3f3a3f95ec45` | 2026-12-21T16:02:47 |
+| `S025` | `C:\Users\<user>\.config\opencode\skills\implementation-workflow\SKILL.md` | `skill-live:implementation-workflow` | 29 | 438 | 13 | `14f69a806860` | 2026-12-21T16:06:17 |
+| `S026` | `C:\Users\<user>\.config\opencode\skills\inference-optimisation\SKILL.md` | `skill-live:inference-optimisation` | 79 | 1521 | 33 | `b8ccb7b5bc4c` | 2026-12-21T15:53:53 |
+| `S027` | `C:\Users\<user>\.config\opencode\skills\livestream-setup\SKILL.md` | `skill-live:livestream-setup` | 32 | 378 | 13 | `0d476e1c46e2` | 2026-12-21T15:55:18 |
+| `S028` | `C:\Users\<user>\.config\opencode\skills\local-remote-toggle\SKILL.md` | `skill-live:local-remote-toggle` | 40 | 557 | 3 | `94636814d69a` | 2026-12-21T16:16:41 |
+| `S029` | `C:\Users\<user>\.config\opencode\skills\model-archive\SKILL.md` | `skill-live:model-archive` | 47 | 1035 | 15 | `583ca65be85c` | 2026-12-21T16:12:02 |
+| `S030` | `C:\Users\<user>\.config\opencode\skills\systematic-debugging\SKILL.md` | `skill-live:systematic-debugging` | 33 | 571 | 14 | `07b0306162b3` | 2026-12-21T16:01:26 |
+| `S031` | `C:\Users\<user>\.config\opencode\skills\task-decomposition\SKILL.md` | `skill-live:task-decomposition` | 38 | 571 | 13 | `c9257e997481` | 2026-12-21T16:01:26 |
+| `S032` | `C:\Users\<user>\.config\opencode\skills\thanos-snap\SKILL.md` | `skill-live:thanos-snap` | 54 | 788 | 20 | `a4b1d8bd5b15` | 2026-12-21T17:36:27 |
+| `S033` | `C:\Users\<user>\.config\opencode\skills\upstream-pr-identity\SKILL.md` | `skill-live:upstream-pr-identity` | 38 | 539 | 13 | `0c26cf57b4ce` | 2026-12-21T16:08:36 |
+| `S034` | `C:\Users\<user>\.config\opencode\skills\verify-work\SKILL.md` | `skill-live:verify-work` | 34 | 541 | 11 | `a8d2506afa70` | 2026-12-21T16:01:26 |
+| `S035` | `C:\Users\<user>\.config\opencode\skills\working-copy-cleanup\SKILL.md` | `skill-live:working-copy-cleanup` | 70 | 969 | 18 | `9cd8cb59de82` | 2026-12-21T15:53:53 |
+| `S036` | `C:\Users\<user>\.config\opencode\skills\xqc-swarm\SKILL.md` | `skill-live:xqc-swarm` | 19 | 554 | 7 | `97b6c724329f` | 2026-12-21T16:02:48 |
 | `S037` | `skills\game-design\SKILL.md` | `skill-canonical:game-design` | 130 | 4449 | 44 | `ab0271b59a34` | 2026-12-25T15:28:02 |
 | `S038` | `skills\godot\SKILL.md` | `skill-canonical:godot` | 122 | 2377 | 32 | `12b03baa5e2d` | 2026-12-25T15:28:03 |
 | `S039` | `skills\harness-rules\SKILL.md` | `skill-canonical:harness-rules` | 133 | 4504 | 37 | `1271d028f13b` | 2026-12-25T15:28:03 |
@@ -111,27 +111,27 @@ Hash = SHA-256 (first 12 hex chars shown; full hash in `01-instructions.json`). 
 | `S102` | `modules\factory-core\engine\templates\TEST_RESULTS.md` | `harness-template` | 11 | 97 | 4 | `f1dd96a379a9` | 2026-12-25T15:27:58 |
 | `S103` | `ARCHITECTURE.md` | `project-level` | 276 | 4378 | 27 | `2e3a869c81be` | 2026-12-25T15:27:53 |
 | `S104` | `DEPENDENCIES.md` | `project-level` | 98 | 1832 | 5 | `48fdafd23450` | 2026-12-25T15:27:53 |
-| `S105` | `C:\Users\Blu\.config\opencode\orchestration\harness\README.md` | `live-harness-protocol` | 957 | 15501 | 147 | `f07a4bd714c1` | 2026-12-23T20:59:18 |
-| `S106` | `C:\Users\Blu\.config\opencode\orchestration\docs\workflow\defender-operations.md` | `live-workflow-policy` | 43 | 587 | 10 | `eeabf31a4cb0` | 2026-12-22T22:50:42 |
-| `S107` | `C:\Users\Blu\.config\opencode\orchestration\vendor\opencode-worktrees\skills\worktree-isolation\SKILL.md` | `live-plugin-skill` | 46 | 597 | 9 | `539526c27035` | 2026-12-21T16:03:12 |
-| `S108` | `C:\Users\Blu\.config\opencode\orchestration\harness\SKILLS.md` | `live-harness-catalog` | 131 | 1709 | 26 | `63f950264f75` | 2026-12-18T03:45:35 |
-| `S109` | `C:\Users\Blu\.config\opencode\orchestration\harness\templates\task-brief.md` | `live-harness-template` | 76 | 1143 | 23 | `1da619be2634` | 2026-12-18T04:25:14 |
-| `S110` | `C:\Users\Blu\.config\opencode\orchestration\harness\templates\decision-question.md` | `live-harness-template` | 55 | 483 | 8 | `f0a9041beb6a` | 2026-12-17T08:31:02 |
-| `S111` | `C:\Users\Blu\.config\opencode\orchestration\harness\templates\PROJECT.md` | `live-harness-template` | 16 | 99 | 3 | `31e12c2df386` | 2026-12-13T09:46:19 |
-| `S112` | `C:\Users\Blu\.config\opencode\orchestration\harness\templates\DECISIONS.md` | `live-harness-template` | 11 | 85 | 4 | `7f0f5f2bf5dc` | 2026-12-13T09:46:19 |
+| `S105` | `C:\Users\<user>\.config\opencode\orchestration\harness\README.md` | `live-harness-protocol` | 957 | 15501 | 147 | `f07a4bd714c1` | 2026-12-23T20:59:18 |
+| `S106` | `C:\Users\<user>\.config\opencode\orchestration\docs\workflow\defender-operations.md` | `live-workflow-policy` | 43 | 587 | 10 | `eeabf31a4cb0` | 2026-12-22T22:50:42 |
+| `S107` | `C:\Users\<user>\.config\opencode\orchestration\vendor\opencode-worktrees\skills\worktree-isolation\SKILL.md` | `live-plugin-skill` | 46 | 597 | 9 | `539526c27035` | 2026-12-21T16:03:12 |
+| `S108` | `C:\Users\<user>\.config\opencode\orchestration\harness\SKILLS.md` | `live-harness-catalog` | 131 | 1709 | 26 | `63f950264f75` | 2026-12-18T03:45:35 |
+| `S109` | `C:\Users\<user>\.config\opencode\orchestration\harness\templates\task-brief.md` | `live-harness-template` | 76 | 1143 | 23 | `1da619be2634` | 2026-12-18T04:25:14 |
+| `S110` | `C:\Users\<user>\.config\opencode\orchestration\harness\templates\decision-question.md` | `live-harness-template` | 55 | 483 | 8 | `f0a9041beb6a` | 2026-12-17T08:31:02 |
+| `S111` | `C:\Users\<user>\.config\opencode\orchestration\harness\templates\PROJECT.md` | `live-harness-template` | 16 | 99 | 3 | `31e12c2df386` | 2026-12-13T09:46:19 |
+| `S112` | `C:\Users\<user>\.config\opencode\orchestration\harness\templates\DECISIONS.md` | `live-harness-template` | 11 | 85 | 4 | `7f0f5f2bf5dc` | 2026-12-13T09:46:19 |
 
 **Live-vs-shipped hash/mtime divergence (key pairs):**
 
 | canonical | canonical sha:12 / mtime | live | live sha:12 / mtime |
 |---|---|---|---|
-| `config\AGENTS.md` | `0497bbd6c1b6` / 2026-12-25T15:27:53 | `C:\Users\Blu\.config\opencode\AGENTS.md` | `4fcf7a54cdd8` / 2026-12-24T08:37:19 |
-| `modules\factory-agents\agents\implementer.md` | `597cc0c3402c` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\agents\implementer.md` | `7f526870a708` / 2026-12-20T17:51:58 |
-| `modules\factory-agents\agents\orchestrator.md` | `e61002a1cb20` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\agents\orchestrator.md` | `13a19b6ff4b6` / 2026-12-20T17:51:58 |
-| `modules\factory-agents\agents\verifier.md` | `bb65353a66fd` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\agents\verifier.md` | `f588fcaa34ad` / 2026-12-19T18:24:09 |
-| `modules\factory-agents\agents\documenter.md` | `375786c5c17a` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\agents\documenter.md` | `736c6276ff06` / 2026-12-20T17:51:58 |
-| `modules\factory-agents\agents\time-routed.md` | `fb1979540a99` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\agents\time-routed.md` | `482db233cc6c` / 2026-12-19T18:24:09 |
-| `skills\harness-rules\SKILL.md` | `1271d028f13b` / 2026-12-25T15:28:03 | `C:\Users\Blu\.config\opencode\skills\harness-rules\SKILL.md` | `0e09dafedc98` / 2026-12-25T03:35:14 |
-| `orchestration\harness\README.md` | `b81bbac272cc` / 2026-12-25T15:28:02 | `C:\Users\Blu\.config\opencode\orchestration\harness\README.md` | `f07a4bd714c1` / 2026-12-23T20:59:18 |
-| `modules\factory-core\engine\templates\task-brief.md` | `80f77efa0138` / 2026-12-25T15:27:58 | `C:\Users\Blu\.config\opencode\orchestration\harness\templates\task-brief.md` | `1da619be2634` / 2026-12-18T04:25:14 |
+| `config\AGENTS.md` | `0497bbd6c1b6` / 2026-12-25T15:27:53 | `C:\Users\<user>\.config\opencode\AGENTS.md` | `4fcf7a54cdd8` / 2026-12-24T08:37:19 |
+| `modules\factory-agents\agents\implementer.md` | `597cc0c3402c` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\agents\implementer.md` | `7f526870a708` / 2026-12-20T17:51:58 |
+| `modules\factory-agents\agents\orchestrator.md` | `e61002a1cb20` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\agents\orchestrator.md` | `13a19b6ff4b6` / 2026-12-20T17:51:58 |
+| `modules\factory-agents\agents\verifier.md` | `bb65353a66fd` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\agents\verifier.md` | `f588fcaa34ad` / 2026-12-19T18:24:09 |
+| `modules\factory-agents\agents\documenter.md` | `375786c5c17a` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\agents\documenter.md` | `736c6276ff06` / 2026-12-20T17:51:58 |
+| `modules\factory-agents\agents\time-routed.md` | `fb1979540a99` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\agents\time-routed.md` | `482db233cc6c` / 2026-12-19T18:24:09 |
+| `skills\harness-rules\SKILL.md` | `1271d028f13b` / 2026-12-25T15:28:03 | `C:\Users\<user>\.config\opencode\skills\harness-rules\SKILL.md` | `0e09dafedc98` / 2026-12-25T03:35:14 |
+| `orchestration\harness\README.md` | `b81bbac272cc` / 2026-12-25T15:28:02 | `C:\Users\<user>\.config\opencode\orchestration\harness\README.md` | `f07a4bd714c1` / 2026-12-23T20:59:18 |
+| `modules\factory-core\engine\templates\task-brief.md` | `80f77efa0138` / 2026-12-25T15:27:58 | `C:\Users\<user>\.config\opencode\orchestration\harness\templates\task-brief.md` | `1da619be2634` / 2026-12-18T04:25:14 |
 
 Exact duplicate check: `config/AGENTS.md` and `modules/factory-config/config/AGENTS.md` are byte-identical (same SHA-256; canonical packaged twice).
