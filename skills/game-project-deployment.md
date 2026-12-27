@@ -22,26 +22,15 @@ non-game projects' workflows; they simply become available when relevant.
 
 ## Deployment path
 
-**Bootstrap does NOT currently auto-deploy this bundle.** `tools/bootstrap.ps1`
-(shim → `modules/factory-tools/tools/bootstrap.ps1`) deploys the explicit
-entries of `modules/factory-skills/manifest.json` (13 files as of this fix);
-`game-design/`, `godot/`, and this guide are **not** in that manifest, so a
-bootstrap run leaves the live global skills directory without them. The
-recursive-copy behavior this section originally described predates the T068
-module-manifest split and was never re-verified; the gap is tracked in
-`Blueblade11/oc-factory-whip#766` (manifest follow-up pending — once the
-bundle is added to the manifest, bootstrap will deploy it automatically).
+`tools/bootstrap.ps1` deploys the bundle automatically via
+`modules/factory-skills/manifest.json` v1.1.0, which now lists `game-design/`,
+`godot/`, and this guide; no separate game-project installer is required.
+After a bootstrap run, `game-design/`, `godot/`, and this guide are present in
+the live global skills directory.
 
-Current deployment options:
-
-1. **Manual copy** into the live global skills directory
-   (`$env:USERPROFILE\.config\opencode\skills\`): copy `skills/game-design/`,
-   `skills/godot/`, and this guide from the factory repo.
-2. **Project-local install** with the upstream tooling
-   (`npx skills@latest add saschb2b/skills --skill game-design`, then
-   `--skill godot`) into `<project>\.agents\skills\`.
-3. **Wait for the manifest follow-up (#766)** to make bootstrap auto-deploy
-   the bundle.
+Project-local install (e.g. when using `npx skills@latest add saschb2b/skills
+--skill game-design` / `--skill godot`) remains available into
+`<project>\.agents\skills\`.
 
 To verify a deployment:
 
@@ -101,9 +90,9 @@ inactive unless their trigger conditions match.
 
 ## Cross-links
 
-- Issue: `Blueblade11/oc-factory-whip#710` (board T540); deployment-gap
-  follow-up `Blueblade11/oc-factory-whip#766` (manifest addition).
+- Issue: `Blueblade11/oc-factory-whip#710` (board T540); manifest follow-up
+  `Blueblade11/oc-factory-whip#766` resolved by T581 / #767.
 - `docs/workflow/project-onboarding.md` — existing-project onboarding and
   engine sync procedure.
-- `tools/bootstrap.ps1` — deploys the explicit `modules/factory-skills/manifest.json`
-  entries (the game bundle is not yet listed; see #766).
+- `tools/bootstrap.ps1` — deploys `modules/factory-skills/manifest.json`
+  entries, including the game bundle (v1.1.0).
