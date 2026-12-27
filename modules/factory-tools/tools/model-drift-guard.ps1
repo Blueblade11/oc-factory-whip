@@ -9,7 +9,7 @@
       * `agents.orchestrator.model`
 
     Managed models (canonical owner default):
-      Remote = commandcode/z-ai/glm-5.3-flash
+      Remote = commandcode/deepseek/deepseek-v4.1-flash
       Local  = basalt/qwen4-local
 
     PASS: both fields equal the SAME managed model (Remote+Remote or Local+Local).
@@ -46,7 +46,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:RemoteModel = 'commandcode/z-ai/glm-5.3-flash'
+$script:RemoteModel = 'commandcode/deepseek/deepseek-v4.1-flash'
 $script:LocalModel = 'basalt/qwen4-local'
 
 function Show-Usage {

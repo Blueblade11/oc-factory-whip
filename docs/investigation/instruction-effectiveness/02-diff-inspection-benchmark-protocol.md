@@ -90,7 +90,7 @@ Selected from the approved economical/free/local pool in
 `docs/registries/worker-models/infinite-quota-registry.json` (as of
 2026-12-18/25 snapshot) and `docs/workflow/worker-model-allocation.md`. No
 premium/high-cost model is eligible (explicitly excluded: `gemini-4-argon`,
-`kimi-k3*`, `qwen3.8-max`, `glm-5.3*`, `hy4`, `qwen4-max`, `gpt-6-luna`, etc.).
+`kimi-k3*`, `qwen3.8-max`, `glm-*`, `hy4`, `qwen4-max`, `gpt-6-luna`, etc.).
 Decision/embedding-type models are excluded.
 
 | Tier | Model id | Registry cost per 1M tokens (input / output) | Justification |

@@ -55,7 +55,7 @@ function Assert {
     else { $script:fail++; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
-# ---- fixture model names (script defaults are both commandcode/z-ai/glm-5.3-flash
+# ---- fixture model names (script defaults are both commandcode/deepseek/deepseek-v4.1-flash
 # since the owner 2026-12-26 reroute, so the switch tests pass explicit distinct
 # -OffPeakModel / -PeakModel overrides; see Invoke-Sched/Invoke-SchedStatus).
 $offModel = 'fixture/model-alpha'
