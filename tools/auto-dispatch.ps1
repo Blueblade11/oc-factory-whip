@@ -218,20 +218,32 @@ function Invoke-AdDispatchGateFast {
     # is installed it is invoked exactly as specified: -NoRecord -ChildKind light
     # -Lightweight. Older checkouts without the fast preset fall back to the full
     # tools/dispatch-gate.ps1 (same verdict contract, live probes, no -Lightweight).
+    # T588/T900 (#785): -RequestedModel/-RequestedProvider are forwarded to the
+    # gate so its resident-model check sees the requested pin (exit 3 BLOCK maps
+    # to HOLD here). Calls with no known model pass neither flag (legacy).
     # Advisory: returns GO or HOLD, never throws.
-    param([string]$RepoRoot)
+    param(
+        [string]$RepoRoot,
+        [string]$RequestedModel = '',
+        [string]$RequestedProvider = ''
+    )
     $fast = Join-Path $RepoRoot 'tools\dispatch-gate-fast.ps1'
     $full = Join-Path $RepoRoot 'tools\dispatch-gate.ps1'
+    $extraArgs = @()
+    if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) { $extraArgs += @('-RequestedModel', $RequestedModel) }
+    if (-not [string]::IsNullOrWhiteSpace($RequestedProvider)) { $extraArgs += @('-RequestedProvider', $RequestedProvider) }
     $hosts = @('powershell', 'pwsh')
     foreach ($h in $hosts) {
         try {
             if (Test-Path -LiteralPath $fast) {
-                & $h -NoProfile -ExecutionPolicy Bypass -File $fast -NoRecord -ChildKind light -Lightweight 2>$null | Out-Null
+                $fastArgs = @('-NoRecord', '-ChildKind', 'light', '-Lightweight') + $extraArgs
+                & $h -NoProfile -ExecutionPolicy Bypass -File $fast @fastArgs 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { return 'GO' }
                 return 'HOLD'
             }
             if (Test-Path -LiteralPath $full) {
-                & $h -NoProfile -ExecutionPolicy Bypass -File $full -NoRecord -ChildKind light 2>$null | Out-Null
+                $fullArgs = @('-NoRecord', '-ChildKind', 'light') + $extraArgs
+                & $h -NoProfile -ExecutionPolicy Bypass -File $full @fullArgs 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { return 'GO' }
                 return 'HOLD'
             }
@@ -305,15 +317,6 @@ function Get-AutoDispatchPlan {
     $slots = [Math]::Min($slots, [Math]::Max(0, $budgetMax - $budgetActive))
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
-    $gateVerdict = 'GO'
-    if ($SkipGate) { $gateVerdict = 'SKIP' }
-    else {
-        if ($paused) { $gateVerdict = 'HOLD' }
-        elseif ($pinViolation) { $gateVerdict = 'HOLD' }
-        elseif ($healthRefuse) { $gateVerdict = 'HOLD' }
-        else { $gateVerdict = Invoke-AdDispatchGateFast -RepoRoot $repoRoot }
-    }
-
     $candidates = @()
     if (-not $paused -and -not $pinViolation -and -not $healthRefuse) {
         # Same deterministic order as harness Get-NextTasks (priority then id),
@@ -332,6 +335,42 @@ function Get-AutoDispatchPlan {
     }
 
     $modelHint = Invoke-AdWorkerModelSelect -RepoRoot $repoRoot
+
+    $gateVerdict = 'GO'
+    if ($SkipGate) { $gateVerdict = 'SKIP' }
+    else {
+        if ($paused) { $gateVerdict = 'HOLD' }
+        elseif ($pinViolation) { $gateVerdict = 'HOLD' }
+        elseif ($healthRefuse) { $gateVerdict = 'HOLD' }
+        else {
+            # T588/T900 (#785): pass the requested model(s) to the residency-aware
+            # gate - the selector model hint plus any explicit model pin carried on
+            # the task/brief. No known model => legacy call with no requested flags.
+            $requestedModels = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($modelHint) -and -not ($requestedModels -contains $modelHint)) { $requestedModels.Add($modelHint) }
+            foreach ($t in $selected) {
+                foreach ($propName in @('model', 'requestedModel', 'requested_model', 'modelHint')) {
+                    $pinVal = ''
+                    if ($t -is [System.Collections.IDictionary]) {
+                        if ($t.Contains($propName) -and $null -ne $t[$propName]) { $pinVal = [string]$t[$propName] }
+                    } else {
+                        $prop = $t.PSObject.Properties[$propName]
+                        if ($prop -and $null -ne $prop.Value) { $pinVal = [string]$prop.Value }
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($pinVal) -and -not ($requestedModels -contains $pinVal)) { $requestedModels.Add($pinVal) }
+                }
+            }
+            if ($requestedModels.Count -eq 0) {
+                $gateVerdict = Invoke-AdDispatchGateFast -RepoRoot $repoRoot
+            } else {
+                $gateVerdict = 'GO'
+                foreach ($rm in $requestedModels) {
+                    $rv = Invoke-AdDispatchGateFast -RepoRoot $repoRoot -RequestedModel $rm
+                    if ($rv -ne 'GO') { $gateVerdict = $rv; break }
+                }
+            }
+        }
+    }
 
     $entries = @()
     foreach ($t in $selected) {

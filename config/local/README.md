@@ -41,7 +41,10 @@ If `-PythonwPath`/`-UvxPath` are not both provided, `bootstrap.ps1` omits the wh
 - `config/local/basalt-effort-variants.json` - partial OpenCode config snippet adding
   explicit `qwen4-local` reasoning-effort variants (`none`, `low`, `high`, `xhigh`)
   and a `deterministic` variant (`reasoningEffort: "none"`, `temperature: 0`,
-  fixed `seed: 3407`). Host-owned reference only; **not applied by any script**.
+  fixed `seed: 3407`), plus the T915/#832 default `agents.orchestrator.variant: "low"`
+  (owner directive 2026-12-26: all models default to low/none reasoning where
+  possible; raise to high/xhigh only when the owner explicitly directs). Host-owned
+  reference only; **not applied by any script**.
 - Apply/rollback procedure and profile taxonomy (`default | deterministic | deep`,
   including the `spec > 0` seeded-sampling caveat): see
   `docs/workflow/deterministic-testing-profiles.md` (T450 / #560, design T438 / #538).
