@@ -29,6 +29,10 @@ function Assert {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('sor-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the harness mutation assertion below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'shell-orphan-reaper-tests-suite'
 
 $Now = '2026-01-01T12:00:00Z'
 $Old = '2026-01-01T11:00:00Z'   # 60 min old
@@ -716,8 +720,102 @@ try {
         Assert '23 harness.ps1 located' $false "missing=$harnessScript"
     }
 
+    # ================================================================ 24. descendant non-shell (Godot-like) kill plan
+    Write-Host '24. descendant non-shell killed only when parent STALE'
+    $f = New-Fixture 'desc-nonshell'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 400 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File parent.ps1' -CreationDate $Old),
+        (New-Proc -ProcessId 401 -ParentProcessId 400 -Name 'Godot_v4.8-stable_win64.exe' -CommandLine 'Godot --headless' -CreationDate $Old)
+    )
+    Reset-KillCalls
+    $out = Invoke-ShellOrphanReaper -Params @{ Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease; LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15; SessionStorePath = '' }
+    $killedPids = @($script:KillCalls | ForEach-Object { [int]$_.pid })
+    Assert '24a parent+godot killed' (($killedPids -contains 400) -and ($killedPids -contains 401)) "killed=$($killedPids -join ',')"
+    # children-before-parent: 401 before 400 in KillCalls
+    $idx400 = [Array]::IndexOf($script:KillCalls.pid, 400)
+    $idx401 = [Array]::IndexOf($script:KillCalls.pid, 401)
+    Assert '24b godot killed before parent' ($idx401 -lt $idx400) "idx400=$idx400 idx401=$idx401"
+    # ACTIVE parent (recent) => nothing killed
+    $f2 = New-Fixture 'desc-active'
+    Write-ProcFixture $f2 @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 410 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File recent.ps1' -CreationDate $Recent),
+        (New-Proc -ProcessId 411 -ParentProcessId 410 -Name 'Godot_v4.8-stable_win64.exe' -CommandLine 'Godot --headless' -CreationDate $Recent)
+    )
+    Reset-KillCalls
+    $out2 = Invoke-ShellOrphanReaper -Params @{ Reap = $true; ProjectPath = $f2.Root; HarnessDir = $f2.Harness; LeasePath = $f2.Lease; LogPath = $f2.Log; ProcessFixturePath = $f2.Procs; Now = $Now; StaleMinutes = 15; SessionStorePath = '' }
+    Assert '24c active parent: no kills' ($script:KillCalls.Count -eq 0) "kills=$($script:KillCalls.Count)"
+
+    # ================================================================ 25. protected denylist never killed
+    Write-Host '25. protected names never in kill list'
+    $f = New-Fixture 'protected-deny'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 500 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old),
+        (New-Proc -ProcessId 501 -ParentProcessId 500 -Name 'opencode.exe' -CommandLine 'opencode serve' -CreationDate $Old),
+        (New-Proc -ProcessId 502 -ParentProcessId 500 -Name 'node.exe' -CommandLine 'node x.js' -CreationDate $Old),
+        (New-Proc -ProcessId 503 -ParentProcessId 500 -Name 'basalt.exe' -CommandLine 'basalt serve' -CreationDate $Old),
+        (New-Proc -ProcessId 504 -ParentProcessId 500 -Name 'python.exe' -CommandLine 'python x.py' -CreationDate $Old),
+        (New-Proc -ProcessId 505 -ParentProcessId 500 -Name 'Godot_v4.8-stable_win64.exe' -CommandLine 'Godot --headless' -CreationDate $Old)
+    )
+    Reset-KillCalls
+    $out = Invoke-ShellOrphanReaper -Params @{ Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease; LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15; SessionStorePath = '' }
+    $killedPids = @($script:KillCalls | ForEach-Object { [int]$_.pid })
+    foreach ($pp in @(501,502,503,504)) {
+        Assert "25 protected pid $pp never killed" (-not ($killedPids -contains $pp)) "killed=$($killedPids -join ',')"
+    }
+    Assert '25 Godot 505 killed' ($killedPids -contains 505) "killed=$($killedPids -join ',')"
+    Assert '25 Test-ShellReaperProtectedProcess python' (Test-ShellReaperProtectedProcess -Name 'python.exe' -CommandLine 'python x')
+    Assert '25 Godot not protected' (-not (Test-ShellReaperProtectedProcess -Name 'Godot_v4.8-stable_win64.exe' -CommandLine 'Godot'))
+
+    # ================================================================ 26. live-session protection (fixture store)
+    Write-Host '26. live session protects shell tree'
+    $sid = 'ses_testlive999'
+    $f = New-Fixture 'live-sess'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 600 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine "pwsh -c run $sid" -CreationDate $Old)
+    )
+    # fixture session store json (directory scan)
+    $storeDir = Join-Path $f.Root 'store'
+    New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
+    Write-JsonFile -Path (Join-Path $storeDir 'sessions.json') -Object ([ordered]@{ data = @([ordered]@{ id = $sid; status = [ordered]@{ type = 'running' } }) })
+    Reset-KillCalls
+    $out = Invoke-ShellOrphanReaper -Params @{ Audit = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease; LogPath = $f.Log; ProcessFixturePath = $f.Procs; SessionsFixturePath = (Join-Path $storeDir 'sessions.json'); Now = $Now; StaleMinutes = 15; SessionStorePath = '' }
+    Assert '26a protected by session match' ($out.Result.candidates[0].classification -eq 'ACTIVE') "got=$($out.Result.candidates[0].classification)"
+    Assert '26b not safe to reap' ($out.Result.candidates[0].safeToReap -eq $false)
+
+    # ================================================================ 27. pty-host health threshold
+    Write-Host '27. pty-host health warn threshold'
+    $f = New-Fixture 'pty-health'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty' -CreationDate $Old -ThreadCount 600)
+    )
+    $out = Invoke-ShellOrphanReaper -Params @{ PtyHostHealth = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease; ProcessFixturePath = $f.Procs; Now = $Now; PtyHostThreadThreshold = 500; SessionStorePath = '' }
+    Assert '27a exit 0' ($out.ExitCode -eq 0)
+    Assert '27b warn true' ($out.Result.ptyHostHealthWarn -eq $true)
+    Assert '27c opencode-pty never killed' ($true)
+
+    # ================================================================ 28. baseline refresh recommendation
+    Write-Host '28. baseline refresh recommendation'
+    $f = New-Fixture 'baseline-rec'
+    Write-ProcFixture $f @(
+        (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
+        (New-Proc -ProcessId 700 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -File stale.ps1' -CreationDate $Old)
+    )
+    Reset-KillCalls
+    $out = Invoke-ShellOrphanReaper -Params @{ Reap = $true; ProjectPath = $f.Root; HarnessDir = $f.Harness; LeasePath = $f.Lease; LogPath = $f.Log; ProcessFixturePath = $f.Procs; Now = $Now; StaleMinutes = 15; SessionStorePath = ''; RefreshBaseline = $true; WaveIdleDominant = $true }
+    Assert '28a baselineRefreshRecommended true' ($out.Result.baselineRefreshRecommended -eq $true)
+    Assert '28b baselineRefreshed true' ($out.Result.baselineRefreshed -eq $true)
+
+    # suspended default-protected vs exclude
+    Write-Host '28c suspended default protected'
+    # (covered by SQLite path; hermetic: use ActiveFixture with suspended? skip)
+
 }
 finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

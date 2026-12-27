@@ -116,6 +116,48 @@ function Test-BudgetConfig {
     $linesNum = $null
     if ($null -ne $maxLines) { $linesNum = [double]$maxLines }
     Add-Check $Target 'tool_output.max_lines' "<= $($script:MaxLines)" ([string]$maxLines) (($null -ne $linesNum) -and ($linesNum -le $script:MaxLines))
+
+    # Model limit invariant (T938 / #868): for any model entry declaring all
+    # three of context/input/output, input + output must not exceed context.
+    # Capped paid entries use input = context - output (180000 - 16384 = 163616).
+    $modelTargets = New-Object System.Collections.ArrayList
+    $providers = Get-Prop $doc 'providers'
+    if ($null -ne $providers) {
+        foreach ($provProp in $providers.PSObject.Properties) {
+            $provName = $provProp.Name
+            $models = Get-Prop $provProp.Value 'models'
+            if ($null -eq $models) { continue }
+            foreach ($modelProp in $models.PSObject.Properties) {
+                $null = $modelTargets.Add(@{ Provider = $provName; Name = $modelProp.Name; Model = $modelProp.Value })
+            }
+        }
+    }
+    $topModels = Get-Prop $doc 'models'
+    if ($null -ne $topModels) {
+        foreach ($modelProp in $topModels.PSObject.Properties) {
+            $null = $modelTargets.Add(@{ Provider = ''; Name = $modelProp.Name; Model = $modelProp.Value })
+        }
+    }
+    foreach ($mt in $modelTargets) {
+        $limit = Get-Prop $mt.Model 'limit'
+        $ctx = Get-Prop $limit 'context'
+        $inp = Get-Prop $limit 'input'
+        $out = Get-Prop $limit 'output'
+        if ($null -eq $ctx -or $null -eq $inp -or $null -eq $out) { continue }
+        $ctxN = 0.0; $inpN = 0.0; $outN = 0.0
+        [void][double]::TryParse([string]$ctx, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$ctxN)
+        [void][double]::TryParse([string]$inp, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$inpN)
+        [void][double]::TryParse([string]$out, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$outN)
+        $sum = $inpN + $outN
+        $ok = $sum -le $ctxN
+        if ($mt.Provider) {
+            $key = "providers.$($mt.Provider).models.$($mt.Name).limit"
+        } else {
+            $key = "models.$($mt.Name).limit"
+        }
+        $actual = "$inp + $out = $sum"
+        Add-Check $Target $key 'input + output <= context' $actual $ok
+    }
 }
 
 $skipped = New-Object System.Collections.ArrayList

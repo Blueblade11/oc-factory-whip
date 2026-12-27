@@ -75,22 +75,23 @@
     },
     {
       "name": "daily-rules-token-audit",
-      "id": null,
+      "id": "aut_2b507dd19001wRgJe81yTQz3om",
       "cron": "0 9 * * *",
       "shell": "tools/rules-token-audit.ps1",
       "legacyTaskName": null,
       "doc": "docs/workflow/harness-token-hygiene.md",
-      "note": "T523/#682: shell-only 0-model-token read-only audit of always-loaded instruction context; writes dated trend reports under .harness/evidence/token-audit/. Replaces prompt automation aut_2aac3e3d5001AD9EGAAu6z9Cgw (Daily harness-rules token audit). id is filled in by the orchestrator when the OpenCode automation is created; retire the old prompt automation then."
+      "status": "active",
+      "note": "T523/#682: shell-only 0-model-token read-only audit of always-loaded instruction context; writes dated trend reports under .harness/evidence/token-audit/. Replaces prompt automation aut_2aac3e3d5001AD9EGAAu6z9Cgw (Daily harness-rules token audit), paused/retired 2026-12-27. Registered as OpenCode shell cron (id above)."
     },
     {
       "name": "token-spend-alert",
-      "id": null,
+      "id": "aut_2b4f4abb4001qhcmGaXZvuvfrr",
       "cron": "0 6 * * *",
       "shell": "python tools/token-spend-alert.py --json --quiet",
       "legacyTaskName": null,
       "doc": "docs/workflow/token-efficiency.md",
-      "status": "pending-orchestrator-registration",
-      "note": "T918 / #835: zero-token read-only SQLite alert (p90 prompt >150k, daily cost >$5, cache hit <85%). Orchestrator creates the shell cron post-merge and records the returned id here."
+      "status": "active",
+      "note": "T918 / #835: zero-token read-only SQLite alert (p90 prompt >150k, daily cost >$5, cache hit <85%). Registered as OpenCode shell cron (id above)."
     },
     {
       "name": "stale-open-pr-watchdog",
