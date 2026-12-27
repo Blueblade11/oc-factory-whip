@@ -90,18 +90,10 @@ for ($mi = 0; $mi -lt $messages.Count; $mi++) {
     }
     if ([string]$m.type -ne 'assistant') { continue }
     if ($m.PSObject.Properties.Name -contains 'tokens' -and $null -ne $m.tokens) {
-        foreach ($k in @('input', 'output', 'reasoning')) {
+        foreach ($k in @('input', 'output', 'reasoning', 'cache_read', 'cache_write')) {
             if ($m.tokens.PSObject.Properties.Name -contains $k -and $null -ne $m.tokens.$k) {
                 $usage.$k += [long]$m.tokens.$k
             }
-        }
-        if ($m.tokens.PSObject.Properties.Name -contains 'cache' -and $null -ne $m.tokens.cache) {
-            $c = $m.tokens.cache
-            if ($c.PSObject.Properties.Name -contains 'read' -and $null -ne $c.read) { $usage.cache_read += [long]$c.read }
-            if ($c.PSObject.Properties.Name -contains 'write' -and $null -ne $c.write) { $usage.cache_write += [long]$c.write }
-        } else {
-            if ($m.tokens.PSObject.Properties.Name -contains 'cache_read' -and $null -ne $m.tokens.cache_read) { $usage.cache_read += [long]$m.tokens.cache_read }
-            if ($m.tokens.PSObject.Properties.Name -contains 'cache_write' -and $null -ne $m.tokens.cache_write) { $usage.cache_write += [long]$m.tokens.cache_write }
         }
     }
     $parts = @()
@@ -146,7 +138,7 @@ for ($mi = 0; $mi -lt $messages.Count; $mi++) {
             $toolName = [string]$p.name
             $kind = 'tool'
             # Canonical edit/write tool names become explicit code_change events.
-            if (@('edit', 'write', 'patch', 'apply_patch', 'multiedit', 'notebook_edit', 'create', 'delete', 'replace') -contains $toolName.ToLowerInvariant() -and ($status -eq '' -or $status -eq 'success' -or $status -eq 'completed')) {
+            if (@('edit', 'write', 'patch', 'apply_patch', 'multiedit', 'notebook_edit', 'create', 'delete', 'replace') -contains $toolName.ToLowerInvariant()) {
                 $kind = 'code_change'
             }
             $ev = [pscustomobject]@{

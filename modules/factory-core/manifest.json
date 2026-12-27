@@ -41,7 +41,7 @@
     {
       "src": "engine/harness.ps1",
       "dest": "orchestration/harness/harness.ps1",
-      "sha256": "4CA9EDB1D189EED691A4D642B69B429C1C00F235C96730A251F6E506442A1877"
+      "sha256": "AA15C9F7F81DAA3BCB54D66E9B2CF362ACEF35C76BAC7D3D8192C4D00D31DF1D"
     },
     {
       "src": "engine/README.md",

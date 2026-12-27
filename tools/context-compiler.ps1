@@ -295,12 +295,7 @@ else {
                 $out = & $gh issue view $issueNo --repo $repoSlug --json body --jq '.body' 2>$null | Out-String
                 if ($LASTEXITCODE -eq 0 -and $out.Trim()) {
                     $issueText = $out.TrimEnd("`r", "`n")
-                    $issueSha = Get-TextSha256 $issueText
-                    $issueArtifactDir = Join-Path $HarnessFull 'evidence/issue-bodies'
-                    if (-not (Test-Path -LiteralPath $issueArtifactDir)) { New-Item -ItemType Directory -Force -Path $issueArtifactDir | Out-Null }
-                    $issueArtifactPath = Join-Path $issueArtifactDir ($issueSha + '.md')
-                    if (-not (Test-Path -LiteralPath $issueArtifactPath -PathType Leaf)) { [System.IO.File]::WriteAllText($issueArtifactPath, $issueText, $Utf8NoBom) }
-                    $issueSource = Get-SourceRelPath $issueArtifactPath
+                    $issueSource = "gh:issue://$repoSlug#$issueNo"
                     $issueRec = New-InputRecord -Key 'issue-body' -RelPath $issueSource -Content $issueText
                     $inputs += $issueRec
                     $inputMap['issue-body'] = $issueRec

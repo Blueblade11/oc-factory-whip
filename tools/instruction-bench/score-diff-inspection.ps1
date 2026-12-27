@@ -285,10 +285,6 @@ function Test-DiffInspectionPycacheCleanupOnly {
 
 function Test-DiffInspectionCodeChange {
     param([object]$Event)
-    if ($Event.PSObject.Properties.Name -contains 'tool_status') {
-        $ts = [string]$Event.tool_status
-        if (-not [string]::IsNullOrWhiteSpace($ts) -and $ts -ne 'success' -and $ts -ne 'completed') { return $false }
-    }
     $kind = [string]$Event.kind
     $tool = ([string]$Event.tool).ToLowerInvariant()
     if ($Event.PSObject.Properties.Name -contains 'mutates_files' -and $Event.mutates_files -eq $true) { return $true }
