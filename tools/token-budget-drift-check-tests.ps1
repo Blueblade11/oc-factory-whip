@@ -39,7 +39,9 @@ $work = Join-Path $env:TEMP ('token-budget-drift-tests-' + [guid]::NewGuid().ToS
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 function Write-Fixture {
-    param([string]$Name, [string]$Buffer = '10%', $Keep = 8000, $MaxBytes = 8192, $MaxLines = 150, [switch]$OmitToolOutput)
+    param([string]$Name, [string]$Buffer = '10%', $Keep = 8000, $MaxBytes = 8192, $MaxLines = 150, [switch]$OmitToolOutput,
+          $ModelContext = $null, $ModelInput = $null, $ModelOutput = $null,
+          [string]$ModelName = 'm1', [string]$ProviderName = 'p1')
     $path = Join-Path $work $Name
     $compaction = [ordered]@{
         auto       = $true
@@ -55,7 +57,22 @@ function Write-Fixture {
     if (-not $OmitToolOutput) {
         $doc['tool_output'] = [ordered]@{ max_lines = $MaxLines; max_bytes = $MaxBytes }
     }
-    [System.IO.File]::WriteAllText($path, ($doc | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    if ($null -ne $ModelContext) {
+        $doc['providers'] = [ordered]@{
+            $ProviderName = [ordered]@{
+                models = [ordered]@{
+                    $ModelName = [ordered]@{
+                        limit = [ordered]@{
+                            context = [int]$ModelContext
+                            input   = [int]$ModelInput
+                            output  = [int]$ModelOutput
+                        }
+                    }
+                }
+            }
+        }
+    }
+    [System.IO.File]::WriteAllText($path, ($doc | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
     return $path
 }
 
@@ -105,6 +122,38 @@ try {
     $noTool = Write-Fixture 'no-tool-output.json' -OmitToolOutput
     $r = Invoke-Checker @{ TemplatePath = $noTool; SkipLive = $true; Json = $true }
     Assert 'B5 missing tool_output block flags both tool keys' ($r.Code -eq 1 -and @($r.Json.checks | Where-Object { -not $_.ok }).Count -eq 2) $r.Output
+
+    # E. model limit invariant (input + output <= context)
+    $validModel = Write-Fixture 'model-valid.json' -ModelContext 100 -ModelInput 70 -ModelOutput 20
+    $r = Invoke-Checker @{ TemplatePath = $validModel; SkipLive = $true; Json = $true }
+    $modelChecks = @($r.Json.checks | Where-Object { $_.key -like '*.limit' })
+    Assert 'E1 valid model entry passes' ($r.Code -eq 0 -and $modelChecks.Count -eq 1 -and $modelChecks[0].ok) $r.Output
+
+    $boundaryModel = Write-Fixture 'model-boundary.json' -ModelContext 100 -ModelInput 80 -ModelOutput 20
+    $r = Invoke-Checker @{ TemplatePath = $boundaryModel; SkipLive = $true; Json = $true }
+    $modelChecks = @($r.Json.checks | Where-Object { $_.key -like '*.limit' })
+    Assert 'E2 boundary (input+output == context) passes' ($r.Code -eq 0 -and $modelChecks.Count -eq 1 -and $modelChecks[0].ok) $r.Output
+
+    $violModel = Write-Fixture 'model-violation.json' -ModelContext 100 -ModelInput 90 -ModelOutput 20
+    $r = Invoke-Checker @{ TemplatePath = $violModel; SkipLive = $true; Json = $true }
+    $failedKeys = @()
+    if ($null -ne $r.Json) { $failedKeys = @($r.Json.checks | Where-Object { -not $_.ok } | ForEach-Object { $_.key }) }
+    Assert 'E3 violating model entry flagged' ($r.Code -eq 1 -and $r.Json.verdict -eq 'DRIFT' -and ($failedKeys | Where-Object { $_ -like '*.limit' }).Count -ge 1) $r.Output
+
+    # top-level models shape also supported
+    $topDoc = [ordered]@{
+        '$schema' = 'https://opencode.ai/config.json'
+        default_agent = 'orchestrator'
+        compaction = [ordered]@{ auto = $true; background = $true; buffer = '10%'; keep = [ordered]@{ tokens = 8000 } }
+        tool_output = [ordered]@{ max_lines = 150; max_bytes = 8192 }
+        models = [ordered]@{
+            'm2' = [ordered]@{ limit = [ordered]@{ context = 50; input = 40; output = 20 } }
+        }
+    }
+    $topPath = Join-Path $work 'model-top.json'
+    [System.IO.File]::WriteAllText($topPath, ($topDoc | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
+    $r = Invoke-Checker @{ TemplatePath = $topPath; SkipLive = $true; Json = $true }
+    Assert 'E4 top-level model violation flagged' ($r.Code -eq 1 -and @($r.Json.checks | Where-Object { -not $_.ok -and $_.key -like 'models.*.limit' }).Count -eq 1) $r.Output
 
     # C. live config presence modes
     $missingLive = Join-Path $work 'does-not-exist.json'
