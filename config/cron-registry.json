@@ -81,6 +81,16 @@
       "legacyTaskName": null,
       "doc": "docs/workflow/harness-token-hygiene.md",
       "note": "T523/#682: shell-only 0-model-token read-only audit of always-loaded instruction context; writes dated trend reports under .harness/evidence/token-audit/. Replaces prompt automation aut_2aac3e3d5001AD9EGAAu6z9Cgw (Daily harness-rules token audit). id is filled in by the orchestrator when the OpenCode automation is created; retire the old prompt automation then."
+    },
+    {
+      "name": "token-spend-alert",
+      "id": null,
+      "cron": "0 6 * * *",
+      "shell": "python tools/token-spend-alert.py --json --quiet",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/token-efficiency.md",
+      "status": "pending-orchestrator-registration",
+      "note": "T918 / #835: zero-token read-only SQLite alert (p90 prompt >150k, daily cost >$5, cache hit <85%). Orchestrator creates the shell cron post-merge and records the returned id here."
     }
   ]
 }

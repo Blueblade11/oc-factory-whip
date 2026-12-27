@@ -19,6 +19,7 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | `grant-new-repo-access` | `aut_2a7cf602b001PIJBkMWywCBCcS` | `0 9 * * *` | `tools/grant-new-repo-access.ps1` | `grant-new-repo-access` | [`github-identity.md`](github-identity.md) |
 | `time-routed-model-boundary` | `aut_2a7cf60310014cXQ7NcsJmVusj` | `1 1,4,6,10 * * 1-5` | `tools/model-schedule/set-time-routed-model.ps1 -AtBoundary` | `Time-Routed Model Boundary` | [`../model-time-routing.md`](../model-time-routing.md) §Scheduled trigger |
 | `adapter-model-fallback` | `aut_2a7cf6035001Qd3BH3z7DbB7s8` | `*/5 * * * *` | `tools/perry-fallback.ps1 -Quiet` | `Adapter Model Fallback` | [`model-fallback-adapter.md`](model-fallback-adapter.md) |
+| `token-spend-alert` *(pending registration)* | *(assigned on create)* | `0 6 * * *` | `python tools/token-spend-alert.py --json --quiet` | *(new)* | [`token-efficiency.md`](token-efficiency.md) |
 | `daily-rules-token-audit` | *(pending orchestrator create)* | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
 
 Inspect live state with `tools.automation.list` (Code Mode) or
@@ -53,6 +54,10 @@ Inspect live state with `tools.automation.list` (Code Mode) or
   writes; any rules change is a repo PR with G7 owner review. The registry
   `id` stays `null` until the orchestrator creates the OpenCode automation
   and retires the old prompt automation.
+- `token-spend-alert` (T918 / #835) is listed as **pending registration**
+  (`id: null` in the JSON registry). The orchestrator creates the daily
+  zero-token shell cron after merge and records the returned automation id;
+  see [`token-efficiency.md`](token-efficiency.md).
 
 ## Migrating the other machine
 
