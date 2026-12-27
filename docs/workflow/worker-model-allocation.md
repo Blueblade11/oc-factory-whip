@@ -165,7 +165,7 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
   `BLOCK`, exit 3); an unreachable/key-missing Basalt fails closed with the same BLOCK. Matching-resident
   requests and remote models pass; calls with no requested model keep the legacy host-load-only 0/2 contract.
   Callers that know the model pass it through (`tools/auto-dispatch.ps1`, `tools/agent-budget.ps1
-  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` refuses
+  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\<user>\llama-swap\llama-gpu-guard.ps1` refuses
   llama-server spawn while a resident is occupied (loaded/loading/active/resident/running), and the read-only
   `tools/basalt-resident-watchdog.ps1` alerts (exit 2 + log line, never kills/unloads) when a resident is
   occupied AND a `llama-server` process is running.

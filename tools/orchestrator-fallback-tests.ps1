@@ -395,7 +395,7 @@ try {
     # ---- T17: shipped tool carries no host inference identity ---------------
     Write-Host 'T17 shipped tool carries no host inference identity'
     $toolText = [System.IO.File]::ReadAllText($scriptPath)
-    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\Blu', 'USERPROFILE')
+    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\<user>', 'USERPROFILE')
     foreach ($hp in $hostIdPatterns) {
         $found = [regex]::Matches($toolText, $hp, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
         Assert "T17 no '$hp'" ($found.Count -eq 0) "found $($found.Count)"

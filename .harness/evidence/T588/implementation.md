@@ -44,7 +44,7 @@ Branch: worktree-implementer-vhhbgo (from origin/main b848c329)
      intentionally expect GPU-local candidates; module manifest digests
      refreshed.
 
-3. Host files (C:\Users\Blu\llama-swap)
+3. Host files (C:\Users\<user>\llama-swap)
    - `llama-gpu-guard.ps1`: pre-start guard (`-Check`/`-WhatIf` supported).
      Reads Basalt `/v1/models`; loaded/loading -> logs `[REFUSE]` to
      `gpu-guard.log` and exits 3 WITHOUT launching; probe failure fail-closed

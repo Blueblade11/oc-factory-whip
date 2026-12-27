@@ -24,7 +24,7 @@
     "supports_system_role": true,
     "supports_preserve_reasoning": true
   },
-  "model_path": "C:\\Users\\Blu\\Basalt-Ada\\models\\Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt",
+  "model_path": "C:\\Users\\<user>\\Basalt-Ada\\models\\Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt",
   "build_info": "basalt 0.10.0",
   "basalt": {
     "version": "0.10.0",

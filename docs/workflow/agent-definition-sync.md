@@ -11,7 +11,7 @@ a deployed, host-specific mirror - never the source of truth.**
 
 | Artifact | Canonical (repo) | Deployed (host) | Notes |
 |---|---|---|---|
-| Resident prompt | `config/AGENTS.md` | `C:\Users\Blu\.config\opencode\AGENTS.md` | Shipped file must stay portable; host identity enters only at deploy. |
+| Resident prompt | `config/AGENTS.md` | `C:\Users\<user>\.config\opencode\AGENTS.md` | Shipped file must stay portable; host identity enters only at deploy. |
 | Full rule reference | `skills/harness-rules/SKILL.md` | `<live>\skills\harness-rules\SKILL.md` | On-demand skill; part of the canonical rule set. |
 | Agent role definitions | `modules/factory-agents/agents/*.md` | `<live>\agents\*.md` | G7 path: explicit human review/merge. |
 | Policies and procedures | `docs/workflow/*.md` | - | Portable where possible. |
@@ -118,7 +118,7 @@ accepted canonical baseline.
 
 - id: D524
 - context: Rules live in both `D:\oc-factory-whip` (versioned) and
-  `C:\Users\Blu\.config\opencode` (live). Without a declared source, edits made
+  `C:\Users\<user>\.config\opencode` (live). Without a declared source, edits made
   live are lost on the next deploy, and repo edits never reach the running
   orchestrator.
 - question: Which location is the canonical source of agent definitions and
