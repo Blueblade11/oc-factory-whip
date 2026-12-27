@@ -56,7 +56,9 @@ $script:RootModuleDriftCompatPairs = @(
     @{ Old = 'config\AGENTS.md'; New = 'modules\factory-config\config\AGENTS.md' },
     @{ Old = 'config\opencode.json.template'; New = 'modules\factory-config\template\opencode.json.template' },
     @{ Old = 'config\profile.schema.json'; New = 'modules\factory-config\schema\profile.schema.json' },
-    @{ Old = 'config\profiles\legacy-basalt.json'; New = 'modules\factory-config\profiles\legacy-basalt.json' },
+    # NOTE (T345/#426 via T583): config\profiles\legacy-basalt.json has NO module
+    # counterpart anymore - it is an explicit opt-in host profile, never shipped by
+    # the factory-config manifest (docs/host-profiles/README.md).
     @{ Old = 'config\local\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\local-README.md' },
     @{ Old = 'config\local\llama-swap\README.md'; New = 'modules\factory-adapters\adapters\llama-swap\README.md' },
     @{ Old = 'config\local\llama-swap\swap.yaml'; New = 'modules\factory-adapters\adapters\llama-swap\swap.yaml' },
@@ -128,7 +130,7 @@ function Test-RootModuleDrift {
         $fixes += "Refresh manifest digests with LF-normalized Get-FactoryFileSha256 (never raw Get-FileHash on CRLF checkouts)."
     }
 
-    # (c) compat-copy drift across the 18 pairs.
+    # (c) compat-copy drift across the root/module compat pairs.
     $driftFound = $false
     foreach ($pair in @($CompatPairs)) {
         $oldPath = Join-Path $RepoRoot $pair.Old

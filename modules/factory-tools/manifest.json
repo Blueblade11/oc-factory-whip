@@ -19,7 +19,7 @@
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "2E58E88D5E2A6B4CE08325219D42AA55B3C6F5BD5DBBFAD945E820AD126A3BE7"
+      "sha256": "DD4431C825229F2305D68C3E1445280D8EC3E94A0592BA09DA6551CE8E26493B"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "CEEE4FDCB74D56BC3A07D5E8265A84B8DFE2DB104750F10C31734C39F5538778"
+      "sha256": "1489F83AC5047E74116D3E3C9797A17914D9CEE2ACFE6BD9313115EE02021D1C"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -124,7 +124,7 @@
     {
       "src": "tools/factory-project-tests.ps1",
       "dest": "tools/factory-project-tests.ps1",
-      "sha256": "74803D722FBF9C81CE519CE07A39A0EE478D854CBD1D1D6B3B5F27AE507529A4"
+      "sha256": "D83CE4E198336369490FEF641C128D497E746A756672B415125FCDDF251145E2"
     },
     {
       "src": "tools/factory.ps1",
@@ -249,7 +249,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "565E8F978896E0B9C6F855F91ACC6309FC3684217A4B704AEB8559DABFA24BF6"
+      "sha256": "AB371FB1FE84BA9A7FB6BB68A0BF272A21A754C0B606D4520CCE64C4BA8E1417"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -354,7 +354,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "43EF4FDBFC26DCFD782D78999094686851D3A8747FA7BDD3AD74362668C84AF2"
+      "sha256": "6DAE65D5DE72EC622F32A9EA38A583C0FCEF10CABE1F3588023CE436456697B6"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -364,7 +364,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "3B35B780344A22FEF58B8D24828251B718A5A9DA5619F6946D9594058350A920"
+      "sha256": "A697DE2B8E56E67021B29C8E7BF721B2C27233BB0E99FB3D834AFA9F6E51F603"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
@@ -385,6 +385,21 @@
       "src": "tools/z-delegation-gate.ps1",
       "dest": "tools/z-delegation-gate.ps1",
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
+    },
+    {
+      "src": "tools/duplicate-dispatch-guard-tests.ps1",
+      "dest": "tools/duplicate-dispatch-guard-tests.ps1",
+      "sha256": "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
+    },
+    {
+      "src": "tools/duplicate-dispatch-guard.ps1",
+      "dest": "tools/duplicate-dispatch-guard.ps1",
+      "sha256": "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
+    },
+    {
+      "src": "tools/task-complete-guard.ps1",
+      "dest": "tools/task-complete-guard.ps1",
+      "sha256": "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
     }
   ]
 }

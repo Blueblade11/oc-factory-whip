@@ -3,7 +3,10 @@
 # Shipped defaults are provider-neutral: NO provider, model, endpoint, port, key
 # path or user path is baked into this script or the portable config template
 # (T340/#417 FU-02, #424). Host inference identity enters only via:
-#   (a) a host profile (-Profile, config/profile.schema.json),
+#   (a) a host profile (-Profile, config/profile.schema.json) - host profiles are
+#       OPT-IN artifacts, never shipped as factory-config module defaults; the
+#       factory-config manifest installs only generic, provider-agnostic config
+#       (see docs/host-profiles/README.md),
 #   (b) an existing live opencode.json with provider/model (live user config), or
 #   (c) explicitly installed adapters / explicit caller parameters.
 # Without any of those, bootstrap FAILS CLOSED with a "no host profile" message
