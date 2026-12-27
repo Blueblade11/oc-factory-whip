@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'worker-model-config.ps1'

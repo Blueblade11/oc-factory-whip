@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Human-facing config CLI for worker model routing (T962 / #914).
 
