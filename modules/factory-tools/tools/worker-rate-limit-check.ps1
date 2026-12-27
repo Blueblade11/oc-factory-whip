@@ -27,6 +27,15 @@
     to [1, CooldownMinutes]). -SkipDetection disables the session scan (manual
     marking / tests).
 
+    Free-tier timeout monitoring (owner 2026-12-19): running subagent sessions
+    on eligible+free registry models whose last message/tool activity is
+    older than -TimeoutMinutes (default 20; 0 disables) are cooled off for
+    -CooldownMinutes and omitted from the next selector chain, so sequential
+    dispatch rotates to the next free model. Only free-tier models from the
+    infinite-quota eligibility registry are time-monitored; explicit 429
+    detection still covers all models. A stalled free-tier session is not
+    killed or interrupted by the timeout monitor itself.
+
     Outputs a JSON summary (checked_at, sessions_scanned, detected models,
     cooled models, active cooldowns, and next_selection - a selector preview
     invoked with -NoRotationAdvance -SkipLocalProbe showing the next-priority
@@ -62,6 +71,7 @@ param(
     [string]$CooldownStatePath = $null,
     [int]$CooldownMinutes = 60,
     [int]$LookbackMinutes = 15,
+    [int]$TimeoutMinutes = 20,            # free-tier no-progress timeout (0 disables)
     [string]$Now = $null,
     [string]$OpenCodeBin = $null,
     [string]$SessionsFixturePath = $null,
@@ -120,9 +130,18 @@ $maxCoolSeconds = $CooldownMinutes * 60
 if ($MarkTimeoutMinutes -lt 1) { $MarkTimeoutMinutes = 1 }
 if ($MarkTimeoutMinutes -gt $CooldownMinutes) { $MarkTimeoutMinutes = $CooldownMinutes }
 if ($LookbackMinutes -lt 1) { $LookbackMinutes = 1 }
+if ($TimeoutMinutes -lt 0) { $TimeoutMinutes = 0 }
 $lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
+$timeoutStart = $utc.AddMinutes(-1 * $TimeoutMinutes)
 if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
 if (-not $SelectScript) { $SelectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+# Default registry path so the scheduled task (which passes no -RegistryDir)
+# still discovers the eligible+free tier for timeout monitoring. Tests pass an
+# explicit hermetic fixture directory.
+if (-not $RegistryDir) {
+    $defaultRegDir = Join-Path $repoRoot 'docs\registries\worker-models'
+    if (Test-Path -LiteralPath (Join-Path $defaultRegDir 'infinite-quota-registry.json')) { $RegistryDir = $defaultRegDir }
+}
 
 # --- load existing cooldown state (tolerant; corrupt resets to empty) ---
 $models = @{}
@@ -159,6 +178,39 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
 
 $newCooledKeys = New-Object System.Collections.Generic.List[string]
 $notes = New-Object System.Collections.Generic.List[string]
+
+# --- eligible+free models from the registry (tier-derived, never hard-coded) ---
+$freeTierModels = @{}
+if ($RegistryDir) {
+    $regPath = Join-Path $RegistryDir 'infinite-quota-registry.json'
+    if (Test-Path -LiteralPath $regPath) {
+        $maxRegistryAge = 7
+        $cheapAudit = Join-Path $RegistryDir 'cheaper-models-audit.json'
+        if (Test-Path -LiteralPath $cheapAudit) {
+            try { $maxRegistryAge = [int]([System.IO.File]::ReadAllText($cheapAudit) | ConvertFrom-Json).max_age_days } catch { }
+        }
+        try {
+            $regObj = [System.IO.File]::ReadAllText($regPath) | ConvertFrom-Json
+            if ($regObj.max_age_days) { $maxRegistryAge = [int]$regObj.max_age_days }
+            foreach ($e in @($regObj.entries)) {
+                if ($e.eligibility_status -ne 'eligible') { continue }
+                if ($e.type -and $e.type -ne 'chat') { continue }
+                $mid = [string]$e.model_id
+                $prov = [string]$e.provider
+                if (-not $mid -or -not $prov) { continue }
+                $ts = $e.last_verified_at
+                if (-not $ts) { $ts = $e.retrieved_at }
+                $verified = ConvertTo-UtcOrNull $ts
+                if (-not $verified) { continue }
+                # eligible+fresh only (same freshness rule as the selector)
+                if ($verified -lt $utc.AddDays(-1 * $maxRegistryAge)) { continue }
+                $freeTierModels["$prov/$mid"] = $true
+            }
+        } catch {
+            $notes.Add("free-tier registry unreadable; timeout monitor disabled ($regPath)")
+        }
+    }
+}
 
 function Get-CoolSeconds {
     param([double]$RetryMs)
@@ -277,6 +329,8 @@ function Get-MessageId {
 
 $sessionsScanned = 0
 $rateLimitsDetected = 0
+$timeoutsDetected = 0
+$stalledSessions = New-Object System.Collections.Generic.List[object]
 $scannedIds = New-Object System.Collections.Generic.List[string]
 $activeIds = @()
 # Read-only directive inputs (D-224 / #342): rate-limit events + first user
@@ -351,6 +405,49 @@ if (-not $SkipDetection) {
         $sessionsScanned++
         $scannedIds.Add($sid)
         $sessionById[$sid] = $s
+
+        # --- free-tier no-progress timeout: cool a stalled free model so the
+        #     selector rotates to the next one; no session is killed or interrupted. ---
+        if ($TimeoutMinutes -gt 0 -and $freeTierModels.Count -gt 0 -and $isActive -and $s.parentID) {
+            $tMid = $null; $tPid = $null
+            if ($s.model) { $tMid = [string]$s.model.id; $tPid = [string]$s.model.providerID }
+            $tModelKey = "$tPid/$tMid"
+            if ($freeTierModels.ContainsKey($tModelKey)) {
+                $alreadyCooled = $false
+                if ($models.ContainsKey($tModelKey)) {
+                    $existingUntil = ConvertTo-UtcOrNull $models[$tModelKey].cool_off_until
+                    if ($existingUntil -and $existingUntil -gt $utc) { $alreadyCooled = $true }
+                }
+                if (-not $alreadyCooled) {
+                    # latest activity = newest message time, else session.time.updated
+                    $lastActivity = $null
+                    if ($msgResp -and $msgResp.data) {
+                        foreach ($tm in @($msgResp.data)) {
+                            if ($tm -and $tm.time) {
+                                foreach ($tk in @('completed', 'streamed', 'firstToken', 'updated', 'created')) {
+                                    $tv = ConvertFrom-EpochMs $tm.time.$tk
+                                    if ($tv -and (-not $lastActivity -or $tv -gt $lastActivity)) { $lastActivity = $tv }
+                                }
+                            }
+                        }
+                    }
+                    if (-not $lastActivity -and $s.time -and $s.time.updated) { $lastActivity = ConvertFrom-EpochMs $s.time.updated }
+                    if (-not $lastActivity) { $lastActivity = $utc }
+                    if ($lastActivity -lt $timeoutStart) {
+                        Add-Cooldown -ModelId $tModelKey -RetryAfterMs 0 -Source "timeout:$sid" -Status $null
+                        $timeoutsDetected++
+                        $stalledSessions.Add([pscustomobject]@{
+                            session = $sid
+                            model = $tModelKey
+                            last_activity = (Iso $lastActivity)
+                            timeout_minutes = $TimeoutMinutes
+                        })
+                        $notes.Add("free-tier timeout: $sid on $tModelKey idle since $(Iso $lastActivity); cooled for rotation (session untouched)")
+                    }
+                }
+            }
+        }
+
         if (-not $msgResp -or -not $msgResp.data) { continue }
 
         foreach ($msg in @($msgResp.data)) {
@@ -443,8 +540,11 @@ $stateObj = [ordered]@{
     last_check = [ordered]@{
         checked_at = $checkedAt
         lookback_minutes = $LookbackMinutes
+        timeout_minutes = $TimeoutMinutes
         sessions_scanned = $sessionsScanned
         rate_limits_detected = $rateLimitsDetected
+        timeouts_detected = $timeoutsDetected
+        stalled_sessions = $stalledSessions.ToArray()
         cooled_this_check = $cooledThis
     }
     models = $modelsOut
@@ -667,9 +767,12 @@ $result = [ordered]@{
     checked_at = $checkedAt
     cooldown_minutes = $CooldownMinutes
     lookback_minutes = $LookbackMinutes
+    timeout_minutes = $TimeoutMinutes
     sessions_scanned = $sessionsScanned
     scanned_sessions = @($scannedIds)
     rate_limits_detected = $rateLimitsDetected
+    timeouts_detected = $timeoutsDetected
+    stalled_sessions = $stalledSessions.ToArray()
     cooled_this_check = $cooledThis
     active_cooldowns = $activeList
     next_selection = $nextSelection
