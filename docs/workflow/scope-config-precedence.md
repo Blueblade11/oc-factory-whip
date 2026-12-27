@@ -6,7 +6,7 @@
 
 ```
 built-in defaults
-  -> L1 global      C:\Users\Blu\.config\opencode\opencode.json          (user machine)
+  -> L1 global      C:\Users\<user>\.config\opencode\opencode.json          (user machine)
        -> L2 project    <repo>\opencode.json
             -> L3 workspace  <repo>\.opencode\opencode.jsonc (highest precedence)
 ```

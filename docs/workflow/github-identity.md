@@ -15,7 +15,7 @@ Oscar's Git identity (global config, verified 2026-12-14):
 
 ```
 user.name  = Oscar
-user.email = oscar.oc.harness@protonmail.com
+user.email = oscar@example.invalid
 ```
 
 No repository-level identity overrides exist in `oc-factory-whip` (checked
