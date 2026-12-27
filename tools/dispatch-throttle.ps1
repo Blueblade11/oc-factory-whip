@@ -370,6 +370,355 @@ function Get-DispatchChildCostProfile {
     }
 }
 
+# T946 / #873: dispatch task-weight classifier inputs. Pure and hermetic:
+# task metadata (agent role, taskKind, verify stages, files, optional explicit
+# resourceClass) + selected/requested model locality (selected_category,
+# local-vs-remote, resident_conflict) -> predicted weight class. No gate
+# verdict/threshold consumes it yet.
+#
+# Profiles reuse observed thread sizes (DispatchChildCostProfiles) + conservative
+# RAM estimates (MB): light 2t/128MB, standard 16t/1024MB, heavy 24t/2048MB,
+# harness 24t/2048MB, godot 38t/2048MB, serve 12t/512MB, local GPU model
+# 24t/12288MB (basalt.exe observed 10.7GB, 2026-12-23 evidence).
+#
+# Fail-closed contract:
+#   * heavy metadata signals (godot/harness files, godot/harness/serve/heavy
+#     taskKind, local build/test/runtime verify stages 3/4/5) -> heavy;
+#   * local model (selected_category local, local/gpu flags, llama-local/basalt/
+#     qwen3.5 model tokens, resident_conflict) -> heavy;
+#   * read-only/doc/plan metadata -> light (local model still wins heavy);
+#   * coding metadata with no heavy build/test + remote model -> light;
+#   * coding with unknown model locality -> standard (never light);
+#   * unknown/ambiguous metadata -> standard (never light);
+#   * explicit resourceClass can only RAISE the class; unknown floors at
+#     standard; `light` never downgrades a computed standard/heavy task. There
+#     is deliberately no -ChildKind parameter: a caller cannot claim light.
+$script:DispatchTaskWeightProfiles = [ordered]@{
+    light      = @{ CostClass = 'light';    Threads = 2;  RamMB = 128 }
+    standard   = @{ CostClass = 'standard'; Threads = 16; RamMB = 1024 }
+    heavy      = @{ CostClass = 'heavy';    Threads = 24; RamMB = 2048 }
+    harness    = @{ CostClass = 'heavy';    Threads = 24; RamMB = 2048 }
+    godot      = @{ CostClass = 'heavy';    Threads = 38; RamMB = 2048 }
+    serve      = @{ CostClass = 'heavy';    Threads = 12; RamMB = 512 }
+    localmodel = @{ CostClass = 'heavy';    Threads = 24; RamMB = 12288 }
+}
+$script:DispatchWeightReadOnlyRoles = @('explore', 'plan', 'documenter', 'doc', 'docs', 'review', 'reviewer')
+$script:DispatchWeightCodingRoles = @('implementer', 'general', 'verifier', 'orchestrator', 'time-routed', 'code', 'coding', 'worker', 'developer')
+$script:DispatchWeightDocKinds = @('doc-only', 'docs', 'doc', 'documentation', 'prose')
+$script:DispatchWeightPlanKinds = @('plan', 'planning', 'read-only', 'readonly', 'explore', 'review')
+$script:DispatchWeightCodingKinds = @('code', 'coding', 'implement', 'feature')
+$script:DispatchWeightHeavyKinds = @('heavy', 'build', 'builds', 'test', 'tests', 'testing', 'integration', 'e2e', 'suite', 'suites')
+$script:DispatchWeightLocalKinds = @('local', 'gpu', 'gpu-local', 'local-model')
+$script:DispatchWeightRemoteProviders = @('opencode-go', 'commandcode', 'vercel', 'deepseek', 'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'groq', 'mistral', 'fireworks', 'together', 'xai')
+
+function Get-DispatchWeightField {
+    # Case-insensitive field read over hashtable/IDictionary/PSCustomObject; $null when absent.
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) {
+                if ([string]$k -ieq $n) { return $Object[$k] }
+            }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) {
+                if ($p.Name -ieq $n) { return $p.Value }
+            }
+        }
+    }
+    return $null
+}
+
+function ConvertTo-DispatchWeightList {
+    # Normalise a scalar/array/list input (comma/semicolon or whitespace separated) to string[].
+    param($Value, [string]$Separator = '[,;]+')
+    $out = @()
+    if ($null -eq $Value) { return @() }
+    if ($Value -is [string]) {
+        foreach ($tok in ($Value -split $Separator)) { if ($tok -and $tok.Trim()) { $out += $tok.Trim() } }
+    } else {
+        foreach ($item in @($Value)) {
+            if ($null -eq $item) { continue }
+            if ($item -is [string]) {
+                foreach ($tok in ($item -split $Separator)) { if ($tok -and $tok.Trim()) { $out += $tok.Trim() } }
+            } else { $out += ([string]$item).Trim() }
+        }
+    }
+    return @($out)
+}
+
+function Test-DispatchWeightTruthy {
+    # bool/string truthiness without [bool]'false' === $true pitfalls.
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return (-not (@('false', '0', 'no', 'none', 'null') -contains $s))
+    }
+    return [bool]$Value
+}
+
+function Test-DispatchWeightResidentConflict {
+    # Resident-conflict signal: scalar true/truthy string, or an object with an
+    # explicit conflict flag/reason. A full worker-model-select resident_conflict
+    # probe (gpu_local_opt_in/excluded present) reports excluded local candidates
+    # even when a remote model was selected - its reason alone is NOT a conflict
+    # for the selected task model, so it is ignored here.
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool] -or $Value -is [string] -or $Value -is [ValueType]) { return (Test-DispatchWeightTruthy $Value) }
+    if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($n in @('conflict', 'blocked', 'active', 'swapped_local', 'swappedLocal', 'selected_local', 'local_fallback', 'fallback_to_local')) {
+            $v = Get-DispatchWeightField -Object $Value -Names @($n)
+            if ($null -ne $v -and (Test-DispatchWeightTruthy $v)) { return $true }
+        }
+        $reason = Get-DispatchWeightField -Object $Value -Names @('reason', 'message', 'detail')
+        if ($null -ne $reason -and (Test-DispatchWeightTruthy $reason)) {
+            $probeShape = (Get-DispatchWeightField -Object $Value -Names @('gpu_local_opt_in', 'excluded'))
+            if ($null -eq $probeShape) { return $true }
+        }
+        return $false
+    }
+    return $false
+}
+
+function Test-DispatchWeightLocalModelText {
+    # Local model/provider tokens (aligned with dispatch-gate Get-DispatchResidencyTarget
+    # + worker-model-select local bucket: llama-local / llama-swap / basalt / qwen3.5).
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-DispatchWeightGpuLocalText {
+    # GPU-spawning local model tokens: category local bucket + llama-local/qwen3.5/basalt.
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)') { return $true }
+    return $false
+}
+
+function Get-DispatchTaskWeight {
+    # T946 / #873: pure task-metadata + model-locality -> dispatch weight classifier.
+    # Returns { class, predictedCpuThreads, predictedRamMB, gpuLocal, localModel, source }.
+    # See the fail-closed contract above DispatchTaskWeightProfiles. No gate
+    # verdict/threshold uses this yet (follow-up policy task).
+    [CmdletBinding()]
+    param(
+        $Task = $null,
+        [string]$Agent = '',
+        [string]$TaskKind = '',
+        $Verify = @(),
+        $Files = @(),
+        [string]$ResourceClass = '',
+        $ModelLocality = $null,
+        [string]$SelectedModel = '',
+        [string]$SelectedCategory = '',
+        [string]$ModelProvider = '',
+        $LocalModel = $null,
+        $GpuLocal = $null,
+        $ResidentConflict = $null,
+        [string]$Locality = ''
+    )
+    # --- task metadata ------------------------------------------------------
+    if ($null -ne $Task) {
+        if (-not $Agent) { $v = Get-DispatchWeightField $Task @('agent', 'assignedAgent', 'role'); if ($null -ne $v) { $Agent = [string]$v } }
+        if (-not $TaskKind) { $v = Get-DispatchWeightField $Task @('taskKind', 'task_kind'); if ($null -ne $v) { $TaskKind = [string]$v } }
+        if (@($Verify).Count -eq 0) { $v = Get-DispatchWeightField $Task @('verify', 'verifyStages', 'verify_stages'); if ($null -ne $v) { $Verify = $v } }
+        if (@($Files).Count -eq 0) { $v = Get-DispatchWeightField $Task @('files', 'claimedFiles'); if ($null -ne $v) { $Files = $v } }
+        if (-not $ResourceClass) { $v = Get-DispatchWeightField $Task @('resourceClass', 'resource_class', 'weightClass'); if ($null -ne $v) { $ResourceClass = [string]$v } }
+    }
+    # --- model locality (object/list output or explicit fields) -------------
+    if ($ModelLocality -is [string]) {
+        if (-not $Locality) { $Locality = [string]$ModelLocality }
+    } elseif ($null -ne $ModelLocality) {
+        if (-not $SelectedModel) { $v = Get-DispatchWeightField $ModelLocality @('selected_model', 'model', 'requested_model', 'requestedModel'); if ($null -ne $v) { $SelectedModel = [string]$v } }
+        if (-not $SelectedCategory) { $v = Get-DispatchWeightField $ModelLocality @('selected_category', 'category'); if ($null -ne $v) { $SelectedCategory = [string]$v } }
+        if (-not $ModelProvider) { $v = Get-DispatchWeightField $ModelLocality @('provider', 'selected_provider'); if ($null -ne $v) { $ModelProvider = [string]$v } }
+        if ($null -eq $LocalModel) { $LocalModel = Get-DispatchWeightField $ModelLocality @('localModel', 'local_model', 'is_local', 'isLocal', 'local') }
+        if ($null -eq $GpuLocal) { $GpuLocal = Get-DispatchWeightField $ModelLocality @('gpu_local', 'gpuLocal') }
+        if ($null -eq $ResidentConflict) { $ResidentConflict = Get-DispatchWeightField $ModelLocality @('resident_conflict', 'residentConflict') }
+        if (-not $Locality) { $v = Get-DispatchWeightField $ModelLocality @('locality', 'modelLocality', 'localityKind'); if ($null -ne $v) { $Locality = [string]$v } }
+    }
+
+    $role = ([string]$Agent).Trim().ToLowerInvariant()
+    $kind = ([string]$TaskKind).Trim().ToLowerInvariant()
+    $resourceRaw = ([string]$ResourceClass).Trim().ToLowerInvariant()
+
+    $verifyStages = @()
+    $verifyKnown = $false
+    $verifyHeavy = $false
+    $verifyTokens = @(ConvertTo-DispatchWeightList $Verify '[,\s]+')
+    if ($verifyTokens.Count -gt 0) {
+        $verifyKnown = $true
+        foreach ($tok in $verifyTokens) {
+            $n = 0
+            if (($tok -match '^\d+$') -and [int]::TryParse($tok, [ref]$n) -and $n -ge 1 -and $n -le 6) {
+                if (-not ($verifyStages -contains $n)) { $verifyStages += $n }
+                if ($n -eq 3 -or $n -eq 4 -or $n -eq 5) { $verifyHeavy = $true }
+            } else { $verifyKnown = $false }
+        }
+        $verifyStages = @($verifyStages | Sort-Object)
+    }
+
+    $fileTokens = @(ConvertTo-DispatchWeightList $Files '[,;]+')
+    $heavyKeys = New-Object System.Collections.Generic.List[string]
+    $sourceParts = New-Object System.Collections.Generic.List[string]
+    $heavyFileGodot = $false
+    $heavyFileHarness = $false
+    $docFileCount = 0
+    foreach ($fileRaw in $fileTokens) {
+        $f = ([string]$fileRaw).Trim().ToLowerInvariant().Replace('\', '/')
+        while ($f.StartsWith('./')) { $f = $f.Substring(2) }
+        $isDocFile = ($f -match '\.(md|txt|rst)$')
+        if ($isDocFile) { $docFileCount++ }
+        if ($f -match '\.(gd|tscn|tres|godot|import|gdshader|shader)$' -or $f -match '(^|/)project\.godot$' -or ((-not $isDocFile) -and ($f -match '(^|/)addons/'))) {
+            $heavyFileGodot = $true
+        } elseif ($f -match '\.(ps1|psm1|psd1)$' -or ((-not $isDocFile) -and ($f -match '^(tools|orchestration)/' -or $f -match '^modules/factory-core/engine/' -or $f -match '^modules/factory-tools/tools/'))) {
+            $heavyFileHarness = $true
+        }
+    }
+    if ($heavyFileGodot) { $heavyKeys.Add('godot') }
+    if ($heavyFileHarness) { $heavyKeys.Add('harness') }
+    if ($verifyHeavy) { $heavyKeys.Add('harness') }
+
+    $kindHeavyProfile = ''
+    if ($kind) {
+        if ($kind -eq 'godot') { $kindHeavyProfile = 'godot' }
+        elseif ($kind -eq 'harness') { $kindHeavyProfile = 'harness' }
+        elseif ($kind -eq 'serve') { $kindHeavyProfile = 'serve' }
+        elseif ($script:DispatchWeightHeavyKinds -contains $kind) { $kindHeavyProfile = 'heavy' }
+        elseif ($script:DispatchWeightLocalKinds -contains $kind) { $kindHeavyProfile = 'localmodel' }
+    }
+    if ($kindHeavyProfile) { $heavyKeys.Add($kindHeavyProfile) }
+
+    $isReadOnlyRole = ($role -ne '' -and ($script:DispatchWeightReadOnlyRoles -contains $role))
+    $isCodingRole = ($role -ne '' -and ($script:DispatchWeightCodingRoles -contains $role))
+    $isDocKind = ($kind -ne '' -and ($script:DispatchWeightDocKinds -contains $kind))
+    $isPlanKind = ($kind -ne '' -and ($script:DispatchWeightPlanKinds -contains $kind))
+    $isCodingKind = ($kind -ne '' -and ($script:DispatchWeightCodingKinds -contains $kind))
+    $kindRecognized = ($kind -eq '' -or $isDocKind -or $isPlanKind -or $isCodingKind -or ($kindHeavyProfile -ne ''))
+    $roleRecognized = ($role -eq '' -or $isReadOnlyRole -or $isCodingRole)
+    $allFilesDoc = ($fileTokens.Count -gt 0 -and $docFileCount -eq $fileTokens.Count)
+
+    # --- model locality classification --------------------------------------
+    $modelText = (([string]$SelectedModel) + ' ' + ([string]$ModelProvider)).Trim().ToLowerInvariant()
+    $cat = ([string]$SelectedCategory).Trim().ToLowerInvariant()
+    $loc = ([string]$Locality).Trim().ToLowerInvariant()
+    $localExplicit = Test-DispatchWeightTruthy $LocalModel
+    $gpuExplicit = Test-DispatchWeightTruthy $GpuLocal
+    $conflictSignal = Test-DispatchWeightResidentConflict $ResidentConflict
+    $isLocalModel = $false
+    $isGpuLocal = $false
+    $modelNote = ''
+    if ($localExplicit) { $isLocalModel = $true; $modelNote = 'local-flag' }
+    if ($gpuExplicit) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = 'gpu-local-flag' }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident') -contains $loc) { $isLocalModel = $true; if ($loc -ne 'local') { $isGpuLocal = $true }; $modelNote = "locality=$loc" }
+    if (@('local', 'gpu-local', 'gpu') -contains $cat) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = "selected_category=$cat" }
+    if (Test-DispatchWeightLocalModelText $modelText) { $isLocalModel = $true; if (Test-DispatchWeightGpuLocalText $modelText) { $isGpuLocal = $true }; if (-not $modelNote) { $modelNote = 'model-token-local' } }
+    if ($conflictSignal) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = 'resident-conflict' }
+    $isRemoteModel = $false
+    if (-not $isLocalModel) {
+        if (@('remote', 'cloud', 'api', 'hosted') -contains $loc) { $isRemoteModel = $true; $modelNote = "locality=$loc" }
+        if (@('free', 'cheap', 'remote', 'paid') -contains $cat) { $isRemoteModel = $true; if (-not $modelNote) { $modelNote = "selected_category=$cat" } }
+        if (-not $isRemoteModel -and $modelText) {
+            foreach ($prov in $script:DispatchWeightRemoteProviders) {
+                if ($modelText -match ('(^|[\s/:#])' + [regex]::Escape($prov) + '([/\s:#]|$)')) { $isRemoteModel = $true; $modelNote = "provider=$prov"; break }
+            }
+        }
+    }
+    $modelKind = 'unknown'
+    if ($isLocalModel) { $modelKind = 'local' }
+    elseif ($isRemoteModel) { $modelKind = 'remote' }
+    # --- class decision (fail closed) ---------------------------------------
+    $inherentLight = ($isReadOnlyRole -or $isDocKind -or $isPlanKind -or $allFilesDoc)
+    $codingEligible = ((-not $inherentLight) -and ($isCodingRole -or $isCodingKind) -and $kindRecognized -and $roleRecognized -and $verifyKnown -and (-not $verifyHeavy) -and ($heavyKeys.Count -eq 0))
+    $class = 'standard'
+    $classReason = 'fail-closed:unknown-metadata'
+    if ($isLocalModel) {
+        $class = 'heavy'
+        $classReason = 'local-model'
+        if (-not $heavyKeys.Contains('localmodel')) { $heavyKeys.Add('localmodel') }
+    } elseif ($heavyKeys.Count -gt 0) {
+        $class = 'heavy'
+        $classReason = 'metadata-heavy'
+    } elseif ($inherentLight) {
+        $class = 'light'
+        $classReason = 'read-only/doc/plan'
+    } elseif ($codingEligible) {
+        if ($modelKind -eq 'remote') { $class = 'light'; $classReason = 'remote-coding-no-local-build' }
+        else { $class = 'standard'; $classReason = 'fail-closed:coding-model-locality-unknown' }
+    }
+
+    # --- optional explicit resourceClass: raise-only, unknown floors standard
+    $explicitRank = -1
+    $explicitProfile = ''
+    $explicitUnknown = $false
+    if ($resourceRaw) {
+        if ($resourceRaw -eq 'light') { $explicitRank = 0 }
+        elseif ($resourceRaw -eq 'standard') { $explicitRank = 1 }
+        elseif ($resourceRaw -eq 'heavy') { $explicitRank = 2; $explicitProfile = 'heavy' }
+        elseif ($resourceRaw -eq 'harness') { $explicitRank = 2; $explicitProfile = 'harness' }
+        elseif ($resourceRaw -eq 'serve') { $explicitRank = 2; $explicitProfile = 'serve' }
+        elseif ($resourceRaw -eq 'godot') { $explicitRank = 2; $explicitProfile = 'godot' }
+        elseif (@('local', 'local-model', 'localmodel', 'gpu', 'gpu-local') -contains $resourceRaw) { $explicitRank = 2; $explicitProfile = 'localmodel' }
+        else { $explicitRank = 1; $explicitProfile = 'standard'; $explicitUnknown = $true }
+    }
+    $curRank = [int]$script:DispatchCostRank[$class]
+    if ($explicitRank -gt $curRank) {
+        if ($explicitRank -ge 2) { $class = 'heavy' }
+        elseif ($explicitRank -eq 1) { $class = 'standard' }
+        else { $class = 'light' }
+    }
+    if ($explicitProfile -and $class -eq 'heavy') {
+        if (-not $heavyKeys.Contains($explicitProfile)) { $heavyKeys.Add($explicitProfile) }
+    }
+
+    # --- predicted resources + source ---------------------------------------
+    $threads = 0
+    $ram = 0
+    if ($class -eq 'light') {
+        $p = $script:DispatchTaskWeightProfiles['light']
+        $threads = [int]$p.Threads; $ram = [int]$p.RamMB
+    } elseif ($class -eq 'standard') {
+        $p = $script:DispatchTaskWeightProfiles['standard']
+        $threads = [int]$p.Threads; $ram = [int]$p.RamMB
+    } else {
+        if ($heavyKeys.Count -eq 0) { $heavyKeys.Add('heavy') }
+        foreach ($k in @($heavyKeys.ToArray())) {
+            if ($script:DispatchTaskWeightProfiles.Contains($k)) {
+                $p = $script:DispatchTaskWeightProfiles[$k]
+                if ([int]$p.Threads -gt $threads) { $threads = [int]$p.Threads }
+                if ([int]$p.RamMB -gt $ram) { $ram = [int]$p.RamMB }
+            }
+        }
+    }
+    if ($role) { $sourceParts.Add("agent=$role") } else { $sourceParts.Add('agent=unknown') }
+    if ($kind) { $sourceParts.Add("taskKind=$kind") }
+    if ($verifyKnown) { $sourceParts.Add("verify=$($verifyStages -join '+')") } else { $sourceParts.Add('verify=unknown') }
+    if ($fileTokens.Count -gt 0) { $sourceParts.Add("files=$($fileTokens.Count)") }
+    if ($heavyKeys.Count -gt 0) { $sourceParts.Add("heavy=$(@($heavyKeys.ToArray()) -join '+')") }
+    if ($modelKind -eq 'unknown') { $sourceParts.Add('model=unknown') }
+    else { $sourceParts.Add("model=$modelKind($modelNote)") }
+    if ($resourceRaw) { $sourceParts.Add("resourceClass=$resourceRaw") }
+    if ($explicitUnknown) { $sourceParts.Add('resourceClass-unknown-fail-closed') }
+    $sourceParts.Add("rule=$classReason")
+    return [pscustomobject][ordered]@{
+        class               = $class
+        predictedCpuThreads = $threads
+        predictedRamMB      = $ram
+        gpuLocal            = [bool]$isGpuLocal
+        localModel          = [bool]$isLocalModel
+        source              = ($sourceParts.ToArray() -join '; ')
+    }
+}
+
 function Read-DispatchThrottleState {
     # Tolerant read: missing, empty or corrupt state is an empty state, never a
     # terminating error (the gate must keep deciding under partial data).
@@ -378,6 +727,7 @@ function Read-DispatchThrottleState {
         SchemaVersion  = $script:DispatchThrottleSchemaVersion
         LastDispatchAt = $null
         Leases         = @()
+        Reservations   = @()
         Samples        = @()
         Corrupt        = $false
         Exists         = $false
@@ -390,6 +740,7 @@ function Read-DispatchThrottleState {
                 $j = ConvertFrom-DispatchJsonFast -Raw $raw
                 $state.LastDispatchAt = $j.lastDispatchAt
                 $state.Leases = @($j.leases | Where-Object { $_ })
+                $state.Reservations = @($j.reservations | Where-Object { $_ })
                 $state.Samples = @($j.samples | Where-Object { $_ })
             }
         }
@@ -397,6 +748,7 @@ function Read-DispatchThrottleState {
             $state.Corrupt = $true
             $state.LastDispatchAt = $null
             $state.Leases = @()
+            $state.Reservations = @()
             $state.Samples = @()
         }
     }
@@ -412,6 +764,24 @@ function ConvertTo-DispatchCanonicalLease {
         childKind = [string]$Lease.childKind
         costClass = [string]$Lease.costClass
         threads   = [int]$Lease.threads
+    }
+}
+
+function ConvertTo-DispatchCanonicalReservation {
+    # T947 / #874: canonical heavy reservation record (fixed key order).
+    param($Reservation)
+    if ($null -eq $Reservation) { return $null }
+    $gpu = $false
+    try { $gpu = [bool]$Reservation.gpuLocal } catch { $gpu = $false }
+    return [ordered]@{
+        id        = [string]$Reservation.id
+        at        = (Format-DispatchTimestamp $Reservation.at)
+        expiresAt = (Format-DispatchTimestamp $Reservation.expiresAt)
+        costClass = [string]$Reservation.costClass
+        threads   = [int]$Reservation.threads
+        ramMB     = [int]$Reservation.ramMB
+        gpuLocal  = $gpu
+        childKind = [string]$Reservation.childKind
     }
 }
 
@@ -433,6 +803,12 @@ function Write-DispatchThrottleState {
     if (-not $Path) { throw 'dispatch throttle state path is required' }
     $leases = @()
     foreach ($l in @($State.Leases)) { if ($l) { $leases += (ConvertTo-DispatchCanonicalLease $l) } }
+    $reservations = @()
+    if ($State -is [System.Collections.IDictionary]) {
+        if ($State.Contains('Reservations')) { foreach ($r in @($State.Reservations)) { if ($r) { $reservations += (ConvertTo-DispatchCanonicalReservation $r) } } }
+    } elseif ($null -ne $State.Reservations) {
+        foreach ($r in @($State.Reservations)) { if ($r) { $reservations += (ConvertTo-DispatchCanonicalReservation $r) } }
+    }
     $samples = @()
     foreach ($s in @($State.Samples)) { if ($s) { $samples += (ConvertTo-DispatchCanonicalSample $s) } }
     $lastDispatchAt = $null
@@ -441,10 +817,84 @@ function Write-DispatchThrottleState {
         schemaVersion  = $script:DispatchThrottleSchemaVersion
         lastDispatchAt = $lastDispatchAt
         leases         = @($leases)
+        reservations   = @($reservations)
         samples        = @($samples)
     }
     $json = ConvertTo-DispatchCanonicalJson -Object $out -Depth 8
     Write-DispatchCanonicalText -Path $Path -Text $json
+}
+
+# ---- T947 / #874: atomic state lock + class-scoped heavy reservations ------
+# A sibling lock file (FileMode.CreateNew = atomic create-if-absent, stale lock
+# broken after StaleSec) serialises read-modify-write of the state file across
+# concurrent gate invocations so heavy reservations are atomic. The lock is
+# always removed in a finally block.
+$script:DispatchStateLockStaleSec = 30
+function Enter-DispatchStateLock {
+    param([string]$Path, [int]$TimeoutMs = 5000, [int]$StaleSec = 30)
+    if (-not $Path) { throw 'dispatch state lock path is required' }
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
+    $lockPath = "$Path.lock"
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(1, $TimeoutMs))
+    while ($true) {
+        try {
+            $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes(("pid={0};at={1}" -f $PID, (Format-DispatchTimestamp ([DateTimeOffset]::UtcNow))))
+                $fs.Write($bytes, 0, $bytes.Length)
+            } finally { $fs.Dispose() }
+            return [pscustomobject]@{ Path = $lockPath; Acquired = $true }
+        } catch {
+            if (Test-Path -LiteralPath $lockPath) {
+                try {
+                    $age = ([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($lockPath)).TotalSeconds
+                    if ($age -gt $StaleSec) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue; continue }
+                } catch { }
+            }
+            if ([DateTime]::UtcNow -ge $deadline) { throw "dispatch state lock timeout after ${TimeoutMs}ms: $lockPath" }
+            Start-Sleep -Milliseconds 25
+        }
+    }
+}
+function Exit-DispatchStateLock {
+    param($Lock)
+    if ($Lock -and $Lock.Path) { Remove-Item -LiteralPath $Lock.Path -Force -ErrorAction SilentlyContinue }
+}
+
+function Release-DispatchReservation {
+    # T947 / #874: atomically release a heavy reservation by id (caller or
+    # agent-budget slot release). Also prunes expired reservations; TTL-based.
+    param([string]$Path, [string]$Id, $Now, [int]$LockTimeoutMs = 5000)
+    if (-not $Path) { throw 'dispatch state path is required' }
+    $nowT = ConvertTo-DispatchTime $Now
+    if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
+    $lock = Enter-DispatchStateLock -Path $Path -TimeoutMs $LockTimeoutMs
+    try {
+        $state = Read-DispatchThrottleState -Path $Path
+        $removed = 0
+        $kept = @()
+        $activeThreads = 0
+        foreach ($r in @($state.Reservations)) {
+            if ($null -eq $r) { continue }
+            $exp = ConvertTo-DispatchTime $r.expiresAt
+            if ($null -ne $exp -and $exp -le $nowT) { continue }
+            if (([string]$r.id) -eq $Id) { $removed++; continue }
+            $kept += $r
+            $activeThreads += [int]$r.threads
+        }
+        $state.Reservations = $kept
+        Write-DispatchThrottleState -Path $Path -State $state
+        return [pscustomobject]@{
+            Released             = ($removed -gt 0)
+            Id                   = $Id
+            Removed              = $removed
+            ActiveReservations   = @($kept).Count
+            ActiveHeavyThreads   = [int]$activeThreads
+            StateWriteError      = $null
+        }
+    }
+    finally { Exit-DispatchStateLock $lock }
 }
 
 function Read-DispatchBaseline {
@@ -696,7 +1146,21 @@ function Invoke-DispatchThrottleDecision {
         $Now,
         [switch]$NoRecord,
         [switch]$Lightweight,
-        [switch]$DispatchExempt
+        [switch]$DispatchExempt,
+        # ---- T947 / #874: class-aware admission ----
+        # Optional classifier output from Get-DispatchTaskWeight. Absent/unknown
+        # => 'standard' legacy path (fail closed, never light).
+        $TaskWeight = $null,
+        [string]$ReservationId = '',
+        [int]$ReservationTtlSec = 300,
+        [int]$HeavyReserveRamMB = 2048,
+        [double]$HeavyThreadFactor = 2.0,
+        [double]$HeavyThreadHardFactor = 3.5,
+        [int]$LightExtremeCpuPercent = 95,
+        [int]$LightSafetyFreeMB = 1024,
+        [double]$LightSafetyFreePercent = 5,
+        [int]$LightStaggerSec = 1,
+        [int]$LockTimeoutMs = 5000
     )
     # D-238 / T394: deterministic, task-agnostic always-GO exception.
     # Depends ONLY on -DispatchExempt / tools/dispatch-exempt.json policy;
@@ -738,14 +1202,62 @@ function Invoke-DispatchThrottleDecision {
     if ($LogicalCpus -lt 1) { $LogicalCpus = 1 }
     $nowT = ConvertTo-DispatchTime $Now
     if ($null -eq $nowT) { $nowT = [DateTimeOffset]::UtcNow }
+    # T947 / #874: classify by task weight; absent/unknown fails closed to
+    # 'standard' (legacy host-load policy, never light).
+    $loadClass = 'standard'
+    $weightThreads = 0
+    $weightRamMB = 0
+    $weightGpuLocal = $false
+    $weightSource = ''
+    if ($null -ne $TaskWeight) {
+        $wc = ([string](Get-DispatchWeightField $TaskWeight @('class', 'costClass'))).Trim().ToLowerInvariant()
+        if ($wc -eq 'light') { $loadClass = 'light' } elseif ($wc -eq 'heavy') { $loadClass = 'heavy' }
+        $tv = 0
+        $v = Get-DispatchWeightField $TaskWeight @('predictedCpuThreads', 'predicted_cpu_threads', 'threads')
+        if ($null -ne $v -and [int]::TryParse([string]$v, [ref]$tv)) { $weightThreads = $tv }
+        $rv = 0
+        $v = Get-DispatchWeightField $TaskWeight @('predictedRamMB', 'predicted_ram_mb', 'ramMB')
+        if ($null -ne $v -and [int]::TryParse([string]$v, [ref]$rv)) { $weightRamMB = $rv }
+        $weightGpuLocal = Test-DispatchWeightTruthy (Get-DispatchWeightField $TaskWeight @('gpuLocal', 'gpu_local'))
+        $v = Get-DispatchWeightField $TaskWeight @('source')
+        if ($null -ne $v) { $weightSource = [string]$v }
+    }
+    $lock = $null
+    $lockError = $null
+    if ($StatePath -and -not $NoRecord) {
+        try { $lock = Enter-DispatchStateLock -Path $StatePath -TimeoutMs $LockTimeoutMs }
+        catch { $lockError = $_.Exception.Message }
+    }
+    if ($null -ne $lockError) {
+        # fail closed: without the atomic state lock no reservation can be made.
+        return [pscustomobject]@{
+            At = (Format-DispatchTimestamp $nowT); Verdict = 'HOLD'; RecommendedDelaySec = 30; Reason = "gate state lock unavailable: $lockError"
+            CpuPercent = $CpuPercent; WaveThreads = $WaveThreads; WaveProcs = $WaveProcs; LogicalCpus = $LogicalCpus; RampUp = $false; CooldownRemainingSec = 0
+            PagesInputPerSec = $PagesInputPerSec; AvailableMB = $AvailableMB; TotalMB = $TotalMB; FreeMemoryPercent = -1; MemoryCompressionMB = $MemoryCompressionMB
+            MemoryThrash = $false; ThreadsPerCpu = 0; ConsecutiveHighSamples = 0; SustainedHold = $false; RatioHold = $false; StateWriteError = $null
+            RampDeltaThreads = 0; RampDeltaCpu = 0
+            ChildKinds = @(); ChildThreads = 0; CostClass = 'standard'; TaskClass = $loadClass; PredictedCpuThreads = 0; PredictedRamMB = 0; GpuLocal = $false
+            TaskWeightSource = ''; ReservationId = ''; ReservationExpiresAt = $null; ActiveHeavyReservations = 0; ActiveHeavyThreads = 0
+            HeavyThreadHeadroomCap = [double]($LogicalCpus * $HeavyThreadFactor); HeavyThreadHardCap = [double]($LogicalCpus * $HeavyThreadHardFactor)
+            StatePath = $StatePath; StateCorrupt = $false
+        }
+    }
+    try {
     $profile = Get-DispatchChildCostProfile -ChildKind $ChildKind
     $state = Read-DispatchThrottleState -Path $StatePath
 
-    # Wave cooldown: the furthest-out lease recorded by a recent dispatch.
+    # Wave cooldown is class-scoped (T947): light ignores every lease; heavy
+    # honours only heavy leases (a godot/harness lease never blocks light, and
+    # standard keeps the legacy all-lease behaviour).
     $cooldownRemaining = 0
     foreach ($lease in @($state.Leases)) {
         $expires = ConvertTo-DispatchTime $lease.expiresAt
         if ($null -eq $expires) { continue }
+        if ($loadClass -eq 'light') { continue }
+        if ($loadClass -eq 'heavy') {
+            $leaseClass = ([string]$lease.costClass).Trim().ToLowerInvariant()
+            if ($leaseClass -ne 'heavy') { continue }
+        }
         $remaining = [int][Math]::Ceiling(($expires - $nowT).TotalSeconds)
         if ($remaining -gt $cooldownRemaining) { $cooldownRemaining = $remaining }
     }
@@ -779,6 +1291,26 @@ function Invoke-DispatchThrottleDecision {
         -LogicalCpus $LogicalCpus -MaxLoadPercent $MaxLoadPercent -SustainedSamples $SustainedSamples `
         -SustainedCpuPercent $SustainedCpuPercent -WindowSec $SustainedWindowSec -MaxThreadsPerCpu $MaxThreadsPerCpu
 
+    # Active heavy reservations (T947): TTL-pruned, summed for admission.
+    $activeReservations = @()
+    $activeResvThreads = 0
+    foreach ($r in @($state.Reservations)) {
+        if ($null -eq $r) { continue }
+        $exp = ConvertTo-DispatchTime $r.expiresAt
+        if ($null -eq $exp -or $exp -le $nowT) { continue }
+        $activeReservations += $r
+        $activeResvThreads += [int]$r.threads
+    }
+    $activeResvCount = @($activeReservations).Count
+    $heavySoftCap = [double]($LogicalCpus * $HeavyThreadFactor)
+    $heavyHardCap = [double]($LogicalCpus * $HeavyThreadHardFactor)
+    $newThreads = 0
+    $newRam = 0
+    $projectedThreads = 0
+    $effectiveHeavyTrees = $activeResvCount
+    $recordedReservationId = ''
+    $recordedReservationExpiresAt = $null
+
     $baseDelay = [Math]::Max(2, [int]($StaggerSec / 2))
     $moderate = ($CpuPercent -ge ($MaxLoadPercent - 20)) -or ($WaveThreads -ge ($LogicalCpus * 2))
     if ($moderate) { $baseDelay = $StaggerSec }
@@ -787,6 +1319,114 @@ function Invoke-DispatchThrottleDecision {
     $verdict = 'GO'
     $delay = [Math]::Max($cooldownRemaining, $scaledBase)
     $reason = ''
+    if ($loadClass -eq 'light') {
+        # T947 light: ignore CPU/wave-procs/ramp/ratio/sustained/cooldown HOLDs;
+        # emergency backstop only (memory thrash, extreme CPU, free-RAM floor).
+        $safetyHit = $false
+        $safetyReason = ''
+        if ($AvailableMB -ge 0) {
+            if ($AvailableMB -lt $LightSafetyFreeMB) {
+                $safetyHit = $true
+                $safetyReason = "available ${AvailableMB}MB < safety floor ${LightSafetyFreeMB}MB"
+            }
+            if ($TotalMB -gt 0) {
+                $freePct = [Math]::Round((100.0 * $AvailableMB) / $TotalMB, 1)
+                if ($freePct -lt $LightSafetyFreePercent) {
+                    $safetyHit = $true
+                    if (-not $safetyReason) { $safetyReason = "available ${AvailableMB}MB ($freePct% of ${TotalMB}MB) < safety floor ${LightSafetyFreePercent}%" }
+                }
+            }
+        }
+        $lightStagger = [Math]::Max(0, $LightStaggerSec)
+        if ($memory.Thrash) {
+            $verdict = 'HOLD'
+            $delay = $ThrashHoldDelaySec
+            $reason = "light-class emergency backstop: $($memory.Reason)"
+        }
+        elseif ($CpuPercent -ge $LightExtremeCpuPercent) {
+            $verdict = 'HOLD'
+            $delay = 30
+            $reason = "light-class emergency backstop: extreme CPU saturation $CpuPercent% >= ${LightExtremeCpuPercent}%"
+        }
+        elseif ($safetyHit) {
+            $verdict = 'HOLD'
+            $delay = 30
+            $reason = "light-class emergency backstop: free memory below safety floor ($safetyReason)"
+        }
+        else {
+            $delay = $lightStagger
+            $reason = "light class: CPU/wave-procs/cooldown/ratio HOLDs ignored (host $CpuPercent%, $WaveProcs wave trees); emergency backstop armed (CPU >= ${LightExtremeCpuPercent}%, thrash, free RAM floor); bounded only by agent-budget caps -> stagger ${lightStagger}s"
+        }
+    }
+    elseif ($loadClass -eq 'heavy') {
+        # T947 heavy: headroom admission from atomic reservations + existing
+        # host-saturation checks; GPU-local residency BLOCK stays in the gate.
+        $newThreads = $weightThreads
+        if ($newThreads -lt 1) { $newThreads = [Math]::Max(1, [int]$profile.Threads) }
+        if ($weightRamMB -gt 0) { $newRam = $weightRamMB }
+        $projectedThreads = $activeResvThreads + $newThreads
+        $effectiveHeavyTrees = [Math]::Max($activeResvCount, $WaveProcs)
+        if ($memory.Thrash) {
+            $verdict = 'HOLD'
+            $delay = [Math]::Max($ThrashHoldDelaySec, $cooldownRemaining)
+            $reason = "$($memory.Reason) (held regardless of CPU verdict $CpuPercent%)"
+        }
+        elseif ($CpuPercent -ge $MaxLoadPercent) {
+            $verdict = 'HOLD'
+            $delay = 30
+            $reason = "CPU load $CpuPercent% >= threshold $MaxLoadPercent% (wave saturation risk)"
+        }
+        elseif ($rampUp) {
+            $verdict = 'HOLD'
+            $delay = [Math]::Max(15, $cooldownRemaining)
+            $reason = "burst ramp-up: +$deltaThreads wave threads / +$deltaCpu% CPU within ${RampWindowSec}s (thresholds $RampThreadsDelta threads / $RampCpuDelta%)"
+        }
+        elseif ($effectiveHeavyTrees -ge $MaxWaveProcs) {
+            $verdict = 'HOLD'
+            $delay = 20
+            $reason = "heavy admission: $effectiveHeavyTrees active heavy trees (reservations $activeResvCount, live wave $WaveProcs) >= MaxWaveProcs $MaxWaveProcs"
+        }
+        elseif ($projectedThreads -gt $heavyHardCap) {
+            $verdict = 'HOLD'
+            $delay = 30
+            $reason = "heavy admission: reserved+predicted threads $projectedThreads > hard cap $heavyHardCap (${HeavyThreadHardFactor}x $LogicalCpus CPUs; active $activeResvThreads + new $newThreads)"
+        }
+        elseif ($projectedThreads -gt $heavySoftCap) {
+            $verdict = 'HOLD'
+            $delay = 20
+            $reason = "heavy admission: reserved+predicted threads $projectedThreads > headroom $heavySoftCap (${HeavyThreadFactor}x $LogicalCpus CPUs; active $activeResvThreads + new $newThreads)"
+        }
+        elseif ($AvailableMB -ge 0 -and (($newRam + $HeavyReserveRamMB) -gt $AvailableMB)) {
+            $verdict = 'HOLD'
+            $delay = 20
+            $reason = "heavy admission: free RAM ${AvailableMB}MB < predicted ${newRam}MB + reserve ${HeavyReserveRamMB}MB"
+        }
+        elseif ($cooldownRemaining -gt $HoldDelaySec) {
+            $verdict = 'HOLD'
+            $delay = $cooldownRemaining
+            $reason = "heavy-child cooldown ${cooldownRemaining}s remaining (> ${HoldDelaySec}s hold threshold; last child $($profile.CostClass)-class lease)"
+        }
+        elseif ($sustained.SustainedHold) {
+            $verdict = 'HOLD'
+            $delay = [Math]::Max($SustainedHoldDelaySec, $cooldownRemaining)
+            $reason = "sustained load: $($sustained.ConsecutiveHigh) consecutive samples >= $($sustained.SustainedCpuPercent)% CPU (need $SustainedSamples); saturated-but-steady host"
+        }
+        elseif ($sustained.RatioHold) {
+            $verdict = 'HOLD'
+            $delay = [Math]::Max($RatioHoldDelaySec, $cooldownRemaining)
+            $reason = "wave thread saturation: $WaveThreads threads / $LogicalCpus logical CPUs = $($sustained.ThreadsPerCpu) threads/CPU >= $MaxThreadsPerCpu"
+        }
+        elseif ($moderate) {
+            $reason = "heavy admission ok ($activeResvThreads+$newThreads=$projectedThreads <= ${heavySoftCap} threads, $effectiveHeavyTrees heavy trees); moderate load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs) -> stagger ${scaledBase}s"
+        }
+        else {
+            $reason = "heavy admission ok ($activeResvThreads+$newThreads=$projectedThreads <= ${heavySoftCap} threads, $effectiveHeavyTrees heavy trees); low load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs) -> minimum stagger ${scaledBase}s"
+        }
+        if ($verdict -eq 'GO' -and $cooldownRemaining -gt 0) {
+            $reason = "cooldown ${cooldownRemaining}s from a recent dispatch; $reason"
+        }
+    }
+    else {
     if ($memory.Thrash) {
         $verdict = 'HOLD'
         $delay = [Math]::Max($ThrashHoldDelaySec, $cooldownRemaining)
@@ -841,6 +1481,7 @@ function Invoke-DispatchThrottleDecision {
         $delay = 1
         $reason = "lightweight verifier exemption: $reason (no heavy child lease recorded)"
     }
+    }
     # Record the sample (always) and a lease (GO only); prune expired entries.
     $stateWriteError = $null
     if (-not $NoRecord -and $StatePath) {
@@ -869,22 +1510,46 @@ function Invoke-DispatchThrottleDecision {
                 $exp = ConvertTo-DispatchTime $l.expiresAt
                 if ($null -ne $exp -and $exp -gt $nowT) { $leases += $l }
             }
-            if ($verdict -eq 'GO' -and -not $Lightweight) {
+            if ($verdict -eq 'GO' -and -not $Lightweight -and $loadClass -ne 'light') {
                 $leaseSec = [Math]::Max([int]$profile.CooldownSec, [int][Math]::Ceiling($StaggerSec * $profile.StaggerMultiplier))
                 $leases += [ordered]@{
                     at        = (Format-DispatchTimestamp $nowT)
                     expiresAt = (Format-DispatchTimestamp $nowT.AddSeconds($leaseSec))
                     childKind = (@($profile.Kinds) -join '+')
-                    costClass = $profile.CostClass
-                    threads   = $profile.Threads
+                    costClass = $(if ($loadClass -eq 'heavy') { 'heavy' } else { $profile.CostClass })
+                    threads   = [Math]::Max([int]$profile.Threads, $(if ($loadClass -eq 'heavy' -and $newThreads -gt 0) { $newThreads } else { 0 }))
                 }
                 $state.LastDispatchAt = Format-DispatchTimestamp $nowT
             }
             $state.Leases = $leases
+            # T947: heavy GO reserves predicted threads/RAM atomically (lock
+            # held); light/standard never reserve and prune expired entries.
+            $reservations = @($activeReservations)
+            if ($loadClass -eq 'heavy' -and $verdict -eq 'GO') {
+                $resId = $ReservationId
+                if (-not $resId) { $resId = "hr-{0}-{1}" -f $nowT.UtcDateTime.ToString('yyyyMMddHHmmss'), ($activeResvCount + 1) }
+                $ttl = [Math]::Max(1, $ReservationTtlSec)
+                $expTs = Format-DispatchTimestamp $nowT.AddSeconds($ttl)
+                $reservations += [ordered]@{
+                    id        = $resId
+                    at        = (Format-DispatchTimestamp $nowT)
+                    expiresAt = $expTs
+                    costClass = 'heavy'
+                    threads   = $newThreads
+                    ramMB     = $newRam
+                    gpuLocal  = [bool]$weightGpuLocal
+                    childKind = (@($profile.Kinds) -join '+')
+                }
+                $recordedReservationId = $resId
+                $recordedReservationExpiresAt = $expTs
+            }
+            $state.Reservations = @($reservations)
             Write-DispatchThrottleState -Path $StatePath -State $state
         }
         catch { $stateWriteError = $_.Exception.Message }
     }
+    }
+    finally { Exit-DispatchStateLock $lock }
 
     return [pscustomobject]@{
         At                  = Format-DispatchTimestamp $nowT
@@ -911,6 +1576,17 @@ function Invoke-DispatchThrottleDecision {
         ConsecutiveHighSamples = [int]$sustained.ConsecutiveHigh
         SustainedHold       = [bool]$sustained.SustainedHold
         RatioHold           = [bool]$sustained.RatioHold
+        TaskClass           = $loadClass
+        PredictedCpuThreads = [int]$weightThreads
+        PredictedRamMB      = [int]$weightRamMB
+        GpuLocal            = [bool]$weightGpuLocal
+        TaskWeightSource    = [string]$weightSource
+        ReservationId       = [string]$recordedReservationId
+        ReservationExpiresAt = $recordedReservationExpiresAt
+        ActiveHeavyReservations = [int]$activeResvCount
+        ActiveHeavyThreads  = [int]$activeResvThreads
+        HeavyThreadHeadroomCap = [double]$heavySoftCap
+        HeavyThreadHardCap  = [double]$heavyHardCap
         StatePath           = $StatePath
         StateCorrupt        = [bool]$state.Corrupt
         StateWriteError     = $stateWriteError

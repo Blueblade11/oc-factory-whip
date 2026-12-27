@@ -4,7 +4,7 @@ Controlled worker delegation with explicit global active-agent resource enforcem
 
 ## OpenCode compatibility findings (verified 2026-12-18)
 
-- **Installed version:** `opencode v2.5.1` (`C:\Users\Blu\.opencode\bin\opencode.exe`; verified with `opencode --version`).
+- **Installed version:** `opencode v2.5.1` (`C:\Users\<user>\.opencode\bin\opencode.exe`; verified with `opencode --version`).
 - **`experimental.subagent_depth` semantics** (docs `https://opencode.ai/docs/config?format=md` → Experimental → "Subagent depth"; source `packages/core/src/session/subagent-depth.ts` in anomalyco/opencode — `reached()` walks the parent chain, default `experimental.subagent_depth ?? 1`): "sets how deeply subagents can start their own subagents. Defaults to 1 ... Set to 2 to allow one additional level of nested subagents, or 0 to prevent all subagent launches."
   - With **depth 2**: primary/top-level session (Oscar) → **worker = level-1 subagent** → **child = level-2 subagent**. A level-2 child cannot spawn further (fails `Subagent depth limit reached (2)`). So a top-level worker can sponsor children, and children cannot spawn agents — mechanically by the OpenCode depth limit.
 - **No concurrency limit in OpenCode:** the config schema (`https://opencode.ai/config.json`) has no key for a maximum number of concurrent active subagents (`subagent_depth` is the only depth key). Therefore the per-worker child cap (2) and the global active-agent cap (default 20) are enforced by the central budget tool + protocol, not by OpenCode.
@@ -37,13 +37,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
   `iceman-contributor-free`) -> `basalt/qwen4-local`
-  -> `opencode-go/hy4-flash`.
+  -> `commandcode/deepseek/deepseek-v4.1-flash`.
 - **Depth 2** (child spawned by a level-1 worker): `basalt/qwen4-local` ->
-  `opencode-go/hy4-flash`.
+  `commandcode/deepseek/deepseek-v4.1-flash`.
 - **Escalation** (hard engineering only): `opencode-go/deepseek-v4.1-flash` ->
-  `opencode-go/hy4-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
+  `commandcode/deepseek/deepseek-v4.1-flash` -> `basalt/qwen4-local`. During DeepSeek peak windows
   the DeepSeek entry is hard-blocked by the dispatch gate (#304), so the chain
-  is `opencode-go/hy4-flash` -> `basalt/qwen4-local`.
+  is `commandcode/deepseek/deepseek-v4.1-flash` -> `basalt/qwen4-local`.
 - **Rate limit / timeout / failure:** swap to the next `fallback_chain` entry
   and retry the same brief; never retry the same model; record the swap (model,
   reason, timestamp); escalate when the chain is exhausted.
@@ -51,8 +51,8 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   local-provider models (`basalt/*`, `llama-local/*`) from the chain. It is
   read-only: no load/unload, no service restart, no process stop; the local
   health probe is skipped while it is ON. Default OFF = chain unchanged. With
-  it ON, depth 1 is free rotation -> `opencode-go/hy4-flash`, depth 2 is
-  `opencode-go/hy4-flash`.
+  it ON, depth 1 is free rotation -> `commandcode/deepseek/deepseek-v4.1-flash`, depth 2 is
+  `commandcode/deepseek/deepseek-v4.1-flash`.
 - Depth is read from the active `experimental.subagent_depth` at runtime; with
   depth 2 the orchestrator dispatches level-1 workers and those workers use the
   depth-2 chain for their children (they remain bound by the same budget +
@@ -73,7 +73,7 @@ Each top-level worker may sponsor at most 2 children; a third acquire is rejecte
 ## Global active-agent budget
 
 Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGENT_BUDGET_STATE_PATH`, e.g. test isolation). Centralized single-writer manager `tools/agent-budget.ps1` (exclusive lock file, atomic temp+rename writes, unique slot ids, lease/TTL, idempotent acquire/release).
-- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-236/D-238, task-agnostic). Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset. T588/T900 (#785): `-RequestedModel` / `-RequestedProvider` are forwarded verbatim to the gate so its resident-model BLOCK (gate exit 3; refused here as exit 2 with the reason surfaced) applies; with `-DispatchExempt` plus a requested model/provider the gate still runs because residency BLOCK is not exempt. Omitting both keeps the legacy behavior.
+- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-238 deterministic-test exception; still task-agnostic for the exemption itself). Owner decision 2026-12-27 (T949/#876, superseding/qualifying D-234 Lightweight, D-236 remote-inference and the D-238 amendment; #865): the gate is a resource-saturation queue for locally CPU/RAM/GPU-heavy work only - predicted-light/remote-model tasks dispatch freely in parallel, bounded by agent-budget caps, and task metadata + model locality are the required weight signal (`#865` follow-ups). Policy/state path drift (#633): main checkout `tools/dispatch-turbo.json` absent vs origin-main/live `turbo_enabled:true`. Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset. T588/T900 (#785): `-RequestedModel` / `-RequestedProvider` are forwarded verbatim to the gate so its resident-model BLOCK (gate exit 3; refused here as exit 2 with the reason surfaced) applies; with `-DispatchExempt` plus a requested model/provider the gate still runs because residency BLOCK is not exempt. Omitting both keeps the legacy behavior.
 - Operations: `-Acquire -Kind top-level|child [-ParentSlot <id>] -Owner <id> -TaskId <t> [-LeaseSeconds N]`, `-Release -Slot <id>`, `-Renew -Slot <id> [-LeaseSeconds N]`, `-Status`, `-Reap`, `-ReleaseAll -Force [-Reason ...]`.
 - Slot record: `slot_id`, `kind` (top-level|child), `parent_slot`, `depth`, `owner`, `task_id`, `acquired_at`, `lease_expires_at`.
 - Capacity exhausted (global cap or per-parent child cap) ⇒ explicit refusal: non-zero exit + clear `capacity exhausted` message; never blocks/waits.

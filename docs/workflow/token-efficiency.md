@@ -34,7 +34,7 @@ was authorised by T918.files and awaits owner review before merge.
 
 ## 2. Live `opencode.json` edits (orchestrator-side; not applied by T918)
 
-Apply to `C:\Users\Blu\.config\opencode\opencode.json` after backing it up
+Apply to `C:\Users\<user>\.config\opencode\opencode.json` after backing it up
 (e.g. `opencode.json.bak-YYYYMMDD`) and with owner-coordinated restart:
 
 1. Compaction block - `buffer` `"30%"` -> `"10%"`, `keep.tokens` `15000` -> `8000`:
@@ -65,7 +65,6 @@ Apply to `C:\Users\Blu\.config\opencode\opencode.json` after backing it up
    "providers": {
      "commandcode": {
        "models": {
-         "z-ai/glm-5.3-flash": { "limit": { "context": 180000, "output": 16384 } },
          "deepseek/deepseek-v4.1-flash": { "limit": { "context": 180000, "output": 16384 } }
        }
      },

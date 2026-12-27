@@ -13,7 +13,7 @@ The ~2.2–3.1 s gate cost is ~95% CIM/WMI telemetry latency (`Win32_Processor.L
 
 ## 1. Gate family inventory
 
-### 1.1 This checkout (`C:\Users\BLULAP23\projects\oc-factory-whip`, branch `feat/T329-dispatch-gate`, HEAD `7f079ec` 2026-12-22)
+### 1.1 This checkout (`C:\Users\<user>\projects\oc-factory-whip`, branch `feat/T329-dispatch-gate`, HEAD `7f079ec` 2026-12-22)
 
 | File | Size / lines | Role |
 |---|---|---|
@@ -35,7 +35,7 @@ Present there (read-only `git ls-tree` / `git show`; line counts are total lines
 
 Last gate commits: `d5db0ca` (#486 exempt short-circuit), `7474932` (#486 `-DispatchExempt`), `603e2fb` (#453 queue), `b4b4bca`/`8479f51`/`8ef4c6e` (#445 fast preset/cost classes), `6e13201` (#422 throttle), `ddc90f6` (#395). **No #615–#624 perf commits** on `origin/main` — those remain unmerged hypotheses.
 
-### 1.3 Deployed live install (`C:\Users\BLULAP23\.config\opencode`)
+### 1.3 Deployed live install (`C:\Users\<user>\.config\opencode`)
 
 `tools\` contains only 7 scripts (`agent-budget.ps1`, `backup.ps1`, `bootstrap.ps1`, `doctor.ps1`, `global-pause.ps1`, `merge-readiness.ps1`, `restore.ps1`). Deployed `AGENTS.md:12` **requires** `tools/dispatch-gate.ps1` before every subagent dispatch and D-238 `tools/dispatch-gate-exempt.ps1`; neither exists in live `tools/`. Repo `config/AGENTS.md` and `origin/main:config/AGENTS.md` have no dispatch-gate call; live `AGENTS.md` is a newer owner-maintained G7 file.
 
@@ -109,7 +109,7 @@ Toolchain availability on this host:
 | Tool | Status |
 |---|---|
 | `pwsh` | Installed: `C:\Program Files\PowerShell\7\pwsh.exe` (7.6.11); also Windows PowerShell 5.1 |
-| `python` | Installed but not on PATH: `C:\Users\BLULAP23\AppData\Local\Programs\Python\Python312\python.exe` (3.12.10); `python`/`python3` on PATH are Microsoft Store stubs; `py` absent |
+| `python` | Installed but not on PATH: `C:\Users\<user>\AppData\Local\Programs\Python\Python312\python.exe` (3.12.10); `python`/`python3` on PATH are Microsoft Store stubs; `py` absent |
 | `go`, `rustc`, `cargo`, `gcc`, `clang`, `dotnet`, `node`, `bun` | NOT FOUND |
 
 | Candidate | Startup | Windows telemetry | Linux telemetry | D-006 packaging / toolchain | Migration cost |
@@ -148,7 +148,7 @@ Issue impact: **#540** (chokepoint) requires exit 0/2/3 and advisory-only semant
 
 ## Addendum — final checked-out state (2026-12-24 10:42Z)
 
-After T001 verification, a concurrent merge brought `origin/main` into this checkout's `main` branch (`2dc8a83`, then `be214b2` for this report). Current `tools/` now contains the full gate family (`dispatch-gate.ps1` 633 total lines including #541, `dispatch-throttle.ps1`, `dispatch-queue.ps1`, `dispatch-gate-exempt.ps1`, `dispatch-gate-fast.ps1`, `auto-dispatch.ps1`, `dispatch-exempt.json`, and gate/queue/exempt/auto-dispatch tests). Therefore the **repo-side** drift described in §1.5 is resolved; the **deployed live-side** drift remains: `C:\Users\BLULAP23\.config\opencode\tools\` still has none of the gate scripts while deployed `AGENTS.md:12` calls `dispatch-gate.ps1` and `dispatch-gate-exempt.ps1`. T004/#633 now scopes the remaining deploy/drift-detection work; T005/#634 should land against the full 633-line gate on `main`.
+After T001 verification, a concurrent merge brought `origin/main` into this checkout's `main` branch (`2dc8a83`, then `be214b2` for this report). Current `tools/` now contains the full gate family (`dispatch-gate.ps1` 633 total lines including #541, `dispatch-throttle.ps1`, `dispatch-queue.ps1`, `dispatch-gate-exempt.ps1`, `dispatch-gate-fast.ps1`, `auto-dispatch.ps1`, `dispatch-exempt.json`, and gate/queue/exempt/auto-dispatch tests). Therefore the **repo-side** drift described in §1.5 is resolved; the **deployed live-side** drift remains: `C:\Users\<user>\.config\opencode\tools\` still has none of the gate scripts while deployed `AGENTS.md:12` calls `dispatch-gate.ps1` and `dispatch-gate-exempt.ps1`. T004/#633 now scopes the remaining deploy/drift-detection work; T005/#634 should land against the full 633-line gate on `main`.
 
 ## Related
 

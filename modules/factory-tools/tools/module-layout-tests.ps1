@@ -286,7 +286,7 @@ try {
     # ========================================================================
     Write-Host 'N2. shipped AGENTS.md carries no host inference identity'
     $agentsCopies = @('config\AGENTS.md', 'modules\factory-config\config\AGENTS.md')
-    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\Blu', 'USERPROFILE')
+    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\<user>', 'USERPROFILE')
     foreach ($ac in $agentsCopies) {
         $af = Join-Path $repoRoot $ac
         Assert "N2: $ac exists" (Test-Path -LiteralPath $af)

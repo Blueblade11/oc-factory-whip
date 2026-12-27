@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from datetime import datetime, timezone
 import os
 import shutil
 import socket
@@ -41,7 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_GATE = REPO_ROOT / "tools" / "dispatch-gate.ps1"
 SELECTOR = REPO_ROOT / "modules" / "factory-tools" / "tools" / "worker-model-select.ps1"
 REGISTRY_DIR = REPO_ROOT / "docs" / "registries" / "worker-models"
-DEFAULT_GUARD = Path(r"C:\Users\Blu\llama-swap\llama-gpu-guard.ps1")
+DEFAULT_GUARD = Path(r"C:\Users\<user>\llama-swap\llama-gpu-guard.ps1")
 BASE_NOW = "2026-12-26T12:00:00Z"
 API_KEY = "test-key"
 
@@ -175,6 +176,24 @@ def run_gate(
     pwsh = _pwsh()
     if not pwsh:
         raise AssertionError("PowerShell host (pwsh) not found")
+    # T569 (#748): default-on owner lease - the gate now fails closed with
+    # verdict NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live
+    # owner fixture matching the explicit caller identity so the residency
+    # assertions below reach the throttle/probe branches.
+    owner_path = tmp / "owner-live.json"
+    owner_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    owner_path.write_text(
+        json.dumps(
+            {
+                "sessionID": "t588-suite",
+                "host": "t588-test-host",
+                "pid": 0,
+                "acquiredAt": owner_now,
+                "heartbeatAt": owner_now,
+            }
+        ),
+        encoding="utf-8",
+    )
     cmd = [
         pwsh,
         "-NoProfile",
@@ -185,7 +204,9 @@ def run_gate(
         "-Json",
         "-NoRecord",
         "-OwnerStatePath",
-        str(tmp / "no-owner.json"),
+        str(owner_path),
+        "-SessionID",
+        "t588-suite",
         "-TurboPolicyPath",
         str(tmp / "no-turbo.json"),
         "-StatePath",

@@ -67,30 +67,6 @@
                         "docs_corroboration":  "docs mention DeepSeek V4 Pro"
                     },
                     {
-                        "model_id":  "glm-5.3",
-                        "provider":  "opencode-go",
-                        "type":  "chat",
-                        "eligibility_status":  "ineligible",
-                        "cost_input_per_1m":  1.4,
-                        "cost_output_per_1m":  4.4,
-                        "monthly_usage":  {
-                                              "go":  200,
-                                              "go-plus":  400,
-                                              "go-teams":  205
-                                          },
-                        "source_urls":  [
-                                            "https://opencode.ai/inference/go/v1/models",
-                                            "https://opencode.ai/docs/go/"
-                                        ],
-                        "evidence":  "non-zero cost (input=1.4 output=4.4 per 1M) - limited/paid",
-                        "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
-                        "caveats":  [
-                                        "non-zero cost (input=1.4 output=4.4 per 1M) - limited/paid"
-                                    ],
-                        "docs_corroboration":  "docs mention GLM-5.3"
-                    },
-                    {
                         "model_id":  "grok-4.7",
                         "provider":  "opencode-go",
                         "type":  "chat",
@@ -114,30 +90,6 @@
                                         "non-zero cost (input=2 output=6 per 1M) - limited/paid"
                                     ],
                         "docs_corroboration":  "docs mention Grok 4.7"
-                    },
-                    {
-                        "model_id":  "glm-5.3-flash",
-                        "provider":  "opencode-go",
-                        "type":  "chat",
-                        "eligibility_status":  "ineligible",
-                        "cost_input_per_1m":  0.15,
-                        "cost_output_per_1m":  0.5,
-                        "monthly_usage":  {
-                                              "go":  60,
-                                              "go-plus":  180,
-                                              "go-teams":  65
-                                          },
-                        "source_urls":  [
-                                            "https://opencode.ai/inference/go/v1/models",
-                                            "https://opencode.ai/docs/go/"
-                                        ],
-                        "evidence":  "non-zero cost (input=0.15 output=0.5 per 1M) - limited/paid",
-                        "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
-                        "caveats":  [
-                                        "non-zero cost (input=0.15 output=0.5 per 1M) - limited/paid"
-                                    ],
-                        "docs_corroboration":  "docs mention GLM-5.3-Flash"
                     },
                     {
                         "model_id":  "gpt-5.6-luna",

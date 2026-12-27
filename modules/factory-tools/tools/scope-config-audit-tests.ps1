@@ -196,7 +196,7 @@ Assert-Contains 'F5 has global input' $r5.Stdout 'global'
 # F6 redaction
 $root6 = New-TempRoot
 $g6 = Join-Path $root6 'global.json'
-$secretPath = 'C:\Users\Blu\secret.txt'
+$secretPath = 'C:\Users\<user>\secret.txt'
 @{ providers = @{ basalt = @{ settings = @{ apiKey = "{file:$secretPath}"; baseURL = 'http://127.0.0.1:8080/v1' } } } } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $g6
 $p6 = Join-Path $root6 'project.json'; '{}' | Set-Content -LiteralPath $p6
 $w6 = Join-Path $root6 'workspace.jsonc'; '{}' | Set-Content -LiteralPath $w6
@@ -209,7 +209,7 @@ $r6 = Invoke-Audit -Params @{
     ConfigTemplatePath = $cfgTplA; ModuleTemplatePath = $cfgTplB; ManifestPath = $manifestPath
     Json = [switch]::new($true)
 }
-Assert-NotContains 'F6 no home path leak' $r6.Stdout 'C:\Users\Blu'
+Assert-NotContains 'F6 no home path leak' $r6.Stdout 'C:\Users\<user>'
 Assert-NotContains 'F6 no secret file path leak' $r6.Stdout 'secret.txt'
 Assert-NotContains 'F6 SCA014 not raised' $r6.Stdout 'SCA014'
 
