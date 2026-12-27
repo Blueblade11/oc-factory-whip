@@ -381,6 +381,23 @@ if ($null -eq $residencyProvider) { $residencyProvider = '' }
 $residencyModel = $residencyModel.Trim()
 $residencyProvider = $residencyProvider.Trim()
 
+# T932 (#859): fail-closed validation of the requested model string.
+if (-not [string]::IsNullOrWhiteSpace($residencyModel)) {
+    $dmsScript = Join-Path $PSScriptRoot 'dispatch-model-string.ps1'
+    if (Test-Path -LiteralPath $dmsScript) {
+        $dmsRaw = & $dmsScript -Model $residencyModel -Json 2>&1 | Out-String
+        $dmsCode = $LASTEXITCODE
+        $dmsObj = $null
+        try { $dmsObj = $dmsRaw | ConvertFrom-Json } catch { $dmsObj = $null }
+        if ($dmsCode -ne 0 -or $null -eq $dmsObj -or -not [bool]$dmsObj.valid) {
+            $dmsReason = if ($null -ne $dmsObj -and $dmsObj.reason) { [string]$dmsObj.reason } else { 'invalid model string' }
+            Write-Error "dispatch-gate: invalid -RequestedModel '$residencyModel': $dmsReason"
+            exit 1
+        }
+        $residencyModel = [string]$dmsObj.normalized
+    }
+}
+
 function Test-DispatchOccupiedStatus {
     # T588/T900 (#785): one occupied-status set across guard, dispatch-gate and
     # selector. A model in any of these states holds/claims GPU residency.
