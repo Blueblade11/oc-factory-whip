@@ -370,6 +370,355 @@ function Get-DispatchChildCostProfile {
     }
 }
 
+# T946 / #873: dispatch task-weight classifier inputs. Pure and hermetic:
+# task metadata (agent role, taskKind, verify stages, files, optional explicit
+# resourceClass) + selected/requested model locality (selected_category,
+# local-vs-remote, resident_conflict) -> predicted weight class. No gate
+# verdict/threshold consumes it yet.
+#
+# Profiles reuse observed thread sizes (DispatchChildCostProfiles) + conservative
+# RAM estimates (MB): light 2t/128MB, standard 16t/1024MB, heavy 24t/2048MB,
+# harness 24t/2048MB, godot 38t/2048MB, serve 12t/512MB, local GPU model
+# 24t/12288MB (basalt.exe observed 10.7GB, 2026-12-23 evidence).
+#
+# Fail-closed contract:
+#   * heavy metadata signals (godot/harness files, godot/harness/serve/heavy
+#     taskKind, local build/test/runtime verify stages 3/4/5) -> heavy;
+#   * local model (selected_category local, local/gpu flags, llama-local/basalt/
+#     qwen3.5 model tokens, resident_conflict) -> heavy;
+#   * read-only/doc/plan metadata -> light (local model still wins heavy);
+#   * coding metadata with no heavy build/test + remote model -> light;
+#   * coding with unknown model locality -> standard (never light);
+#   * unknown/ambiguous metadata -> standard (never light);
+#   * explicit resourceClass can only RAISE the class; unknown floors at
+#     standard; `light` never downgrades a computed standard/heavy task. There
+#     is deliberately no -ChildKind parameter: a caller cannot claim light.
+$script:DispatchTaskWeightProfiles = [ordered]@{
+    light      = @{ CostClass = 'light';    Threads = 2;  RamMB = 128 }
+    standard   = @{ CostClass = 'standard'; Threads = 16; RamMB = 1024 }
+    heavy      = @{ CostClass = 'heavy';    Threads = 24; RamMB = 2048 }
+    harness    = @{ CostClass = 'heavy';    Threads = 24; RamMB = 2048 }
+    godot      = @{ CostClass = 'heavy';    Threads = 38; RamMB = 2048 }
+    serve      = @{ CostClass = 'heavy';    Threads = 12; RamMB = 512 }
+    localmodel = @{ CostClass = 'heavy';    Threads = 24; RamMB = 12288 }
+}
+$script:DispatchWeightReadOnlyRoles = @('explore', 'plan', 'documenter', 'doc', 'docs', 'review', 'reviewer')
+$script:DispatchWeightCodingRoles = @('implementer', 'general', 'verifier', 'orchestrator', 'time-routed', 'code', 'coding', 'worker', 'developer')
+$script:DispatchWeightDocKinds = @('doc-only', 'docs', 'doc', 'documentation', 'prose')
+$script:DispatchWeightPlanKinds = @('plan', 'planning', 'read-only', 'readonly', 'explore', 'review')
+$script:DispatchWeightCodingKinds = @('code', 'coding', 'implement', 'feature')
+$script:DispatchWeightHeavyKinds = @('heavy', 'build', 'builds', 'test', 'tests', 'testing', 'integration', 'e2e', 'suite', 'suites')
+$script:DispatchWeightLocalKinds = @('local', 'gpu', 'gpu-local', 'local-model')
+$script:DispatchWeightRemoteProviders = @('opencode-go', 'commandcode', 'vercel', 'deepseek', 'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'groq', 'mistral', 'fireworks', 'together', 'xai')
+
+function Get-DispatchWeightField {
+    # Case-insensitive field read over hashtable/IDictionary/PSCustomObject; $null when absent.
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) {
+                if ([string]$k -ieq $n) { return $Object[$k] }
+            }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) {
+                if ($p.Name -ieq $n) { return $p.Value }
+            }
+        }
+    }
+    return $null
+}
+
+function ConvertTo-DispatchWeightList {
+    # Normalise a scalar/array/list input (comma/semicolon or whitespace separated) to string[].
+    param($Value, [string]$Separator = '[,;]+')
+    $out = @()
+    if ($null -eq $Value) { return @() }
+    if ($Value -is [string]) {
+        foreach ($tok in ($Value -split $Separator)) { if ($tok -and $tok.Trim()) { $out += $tok.Trim() } }
+    } else {
+        foreach ($item in @($Value)) {
+            if ($null -eq $item) { continue }
+            if ($item -is [string]) {
+                foreach ($tok in ($item -split $Separator)) { if ($tok -and $tok.Trim()) { $out += $tok.Trim() } }
+            } else { $out += ([string]$item).Trim() }
+        }
+    }
+    return @($out)
+}
+
+function Test-DispatchWeightTruthy {
+    # bool/string truthiness without [bool]'false' === $true pitfalls.
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return (-not (@('false', '0', 'no', 'none', 'null') -contains $s))
+    }
+    return [bool]$Value
+}
+
+function Test-DispatchWeightResidentConflict {
+    # Resident-conflict signal: scalar true/truthy string, or an object with an
+    # explicit conflict flag/reason. A full worker-model-select resident_conflict
+    # probe (gpu_local_opt_in/excluded present) reports excluded local candidates
+    # even when a remote model was selected - its reason alone is NOT a conflict
+    # for the selected task model, so it is ignored here.
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool] -or $Value -is [string] -or $Value -is [ValueType]) { return (Test-DispatchWeightTruthy $Value) }
+    if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($n in @('conflict', 'blocked', 'active', 'swapped_local', 'swappedLocal', 'selected_local', 'local_fallback', 'fallback_to_local')) {
+            $v = Get-DispatchWeightField -Object $Value -Names @($n)
+            if ($null -ne $v -and (Test-DispatchWeightTruthy $v)) { return $true }
+        }
+        $reason = Get-DispatchWeightField -Object $Value -Names @('reason', 'message', 'detail')
+        if ($null -ne $reason -and (Test-DispatchWeightTruthy $reason)) {
+            $probeShape = (Get-DispatchWeightField -Object $Value -Names @('gpu_local_opt_in', 'excluded'))
+            if ($null -eq $probeShape) { return $true }
+        }
+        return $false
+    }
+    return $false
+}
+
+function Test-DispatchWeightLocalModelText {
+    # Local model/provider tokens (aligned with dispatch-gate Get-DispatchResidencyTarget
+    # + worker-model-select local bucket: llama-local / llama-swap / basalt / qwen3.5).
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-DispatchWeightGpuLocalText {
+    # GPU-spawning local model tokens: category local bucket + llama-local/qwen3.5/basalt.
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)') { return $true }
+    return $false
+}
+
+function Get-DispatchTaskWeight {
+    # T946 / #873: pure task-metadata + model-locality -> dispatch weight classifier.
+    # Returns { class, predictedCpuThreads, predictedRamMB, gpuLocal, localModel, source }.
+    # See the fail-closed contract above DispatchTaskWeightProfiles. No gate
+    # verdict/threshold uses this yet (follow-up policy task).
+    [CmdletBinding()]
+    param(
+        $Task = $null,
+        [string]$Agent = '',
+        [string]$TaskKind = '',
+        $Verify = @(),
+        $Files = @(),
+        [string]$ResourceClass = '',
+        $ModelLocality = $null,
+        [string]$SelectedModel = '',
+        [string]$SelectedCategory = '',
+        [string]$ModelProvider = '',
+        $LocalModel = $null,
+        $GpuLocal = $null,
+        $ResidentConflict = $null,
+        [string]$Locality = ''
+    )
+    # --- task metadata ------------------------------------------------------
+    if ($null -ne $Task) {
+        if (-not $Agent) { $v = Get-DispatchWeightField $Task @('agent', 'assignedAgent', 'role'); if ($null -ne $v) { $Agent = [string]$v } }
+        if (-not $TaskKind) { $v = Get-DispatchWeightField $Task @('taskKind', 'task_kind'); if ($null -ne $v) { $TaskKind = [string]$v } }
+        if (@($Verify).Count -eq 0) { $v = Get-DispatchWeightField $Task @('verify', 'verifyStages', 'verify_stages'); if ($null -ne $v) { $Verify = $v } }
+        if (@($Files).Count -eq 0) { $v = Get-DispatchWeightField $Task @('files', 'claimedFiles'); if ($null -ne $v) { $Files = $v } }
+        if (-not $ResourceClass) { $v = Get-DispatchWeightField $Task @('resourceClass', 'resource_class', 'weightClass'); if ($null -ne $v) { $ResourceClass = [string]$v } }
+    }
+    # --- model locality (object/list output or explicit fields) -------------
+    if ($ModelLocality -is [string]) {
+        if (-not $Locality) { $Locality = [string]$ModelLocality }
+    } elseif ($null -ne $ModelLocality) {
+        if (-not $SelectedModel) { $v = Get-DispatchWeightField $ModelLocality @('selected_model', 'model', 'requested_model', 'requestedModel'); if ($null -ne $v) { $SelectedModel = [string]$v } }
+        if (-not $SelectedCategory) { $v = Get-DispatchWeightField $ModelLocality @('selected_category', 'category'); if ($null -ne $v) { $SelectedCategory = [string]$v } }
+        if (-not $ModelProvider) { $v = Get-DispatchWeightField $ModelLocality @('provider', 'selected_provider'); if ($null -ne $v) { $ModelProvider = [string]$v } }
+        if ($null -eq $LocalModel) { $LocalModel = Get-DispatchWeightField $ModelLocality @('localModel', 'local_model', 'is_local', 'isLocal', 'local') }
+        if ($null -eq $GpuLocal) { $GpuLocal = Get-DispatchWeightField $ModelLocality @('gpu_local', 'gpuLocal') }
+        if ($null -eq $ResidentConflict) { $ResidentConflict = Get-DispatchWeightField $ModelLocality @('resident_conflict', 'residentConflict') }
+        if (-not $Locality) { $v = Get-DispatchWeightField $ModelLocality @('locality', 'modelLocality', 'localityKind'); if ($null -ne $v) { $Locality = [string]$v } }
+    }
+
+    $role = ([string]$Agent).Trim().ToLowerInvariant()
+    $kind = ([string]$TaskKind).Trim().ToLowerInvariant()
+    $resourceRaw = ([string]$ResourceClass).Trim().ToLowerInvariant()
+
+    $verifyStages = @()
+    $verifyKnown = $false
+    $verifyHeavy = $false
+    $verifyTokens = @(ConvertTo-DispatchWeightList $Verify '[,\s]+')
+    if ($verifyTokens.Count -gt 0) {
+        $verifyKnown = $true
+        foreach ($tok in $verifyTokens) {
+            $n = 0
+            if (($tok -match '^\d+$') -and [int]::TryParse($tok, [ref]$n) -and $n -ge 1 -and $n -le 6) {
+                if (-not ($verifyStages -contains $n)) { $verifyStages += $n }
+                if ($n -eq 3 -or $n -eq 4 -or $n -eq 5) { $verifyHeavy = $true }
+            } else { $verifyKnown = $false }
+        }
+        $verifyStages = @($verifyStages | Sort-Object)
+    }
+
+    $fileTokens = @(ConvertTo-DispatchWeightList $Files '[,;]+')
+    $heavyKeys = New-Object System.Collections.Generic.List[string]
+    $sourceParts = New-Object System.Collections.Generic.List[string]
+    $heavyFileGodot = $false
+    $heavyFileHarness = $false
+    $docFileCount = 0
+    foreach ($fileRaw in $fileTokens) {
+        $f = ([string]$fileRaw).Trim().ToLowerInvariant().Replace('\', '/')
+        while ($f.StartsWith('./')) { $f = $f.Substring(2) }
+        $isDocFile = ($f -match '\.(md|txt|rst)$')
+        if ($isDocFile) { $docFileCount++ }
+        if ($f -match '\.(gd|tscn|tres|godot|import|gdshader|shader)$' -or $f -match '(^|/)project\.godot$' -or ((-not $isDocFile) -and ($f -match '(^|/)addons/'))) {
+            $heavyFileGodot = $true
+        } elseif ($f -match '\.(ps1|psm1|psd1)$' -or ((-not $isDocFile) -and ($f -match '^(tools|orchestration)/' -or $f -match '^modules/factory-core/engine/' -or $f -match '^modules/factory-tools/tools/'))) {
+            $heavyFileHarness = $true
+        }
+    }
+    if ($heavyFileGodot) { $heavyKeys.Add('godot') }
+    if ($heavyFileHarness) { $heavyKeys.Add('harness') }
+    if ($verifyHeavy) { $heavyKeys.Add('harness') }
+
+    $kindHeavyProfile = ''
+    if ($kind) {
+        if ($kind -eq 'godot') { $kindHeavyProfile = 'godot' }
+        elseif ($kind -eq 'harness') { $kindHeavyProfile = 'harness' }
+        elseif ($kind -eq 'serve') { $kindHeavyProfile = 'serve' }
+        elseif ($script:DispatchWeightHeavyKinds -contains $kind) { $kindHeavyProfile = 'heavy' }
+        elseif ($script:DispatchWeightLocalKinds -contains $kind) { $kindHeavyProfile = 'localmodel' }
+    }
+    if ($kindHeavyProfile) { $heavyKeys.Add($kindHeavyProfile) }
+
+    $isReadOnlyRole = ($role -ne '' -and ($script:DispatchWeightReadOnlyRoles -contains $role))
+    $isCodingRole = ($role -ne '' -and ($script:DispatchWeightCodingRoles -contains $role))
+    $isDocKind = ($kind -ne '' -and ($script:DispatchWeightDocKinds -contains $kind))
+    $isPlanKind = ($kind -ne '' -and ($script:DispatchWeightPlanKinds -contains $kind))
+    $isCodingKind = ($kind -ne '' -and ($script:DispatchWeightCodingKinds -contains $kind))
+    $kindRecognized = ($kind -eq '' -or $isDocKind -or $isPlanKind -or $isCodingKind -or ($kindHeavyProfile -ne ''))
+    $roleRecognized = ($role -eq '' -or $isReadOnlyRole -or $isCodingRole)
+    $allFilesDoc = ($fileTokens.Count -gt 0 -and $docFileCount -eq $fileTokens.Count)
+
+    # --- model locality classification --------------------------------------
+    $modelText = (([string]$SelectedModel) + ' ' + ([string]$ModelProvider)).Trim().ToLowerInvariant()
+    $cat = ([string]$SelectedCategory).Trim().ToLowerInvariant()
+    $loc = ([string]$Locality).Trim().ToLowerInvariant()
+    $localExplicit = Test-DispatchWeightTruthy $LocalModel
+    $gpuExplicit = Test-DispatchWeightTruthy $GpuLocal
+    $conflictSignal = Test-DispatchWeightResidentConflict $ResidentConflict
+    $isLocalModel = $false
+    $isGpuLocal = $false
+    $modelNote = ''
+    if ($localExplicit) { $isLocalModel = $true; $modelNote = 'local-flag' }
+    if ($gpuExplicit) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = 'gpu-local-flag' }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident') -contains $loc) { $isLocalModel = $true; if ($loc -ne 'local') { $isGpuLocal = $true }; $modelNote = "locality=$loc" }
+    if (@('local', 'gpu-local', 'gpu') -contains $cat) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = "selected_category=$cat" }
+    if (Test-DispatchWeightLocalModelText $modelText) { $isLocalModel = $true; if (Test-DispatchWeightGpuLocalText $modelText) { $isGpuLocal = $true }; if (-not $modelNote) { $modelNote = 'model-token-local' } }
+    if ($conflictSignal) { $isLocalModel = $true; $isGpuLocal = $true; $modelNote = 'resident-conflict' }
+    $isRemoteModel = $false
+    if (-not $isLocalModel) {
+        if (@('remote', 'cloud', 'api', 'hosted') -contains $loc) { $isRemoteModel = $true; $modelNote = "locality=$loc" }
+        if (@('free', 'cheap', 'remote', 'paid') -contains $cat) { $isRemoteModel = $true; if (-not $modelNote) { $modelNote = "selected_category=$cat" } }
+        if (-not $isRemoteModel -and $modelText) {
+            foreach ($prov in $script:DispatchWeightRemoteProviders) {
+                if ($modelText -match ('(^|[\s/:#])' + [regex]::Escape($prov) + '([/\s:#]|$)')) { $isRemoteModel = $true; $modelNote = "provider=$prov"; break }
+            }
+        }
+    }
+    $modelKind = 'unknown'
+    if ($isLocalModel) { $modelKind = 'local' }
+    elseif ($isRemoteModel) { $modelKind = 'remote' }
+    # --- class decision (fail closed) ---------------------------------------
+    $inherentLight = ($isReadOnlyRole -or $isDocKind -or $isPlanKind -or $allFilesDoc)
+    $codingEligible = ((-not $inherentLight) -and ($isCodingRole -or $isCodingKind) -and $kindRecognized -and $roleRecognized -and $verifyKnown -and (-not $verifyHeavy) -and ($heavyKeys.Count -eq 0))
+    $class = 'standard'
+    $classReason = 'fail-closed:unknown-metadata'
+    if ($isLocalModel) {
+        $class = 'heavy'
+        $classReason = 'local-model'
+        if (-not $heavyKeys.Contains('localmodel')) { $heavyKeys.Add('localmodel') }
+    } elseif ($heavyKeys.Count -gt 0) {
+        $class = 'heavy'
+        $classReason = 'metadata-heavy'
+    } elseif ($inherentLight) {
+        $class = 'light'
+        $classReason = 'read-only/doc/plan'
+    } elseif ($codingEligible) {
+        if ($modelKind -eq 'remote') { $class = 'light'; $classReason = 'remote-coding-no-local-build' }
+        else { $class = 'standard'; $classReason = 'fail-closed:coding-model-locality-unknown' }
+    }
+
+    # --- optional explicit resourceClass: raise-only, unknown floors standard
+    $explicitRank = -1
+    $explicitProfile = ''
+    $explicitUnknown = $false
+    if ($resourceRaw) {
+        if ($resourceRaw -eq 'light') { $explicitRank = 0 }
+        elseif ($resourceRaw -eq 'standard') { $explicitRank = 1 }
+        elseif ($resourceRaw -eq 'heavy') { $explicitRank = 2; $explicitProfile = 'heavy' }
+        elseif ($resourceRaw -eq 'harness') { $explicitRank = 2; $explicitProfile = 'harness' }
+        elseif ($resourceRaw -eq 'serve') { $explicitRank = 2; $explicitProfile = 'serve' }
+        elseif ($resourceRaw -eq 'godot') { $explicitRank = 2; $explicitProfile = 'godot' }
+        elseif (@('local', 'local-model', 'localmodel', 'gpu', 'gpu-local') -contains $resourceRaw) { $explicitRank = 2; $explicitProfile = 'localmodel' }
+        else { $explicitRank = 1; $explicitProfile = 'standard'; $explicitUnknown = $true }
+    }
+    $curRank = [int]$script:DispatchCostRank[$class]
+    if ($explicitRank -gt $curRank) {
+        if ($explicitRank -ge 2) { $class = 'heavy' }
+        elseif ($explicitRank -eq 1) { $class = 'standard' }
+        else { $class = 'light' }
+    }
+    if ($explicitProfile -and $class -eq 'heavy') {
+        if (-not $heavyKeys.Contains($explicitProfile)) { $heavyKeys.Add($explicitProfile) }
+    }
+
+    # --- predicted resources + source ---------------------------------------
+    $threads = 0
+    $ram = 0
+    if ($class -eq 'light') {
+        $p = $script:DispatchTaskWeightProfiles['light']
+        $threads = [int]$p.Threads; $ram = [int]$p.RamMB
+    } elseif ($class -eq 'standard') {
+        $p = $script:DispatchTaskWeightProfiles['standard']
+        $threads = [int]$p.Threads; $ram = [int]$p.RamMB
+    } else {
+        if ($heavyKeys.Count -eq 0) { $heavyKeys.Add('heavy') }
+        foreach ($k in @($heavyKeys.ToArray())) {
+            if ($script:DispatchTaskWeightProfiles.Contains($k)) {
+                $p = $script:DispatchTaskWeightProfiles[$k]
+                if ([int]$p.Threads -gt $threads) { $threads = [int]$p.Threads }
+                if ([int]$p.RamMB -gt $ram) { $ram = [int]$p.RamMB }
+            }
+        }
+    }
+    if ($role) { $sourceParts.Add("agent=$role") } else { $sourceParts.Add('agent=unknown') }
+    if ($kind) { $sourceParts.Add("taskKind=$kind") }
+    if ($verifyKnown) { $sourceParts.Add("verify=$($verifyStages -join '+')") } else { $sourceParts.Add('verify=unknown') }
+    if ($fileTokens.Count -gt 0) { $sourceParts.Add("files=$($fileTokens.Count)") }
+    if ($heavyKeys.Count -gt 0) { $sourceParts.Add("heavy=$(@($heavyKeys.ToArray()) -join '+')") }
+    if ($modelKind -eq 'unknown') { $sourceParts.Add('model=unknown') }
+    else { $sourceParts.Add("model=$modelKind($modelNote)") }
+    if ($resourceRaw) { $sourceParts.Add("resourceClass=$resourceRaw") }
+    if ($explicitUnknown) { $sourceParts.Add('resourceClass-unknown-fail-closed') }
+    $sourceParts.Add("rule=$classReason")
+    return [pscustomobject][ordered]@{
+        class               = $class
+        predictedCpuThreads = $threads
+        predictedRamMB      = $ram
+        gpuLocal            = [bool]$isGpuLocal
+        localModel          = [bool]$isLocalModel
+        source              = ($sourceParts.ToArray() -join '; ')
+    }
+}
+
 function Read-DispatchThrottleState {
     # Tolerant read: missing, empty or corrupt state is an empty state, never a
     # terminating error (the gate must keep deciding under partial data).

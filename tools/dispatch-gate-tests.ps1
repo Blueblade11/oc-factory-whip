@@ -714,6 +714,56 @@ try {
         if ($null -eq $savedEnv) { Remove-Item -Path Env:DISPATCH_GATE_IGNORE_PIDS -ErrorAction SilentlyContinue }
         else { $env:DISPATCH_GATE_IGNORE_PIDS = $savedEnv }
     }
+
+    # ========================================================================
+    Write-Host 'O. T946 / #873 Get-DispatchTaskWeight classifier (pure, fail closed)'
+    $remoteSel = [ordered]@{ selected_model = 'commandcode/z-ai/glm-5.3-flash'; selected_category = 'free' }
+    $localSel = [ordered]@{ selected_model = 'llama-local/qwen3.5-9b'; selected_category = 'local' }
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'explore'; verify = @(1, 6); files = @() }) -ModelLocality $remoteSel
+    Assert 'O1 read-only explore role -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.predictedRamMB -gt 0 -and $w.source) "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'plan' })
+    Assert 'O2 plan role (no verify/model) -> light' ($w.class -eq 'light' -and $w.predictedCpuThreads -eq 2) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'documenter'; taskKind = 'doc-only'; verify = @(1, 6); files = @('docs/guide.md') }) -ModelLocality $remoteSel
+    Assert 'O3 doc-only documenter -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal)) "class=$($w.class) src=$($w.source)"
+    $codingTask = [ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); files = @('src/app.py') }
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
+    Assert 'O4 remote-model coding without heavy build/test -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.source -match 'remote') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 6); files = @('project.godot', 'scenes/main.tscn') }) -ModelLocality $remoteSel
+    Assert 'O5 godot files -> heavy / 38 threads' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 38 -and $w.predictedRamMB -gt 0) "class=$($w.class) threads=$($w.predictedCpuThreads)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 6); files = @('tools/dispatch-throttle.ps1') }) -ModelLocality $remoteSel
+    Assert 'O6 harness file (.ps1 under tools/) -> heavy' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -ge 24) "class=$($w.class) threads=$($w.predictedCpuThreads)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 3, 6); files = @('docs/notes.md') }) -ModelLocality $remoteSel
+    Assert 'O7 local build/test verify stage (3) -> heavy' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -ge 24) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; taskKind = 'serve'; verify = @(1, 6) }) -ModelLocality $remoteSel
+    Assert 'O8 serve taskKind -> heavy / serve profile' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 12 -and $w.predictedRamMB -eq 512) "class=$($w.class) threads=$($w.predictedCpuThreads) ram=$($w.predictedRamMB)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $localSel
+    Assert 'O9 local GPU model -> heavy, localModel/gpuLocal true' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal -and $w.predictedRamMB -ge 12288) "class=$($w.class) local=$($w.localModel) gpu=$($w.gpuLocal) ram=$($w.predictedRamMB)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel 'basalt/qwen4-local' -SelectedCategory 'local'
+    Assert 'O10 basalt local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight
+    Assert 'O11 missing metadata/model -> fail closed standard (not light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'mystery-role'; verify = @(1, 6) }) -ModelLocality $remoteSel
+    Assert 'O12 unknown role -> fail closed standard' ($w.class -eq 'standard' -and $w.predictedCpuThreads -eq 16) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task $codingTask
+    Assert 'O13 coding with unknown model locality -> standard (never light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'documenter'; taskKind = 'doc-only'; verify = @(1, 6); resourceClass = 'turbo' }) -ModelLocality $remoteSel
+    Assert 'O14 unknown explicit resourceClass floors at standard' ($w.class -eq 'standard' -and $w.source -match 'resourceClass-unknown-fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 3, 6); resourceClass = 'light' }) -ModelLocality $remoteSel
+    Assert 'O15 explicit resourceClass light cannot downgrade heavy metadata' ($w.class -eq 'heavy') "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); childKind = 'light' }) -ModelLocality $localSel
+    Assert 'O16 caller childKind light cannot downgrade local model' ($w.class -eq 'heavy' -and (-not (Get-Command Get-DispatchTaskWeight).Parameters.ContainsKey('ChildKind'))) "class=$($w.class)"
+    $probeSel = [ordered]@{
+        selected_model    = 'opencode-go/hy4-flash'
+        selected_category = 'free'
+        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @('llama-local/qwen3.5-9b'); reason = 'resident_conflict: llama-local/qwen3.5-9b excluded' }
+    }
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $probeSel
+    Assert 'O17 remote selection with excluded-local probe stays light (no false heavy)' ($w.class -eq 'light' -and (-not $w.localModel)) "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'opencode-go/hy4-flash'; selected_category = 'free' }) -ResidentConflict $true
+    Assert 'O18 explicit resident_conflict signal -> heavy' ($w.class -eq 'heavy' -and $w.localModel) "class=$($w.class)"
+    $wRemote = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
+    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'llama-local/qwen3.5-4b'; selected_category = 'local'; swapped_from = 'commandcode/z-ai/glm-5.3-flash' })
+    Assert 'O19 429 remote->local swap reclassifies light -> heavy' ($wRemote.class -eq 'light' -and $wLocal.class -eq 'heavy' -and $wLocal.localModel -and $wLocal.gpuLocal) "remote=$($wRemote.class) local=$($wLocal.class)"
 }
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
