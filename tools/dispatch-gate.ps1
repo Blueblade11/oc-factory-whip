@@ -250,9 +250,72 @@ param(
     [string]$BasaltUrl = '',
     [string]$BasaltKeyFile = '',
     [string]$BasaltModelsFixturePath = '',
-    [int]$ResidencyTimeoutSec = 5
+    [int]$ResidencyTimeoutSec = 5,
+    # ---- T947 / #874: class-aware dispatch admission + heavy reservations ----
+    # Task metadata + model locality feed Get-DispatchTaskWeight (absent/unknown
+    # fails closed to 'standard', never light). Heavy reservations are atomic in
+    # the gate state file with a TTL; release with -ReleaseReservation <id>.
+    [string]$TaskJson = '',
+    [string]$ModelLocalityJson = '',
+    [string]$Agent = '',
+    [string]$TaskKind = '',
+    [string[]]$Verify = @(),
+    [string[]]$Files = @(),
+    [string]$ResourceClass = '',
+    [string]$SelectedModel = '',
+    [string]$SelectedCategory = '',
+    [string]$ModelProvider = '',
+    [string]$Locality = '',
+    [switch]$LocalModel,
+    [switch]$GpuLocal,
+    [switch]$ResidentConflict,
+    [string]$ReservationId = '',
+    [string]$ReleaseReservation = '',
+    [int]$ReservationTtlSec = 300,
+    [int]$HeavyReserveRamMB = 2048,
+    [double]$HeavyThreadFactor = 2.0,
+    [double]$HeavyThreadHardFactor = 3.5,
+    [int]$LightExtremeCpuPercent = 95,
+    [int]$LightSafetyFreeMB = 1024,
+    [double]$LightSafetyFreePercent = 5,
+    [int]$LightStaggerSec = 1,
+    [int]$LockTimeoutMs = 5000
 )
 $ErrorActionPreference = 'Stop'
+# T947 / #874: reservation release mode runs first (before residency/owner/
+# exempt/turbo guards and host probing): a caller or agent-budget slot release
+# must always be able to free its heavy reservation. Atomic (lock + TTL).
+if (-not [string]::IsNullOrWhiteSpace($ReleaseReservation)) {
+    $relThrottlePath = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
+    if (-not (Test-Path -LiteralPath $relThrottlePath)) { Write-Error "dispatch throttle helper not found: $relThrottlePath"; exit 2 }
+    . $relThrottlePath
+    $relStatePath = $StatePath
+    if (-not $relStatePath) { $relStatePath = Join-Path $PSScriptRoot 'dispatch-gate-state.json' }
+    $relClock = $Clock
+    if (-not $relClock) { $relClock = $Now }
+    $relResult = $null
+    $relError = ''
+    try { $relResult = Release-DispatchReservation -Path $relStatePath -Id $ReleaseReservation -Now $relClock -LockTimeoutMs $LockTimeoutMs }
+    catch { $relError = $_.Exception.Message }
+    if ($relError) {
+        if ($Json) { [ordered]@{ verdict = 'HOLD'; released = $false; reservationId = $ReleaseReservation; reason = "reservation release failed: $relError"; statePath = $relStatePath } | ConvertTo-Json -Depth 4 }
+        else { "[HOLD] reservation release failed: $relError" }
+        exit 2
+    }
+    if ($Json) {
+        [ordered]@{
+            verdict              = 'OK'
+            released             = [bool]$relResult.Released
+            reservationId        = $ReleaseReservation
+            removed              = [int]$relResult.Removed
+            activeReservations   = [int]$relResult.ActiveReservations
+            activeHeavyThreads   = [int]$relResult.ActiveHeavyThreads
+            statePath            = $relStatePath
+        } | ConvertTo-Json -Depth 5
+    }
+    else { "[OK] released=$($relResult.Released) reservation=$ReleaseReservation active=$($relResult.ActiveReservations) threads=$($relResult.ActiveHeavyThreads)" }
+    exit 0
+}
 # T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
 # OpenCode default model. Non-blocking WARN only: the guard never writes, and
 # any guard/parse/host error fails OPEN so this check cannot turn dispatch-gate
@@ -658,6 +721,34 @@ if (-not $StatePath) { $StatePath = Join-Path $PSScriptRoot 'dispatch-gate-state
 if (-not $QueuePath) { $QueuePath = Join-Path $PSScriptRoot 'dispatch-queue.json' }
 if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'dispatch-baseline.json' }
 
+# T947 / #874: classify the dispatch weight from task metadata + model locality.
+# Pure classifier (Get-DispatchTaskWeight), fail closed: absent/unknown metadata
+# => 'standard' (legacy host-load policy, never light). A caller cannot claim
+# light via -ChildKind; only metadata/locality can.
+function ConvertFrom-GateMetadataArg {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $t = $Text.Trim()
+    if (Test-Path -LiteralPath $t -PathType Leaf) { return (Get-Content -LiteralPath $t -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) }
+    return ($t | ConvertFrom-Json -ErrorAction Stop)
+}
+$taskMetadataObj = $null
+if ($TaskJson) {
+    try { $taskMetadataObj = ConvertFrom-GateMetadataArg $TaskJson }
+    catch { Write-Error "invalid -TaskJson: $($_.Exception.Message)"; exit 2 }
+}
+$modelLocalityObj = $null
+if ($ModelLocalityJson) {
+    try { $modelLocalityObj = ConvertFrom-GateMetadataArg $ModelLocalityJson }
+    catch { Write-Error "invalid -ModelLocalityJson: $($_.Exception.Message)"; exit 2 }
+}
+$taskWeightLocal = if ($LocalModel) { $true } else { $null }
+$taskWeightGpu = if ($GpuLocal) { $true } else { $null }
+$taskWeightConflict = if ($ResidentConflict) { $true } else { $null }
+$taskWeight = Get-DispatchTaskWeight -Task $taskMetadataObj -Agent $Agent -TaskKind $TaskKind -Verify $Verify -Files $Files `
+    -ResourceClass $ResourceClass -ModelLocality $modelLocalityObj -SelectedModel $SelectedModel -SelectedCategory $SelectedCategory `
+    -ModelProvider $ModelProvider -LocalModel $taskWeightLocal -GpuLocal $taskWeightGpu -ResidentConflict $taskWeightConflict -Locality $Locality
+
 # T541 / #695 item 2: merge env-based waiter exclusion (DISPATCH_GATE_IGNORE_PIDS)
 # into -IgnorePids. Backward compatible: gate copies without T541 ignore the env
 # var; callers that can pass -IgnorePids directly are unaffected.
@@ -963,7 +1054,11 @@ $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCou
     -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
     -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
     -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
-    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec
+    -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec `
+    -TaskWeight $taskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
+    -HeavyReserveRamMB $HeavyReserveRamMB -HeavyThreadFactor $HeavyThreadFactor -HeavyThreadHardFactor $HeavyThreadHardFactor `
+    -LightExtremeCpuPercent $LightExtremeCpuPercent -LightSafetyFreeMB $LightSafetyFreeMB -LightSafetyFreePercent $LightSafetyFreePercent `
+    -LightStaggerSec $LightStaggerSec -LockTimeoutMs $LockTimeoutMs
 
 $topWave = @($waveActive | Select-Object -First 5 | ForEach-Object {
     [ordered]@{
@@ -989,6 +1084,17 @@ $result = [ordered]@{
     childKinds            = @($decision.ChildKinds)
     childThreads          = $decision.ChildThreads
     costClass             = $decision.CostClass
+    taskClass             = $decision.TaskClass
+    predictedCpuThreads   = $decision.PredictedCpuThreads
+    predictedRamMB        = $decision.PredictedRamMB
+    gpuLocal              = [bool]$decision.GpuLocal
+    taskWeightSource      = $decision.TaskWeightSource
+    reservationId         = $decision.ReservationId
+    reservationExpiresAt  = $decision.ReservationExpiresAt
+    activeHeavyReservations = $decision.ActiveHeavyReservations
+    activeHeavyThreads    = $decision.ActiveHeavyThreads
+    heavyThreadHeadroomCap = $decision.HeavyThreadHeadroomCap
+    heavyThreadHardCap    = $decision.HeavyThreadHardCap
     recommendedDelaySec   = $decision.RecommendedDelaySec
     cooldownRemainingSec  = $decision.CooldownRemainingSec
     rampUp                = [bool]$decision.RampUp
