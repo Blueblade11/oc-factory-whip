@@ -14,12 +14,12 @@
     {
       "src": "tools/agent-budget-tests.ps1",
       "dest": "tools/agent-budget-tests.ps1",
-      "sha256": "9188CCEE7BEC1E42CCB6BACFFD37F2F3A51D0390A61ACC5CCA8E4B1B2F7ECF87"
+      "sha256": "35C5586F1B304641F4FFCCEA6718894AE2F4029D6875E7D1D449DA5037132584"
     },
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "DD4431C825229F2305D68C3E1445280D8EC3E94A0592BA09DA6551CE8E26493B"
+      "sha256": "5667002D9A96021F8473EB8980995C0CD896077D5C12E2D47B2EEA3BEE6DB12B"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -112,6 +112,16 @@
       "sha256": "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
     },
     {
+      "src": "tools/duplicate-dispatch-guard-tests.ps1",
+      "dest": "tools/duplicate-dispatch-guard-tests.ps1",
+      "sha256": "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
+    },
+    {
+      "src": "tools/duplicate-dispatch-guard.ps1",
+      "dest": "tools/duplicate-dispatch-guard.ps1",
+      "sha256": "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
+    },
+    {
       "src": "tools/factory-lifecycle-tests.ps1",
       "dest": "tools/factory-lifecycle-tests.ps1",
       "sha256": "2382446C0D9C10FAAD04F622479AE49575269420C345E4EF7000A923A6DEE045"
@@ -119,7 +129,7 @@
     {
       "src": "tools/factory-modules.ps1",
       "dest": "tools/factory-modules.ps1",
-      "sha256": "E0898C3D43E8F934E1821458D98C6B0F65C40042A3438B22ACF3AD414253DEC4"
+      "sha256": "4BECEE22CA01DB58A0D11D7DEFB15BCDA8E431EA78CA7CA7C9185FD2DD01CA33"
     },
     {
       "src": "tools/factory-project-tests.ps1",
@@ -164,12 +174,12 @@
     {
       "src": "tools/shell-orphan-reaper.ps1",
       "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "4430B895798DBC402FB1342E766112345DC146CA1A635A47603CCF2B99A4DF02"
+      "sha256": "8B7E8D0F58E3F878150CFA90F87F5012365692B1F3EA258828E488275EC7986D"
     },
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
       "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "B611DA8FAEC1B40A9429B0B29AF5D600BF322D66CE87FCA4CD88B466B59B5108"
+      "sha256": "562529BCA7CE57634D4F33CAAB2714372D97B88E4D3EB255B0A828AAE26372CF"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",
@@ -249,7 +259,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "7FAB8F64278757219DAD67962CF1AECBE559A3CDAB269485F1DE3C5E656C9007"
+      "sha256": "BAB8EC80F4F9E5ED31684F727F2377B13A7507759524CEBE638AB229017269E8"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -352,6 +362,11 @@
       "sha256": "36D7CEC8C63C0051D66B43D26D5A0E4782AE8BDB1B303297242F79B5DB53B9B7"
     },
     {
+      "src": "tools/task-complete-guard.ps1",
+      "dest": "tools/task-complete-guard.ps1",
+      "sha256": "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
+    },
+    {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
       "sha256": "9EEDED571178060F7C1CC5847086B0BDD8D413D16386AAA41BC72C271C87E5B4"
@@ -387,19 +402,9 @@
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
     },
     {
-      "src": "tools/duplicate-dispatch-guard-tests.ps1",
-      "dest": "tools/duplicate-dispatch-guard-tests.ps1",
-      "sha256": "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
-    },
-    {
-      "src": "tools/duplicate-dispatch-guard.ps1",
-      "dest": "tools/duplicate-dispatch-guard.ps1",
-      "sha256": "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
-    },
-    {
-      "src": "tools/task-complete-guard.ps1",
-      "dest": "tools/task-complete-guard.ps1",
-      "sha256": "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
+      "src": "tools/dispatch-model-string.ps1",
+      "dest": "tools/dispatch-model-string.ps1",
+      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
     }
   ]
 }

@@ -164,7 +164,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.8'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done; 2.2.8 = T566 (issue #735) failure-classification enforcement: clean-base verdict gate at impl-done + classified non-regression verify kinds
+$script:EngineVersion = '2.2.9'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done; 2.2.8 = T566 (issue #735) failure-classification enforcement: clean-base verdict gate at impl-done + classified non-regression verify kinds; 2.2.9 = T569 (issue #748) default-on owner lease: session identity from -SessionID/$env:OPENCODE_SESSION_ID + auto-acquire/heartbeat on board mutation
 # T566 (issue #735): failure kinds that classify a verification failure as NOT
 # caused by the task (non-regression). Engine contract (enforced, not prose):
 # each requires -Evidence pointing at the documented clean-base control verdict
@@ -197,6 +197,22 @@ $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 # T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
 $script:LocalOnlyClaim = [bool]$LocalOnlyClaim
 $script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1')
+
+# T569 (#748): default-on owner lease - session identity resolution.
+# -SessionID wins; $env:OPENCODE_SESSION_ID is the fallback so mutating verbs
+# never run anonymously. The resolved identity is mirrored back into the
+# script-scope $SessionID so every consumer (owner lease, claim records,
+# cross-session claim guards) sees the SAME identity. No identity at all is
+# allowed only for read/verdict paths; mutating verbs fail closed in
+# Assert-HarnessOwnerForMutation with an actionable message.
+# NOTE: the resolved identity MUST live under a DIFFERENT name
+# ($script:CallerSessionID): script parameters already live in the script
+# scope, so `$script:SessionID = ...` would alias and clobber the -SessionID
+# parameter itself.
+$script:CallerSessionID = ''
+if (-not [string]::IsNullOrWhiteSpace($SessionID)) { $script:CallerSessionID = $SessionID.Trim() }
+elseif (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SESSION_ID)) { $script:CallerSessionID = ([string]$env:OPENCODE_SESSION_ID).Trim() }
+if ([string]::IsNullOrWhiteSpace($SessionID)) { $SessionID = $script:CallerSessionID }
 
 # ---------------------------------------------------------------- utilities
 
@@ -259,7 +275,20 @@ function Write-OwnerState {
     $tmp = "$path.tmp-$PID-$([guid]::NewGuid().ToString('N'))"
     try {
         [System.IO.File]::WriteAllText($tmp, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-        [System.IO.File]::Move($tmp, $path, $true)
+        # Windows PowerShell 5.1 (.NET Framework) has no 3-argument File.Move
+        # overload; use File.Replace for the atomic overwrite there (T569: every
+        # board mutation now writes the lease, so this must work under PS5.1).
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [System.IO.File]::Move($tmp, $path, $true)
+        }
+        elseif (Test-Path -LiteralPath $path) {
+            $bak = "$path.bak-$PID"
+            try { [System.IO.File]::Replace($tmp, $path, $bak) }
+            finally { if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue } }
+        }
+        else {
+            [System.IO.File]::Move($tmp, $path)
+        }
     }
     finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
@@ -330,7 +359,9 @@ function Format-OwnerLabel {
 
 function Assert-HarnessOwner {
     # Fail closed when a different LIVE owner holds the project board.
-    # No owner file / stale owner => no block (caller may proceed; acquire is explicit).
+    # No owner file / stale owner => no block here (the caller decides:
+    # T569 mutating verbs auto-acquire via Assert-HarnessOwnerForMutation;
+    # the owner verb allows explicit re-acquire/takeover).
     # Anonymous caller (no -SessionID) is refused when a live owner exists, because
     # we cannot prove it is the same session (fail-closed against cross-session races).
     param(
@@ -360,11 +391,67 @@ function Assert-HarnessOwner {
     return $owner
 }
 
+function Invoke-OwnerAutoLease {
+    # T569 (#748): auto-acquire/heartbeat the project-board owner lease from an
+    # already-resolved session identity. Called ONLY from board-mutating verbs
+    # (inside the single-writer state lock, so the read-check-write is serialised
+    # across sessions). Lease absent or stale => acquire (atomic write +
+    # journalled 'owner-acquire'). Lease live and owned by the caller =>
+    # heartbeat refresh (silent, NOT journalled; acquisition timestamp
+    # preserved). A live DIFFERENT owner throws OWNER-CONFLICT before any write
+    # (defence in depth: Assert-HarnessOwner already checked, but the re-check
+    # guards against callers that skip it). Silent on success: mutating verbs
+    # own their output streams (some emit -Json).
+    param([string]$HarnessDir, [string]$SessionID, [string]$Operation)
+    $owner = Read-OwnerState -HarnessDir $HarnessDir
+    $ttl = $script:OwnerTtlMinutes
+    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $hostName = Resolve-OwnerHost -ExplicitHost $script:OwnerHost
+    $ownerSid = if ($null -ne $owner) { [string](Get-OwnerField $owner 'sessionID') } else { '' }
+    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
+    $obj = [ordered]@{
+        sessionID   = $SessionID
+        host        = $hostName
+        pid         = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
+        acquiredAt  = $now
+        heartbeatAt = $now
+    }
+    if ($null -ne $owner -and -not $staleness.stale) {
+        if ($ownerSid.Trim() -ne $SessionID.Trim()) {
+            $label = Format-OwnerLabel $owner
+            throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label); caller sessionID='$SessionID'. Stand down (DECISION-REQUIRED) or coordinate takeover with: harness.ps1 owner -Project <path> -Action takeover -SessionID '$SessionID' -Reason '<why>' (only when the owner is stale/dead)."
+        }
+        # Same live owner: heartbeat refresh, preserve the original acquisition.
+        # Silent and UNJOURNALLED on purpose (T569): mutating verbs own their
+        # output streams (some emit -Json), and the journal is the state-machine
+        # authority - tests assert refused/no-op commands leave it untouched, so
+        # only the lease TRANSITION (acquire) is journalled, not refreshes.
+        $obj.acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
+        Write-OwnerState -HarnessDir $HarnessDir -OwnerObj $obj
+        return
+    }
+    # Absent or stale lease: auto-acquire for the caller.
+    $prev = if ($null -eq $owner) { 'none' } else { "stale:$($staleness.reason)" }
+    Write-OwnerState -HarnessDir $HarnessDir -OwnerObj $obj
+    Write-Journal $HarnessDir 'owner-acquire' '' "sessionID='$SessionID' host='$hostName' pid=$PID previous='$prev' op='$Operation' source=auto"
+}
+
 function Assert-HarnessOwnerForMutation {
+    # T569 (#748): default-on owner-lease enforcement for board-mutating verbs.
+    # 1. Resolve caller identity from -SessionID / $env:OPENCODE_SESSION_ID
+    #    (done at script start into $script:SessionID).
+    # 2. Fail closed with an actionable message when identity is unresolvable.
+    # 3. Live different owner => OWNER-CONFLICT (Assert-HarnessOwner).
+    # 4. Auto-acquire the lease when absent/stale; heartbeat refresh when the
+    #    caller already owns it (Invoke-OwnerAutoLease).
+    # Runs under the dispatcher's single-writer state lock.
     param([string]$HarnessDir, [string]$Operation)
-    $sid = $script:SessionID
-    if ($null -eq $sid) { $sid = '' }
-    return (Assert-HarnessOwner -HarnessDir $HarnessDir -CallerSessionID $sid -TtlMinutes $script:OwnerTtlMinutes -Operation $Operation)
+    $sid = $script:CallerSessionID
+    if ([string]::IsNullOrWhiteSpace($sid)) {
+        throw "OWNER-LEASE REQUIRED: cannot ${Operation} without session identity (no -SessionID and no OPENCODE_SESSION_ID env). Set OPENCODE_SESSION_ID (or pass -SessionID <id>); the engine then auto-acquires the board owner lease and heartbeats it on every mutation."
+    }
+    Assert-HarnessOwner -HarnessDir $HarnessDir -CallerSessionID $sid -TtlMinutes $script:OwnerTtlMinutes -Operation $Operation | Out-Null
+    Invoke-OwnerAutoLease -HarnessDir $HarnessDir -SessionID $sid -Operation $Operation
 }
 
 function Convert-JsonToHashtable {
@@ -1476,8 +1563,9 @@ function Add-Task {
     Assert-NotOneOffProject -ProjectPath $ProjectPath
     Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'add' | Out-Null
+    # T500 (#645)/T569 (#748): owner lease enforcement (default-on auto-acquire +
+    # heartbeat; fail closed on cross-session conflict / missing identity).
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'add'
     $State = Read-State $harnessDir
 
     $nextNum = 1
@@ -4166,7 +4254,13 @@ function Acquire-AgentBudgetSlot {
     if ($AgentRole) { $args += @('-AgentRole', $AgentRole) }
     if ($TaskKind) { $args += @('-TaskKind', $TaskKind) }
     if ($Locality) { $args += @('-Locality', $Locality) }
-    $r = Invoke-AgentBudget -Arguments $args
+    # T569 (#748): the budget acquire probes the dispatch gate, whose owner-lease
+    # guard must check THIS project's lease - not the (arbitrary) CWD's. Point the
+    # gate at the project owner.json for the duration of the call.
+    $prevOwnerStateEnv = $env:HARNESS_OWNER_STATE_PATH
+    $env:HARNESS_OWNER_STATE_PATH = Get-OwnerPath $HarnessDir
+    try { $r = Invoke-AgentBudget -Arguments $args }
+    finally { $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStateEnv }
     if ($r.ExitCode -ne 0) { throw "Agent budget acquire failed: $($r.Output -join ' ')" }
     return ($r.Output | Select-Object -Last 1).ToString().Trim()
 }
@@ -4348,7 +4442,7 @@ function Claim-Task {
     Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'claim' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'claim'
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
     if ($pinMsg) { throw $pinMsg }
@@ -4455,7 +4549,7 @@ function Start-Task {
     Assert-BoardIsolation -ProjectPath $ProjectPath
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'start' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'start'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $gpPath = Get-GlobalPauseStatePath
@@ -4725,7 +4819,7 @@ function Complete-Impl {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'impl-done' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'impl-done'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -4929,6 +5023,7 @@ function Test-DocFixAllowed {
 function Doc-Fix-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'doc-fix'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -5051,7 +5146,7 @@ function Record-Verify {
     if ($Result -notin @('pass', 'fail', 'skip')) { throw '-Result must be pass|fail|skip' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'verify' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'verify'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5365,7 +5460,7 @@ function Record-VerifyBatch {
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $m.id
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'verify-batch' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'verify-batch'
     $State = Read-State $harnessDir
     if ($Id -and $Id -ne $m.id) { throw "verify-batch refused: -Id '$Id' does not match the manifest id '$($m.id)'." }
     $t = Find-Task $State $m.id
@@ -5456,7 +5551,7 @@ function Complete-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # T500 (#645): owner lease enforcement (fail closed on cross-session conflict).
-    Assert-HarnessOwner -HarnessDir $harnessDir -CallerSessionID $SessionID -TtlMinutes $OwnerTtlMinutes -Operation 'complete' | Out-Null
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'complete'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5633,6 +5728,7 @@ function Fail-Task {
     if (-not $Reason) { throw 'Missing -Reason' }
     if ($Kind -and $Kind -notin @('transient', 'permanent')) { throw "-Kind must be transient|permanent" }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'fail'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5690,6 +5786,7 @@ function Get-DeliverableFingerprint {
 function Reopen-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'reopen'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5784,6 +5881,7 @@ function Reassign-Task {
     $newAgent = $Agent.Trim()
     if ($newAgent -match "['`r`n]") { throw "reassign refused for '$Id': -Agent contains unsupported quote/control characters." }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'reassign'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5810,6 +5908,7 @@ function Block-Task {
     param([string]$ProjectPath)
     if (-not $Reason) { throw 'Missing -Reason' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'block'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5833,6 +5932,7 @@ function Block-Task {
 function Unblock-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'unblock'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5855,6 +5955,7 @@ function Pause-Task {
     # WITHOUT changing its status (a paused worker keeps its Assigned/InProgress).
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'pause'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5872,6 +5973,7 @@ function Pause-Task {
 function Resume-Task {
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'resume'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5899,6 +6001,7 @@ function Retitle-Task {
     Assert-BoardIsolation -ProjectPath $ProjectPath
     if (-not $Title.Trim()) { throw 'Title must not be empty' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'retitle'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $State = Read-State $harnessDir
@@ -5935,6 +6038,7 @@ function Link-Issue {
     if ($Issue -le 0) { throw "Missing or invalid -Issue (positive integer required): $Issue" }
     $issueNum = [int]$Issue
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'link-issue'
     # T361 (issue #442): task-scope isolation guard (issue target included).
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id -IssueTarget $(if ($IssueRepo) { "$IssueRepo#$issueNum" } else { "#$issueNum" })
     $State = Read-State $harnessDir

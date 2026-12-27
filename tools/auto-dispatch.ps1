@@ -207,7 +207,16 @@ function Invoke-AdWorkerModelSelect {
             $json = ($out | Out-String)
             if (-not $json.Trim()) { continue }
             $obj = $json | ConvertFrom-Json
-            if ($obj.selected_model) { return [string]$obj.selected_model }
+            if ($obj.selected_model) {
+                $candidate = [string]$obj.selected_model
+                $dmsScript = Join-Path $RepoRoot 'tools\dispatch-model-string.ps1'
+                $ok = $true
+                if (Test-Path -LiteralPath $dmsScript) {
+                    & $dmsScript -Model $candidate -Json *> $null
+                    if ($LASTEXITCODE -ne 0) { $ok = $false }
+                }
+                if ($ok) { return $candidate }
+            }
         } catch { continue }
     }
     return $null

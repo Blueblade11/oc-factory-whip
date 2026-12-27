@@ -1,0 +1,40 @@
+{
+  "name": "factory-monitor",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "monitor",
+  "install": {
+    "target": "either"
+  },
+  "requires": [
+    "factory-core@>=2.2",
+    "factory-tools@>=1.0"
+  ],
+  "files": [
+    {
+      "src": "dashboard/launch.ps1",
+      "dest": "tools/dashboard/launch.ps1",
+      "sha256": "6B5193F6D39DDE432A5DF31B92D5FFC64C99380936BBCD2BC1600982607F8879"
+    },
+    {
+      "src": "dashboard/index.html",
+      "dest": "tools/dashboard/index.html",
+      "sha256": "9B6119B3D4097035875BCDABE8642AC1F711771FA06490C033472570E9F01335"
+    },
+    {
+      "src": "dashboard/app.js",
+      "dest": "tools/dashboard/app.js",
+      "sha256": "F890DD280B32B9315B7F3095C0B8A75C82062979B5A7335AB6CF34645AA5FBB4"
+    },
+    {
+      "src": "dashboard/style.css",
+      "dest": "tools/dashboard/style.css",
+      "sha256": "278E7F4120421E6BB579FBD979F971F4A0034961A3E85B58620CF18696044390"
+    },
+    {
+      "src": "dashboard/README.md",
+      "dest": "tools/dashboard/README.md",
+      "sha256": "C6C72C50480A0DBF3D9AC2F103C43677C12527C68EC5147BD67E54F24B5B56D5"
+    }
+  ]
+}

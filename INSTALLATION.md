@@ -205,3 +205,6 @@ coordinated, out-of-band matter (see `config/AGENTS.md` hard rules).
 | Subagent not isolated | `opencode-worktrees` entry present in live config `plugins`; plugin is pinned `#v0.2.2` |
 | Doctor fails | Re-run `bootstrap.ps1 -Force`; placeholders left unrendered are the usual cause |
 | Engine state looks wrong | `harness.ps1 list` / `report` — state is on disk per project; never restore from memory |
+
+## Factory Monitor
+Run pwsh modules/factory-monitor/dashboard/launch.ps1. Default board D:\oc-factory-whip\.harness\tasks.json.
