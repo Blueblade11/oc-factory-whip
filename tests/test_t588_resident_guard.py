@@ -42,7 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_GATE = REPO_ROOT / "tools" / "dispatch-gate.ps1"
 SELECTOR = REPO_ROOT / "modules" / "factory-tools" / "tools" / "worker-model-select.ps1"
 REGISTRY_DIR = REPO_ROOT / "docs" / "registries" / "worker-models"
-DEFAULT_GUARD = Path(r"C:\Users\Blu\llama-swap\llama-gpu-guard.ps1")
+DEFAULT_GUARD = Path(r"C:\Users\<user>\llama-swap\llama-gpu-guard.ps1")
 BASE_NOW = "2026-12-26T12:00:00Z"
 API_KEY = "test-key"
 
