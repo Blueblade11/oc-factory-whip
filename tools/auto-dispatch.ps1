@@ -224,34 +224,47 @@ function Invoke-AdWorkerModelSelect {
 
 function Invoke-AdDispatchGateFast {
     # Fast dispatch gate verdict (D-232/D-236). When tools/dispatch-gate-fast.ps1
-    # is installed it is invoked exactly as specified: -NoRecord -ChildKind light
-    # -Lightweight. Older checkouts without the fast preset fall back to the full
-    # tools/dispatch-gate.ps1 (same verdict contract, live probes, no -Lightweight).
-    # T588/T900 (#785): -RequestedModel/-RequestedProvider are forwarded to the
-    # gate so its resident-model check sees the requested pin (exit 3 BLOCK maps
-    # to HOLD here). Calls with no known model pass neither flag (legacy).
+    # is installed it is invoked; older checkouts fall back to tools/dispatch-gate.ps1.
+    # T588/T900 (#785): -RequestedModel/-RequestedProvider forwarded (exit 3 BLOCK -> HOLD).
+    # T948/#875: optional task metadata/locality forwarded for class-aware admission.
+    # When task metadata is provided, do NOT hardcode -ChildKind light / -Lightweight;
+    # the gate derives weight from metadata (light bypass, heavy reservations) itself.
     # Advisory: returns GO or HOLD, never throws.
     param(
         [string]$RepoRoot,
         [string]$RequestedModel = '',
-        [string]$RequestedProvider = ''
+        [string]$RequestedProvider = '',
+        [string]$TaskJson = '',
+        [string]$ModelLocalityJson = '',
+        [string]$Agent = '',
+        [string]$TaskKind = '',
+        [string]$Locality = ''
     )
     $fast = Join-Path $RepoRoot 'tools\dispatch-gate-fast.ps1'
     $full = Join-Path $RepoRoot 'tools\dispatch-gate.ps1'
     $extraArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) { $extraArgs += @('-RequestedModel', $RequestedModel) }
     if (-not [string]::IsNullOrWhiteSpace($RequestedProvider)) { $extraArgs += @('-RequestedProvider', $RequestedProvider) }
+    $metaArgs = @()
+    if (-not [string]::IsNullOrWhiteSpace($TaskJson)) { $metaArgs += @('-TaskJson', $TaskJson) }
+    if (-not [string]::IsNullOrWhiteSpace($ModelLocalityJson)) { $metaArgs += @('-ModelLocalityJson', $ModelLocalityJson) }
+    if (-not [string]::IsNullOrWhiteSpace($Agent)) { $metaArgs += @('-Agent', $Agent) }
+    if (-not [string]::IsNullOrWhiteSpace($TaskKind)) { $metaArgs += @('-TaskKind', $TaskKind) }
+    if (-not [string]::IsNullOrWhiteSpace($Locality)) { $metaArgs += @('-Locality', $Locality) }
+    $hasMeta = $metaArgs.Count -gt 0
     $hosts = @('powershell', 'pwsh')
     foreach ($h in $hosts) {
         try {
             if (Test-Path -LiteralPath $fast) {
-                $fastArgs = @('-NoRecord', '-ChildKind', 'light', '-Lightweight') + $extraArgs
+                $fastArgs = @('-NoRecord') + $extraArgs + $metaArgs
+                if (-not $hasMeta) { $fastArgs += @('-ChildKind', 'light', '-Lightweight') }
                 & $h -NoProfile -ExecutionPolicy Bypass -File $fast @fastArgs 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { return 'GO' }
                 return 'HOLD'
             }
             if (Test-Path -LiteralPath $full) {
-                $fullArgs = @('-NoRecord', '-ChildKind', 'light') + $extraArgs
+                $fullArgs = @('-NoRecord') + $extraArgs + $metaArgs
+                if (-not $hasMeta) { $fullArgs += @('-ChildKind', 'light') }
                 & $h -NoProfile -ExecutionPolicy Bypass -File $full @fullArgs 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { return 'GO' }
                 return 'HOLD'
@@ -275,6 +288,34 @@ function Get-AdTaskBrief {
     $lines += "Agent: $($Task.agent)"
     $lines += 'Dispatched automatically by auto-dispatch (T393/#483).'
     return ($lines -join "`n")
+}
+
+function Import-AdDispatchThrottle {
+    # T948/#875: dot-source the throttle/classifier for per-ticket weight (fail-soft).
+    param([string]$RepoRoot)
+    $p = Join-Path $RepoRoot 'tools\dispatch-throttle.ps1'
+    if (-not (Test-Path -LiteralPath $p)) { return $false }
+    try { . $p; return $true } catch { return $false }
+}
+
+function Get-AdTaskWeight {
+    # T948/#875: derive weight class from task metadata (+ optional model hint/locality).
+    param($Task, [string]$ModelHint = '')
+    $w = $null
+    try {
+        if (Get-Command -Name Get-DispatchTaskWeight -ErrorAction SilentlyContinue) {
+            $modelLoc = $null
+            if (-not [string]::IsNullOrWhiteSpace($ModelHint)) {
+                $modelLoc = [pscustomobject]@{ selected_model = $ModelHint }
+            }
+            $w = Get-DispatchTaskWeight -Task $Task -Agent ([string]$Task.agent) -ModelLocality $modelLoc -SelectedModel $ModelHint
+        }
+    } catch { $w = $null }
+    if ($null -eq $w) {
+        # fail-soft fallback: treat as standard (never silently promote to light)
+        return [pscustomobject]@{ class = 'standard'; predictedCpuThreads = 0; predictedRamMB = 0; gpuLocal = $false; localModel = $false; source = 'fallback:classifier-unavailable' }
+    }
+    return $w
 }
 
 function Get-AutoDispatchPlan {
@@ -344,46 +385,53 @@ function Get-AutoDispatchPlan {
     }
 
     $modelHint = Invoke-AdWorkerModelSelect -RepoRoot $repoRoot
+    Import-AdDispatchThrottle -RepoRoot $repoRoot | Out-Null
 
-    $gateVerdict = 'GO'
-    if ($SkipGate) { $gateVerdict = 'SKIP' }
-    else {
-        if ($paused) { $gateVerdict = 'HOLD' }
-        elseif ($pinViolation) { $gateVerdict = 'HOLD' }
-        elseif ($healthRefuse) { $gateVerdict = 'HOLD' }
+    $globalHoldReason = $null
+    if ($paused) { $globalHoldReason = 'paused' }
+    elseif ($pinViolation) { $globalHoldReason = 'pin-violation' }
+    elseif ($healthRefuse) { $globalHoldReason = 'health-refuse' }
+
+    $entries = @()
+    $dispatchable = @()
+    foreach ($t in $selected) {
+        $weight = Get-AdTaskWeight -Task $t -ModelHint $modelHint
+        $taskJson = ''
+        try { $taskJson = ($t | ConvertTo-Json -Depth 20 -Compress) } catch { $taskJson = '' }
+        $modelLocJson = ''
+        if (-not [string]::IsNullOrWhiteSpace($modelHint)) {
+            try { $modelLocJson = (@{ selected_model = $modelHint } | ConvertTo-Json -Depth 5 -Compress) } catch { $modelLocJson = '' }
+        }
+
+        $ticketVerdict = 'GO'
+        if ($SkipGate) { $ticketVerdict = 'SKIP' }
+        elseif ($globalHoldReason) { $ticketVerdict = 'HOLD' }
         else {
-            # T588/T900 (#785): pass the requested model(s) to the residency-aware
-            # gate - the selector model hint plus any explicit model pin carried on
-            # the task/brief. No known model => legacy call with no requested flags.
+            # T588/T900 (#785): residency check against selector hint + any explicit task pin.
             $requestedModels = New-Object System.Collections.Generic.List[string]
             if (-not [string]::IsNullOrWhiteSpace($modelHint) -and -not ($requestedModels -contains $modelHint)) { $requestedModels.Add($modelHint) }
-            foreach ($t in $selected) {
-                foreach ($propName in @('model', 'requestedModel', 'requested_model', 'modelHint')) {
-                    $pinVal = ''
-                    if ($t -is [System.Collections.IDictionary]) {
-                        if ($t.Contains($propName) -and $null -ne $t[$propName]) { $pinVal = [string]$t[$propName] }
-                    } else {
-                        $prop = $t.PSObject.Properties[$propName]
-                        if ($prop -and $null -ne $prop.Value) { $pinVal = [string]$prop.Value }
-                    }
-                    if (-not [string]::IsNullOrWhiteSpace($pinVal) -and -not ($requestedModels -contains $pinVal)) { $requestedModels.Add($pinVal) }
+            foreach ($propName in @('model', 'requestedModel', 'requested_model', 'modelHint')) {
+                $pinVal = ''
+                if ($t -is [System.Collections.IDictionary]) {
+                    if ($t.Contains($propName) -and $null -ne $t[$propName]) { $pinVal = [string]$t[$propName] }
+                } else {
+                    $prop = $t.PSObject.Properties[$propName]
+                    if ($prop -and $null -ne $prop.Value) { $pinVal = [string]$prop.Value }
                 }
+                if (-not [string]::IsNullOrWhiteSpace($pinVal) -and -not ($requestedModels -contains $pinVal)) { $requestedModels.Add($pinVal) }
             }
             if ($requestedModels.Count -eq 0) {
-                $gateVerdict = Invoke-AdDispatchGateFast -RepoRoot $repoRoot
+                $ticketVerdict = Invoke-AdDispatchGateFast -RepoRoot $repoRoot -TaskJson $taskJson -ModelLocalityJson $modelLocJson -Agent ([string]$t.agent)
             } else {
-                $gateVerdict = 'GO'
+                $ticketVerdict = 'GO'
                 foreach ($rm in $requestedModels) {
-                    $rv = Invoke-AdDispatchGateFast -RepoRoot $repoRoot -RequestedModel $rm
-                    if ($rv -ne 'GO') { $gateVerdict = $rv; break }
+                    $rv = Invoke-AdDispatchGateFast -RepoRoot $repoRoot -RequestedModel $rm -TaskJson $taskJson -ModelLocalityJson $modelLocJson -Agent ([string]$t.agent)
+                    if ($rv -ne 'GO') { $ticketVerdict = $rv; break }
                 }
             }
         }
-    }
 
-    $entries = @()
-    foreach ($t in $selected) {
-        $entries += [ordered]@{
+        $entry = [ordered]@{
             id           = [string]$t.id
             title        = [string]$t.title
             agent        = [string]$t.agent
@@ -391,9 +439,30 @@ function Get-AutoDispatchPlan {
             deps         = @(if ($t.deps) { @($t.deps) } else { @() })
             file_claims  = @(if ($t.files) { @($t.files) } else { @() })
             model_hint   = $modelHint
-            gate_verdict = $gateVerdict
+            gate_verdict = $ticketVerdict
+            weight_class = [string]$weight.class
+            weight       = [ordered]@{
+                class               = [string]$weight.class
+                predictedCpuThreads = [int]$weight.predictedCpuThreads
+                predictedRamMB      = [int]$weight.predictedRamMB
+                gpuLocal            = [bool]$weight.gpuLocal
+                localModel          = [bool]$weight.localModel
+                source              = [string]$weight.source
+            }
         }
+        $entries += $entry
+        if ($ticketVerdict -eq 'GO' -or $ticketVerdict -eq 'SKIP') { $dispatchable += $entry }
     }
+
+    # T948/#875: gate_verdict reflects dispatchability of the plan (GO if any ticket
+    # dispatchable; HOLD only when no ticket can be dispatched). Per-ticket verdicts
+    # carry the class-aware decision so light tickets are not blocked by heavy HOLDs.
+    $gateVerdict = 'GO'
+    if ($SkipGate) { $gateVerdict = 'SKIP' }
+    elseif ($globalHoldReason) { $gateVerdict = 'HOLD' }
+    elseif ($dispatchable.Count -gt 0) { $gateVerdict = 'GO' }
+    elseif ($entries.Count -gt 0) { $gateVerdict = 'HOLD' }
+    else { $gateVerdict = 'GO' }
 
     if (-not $Now) { $Now = (Get-Date).ToUniversalTime().ToString('o') }
     return [ordered]@{
@@ -439,12 +508,15 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($emitDispatch) {
         $directives = @()
         foreach ($e in @($plan.tasks)) {
+            # T948/#875: per-ticket admission - emit only tickets the gate allowed (GO/SKIP).
+            if ($e.gate_verdict -eq 'HOLD') { continue }
             $task = @($state.tasks) | Where-Object { $_.id -eq $e.id } | Select-Object -First 1
             $directives += [ordered]@{
-                id    = $e.id
-                agent = $e.agent
-                model = $e.model_hint
-                brief = (Get-AdTaskBrief -Task $task)
+                id           = $e.id
+                agent        = $e.agent
+                model        = $e.model_hint
+                weight_class = $e.weight_class
+                brief        = (Get-AdTaskBrief -Task $task)
             }
         }
         $out = [ordered]@{
