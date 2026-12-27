@@ -4,10 +4,14 @@
 	"compaction": {
 		"auto": true,
 		"background": true,
-		"buffer": "30%",
+		"buffer": "10%",
 		"keep": {
-			"tokens": 15000
+			"tokens": 8000
 		}
+	},
+	"tool_output": {
+		"max_lines": 150,
+		"max_bytes": 8192
 	},
 	"permissions": [
 		{ "action": "read", "resource": "*api-key*", "effect": "ask" },

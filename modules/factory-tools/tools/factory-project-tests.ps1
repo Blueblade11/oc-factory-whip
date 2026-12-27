@@ -49,7 +49,11 @@ function Assert {
     }
 }
 
-$work = Join-Path $env:TEMP ('factory-project-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# Canonicalize TEMP: bare CI runners expose an 8.3 short path
+# (C:\Users\RUNNER~1\AppData\Local\Temp) while .NET/Get-Item resolve it to the
+# long form, so fixture paths must be canonical before they are compared with
+# paths recorded by child processes.
+$work = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP ('factory-project-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 # ---------------------------------------------------------------- fixtures

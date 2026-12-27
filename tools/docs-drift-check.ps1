@@ -112,7 +112,11 @@ $configFiles = @()
 $template = Join-Path $Root 'modules/factory-config/template/opencode.json.template'
 if (-not (Test-Path -LiteralPath $template)) { $template = Join-Path $Root 'config/opencode.json.template' }
 if (Test-Path -LiteralPath $template) { $configFiles += $template }
+# Host profiles are opt-in (never shipped in the factory-config module manifest,
+# T345/#426): read them from the host opt-in dir config/profiles when the module
+# ships no profiles dir.
 $profilesDir = Join-Path $Root 'modules/factory-config/profiles'
+if (-not (Test-Path -LiteralPath $profilesDir)) { $profilesDir = Join-Path $Root 'config/profiles' }
 if (Test-Path -LiteralPath $profilesDir) { $configFiles += @(Get-ChildItem -Path $profilesDir -Filter '*.json' -File) }
 foreach ($cf in $configFiles) {
     foreach ($ml in (Get-Content -LiteralPath $cf -Raw | Select-String -Pattern '"model"\s*:\s*"([^"]+)"' -AllMatches).Matches) {

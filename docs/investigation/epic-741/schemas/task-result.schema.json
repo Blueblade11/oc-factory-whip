@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/epic-741/task-result.schema.json",
+  "title": "Factory Standardized Task Result v1",
+  "description": "Harness- and model-independent result returned by a specialist role to the coordinator. Never writes factory state and never carries authority to escalate or dispatch.",
+  "type": "object",
+  "required": [
+    "resultVersion", "taskId", "roleId", "status", "deliverables",
+    "decisions", "assumptions", "validationEvidence", "usage",
+    "issues", "blockers", "recommendedNextActions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "resultVersion": { "const": "task-result/1" },
+    "taskId": { "type": "string", "minLength": 1 },
+    "dispatchId": { "type": "string" },
+    "roleId": {
+      "type": "string",
+      "enum": ["coordinator", "planning", "research", "implementation", "verification", "expert_review"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "partial", "blocked", "failed", "needs_escalation"]
+    },
+    "deliverables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "ref"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["file", "diff", "plan", "report", "evidence", "decision"] },
+          "ref": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string" }
+        }
+      }
+    },
+    "references": { "type": "array", "items": { "type": "string" } },
+    "decisions": { "type": "array", "items": { "type": "string" } },
+    "assumptions": { "type": "array", "items": { "type": "string" } },
+    "validationEvidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "outcome"],
+        "additionalProperties": false,
+        "properties": {
+          "stage": { "type": "integer", "minimum": 1, "maximum": 6 },
+          "outcome": { "type": "string", "enum": ["pass", "fail", "skip"] },
+          "command": { "type": "string" },
+          "evidenceRef": { "type": "string" }
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["inputTokens", "outputTokens", "requests", "latencyMs"],
+      "additionalProperties": false,
+      "properties": {
+        "inputTokens": { "type": "integer", "minimum": 0 },
+        "outputTokens": { "type": "integer", "minimum": 0 },
+        "requests": { "type": "integer", "minimum": 0 },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "costUnits": { "type": "number", "minimum": 0 }
+      }
+    },
+    "issues": { "type": "array", "items": { "type": "string" } },
+    "blockers": { "type": "array", "items": { "type": "string" } },
+    "recommendedNextActions": { "type": "array", "items": { "type": "string" } },
+    "confidenceSignals": {
+      "type": "object",
+      "description": "Advisory only; never an escalation trigger by itself.",
+      "additionalProperties": false,
+      "properties": {
+        "selfReportedUncertainty": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidenceGaps": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "finishedAt": { "type": "string", "format": "date-time" }
+  }
+}

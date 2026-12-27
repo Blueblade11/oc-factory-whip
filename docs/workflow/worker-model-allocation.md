@@ -16,6 +16,24 @@ per-agent pin:
 | **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
 - **Temporary depth-1 lead (T590/#786, owner directive 2026-12-26, reversible):** top-level `lead` (or `first_pick`) in `docs/registries/worker-models/model-category-buckets.json` names a model dispatched FIRST at depth 1, before the FREE rotation. It must resolve to an existing ACTIVE bucket entry (its `default_variant` is applied); removing the `lead` key restores the previous free-first chain with NO code change. The lead is NOT part of the rotation cursor math; cooldown / lease / `-ExcludeModel` still apply (if the lead is cooling/excluded, selection continues to the free rotation). Depth 2 and escalation are unchanged.
+
+**Reasoning-effort policy (T915 / #832, owner directive 2026-12-26):** all models should be low or
+none reasoning where possible; high reasoning only when the owner explicitly directs. Every model
+class (paid / cheap / free / local) and every dispatch chain defaults to `low` or `none` where the
+provider exposes the variant, and emitted dispatch model strings carry the `#low` / `#none` suffix
+(free: `opencode-go/beam-contributor#low`, `opencode-go/hy4-flash#none`; cheap:
+`opencode-go/hy4-flash#none`, `vercel/deepseek/*#none`; local: `basalt/qwen4-local#low`,
+`basalt/qwen4-workers#low`, `llama-local/qwen3.5-4b#low`, `llama-local/qwen3.5-9b#low`). Models
+that expose no thinking variants (e.g. `opencode-go/iceman-contributor-free`,
+`commandcode/z-ai/glm-5.3-flash`, Command Code `:free` entries) are emitted as-is. Raise to
+`high`/`xhigh`/`max`/`medium` only when the owner explicitly directs it. Registry defaults live in
+`docs/registries/worker-models/model-category-buckets.json` (`thinking_policy` + per-entry
+`default_variant`); the selector defensively coerces any stale high/xhigh/max/medium default to
+none/low (or drops it when no none/low variant exists) and appends the policy suffix to bare
+bucket-mode escalation/host slots. Explicit inline `#variant` data overrides and legacy
+`-NoCategoryBuckets` chains are preserved. Live `opencode.json` agent pins use
+`agents.<id>.variant` (`low`/`none`) or the `#low`/`#none` model suffix (documented host edits,
+never applied by the implementer).
 - **Free models** are eligible + fresh registry entries in a durable round-robin rotation; provider allowlist
   is `buckets.free.providers` (`opencode-go`, `commandcode`; T584/#775), with opencode-go order unchanged.
   `basalt/qwen4-local` and `llama-local/qwen3.5-4b` are no longer in the default dispatch chains (#279).
@@ -30,11 +48,11 @@ per-agent pin:
 
 ### Constrained role pool: `verifier` and `explorer` (#683, #669 / D-243, owner 2026-12-25)
 
-Independent `verifier` and read-only `explorer` dispatches are restricted to **free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`, `opencode-go/hy4-flash`, then `basalt/qwen4-local`. No legacy paid Hy4-Flash pin is permitted for either role in active config, rules or tools.
+Independent `verifier` and read-only `explorer` dispatches are restricted to **free rotation plus local Qwen4 ONLY**: `opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor#low`, `opencode-go/hy4-flash#none`, then `basalt/qwen4-local#low` (T915/#832 thinking defaults; iceman exposes no variant so it stays bare). No legacy paid Hy4-Flash pin is permitted for either role in active config, rules or tools.
 
 - Role membership, fallback order and the forbidden-model list are **content**, declared in `docs/registries/role-model-pool.json`; the shipped resolver `tools/role-model-pool.ps1` stays provider-agnostic with no hardcoded host model defaults (T348/#429 provider-agnostic deployability).
-- Cooldown/exclusion fallback skips cooling entries in free rotation first, then uses `basalt/qwen4-local`, and escalates when the pool is exhausted; it never falls back to a forbidden model. `-ConfigPath` validates an existing `agents.<role>.model` pin against the pool and fails closed on violation.
-- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (65 assertions, PowerShell 5.1 + PowerShell 7).
+- Cooldown/exclusion fallback skips cooling entries in free rotation first, then uses `basalt/qwen4-local#low`, and escalates when the pool is exhausted; it never falls back to a forbidden model. Cooldown/exclusion/config matching is base-model-id aware, so `#low`/`#none` suffixed chain entries still match base-keyed cooldown state and bare config pins. `-ConfigPath` validates an existing `agents.<role>.model` pin against the pool and fails closed on violation.
+- Hermetic regression suite: `pwsh tools/role-model-pool-tests.ps1` (68 assertions, PowerShell 5.1 + PowerShell 7).
 
 ## DeepSeek peak-price gate (#304, enforced) and search override
 
@@ -136,8 +154,21 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
   `providers` and `circuits`; probe writes preserve existing `circuits` verbatim. No token/key/header/credential
   read, logged or persisted. `-HealthForce` bypasses cache; `-HealthNoWrite` is read-only; `-HealthFixturePath`
   provides offline fixtures.
-- **Safety:** Basalt-Ada `:8080` is never probed, reloaded or touched; no inference process
-  started/stopped/loaded/unloaded; `tools/dispatch-gate.ps1` stays host-load-only (orthogonal).
+- **Safety:** Basalt-Ada `:8080` is never reloaded, unloaded, restarted or mutated (T588/T900 added a
+  read-only `GET /v1/models` residency probe only); no inference process started/stopped/loaded/unloaded.
+  `tools/dispatch-gate.ps1` is no longer host-load-only: when a requested model/provider is supplied
+  (`-RequestedModel`/`-RequestedProvider`, env `DISPATCH_GATE_REQUESTED_MODEL`/`DISPATCH_GATE_REQUESTED_PROVIDER`)
+  it runs a deterministic resident-model check BEFORE and INDEPENDENT of the D-238 `-DispatchExempt`
+  short-circuit. GPU-local requests (`llama-local/*`, llama-server model names `qwen3.5-4b`/`qwen3.5-9b`,
+  or malformed ids containing them) while any Basalt model is occupied (`status.value` loaded/loading/active/
+  resident/running), or requests that would change the loaded resident model, are a hard BLOCK (verdict
+  `BLOCK`, exit 3); an unreachable/key-missing Basalt fails closed with the same BLOCK. Matching-resident
+  requests and remote models pass; calls with no requested model keep the legacy host-load-only 0/2 contract.
+  Callers that know the model pass it through (`tools/auto-dispatch.ps1`, `tools/agent-budget.ps1
+  -RequestedModel/-RequestedProvider`). Pre-start `C:\Users\Blu\llama-swap\llama-gpu-guard.ps1` refuses
+  llama-server spawn while a resident is occupied (loaded/loading/active/resident/running), and the read-only
+  `tools/basalt-resident-watchdog.ps1` alerts (exit 2 + log line, never kills/unloads) when a resident is
+  occupied AND a `llama-server` process is running.
 - **Health-aware dispatch admission (opt-in by caller):** `llama-local/*` candidates are removed from
   `fallback_chain` when `local_llama` is unhealthy, with an explicit `reasons` entry (candidate, probe reason,
   HTTP status). `-ProviderHealthStatePath` (default above), `-ProviderHealthFixturePath`, `-LocalFallbackModel`
@@ -153,8 +184,8 @@ GETs, shared 1 s cancellation deadline clamped 1–2 s; cache hit ~0 ms, no netw
   `selected_model: null`, `healthy_candidates: []` (immediate escalation).
 - **Output/tests:** `provider_health` (`healthy`, `http_status`, `reason`, `cache`, `checked_at`, `expires_at`,
   `circuit`, `consecutive_transport_failures`; `basalt.probed=false`) and `healthy_candidates` (=
-  `fallback_chain`). Tests: `pwsh tools/worker-model-allocation-tests.ps1` (133 assertions; 31 added by T331;
-  fixture-based, PowerShell 7).
+  `fallback_chain`). Tests: `pwsh tools/worker-model-allocation-tests.ps1` (347 assertions, including T915/#832
+  reasoning-effort coverage; fixture-based, PowerShell 7).
 
 ## Transport-failure retry / re-queue (T332/#400, PR #405; Q2)
 
@@ -288,6 +319,6 @@ pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering chain
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels
 pwsh tools/provider-health-probe.ps1             # cached parallel liveness probe
-pwsh tools/worker-model-allocation-tests.ps1     # 133 assertions, PowerShell 7
+pwsh tools/worker-model-allocation-tests.ps1     # 347 assertions, PowerShell 7
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1
 ```

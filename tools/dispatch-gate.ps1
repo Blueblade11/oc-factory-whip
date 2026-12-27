@@ -35,6 +35,16 @@
     the zero-token watcher is deployed). Pollers pass -IgnorePids $PID so the
     waiting process never pins the threshold it waits on (#695 item 2).
 
+    Deterministic resident-model safeguard (T588 / #785): optional
+    -RequestedModel / -RequestedProvider (or env DISPATCH_GATE_REQUESTED_MODEL /
+    DISPATCH_GATE_REQUESTED_PROVIDER) run BEFORE and INDEPENDENT of the D-238
+    exempt short-circuit. A GPU-local request (llama-local) while ANY model is
+    loaded on the resident server, or any request that would change the loaded
+    resident model, is a hard BLOCK: exit 3, verdict BLOCK. An unreachable
+    resident server fails closed with the same BLOCK. 0 = GO and 2 = HOLD keep
+    their meaning. Detect -> refuse -> report only; never stops/restarts the
+    resident server and never calls its load/unload API.
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
@@ -148,6 +158,17 @@
     Owner-authorized baseline refresh override (T541 / #695 item 3): with
     -RefreshBaseline, refresh even when a non-idle wave is active. Only use
     when the owner has confirmed the active trees are expected.
+
+.PARAMETER RequestedModel / RequestedProvider
+    T588 (#785): requested dispatch model/provider for resident-model conflict
+    checking (env fallbacks DISPATCH_GATE_REQUESTED_MODEL /
+    DISPATCH_GATE_REQUESTED_PROVIDER). Empty (default) = no residency check, so
+    existing callers keep their exact behaviour.
+
+.PARAMETER BasaltUrl / BasaltKeyFile / BasaltModelsFixturePath / ResidencyTimeoutSec
+    T588 (#785): read-only resident server probe configuration. Defaults match
+    the local Basalt-Ada endpoint and key file; the fixture path is for hermetic
+    tests (no network).
 #>
 [CmdletBinding()]
 param(
@@ -222,7 +243,14 @@ param(
     [int]$IdleCpuFloorPercent = 1,
     [switch]$NoIdleFilter,
     [int[]]$IgnorePids = @(),
-    [switch]$Force
+    [switch]$Force,
+    # ---- T588 / #785: deterministic resident-model safeguard (hard BLOCK, exit 3) ----
+    [string]$RequestedModel = '',
+    [string]$RequestedProvider = '',
+    [string]$BasaltUrl = '',
+    [string]$BasaltKeyFile = '',
+    [string]$BasaltModelsFixturePath = '',
+    [int]$ResidencyTimeoutSec = 5
 )
 $ErrorActionPreference = 'Stop'
 # T501 (#646): pre-dispatch deterministic READ-ONLY drift check for the
@@ -266,6 +294,200 @@ function Write-ModelDriftWarn {
         else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
     }
 }
+# =========================================================================
+# T588 (#785): deterministic resident-model safeguard (hard BLOCK, exit 3).
+# Runs BEFORE and INDEPENDENT of the D-238 exempt short-circuit: this is a
+# safety invariant, not a host-load throttle. Detect -> refuse -> report only:
+# never terminates/restarts a resident server and never calls a load/unload
+# API. Exit 3 = BLOCK (0 = GO / 2 = HOLD keep their existing meaning).
+# Requested model/provider come from -RequestedModel/-RequestedProvider or the
+# env fallbacks DISPATCH_GATE_REQUESTED_MODEL / DISPATCH_GATE_REQUESTED_PROVIDER.
+# =========================================================================
+$residencyModel = $RequestedModel
+if ([string]::IsNullOrWhiteSpace($residencyModel) -and -not [string]::IsNullOrWhiteSpace($env:DISPATCH_GATE_REQUESTED_MODEL)) {
+    $residencyModel = [string]$env:DISPATCH_GATE_REQUESTED_MODEL
+}
+$residencyProvider = $RequestedProvider
+if ([string]::IsNullOrWhiteSpace($residencyProvider) -and -not [string]::IsNullOrWhiteSpace($env:DISPATCH_GATE_REQUESTED_PROVIDER)) {
+    $residencyProvider = [string]$env:DISPATCH_GATE_REQUESTED_PROVIDER
+}
+if ($null -eq $residencyModel) { $residencyModel = '' }
+if ($null -eq $residencyProvider) { $residencyProvider = '' }
+$residencyModel = $residencyModel.Trim()
+$residencyProvider = $residencyProvider.Trim()
+
+function Test-DispatchOccupiedStatus {
+    # T588/T900 (#785): one occupied-status set across guard, dispatch-gate and
+    # selector. A model in any of these states holds/claims GPU residency.
+    param([string]$StatusValue)
+    if ([string]::IsNullOrWhiteSpace($StatusValue)) { return $false }
+    $v = $StatusValue.Trim().ToLowerInvariant()
+    return (@('loaded', 'loading', 'active', 'resident', 'running') -contains $v)
+}
+
+function Get-DispatchResidencyTarget {
+    # Classify the requested model/provider for residency conflicts:
+    #   none            - not GPU-local and not a resident-server model (no check)
+    #   gpu-local       - GPU-spawning local provider/model (e.g. llama-local)
+    #   resident-server - a model served by the resident server; only conflicts
+    #                     when it differs from the currently loaded one
+    # T588/T900 F4: any id/provider TOKEN equal to (or containing) a known
+    # GPU-local provider name or bare llama-server model name is GPU-local
+    # regardless of prefix segmentation (e.g. 'local/llama-local/qwen3.5-4b'
+    # and bare 'llama-local' are both blocked).
+    param([string]$Model, [string]$Provider)
+    $base = ($Model -replace '#[^#]*$', '').Trim()
+    $prov = $Provider.Trim()
+    $leaf = $base
+    if ($base -and ($base -match '^([^/]+)/(.+)$')) {
+        if (-not $prov) { $prov = $Matches[1] }
+        $leaf = $Matches[2]
+    }
+    $tokens = New-Object System.Collections.Generic.List[string]
+    foreach ($src in @($Provider, $base)) {
+        if ([string]::IsNullOrWhiteSpace($src)) { continue }
+        foreach ($tok in ($src -split '[/\\|#,\s]+')) {
+            if (-not [string]::IsNullOrWhiteSpace($tok)) { $tokens.Add($tok.Trim().ToLowerInvariant()) }
+        }
+    }
+    $isGpuLocalToken = $false
+    foreach ($tok in $tokens) {
+        if (($tok -eq 'llama-local') -or ($tok -like '*llama-local*') -or
+            ($tok -eq 'qwen3.5-4b') -or ($tok -eq 'qwen3.5-9b')) {
+            $isGpuLocalToken = $true
+        }
+    }
+    $kind = 'none'
+    if ($isGpuLocalToken) {
+        $kind = 'gpu-local'
+    } elseif (($prov -ieq 'basalt') -or ($base -match '^basalt/')) {
+        $kind = 'resident-server'
+    }
+    $full = if ($base -and $prov -and ($base -notmatch '/')) { "$prov/$base" } elseif ($base) { $base } else { $prov }
+    return @{ Kind = $kind; Provider = $prov; Model = $base; Leaf = $leaf; Full = $full }
+}
+
+function Get-DispatchBasaltResidency {
+    # Read-only GET <BasaltUrl>/v1/models using the Bearer key file. Returns
+    # Ok=false on ANY probe/parse failure (caller fails closed).
+    param([string]$Url, [string]$KeyFile, [string]$FixturePath, [int]$TimeoutSec)
+    $result = @{ Ok = $false; Loaded = @(); All = @(); Error = '' }
+    $raw = $null
+    if (-not [string]::IsNullOrWhiteSpace($FixturePath)) {
+        try {
+            if (-not (Test-Path -LiteralPath $FixturePath -PathType Leaf)) { throw "models fixture not found: $FixturePath" }
+            $raw = Get-Content -LiteralPath $FixturePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            $result.Error = "$($_.Exception.Message)"
+            return $result
+        }
+    } else {
+        if ([string]::IsNullOrWhiteSpace($Url)) { $Url = 'http://127.0.0.1:8080' }
+        if ([string]::IsNullOrWhiteSpace($KeyFile)) {
+            $localApp = $env:LOCALAPPDATA
+            if ([string]::IsNullOrWhiteSpace($localApp)) { $localApp = [Environment]::GetFolderPath('LocalApplicationData') }
+            $KeyFile = Join-Path $localApp 'Basalt-Ada\api-key.txt'
+        }
+        if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) {
+            $result.Error = "api key file missing: $KeyFile"
+            return $result
+        }
+        try {
+            $key = ([System.IO.File]::ReadAllText($KeyFile)).Trim()
+            if ([string]::IsNullOrWhiteSpace($key)) { throw 'api key file is empty' }
+            $raw = Invoke-RestMethod -Method GET -Uri "$($Url.TrimEnd('/'))/v1/models" -Headers @{ Authorization = "Bearer $key" } -TimeoutSec $TimeoutSec -UseBasicParsing -ErrorAction Stop
+        } catch {
+            $result.Error = "$($_.Exception.Message)"
+            return $result
+        }
+    }
+    try {
+        if ($null -eq $raw) { throw 'empty /v1/models response' }
+        $all = New-Object System.Collections.Generic.List[string]
+        $loaded = New-Object System.Collections.Generic.List[string]
+        foreach ($listName in @('data', 'models')) {
+            $listProp = $raw.PSObject.Properties[$listName]
+            if ($null -eq $listProp -or $null -eq $listProp.Value) { continue }
+            foreach ($entry in @($listProp.Value)) {
+                if ($null -eq $entry) { continue }
+                $id = ''
+                try { $id = [string]$entry.id } catch { $id = '' }
+                if ([string]::IsNullOrWhiteSpace($id)) { continue }
+                if (-not $all.Contains($id)) { $all.Add($id) }
+                $statusVal = ''
+                try { $statusVal = [string]$entry.status.value } catch { $statusVal = '' }
+                if (Test-DispatchOccupiedStatus $statusVal) {
+                    if (-not $loaded.Contains($id)) { $loaded.Add($id) }
+                }
+            }
+        }
+        $result.Ok = $true
+        $result.All = @($all.ToArray())
+        $result.Loaded = @($loaded.ToArray())
+    } catch {
+        $result.Ok = $false
+        $result.Error = "malformed /v1/models response: $($_.Exception.Message)"
+    }
+    return $result
+}
+
+$residencyTarget = Get-DispatchResidencyTarget -Model $residencyModel -Provider $residencyProvider
+if ($residencyTarget.Kind -ne 'none') {
+    $residencyProbe = Get-DispatchBasaltResidency -Url $BasaltUrl -KeyFile $BasaltKeyFile -FixturePath $BasaltModelsFixturePath -TimeoutSec $ResidencyTimeoutSec
+    $residencyBlockReason = ''
+    $loadedIds = @($residencyProbe.Loaded)
+    if (-not $residencyProbe.Ok) {
+        $residencyBlockReason = "resident-model conflict: basalt unreachable; cannot verify residency ($($residencyProbe.Error))"
+    } elseif ($residencyTarget.Kind -eq 'gpu-local') {
+        if ($loadedIds.Count -gt 0) {
+            $residentId = [string]$loadedIds[0]
+            $residencyBlockReason = "resident-model conflict: Basalt '$residentId' is loaded on :8080; one-model-resident invariant; requested '$($residencyTarget.Full)' is a GPU-local model"
+        }
+    } else {
+        if ($loadedIds.Count -gt 0) {
+            $matchesLoaded = $false
+            foreach ($rid in $loadedIds) {
+                if (($rid -ieq $residencyTarget.Leaf) -or ($rid -ieq $residencyTarget.Model)) { $matchesLoaded = $true }
+            }
+            if (-not $matchesLoaded) {
+                $residentId = [string]$loadedIds[0]
+                $residencyBlockReason = "resident-model conflict: Basalt '$residentId' is loaded on :8080; one-model-resident invariant; requested '$($residencyTarget.Full)' would change the loaded resident model"
+            }
+        }
+    }
+    if ($residencyBlockReason -ne '') {
+        if ($Json) {
+            [ordered]@{
+                verdict             = 'BLOCK'
+                recommendedDelaySec = 0
+                reason              = $residencyBlockReason
+                requestedModel      = $residencyTarget.Full
+                requestedProvider   = $residencyTarget.Provider
+                residentModels      = @($loadedIds)
+                residency           = [ordered]@{
+                    checked = [bool]$residencyProbe.Ok
+                    loaded  = @($loadedIds)
+                    models  = @($residencyProbe.All)
+                    error   = $residencyProbe.Error
+                }
+                cpuPercent          = 0
+                waveThreads         = 0
+                waveProcessTrees    = 0
+                logicalCpus         = 0
+                baselinePids        = @()
+                waveProcesses       = @()
+                cooldownRemainingSec = 0
+                taskAgnostic        = $false
+                modelDriftWarn      = $script:modelDriftWarn
+            } | ConvertTo-Json -Depth 6
+        } else {
+            "[BLOCK] $residencyBlockReason"
+        }
+        Write-ModelDriftWarn
+        exit 3
+    }
+}
+
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
 # circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
 # Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
