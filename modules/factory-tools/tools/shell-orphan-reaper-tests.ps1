@@ -422,7 +422,7 @@ try {
     $f = New-Fixture 'zombie'
     Write-ProcFixture $f @(
         (New-Proc -ProcessId 100 -ParentProcessId 1 -Name 'opencode-pty.exe' -CommandLine 'opencode-pty'),
-        (New-Proc -ProcessId 290 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -NoProfile -File C:\Users\Blu\AppData\Local\Temp\searchphrase2.ps1' -CreationDate $Recent -ThreadCount 3)
+        (New-Proc -ProcessId 290 -ParentProcessId 100 -Name 'pwsh.exe' -CommandLine 'pwsh -NoProfile -File C:\Users\<user>\AppData\Local\Temp\searchphrase2.ps1' -CreationDate $Recent -ThreadCount 3)
     )
     $out = Invoke-Audit $f
     $r = $out.Result

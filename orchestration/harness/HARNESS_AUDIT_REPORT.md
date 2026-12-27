@@ -61,7 +61,7 @@ D:\opencode-harness\                      (canonical repo; live deploy = ~/.conf
 └── .gitignore                            excludes state/secrets/models/worktrees
 ```
 
-Live deployment (`C:\Users\Blu\.config\opencode\`): `opencode.json` (config, gitignored secrets), `AGENTS.md`, `agents\*.md`, `orchestration\harness\*` (SHA256-identical to repo for engine/tests/README), `orchestration\state\` + `retired\` (historical), `backups\`. **Drift noted:** live `orchestration\harness\SKILLS.md` (skills-system reference, authored 2026-12-14 from the skills project's evidence) exists only live — recommend committing it to the repo (§J).
+Live deployment (`C:\Users\<user>\.config\opencode\`): `opencode.json` (config, gitignored secrets), `AGENTS.md`, `agents\*.md`, `orchestration\harness\*` (SHA256-identical to repo for engine/tests/README), `orchestration\state\` + `retired\` (historical), `backups\`. **Drift noted:** live `orchestration\harness\SKILLS.md` (skills-system reference, authored 2026-12-14 from the skills project's evidence) exists only live — recommend committing it to the repo (§J).
 
 ---
 
