@@ -19,8 +19,8 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | `grant-new-repo-access` | `aut_2a7cf602b001PIJBkMWywCBCcS` | `0 9 * * *` | `tools/grant-new-repo-access.ps1` | `grant-new-repo-access` | [`github-identity.md`](github-identity.md) |
 | `time-routed-model-boundary` | `aut_2a7cf60310014cXQ7NcsJmVusj` | `1 1,4,6,10 * * 1-5` | `tools/model-schedule/set-time-routed-model.ps1 -AtBoundary` | `Time-Routed Model Boundary` | [`../model-time-routing.md`](../model-time-routing.md) §Scheduled trigger |
 | `adapter-model-fallback` | `aut_2a7cf6035001Qd3BH3z7DbB7s8` | `*/5 * * * *` | `tools/perry-fallback.ps1 -Quiet` | `Adapter Model Fallback` | [`model-fallback-adapter.md`](model-fallback-adapter.md) |
-| `token-spend-alert` *(pending registration)* | *(assigned on create)* | `0 6 * * *` | `python tools/token-spend-alert.py --json --quiet` | *(new)* | [`token-efficiency.md`](token-efficiency.md) |
-| `daily-rules-token-audit` | *(pending orchestrator create)* | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
+| `token-spend-alert` | `aut_2b4f4abb4001qhcmGaXZvuvfrr` | `0 6 * * *` | `python tools/token-spend-alert.py --json --quiet` | *(new)* | [`token-efficiency.md`](token-efficiency.md) |
+| `daily-rules-token-audit` | `aut_2b507dd19001wRgJe81yTQz3om` | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`, paused/retired 2026-12-27)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
 | `stale-open-pr-watchdog` *(pending registration)* | *(assigned on create)* | `0 7 * * *` | `tools/stale-open-pr-watchdog.ps1` | *(new)* | [`github-source-of-truth.md`](github-source-of-truth.md) |
 
 Inspect live state with `tools.automation.list` (Code Mode) or
@@ -47,18 +47,16 @@ Inspect live state with `tools.automation.list` (Code Mode) or
   adapter file.
 - `daily-rules-token-audit` (T523 / #682) replaces the old prompt-type
   automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw` ("Daily harness-rules token
-  audit"). It is a shell-only, 0-model-token read-only measurement of
-  always-loaded instruction context (`AGENTS.md`, `harness-rules` index +
-  event chunks) that writes dated trend reports to
+  audit"), paused/retired 2026-12-27. It is a shell-only, 0-model-token
+  read-only measurement of always-loaded instruction context (`AGENTS.md`,
+  `harness-rules` index + event chunks) that writes dated trend reports to
   `.harness/evidence/token-audit/<yyyy-MM-dd>.md`, flags >10% growth or
   threshold breaches and lists T522 offload candidates. No live-config
-  writes; any rules change is a repo PR with G7 owner review. The registry
-  `id` stays `null` until the orchestrator creates the OpenCode automation
-  and retires the old prompt automation.
-- `token-spend-alert` (T918 / #835) is listed as **pending registration**
-  (`id: null` in the JSON registry). The orchestrator creates the daily
-  zero-token shell cron after merge and records the returned automation id;
-  see [`token-efficiency.md`](token-efficiency.md).
+  writes; any rules change is a repo PR with G7 owner review. Registered
+  as OpenCode shell cron `aut_2b507dd19001wRgJe81yTQz3om`.
+- `token-spend-alert` (T918 / #835) is registered as OpenCode shell cron
+  `aut_2b4f4abb4001qhcmGaXZvuvfrr` (daily 06:00 UTC); see
+  [`token-efficiency.md`](token-efficiency.md).
 
 ## Migrating the other machine
 
