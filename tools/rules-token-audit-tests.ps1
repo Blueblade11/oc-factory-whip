@@ -162,6 +162,30 @@ function Get-Artifact {
     return @($Snapshot.artifacts | Where-Object { $_.id -eq $Id } | Select-Object -First 1)
 }
 
+function Get-NormalizedReportPath {
+    # Normalize path spelling/trailing separators/short-path differences before
+    # comparing report paths; runner temp paths differ from local paths.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    try {
+        $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $full = [System.IO.Path]::GetFullPath($item.FullName)
+        return $full.TrimEnd('\', '/')
+    }
+    catch {
+        try { return ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\', '/') }
+        catch { return $Path.TrimEnd('\', '/') }
+    }
+}
+
+function Test-SameReportPath {
+    param([string]$Actual, [string]$Expected)
+    $a = Get-NormalizedReportPath -Path $Actual
+    $e = Get-NormalizedReportPath -Path $Expected
+    if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($e)) { return $false }
+    return [string]::Equals($a, $e, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 $longInvariant = ('Never break invariant one; this long resident line mentions dispatch, merge, deploy, credential diagnostics and owner review but must never be listed as an offload candidate because hard invariants stay resident. ' * 2)
 $longHumanAuth = ('**Human authorization ledger:** ' + ('Detailed human authorization ledger procedure with owner approval chain and single-use ledger checks. ' * 7))
 $longStopAll = ('**Stop-all procedure:** ' + ('Cancel the wave by interrupting every child session id and stopping background loops before reporting. ' * 7))
@@ -289,7 +313,7 @@ try {
     Assert 'D7 total growth message includes previous token count' ($allMsgD2 -match 'tokens')
     Assert 'D8 new section flagged section-added with its name' ($kindsD2 -contains 'section-added' -and (@($msgsD2 | Where-Object { $_ -match 'section-added|newly added' -and $_ -match 'Deploy and restore procedure' }).Count -ge 1))
     Assert 'D9 grown existing section flagged section-growth with its name' ($kindsD2 -contains 'section-growth' -and (@($msgsD2 | Where-Object { $_ -match 'section "Notes"' -or ($_ -match 'grew' -and $_ -match 'Notes') }).Count -ge 1)) $allMsgD2
-    Assert 'D10 trend previous_report points at day1 report' ($snapD2.previous_report -eq $reportD1) "prev=$($snapD2.previous_report)"
+    Assert 'D10 trend previous_report points at day1 report' (Test-SameReportPath -Actual $snapD2.previous_report -Expected $reportD1) "prev=$($snapD2.previous_report) exp=$reportD1"
     Assert 'D11 report states trend vs previous date' ((Get-FileText $reportD2) -match 'Trend vs previous report `2026-12-20`')
     $deployCand = @($snapD2.offload_candidates | Where-Object { $_.section -eq 'Deploy and restore procedure' })
     Assert 'D12 new deploy section listed as offload candidate' ($deployCand.Count -eq 1 -and $deployCand[0].target -match 'events/deploy-restore\.md')
@@ -303,7 +327,7 @@ try {
     Assert 'D15 unchanged day3 exits 0' ($rD3.Code -eq 0) "exit=$($rD3.Code) out=$($rD3.Output)"
     Assert 'D16 unchanged day3 verdict OK' ($snapD3.verdict -eq 'OK')
     Assert 'D17 unchanged day3 no flags' (@((Get-FlagKinds $snapD3)).Count -eq 0)
-    Assert 'D18 day3 compares against most recent earlier report (day2)' ($snapD3.previous_report -eq $reportD2) "prev=$($snapD3.previous_report)"
+    Assert 'D18 day3 compares against most recent earlier report (day2)' (Test-SameReportPath -Actual $snapD3.previous_report -Expected $reportD2) "prev=$($snapD3.previous_report) exp=$reportD2"
     $liveArtD3 = Get-Artifact $snapD3 'live-agents'
     $liveArtD2 = Get-Artifact $snapD2 'live-agents'
     Assert 'D19 day3 token total equals day2 (zero delta)' ($liveArtD3.tokens -eq $liveArtD2.tokens)
