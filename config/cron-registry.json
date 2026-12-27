@@ -91,6 +91,16 @@
       "doc": "docs/workflow/token-efficiency.md",
       "status": "pending-orchestrator-registration",
       "note": "T918 / #835: zero-token read-only SQLite alert (p90 prompt >150k, daily cost >$5, cache hit <85%). Orchestrator creates the shell cron post-merge and records the returned id here."
+    },
+    {
+      "name": "stale-open-pr-watchdog",
+      "id": null,
+      "cron": "0 7 * * *",
+      "shell": "tools/stale-open-pr-watchdog.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/github-source-of-truth.md",
+      "status": "pending-orchestrator-registration",
+      "note": "T925 / #847: zero-token read-only audit of Completed tasks with open PRs, open PRs older than N days, and PRs BEHIND/DIRTY. Orchestrator creates the daily shell cron post-merge and records the returned id here."
     }
   ]
 }

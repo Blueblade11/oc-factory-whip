@@ -43,6 +43,44 @@ For issue-backed tasks (unless `-LocalOnlyClaim`), harness propagates status bef
 
 Propagation is idempotent (label add/remove checks; structured comment markers `<!-- harness-claim:Txxx -->` / `<!-- harness-status:Txxx -->` avoid spam by skipping identical bodies).
 
+## Completion requires merge proof (T925 / #847)
+
+`harness.ps1 complete` refuses to mark an issue-backed task `Completed` unless at
+least one of the following holds:
+
+- an `ACCEPT` admission record exists under `.harness/evidence/admission/<task>-<ref>/record.json`
+  (written by `harness.ps1 merge-admission`; a `REJECT` record never counts), or
+- a `merge` (`event -Type merge`) or `merge-admission` ACCEPT journal event exists for the task, or
+- an explicit no-PR escape reason is supplied via `-NoPrReason` (aliases:
+  `-NoMergeProofReason`, `-NoPr`, `-NoMergeProof`, `-NoPREscape`, `-NoPrEscapeReason`)
+  for doc/audit tasks that have no PR.
+
+Refusals and accepted escapes are journalled as `merge-proof-gate` events. An
+accepted escape is persisted as `noPrReason` on the task record (restored on
+journal rebuild) so the completion carries explicit no-PR provenance.
+
+This prevents "Completed with open PR" drift (drift class #586/#858): `Completed`
+no longer implies "on main". Tasks without a linked issue/PR are unaffected.
+
+## Stale open-PR watchdog (T925 / #847)
+
+`tools/stale-open-pr-watchdog.ps1` is a read-only, 0-token daily audit:
+
+- Completed board tasks that still have an open PR (title/branch task-id match
+  or linked issue number in the PR title/body)
+- Open PRs older than `-Days` days (default 7)
+- Open PRs whose `mergeStateStatus` is `BEHIND` or `DIRTY`
+
+```
+pwsh -NoProfile -File tools/stale-open-pr-watchdog.ps1                 # human report
+pwsh -NoProfile -File tools/stale-open-pr-watchdog.ps1 -Days 14 -Json  # JSON for automation
+```
+
+It never mutates the board or GitHub; if `gh` is unavailable or fails, the PR
+sections are skipped with a warning and the script still exits 0. Cron entry:
+`config/cron-registry.json` (`stale-open-pr-watchdog`, `0 7 * * *`, pending
+orchestrator registration). Tests: `tools/stale-open-pr-watchdog-tests.ps1`.
+
 ## Reconciliation (`sync-from-github`)
 
 `harness.ps1 sync-from-github -Project <path> [-GhExe <gh>]`
