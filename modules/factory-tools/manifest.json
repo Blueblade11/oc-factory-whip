@@ -354,7 +354,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "6DAE65D5DE72EC622F32A9EA38A583C0FCEF10CABE1F3588023CE436456697B6"
+      "sha256": "579B3348A5EBA84B3AABB020901120767C46B73D3B5EF7EDEB2AF2DF028CACA5"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -364,7 +364,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "A697DE2B8E56E67021B29C8E7BF721B2C27233BB0E99FB3D834AFA9F6E51F603"
+      "sha256": "C9E837266F7D69C5555A3C8F836A7059036980CC3AA107E9D1834C4248266021"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
