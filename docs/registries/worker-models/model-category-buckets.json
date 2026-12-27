@@ -1,12 +1,12 @@
 {
   "schema_version": "1.0",
-  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26 + T590 (#786) temporary owner override 2026-12-26 + T953 (#890) lead reassignment 2026-12-27: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models. Depth-1 lead/first_pick (if present) is dispatched first, before FREE rotation; remove the lead key to restore free-first with NO code change. T915 (#832) owner directive 2026-12-26: ALL model classes (paid / cheap / free / local) default to LOW or NONE reasoning where the provider exposes the variant; raise to high/xhigh only when the owner explicitly directs.",
-  "approved_at": "2026-12-26",
+  "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26 + T952 (#888) owner directive 2026-12-27 + T953 (#890) lead reassignment 2026-12-27: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models. The Command Code CHEAP pin was removed (too expensive); depth-1 lead/first_pick (if present) is dispatched first, before FREE rotation; remove the lead key to restore free-first with NO code change. T915 (#832) owner directive 2026-12-26: ALL model classes (paid / cheap / free / local) default to LOW or NONE reasoning where the provider exposes the variant; raise to high/xhigh only when the owner explicitly directs.",
+  "approved_at": "2026-12-27",
   "order": ["free", "local", "cheap"],
   "order_note": "Bucket order is data-driven; FREE rotation leads depth-1 selection after any temporary lead/first_pick override. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority. Temporary lead/first_pick (top-level) is a reversible owner override: remove it to restore free-first.",
   "lead": {
     "model": "basalt/qwen4-local",
-    "note": "TEMPORARY owner override 2026-12-27 (T953/#890): dispatch the resident local basalt/qwen4-local first before FREE rotation at depth 1, saturating the 6-slot local server (default_variant low from the LOCAL bucket entry -> basalt/qwen4-local#low). Supersedes the former GLM lead (T590/#786); remove this key (or set null/empty) to restore free-first dispatch with NO code change. Must name an existing active bucket entry; cooldown/exclude/lease still apply; not part of rotation cursor math."
+    "note": "TEMPORARY owner override 2026-12-27 (T953/#890): dispatch the resident local basalt/qwen4-local first before FREE rotation at depth 1, saturating the 6-slot local server (default_variant low from the LOCAL bucket entry -> basalt/qwen4-local#low). Supersedes the former expensive Command Code lead (T590/#786; removed T952/#888); remove this key (or set null/empty) to restore free-first dispatch with NO code change. Must name an existing active bucket entry; cooldown/exclude/lease still apply; not part of rotation cursor math."
   },
   "refresh": {
     "mode": "approved-now static list + live registry for FREE",
@@ -109,7 +109,7 @@
       ]
     },
     "cheap": {
-      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go) + T584/#775 owner pin of ONLY commandcode/z-ai/glm-5.3-flash from Command Code (no flashx, no other Command Code paid model). Inactive fallback metadata lives in fallback_entries below.",
+      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). No Command Code paid pin (T952/#888 owner directive 2026-12-27: removed, too expensive); paid fallback is commandcode/deepseek/deepseek-v4.1-flash (180k-capped). Inactive fallback metadata lives in fallback_entries below.",
       "entries": [
         {
           "model": "opencode-go/hy4-flash",
@@ -152,16 +152,6 @@
           "status": "active",
           "source_url": "vercel provider catalog (all=true)",
           "note": "cheapest vercel deepseek entry; #none thinking default"
-        },
-        {
-          "model": "commandcode/z-ai/glm-5.3-flash",
-          "provider": "commandcode",
-          "variants": [],
-          "default_variant": null,
-          "cost_input_per_1m": 0.15,
-          "cost_output_per_1m": 0.5,
-          "source_url": "https://api.commandcode.ai/provider/v1/models",
-          "note": "SOLE Command Code CHEAP pin (owner directive T584/#775): GLM-5.3 Flash, ctx 1048576, $0.03 cache read per 1M, GOAT boosted allowance $100; /chat/completions + /messages; no thinking variants exposed; do NOT add z-ai/glm-5.3-flashx or other Command Code paid models"
         }
       ],
       "fallback_entries": [
