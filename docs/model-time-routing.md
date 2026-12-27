@@ -86,6 +86,17 @@ that boundary instant** (gate config remains the single source of truth;
   (deepseek), per the holiday-exemption rule above.
 - **Fail closed:** if no boundary is within tolerance (wrong firing time,
   clock skew, unexpected day), the run exits 1 without writing.
+
+## Vercel provider and dispatch validation (T932 / #859)
+
+- The Vercel AI Gateway provider relies on OpenCode's built-in provider plus
+  the OpenCode auth store (no explicit settings block in
+  `config/opencode.json.template`; that template is G7 human-review only and
+  is not modified by this change).
+- Dispatch model arguments are validated fail-closed by
+  `tools/dispatch-model-string.ps1`: a clean `provider/model` string with an
+  optional `#variant` suffix (none/low/medium/high/xhigh/max), rejecting
+  whitespace, newlines, XML/tool payloads and other forbidden characters.
   `-AsOfUtc` is rejected together with `-AtBoundary` (ambiguous evaluation
   time); `-Status -AtBoundary` stays read-only (prints real now, chosen
   boundary, decision, target model and current value, exit 0).
