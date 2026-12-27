@@ -48,7 +48,14 @@ param(
     [string]$GateScriptPath,
     [string]$GateVerdictFixture,
     [string]$RequestedModel = '',
-    [string]$RequestedProvider = ''
+    [string]$RequestedProvider = '',
+    # T948 / #875: task metadata + model locality forwarded to dispatch-gate so
+    # class-aware admission can reserve heavy headroom. All optional (legacy callers).
+    [string]$TaskJson = '',
+    [string]$ModelLocalityJson = '',
+    [string]$AgentRole = '',
+    [string]$TaskKind = '',
+    [string]$Locality = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,7 +101,10 @@ function Invoke-DispatchGateCheck {
     # T588/T900 (#785): exemption does NOT skip the gate when a requested
     # model/provider is supplied - the gate runs with -DispatchExempt and its
     # resident-model BLOCK still applies (safety class, not load throttle).
-    if ($DispatchExempt -and [string]::IsNullOrWhiteSpace($RequestedModel) -and [string]::IsNullOrWhiteSpace($RequestedProvider)) { return }
+    # T948/#875: exemption also does NOT skip when task metadata is provided,
+    # because metadata can yield a heavy admission reservation that must be tracked.
+    $hasGateMetadata = (-not [string]::IsNullOrWhiteSpace($TaskJson)) -or (-not [string]::IsNullOrWhiteSpace($ModelLocalityJson)) -or (-not [string]::IsNullOrWhiteSpace($AgentRole)) -or (-not [string]::IsNullOrWhiteSpace($TaskKind)) -or (-not [string]::IsNullOrWhiteSpace($Locality))
+    if ($DispatchExempt -and [string]::IsNullOrWhiteSpace($RequestedModel) -and [string]::IsNullOrWhiteSpace($RequestedProvider) -and -not $hasGateMetadata) { return '' }
 
     # Hermetic test hook (T503 / #650): a verdict fixture JSON file stands in for
     # the live gate probe. Format: {"verdict":"GO","reason":"..."} (or HOLD).
@@ -107,18 +117,20 @@ function Invoke-DispatchGateCheck {
         $fixtureRaw = Get-Content -LiteralPath $GateVerdictFixture -Raw -ErrorAction SilentlyContinue
         $verdict = $null
         $reason = $null
+        $reservationId = ''
         if ($fixtureRaw) {
             try {
                 $fixtureObj = $fixtureRaw | ConvertFrom-Json
                 if ($null -ne $fixtureObj) {
                     if ($fixtureObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$fixtureObj.verdict }
                     if ($fixtureObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$fixtureObj.reason }
+                    if ($fixtureObj.PSObject.Properties.Name -contains 'reservationId') { $reservationId = [string]$fixtureObj.reservationId }
                 }
             } catch {
                 # fail closed below
             }
         }
-        if ($verdict -eq 'GO') { return }
+        if ($verdict -eq 'GO') { return $reservationId }
         if (-not $reason) { $reason = "dispatch gate denied $Action (invalid verdict fixture)" }
         [Console]::Error.WriteLine("dispatch gate HOLD: $reason")
         exit 2
@@ -129,10 +141,20 @@ function Invoke-DispatchGateCheck {
         exit 2
     }
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
-    $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-Json', '-NoRecord')
+    # T948/#875: when task metadata is supplied we must NOT pass -NoRecord, so the
+    # gate can atomically persist a heavy reservation (and the caller can release it
+    # on slot release). Metadata-less calls keep -NoRecord to preserve legacy behavior.
+    $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-Json')
+    if (-not $hasGateMetadata) { $gateArgs += '-NoRecord' }
     if ($DispatchExempt) { $gateArgs += '-DispatchExempt' }
     if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) { $gateArgs += @('-RequestedModel', $RequestedModel) }
     if (-not [string]::IsNullOrWhiteSpace($RequestedProvider)) { $gateArgs += @('-RequestedProvider', $RequestedProvider) }
+    # T948/#875: forward task metadata + locality so gate can classify weight / reserve headroom.
+    if (-not [string]::IsNullOrWhiteSpace($TaskJson)) { $gateArgs += @('-TaskJson', $TaskJson) }
+    if (-not [string]::IsNullOrWhiteSpace($ModelLocalityJson)) { $gateArgs += @('-ModelLocalityJson', $ModelLocalityJson) }
+    if (-not [string]::IsNullOrWhiteSpace($AgentRole)) { $gateArgs += @('-Agent', $AgentRole) }
+    if (-not [string]::IsNullOrWhiteSpace($TaskKind)) { $gateArgs += @('-TaskKind', $TaskKind) }
+    if (-not [string]::IsNullOrWhiteSpace($Locality)) { $gateArgs += @('-Locality', $Locality) }
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     try {
@@ -144,19 +166,21 @@ function Invoke-DispatchGateCheck {
     }
     $verdict = $null
     $reason = $null
+    $reservationId = ''
     if ($outRaw) {
         try {
             $gateObj = $outRaw | ConvertFrom-Json
             if ($null -ne $gateObj) {
                 if ($gateObj.PSObject.Properties.Name -contains 'verdict') { $verdict = [string]$gateObj.verdict }
                 if ($gateObj.PSObject.Properties.Name -contains 'reason') { $reason = [string]$gateObj.reason }
+                if ($gateObj.PSObject.Properties.Name -contains 'reservationId') { $reservationId = [string]$gateObj.reservationId }
             }
         } catch {
             # fail closed below
         }
     }
     if ($proc.ExitCode -eq 0 -and $verdict -eq 'GO') {
-        return
+        return $reservationId
     }
     if (-not $reason) {
         $reason = "dispatch gate denied $Action (exit $($proc.ExitCode))"
@@ -277,6 +301,22 @@ try {
         if (-not $Force) { throw "ReleaseAll requires -Force" }
         $active = @($state.slots).Count
         if ($active -gt 0 -and -not $Reason) { throw "ReleaseAll refuses while $active slots active unless -Reason provided" }
+        # T948/#875: best-effort release of any heavy reservations held by slots.
+        if (Test-Path -LiteralPath $GateScriptPath) {
+            foreach ($s in @($state.slots)) {
+                $rid = $null
+                if ($s -is [System.Collections.IDictionary]) { $rid = $s['reservation_id'] }
+                elseif ($s.PSObject.Properties['reservation_id']) { $rid = $s.reservation_id }
+                if (-not [string]::IsNullOrWhiteSpace([string]$rid)) {
+                    try {
+                        $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+                        $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$rid, '-Json')
+                        $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+                        try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+                    } catch { }
+                }
+            }
+        }
         $state.slots = @()
         Write-StateFile -Path $StatePath -State $state
         Write-Output "released-all"
@@ -285,6 +325,21 @@ try {
 
     if ($Release) {
         if (-not $Slot) { throw "Missing -Slot" }
+        # T948/#875: release any heavy reservation recorded for this slot (best-effort).
+        $slotRec = @($state.slots | Where-Object { $_.slot_id -eq $Slot }) | Select-Object -First 1
+        $resId = $null
+        if ($slotRec) {
+            if ($slotRec -is [System.Collections.IDictionary]) { $resId = $slotRec['reservation_id'] }
+            elseif ($slotRec.PSObject.Properties['reservation_id']) { $resId = $slotRec.reservation_id }
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$resId) -and (Test-Path -LiteralPath $GateScriptPath)) {
+            try {
+                $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+                $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$resId, '-Json')
+                $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+                try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+            } catch { }
+        }
         $state.slots = @($state.slots | Where-Object { $_.slot_id -ne $Slot })
         Write-StateFile -Path $StatePath -State $state
         Write-Output "released"
@@ -319,7 +374,8 @@ try {
         # Fail-closed dispatch gate precondition (T446 / #540): refuse new
         # acquisition on HOLD. Exemptions: -DispatchExempt passthrough and the
         # gate's own dispatch-exempt.json policy (D-236/D-238).
-        Invoke-DispatchGateCheck -Action 'acquire'
+        # T948/#875: capture heavy reservation id (if any) so Release can free it.
+        $gateReservationId = Invoke-DispatchGateCheck -Action 'acquire'
 
         # idempotency: existing active slot same owner/task/kind/parent
         foreach ($s in @($state.slots)) {
@@ -373,6 +429,10 @@ try {
             task_id = $TaskId
             acquired_at = $now.ToString('o')
             lease_expires_at = $expiry
+        }
+        # T948/#875: persist heavy admission reservation id for deterministic release.
+        if (-not [string]::IsNullOrWhiteSpace([string]$gateReservationId)) {
+            $record['reservation_id'] = [string]$gateReservationId
         }
         $state.slots = @($state.slots) + $record
         Write-StateFile -Path $StatePath -State $state

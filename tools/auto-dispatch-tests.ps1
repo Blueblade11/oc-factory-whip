@@ -189,6 +189,43 @@ try {
     $dsPlan = Get-AutoDispatchPlan -State $state8 -HarnessDir (Join-Path $b1 '.harness') -Now $frozen -SkipGate
     Assert 'T8 dot-sourced plan returns task list' (@($dsPlan.tasks).Count -eq 1) "got=$(@($dsPlan.tasks).Count)"
     Assert 'T8 dot-sourced plan is deterministic' ((ConvertTo-AdCanonicalJson -Obj $dsPlan) -match '"id":"T002"')
+
+    # --- T10 (T948/#875): per-ticket weight class + light GO while heavy HOLD
+    # Dot-source real classifier so weight derivation is real (board temp repo has no tools/).
+    . (Join-Path $repoRoot 'tools\dispatch-throttle.ps1')
+    $b10 = New-Board 't10'
+    Add-Task $b10 'H1' 'heavy build' @() @('tools\dispatch-throttle.ps1') 1
+    Add-Task $b10 'L1' 'light doc' @() @('docs\note.md') 2
+    # Make L1 look like a doc/read-only task so classifier marks it light.
+    $p10 = Join-Path $b10 '.harness\tasks.json'
+    $st10 = Get-Content -LiteralPath $p10 -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($t in $st10.tasks) {
+        if ($t.id -eq 'L1') { $t.agent = 'documenter'; $t.taskKind = 'doc'; $t.verify = @(); $t.files = @('docs/note.md') }
+        if ($t.id -eq 'H1') { $t.agent = 'implementer'; $t.taskKind = 'harness'; $t.verify = @('1','3'); $t.files = @('tools/dispatch-throttle.ps1') }
+    }
+    $st10 | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $p10 -Encoding UTF8
+    # Pin model hint to a remote model so classifier isn't forced heavy by local-model locality.
+    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'opencode-go/kimi-k2.5' }
+    # Mock gate: HOLD heavy, GO light (class-aware per-ticket).
+    function Invoke-AdDispatchGateFast {
+        param([string]$RepoRoot,[string]$RequestedModel='',[string]$RequestedProvider='',[string]$TaskJson='',[string]$ModelLocalityJson='',[string]$Agent='',[string]$TaskKind='',[string]$Locality='')
+        if ($TaskJson -match '"id"\s*:\s*"H1"') { return 'HOLD' }
+        return 'GO'
+    }
+    $state10 = Read-AdState -HDir (Join-Path $b10 '.harness')
+    $plan10 = Get-AutoDispatchPlan -State $state10 -HarnessDir (Join-Path $b10 '.harness') -Now $frozen
+    $h10 = @($plan10.tasks | Where-Object { $_.id -eq 'H1' } | Select-Object -First 1)
+    $l10 = @($plan10.tasks | Where-Object { $_.id -eq 'L1' } | Select-Object -First 1)
+    Assert 'T10 heavy ticket present in plan' ($h10.Count -eq 1)
+    Assert 'T10 light ticket present in plan' ($l10.Count -eq 1)
+    Assert 'T10 heavy verdict HOLD' ($h10[0].gate_verdict -eq 'HOLD') "got=$($h10[0].gate_verdict)"
+    Assert 'T10 light verdict GO despite heavy HOLD' ($l10[0].gate_verdict -eq 'GO') "got=$($l10[0].gate_verdict)"
+    Assert 'T10 plan gate_verdict GO when any ticket dispatchable' ($plan10.gate_verdict -eq 'GO') "got=$($plan10.gate_verdict)"
+    Assert 'T10 light weight_class carried' ($l10[0].weight_class -eq 'light') "got=$($l10[0].weight_class)"
+    Assert 'T10 heavy weight_class carried' ($h10[0].weight_class -eq 'heavy') "got=$($h10[0].weight_class)"
+    # Dispatch emits only GO tickets.
+    $emit10 = @(@($plan10.tasks) | Where-Object { $_.gate_verdict -ne 'HOLD' })
+    Assert 'T10 only light ticket dispatchable' ($emit10.Count -eq 1 -and $emit10[0].id -eq 'L1') "ids=$(@($emit10.id) -join ',')"
 }
 finally {
     if ($hadPause -and $pauseBackup -ne $null) { [System.IO.File]::WriteAllText($gpFile, $pauseBackup) }

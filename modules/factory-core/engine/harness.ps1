@@ -4145,10 +4145,27 @@ function Release-TaskCompleteGuard {
 }
 
 function Acquire-AgentBudgetSlot {
-    param([string]$HarnessDir, [string]$Kind, [string]$Owner, [string]$TaskId, [string]$ParentSlot)
+    param(
+        [string]$HarnessDir,
+        [string]$Kind,
+        [string]$Owner,
+        [string]$TaskId,
+        [string]$ParentSlot,
+        # T948/#875: optional task metadata + model locality forwarded to the gate.
+        [string]$TaskJson = '',
+        [string]$ModelLocalityJson = '',
+        [string]$AgentRole = '',
+        [string]$TaskKind = '',
+        [string]$Locality = ''
+    )
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
     $args = @('-Acquire','-Kind',$Kind,'-Owner',$Owner,'-TaskId',$TaskId,'-StatePath',$sp)
     if ($ParentSlot) { $args += @('-ParentSlot',$ParentSlot) }
+    if ($TaskJson) { $args += @('-TaskJson', $TaskJson) }
+    if ($ModelLocalityJson) { $args += @('-ModelLocalityJson', $ModelLocalityJson) }
+    if ($AgentRole) { $args += @('-AgentRole', $AgentRole) }
+    if ($TaskKind) { $args += @('-TaskKind', $TaskKind) }
+    if ($Locality) { $args += @('-Locality', $Locality) }
     $r = Invoke-AgentBudget -Arguments $args
     if ($r.ExitCode -ne 0) { throw "Agent budget acquire failed: $($r.Output -join ' ')" }
     return ($r.Output | Select-Object -Last 1).ToString().Trim()
@@ -4392,7 +4409,10 @@ function Claim-Task {
         }
     }
     # T076 (#168): acquire a global active-agent budget slot before claim (after validations).
-    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id
+    # T948/#875: pass task metadata + agent role so dispatch-gate can classify weight/reserve headroom.
+    $taskJsonForGate = ''
+    try { $taskJsonForGate = ($t | ConvertTo-Json -Depth 20 -Compress) } catch { $taskJsonForGate = '' }
+    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id -TaskJson $taskJsonForGate -AgentRole $Agent
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.agentSlot = $slotId

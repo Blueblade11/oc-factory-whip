@@ -368,6 +368,42 @@ Assert-True 'T503-6 DispatchExempt wins over HOLD fixture' ($r.Code -eq 0 -and (
 
 Remove-Item -LiteralPath $goFixture,$holdFixture -Force -ErrorAction SilentlyContinue
 
+# T948/#875: metadata pass-through to gate + reservation capture/release on slot lifecycle
+$sp = New-TempState
+$gateLog = Join-Path $env:TEMP "ab-gate-log-$([guid]::NewGuid()).txt"
+$gateScript = Join-Path $env:TEMP "ab-gate-meta-$([guid]::NewGuid()).ps1"
+$gateScriptContent = @"
+param([switch]`$Json,[switch]`$NoRecord,[switch]`$DispatchExempt,[string]`$ReleaseReservation,[string]`$TaskJson,[string]`$ModelLocalityJson,[string]`$Agent,[string]`$TaskKind,[string]`$Locality,[string]`$RequestedModel,[string]`$RequestedProvider)
+Add-Content -LiteralPath '$gateLog' -Value ((`$PSBoundParameters.Keys | Sort-Object) -join ',')
+if (`$ReleaseReservation) {
+  if (`$Json) { [ordered]@{ verdict='HOLD'; released=`$true; reservationId=`$ReleaseReservation } | ConvertTo-Json -Compress } else { "released=$ReleaseReservation" }
+  exit 0
+}
+`$rid = ''
+if (`$TaskJson) { `$rid = 'hr-test-1' }
+if (`$Json) { [ordered]@{ verdict='GO'; reason='ok-meta'; reservationId=`$rid } | ConvertTo-Json -Compress } else { '[GO] ok-meta' }
+exit 0
+"@
+Set-Content -LiteralPath $gateScript -Value $gateScriptContent -Encoding UTF8
+$taskJson = '{"id":"T948","agent":"implementer","files":["tools/agent-budget.ps1"],"taskKind":"harness"}'
+$modelLoc = '{"selected_model":"opencode-go/kimi-k2.5","selected_category":"free"}'
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','w1','-TaskId','T948','-StatePath',$sp,'-GateScriptPath',$gateScript,'-TaskJson',$taskJson,'-ModelLocalityJson',$modelLoc,'-AgentRole','implementer','-TaskKind','harness')
+Assert-True 'T948 acquire with metadata exits 0' ($r.Code -eq 0)
+$slot948 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'T948 acquire returns slot id' ($slot948 -match '^slot-')
+$st948 = (Invoke-Budget @('-Status','-StatePath',$sp) $null).Out | ConvertFrom-Json
+$rec948 = @($st948.slots | Where-Object { $_.slot_id -eq $slot948 } | Select-Object -First 1)[0]
+Assert-True 'T948 slot records reservation_id' ($null -ne $rec948 -and $rec948.reservation_id -eq 'hr-test-1')
+$log948 = if (Test-Path $gateLog) { Get-Content -LiteralPath $gateLog -Raw } else { '' }
+Assert-True 'T948 gate received TaskJson' ($log948 -match 'TaskJson')
+Assert-True 'T948 gate received Agent/ModelLocality/TaskKind' ($log948 -match 'Agent' -and $log948 -match 'ModelLocalityJson' -and $log948 -match 'TaskKind')
+# Release should call gate with -ReleaseReservation
+$rRel = Invoke-Budget @('-Release','-Slot',$slot948,'-StatePath',$sp,'-GateScriptPath',$gateScript)
+Assert-True 'T948 release exits 0' ($rRel.Code -eq 0)
+$log948b = if (Test-Path $gateLog) { Get-Content -LiteralPath $gateLog -Raw } else { '' }
+Assert-True 'T948 release invoked gate ReleaseReservation' ($log948b -match 'ReleaseReservation')
+Remove-Item -LiteralPath $gateLog,$gateScript -Force -ErrorAction SilentlyContinue
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 
