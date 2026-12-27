@@ -15,6 +15,7 @@ param(
     [string]$CooldownStatePath = $null,
     [int]$CooldownMinutes = 60,
     [int]$LookbackMinutes = 15,
+    [int]$TimeoutMinutes = 20,
     [string]$Now = $null,
     [string]$OpenCodeBin = $null,
     [string]$SessionsFixturePath = $null,

@@ -24,7 +24,7 @@
     "supports_system_role": true,
     "supports_preserve_reasoning": true
   },
-  "model_path": "C:\\Users\\Blu\\Basalt-Ada\\models\\Swift-Qwen4-35B-A3B-Q4_K_XL.basalt",
+  "model_path": "C:\\Users\\<user>\\Basalt-Ada\\models\\Swift-Qwen4-35B-A3B-Q4_K_XL.basalt",
   "build_info": "basalt 0.7.3",
   "basalt": {
     "version": "0.7.3",

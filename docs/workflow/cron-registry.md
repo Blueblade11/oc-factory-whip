@@ -21,6 +21,7 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | `adapter-model-fallback` | `aut_2a7cf6035001Qd3BH3z7DbB7s8` | `*/5 * * * *` | `tools/perry-fallback.ps1 -Quiet` | `Adapter Model Fallback` | [`model-fallback-adapter.md`](model-fallback-adapter.md) |
 | `token-spend-alert` *(pending registration)* | *(assigned on create)* | `0 6 * * *` | `python tools/token-spend-alert.py --json --quiet` | *(new)* | [`token-efficiency.md`](token-efficiency.md) |
 | `daily-rules-token-audit` | *(pending orchestrator create)* | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
+| `stale-open-pr-watchdog` *(pending registration)* | *(assigned on create)* | `0 7 * * *` | `tools/stale-open-pr-watchdog.ps1` | *(new)* | [`github-source-of-truth.md`](github-source-of-truth.md) |
 
 Inspect live state with `tools.automation.list` (Code Mode) or
 `tools/migrate-scheduled-tasks-to-crons.ps1 -Audit`.
@@ -35,7 +36,7 @@ Inspect live state with `tools.automation.list` (Code Mode) or
 - `deepseek-pricegate-watchdog` previously had an AtLogOn trigger; with crons,
   logon recovery depends on the OpenCode service being started at logon. On
   this machine `-PythonExe` points at
-  `C:\Users\BLULAP23\AppData\Local\Programs\Python\Python312\pythonw.exe`
+  `C:\Users\<user>\AppData\Local\Programs\Python\Python312\pythonw.exe`
   because `python.exe` on PATH is the WindowsApps stub with no sibling
   `pythonw.exe`.
 - `time-routed-model-boundary` fires at `boundary+60s` UTC for Mon–Fri

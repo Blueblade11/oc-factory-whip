@@ -6,6 +6,18 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "t499-turbo-tests-$PID"
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+# T569 (#748): default-on owner lease - the gate fails closed with verdict
+# NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live owner fixture
+# matching the caller identity so the turbo short-circuit assertions below still
+# exercise their branches (env restored in the finally block).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $tmp 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-turbo-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-turbo-tests-suite'
 $passed = 0
 $failed = 0
 
@@ -123,7 +135,7 @@ try {
     Assert-True 'failure 1 of 2 does not escalate' ($r.out -match 'recorded failure 1/2')
     $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $escCfg = Read-JsonStrictSafe $cfgPath
-    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'commandcode/deepseek/deepseek-v4.1-flash')
     $r = Run-Script $esc @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $restored2 = Read-JsonStrictSafe $cfgPath
     Assert-True 'escalate restore returns to 9b' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
@@ -132,6 +144,8 @@ try {
 
     Assert-True 'no temp residue from atomic writes' (-not (Get-ChildItem -LiteralPath $tmp -Filter '*.tmp.*' -ErrorAction SilentlyContinue))
 } finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 

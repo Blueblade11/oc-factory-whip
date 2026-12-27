@@ -42,14 +42,26 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # or host-runtime tools/dispatch-turbo.json (T499 / #642).
 $turboOff = Join-Path $work 'dispatch-turbo-off.json'
 [System.IO.File]::WriteAllText($turboOff, "{`n  `"turbo_enabled`": false,`n  `"reason`": `"hermetic gate test fixture`",`n  `"set_at`": null`n}`n", (New-Object System.Text.UTF8Encoding($false)))
+# T569 (#748): default-on owner lease - the gate fails closed with verdict
+# NO-OWNER (exit 2) when no live lease exists. Pin a hermetic live owner fixture
+# matching the caller identity so the host-load/throttle assertions below still
+# exercise their branches (env restored in the finally block).
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-gate-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-gate-tests-suite'
 $now = '2026-12-22T10:00:00Z'
 $nowT = ConvertTo-DispatchTime $now
 $seq = 0
 function New-StatePath { param([string]$Label) $script:seq++; return (Join-Path $work ("state-{0}-{1}.json" -f $script:seq, $Label)) }
 function Get-ClockSec { param([int]$Seconds) return (Format-DispatchTimestamp $nowT.AddSeconds($Seconds)) }
 function Seed-State {
-    param([string]$Path, $Samples = @(), $Leases = @())
-    Write-DispatchThrottleState -Path $Path -State @{ LastDispatchAt = $null; Leases = @($Leases); Samples = @($Samples) }
+    param([string]$Path, $Samples = @(), $Leases = @(), $Reservations = @())
+    Write-DispatchThrottleState -Path $Path -State @{ LastDispatchAt = $null; Leases = @($Leases); Reservations = @($Reservations); Samples = @($Samples) }
 }
 function Get-State { param([string]$Path) Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
 
@@ -702,8 +714,207 @@ try {
         if ($null -eq $savedEnv) { Remove-Item -Path Env:DISPATCH_GATE_IGNORE_PIDS -ErrorAction SilentlyContinue }
         else { $env:DISPATCH_GATE_IGNORE_PIDS = $savedEnv }
     }
+
+    # ========================================================================
+    Write-Host 'O. T946 / #873 Get-DispatchTaskWeight classifier (pure, fail closed)'
+    $remoteSel = [ordered]@{ selected_model = 'commandcode/z-ai/glm-5.3-flash'; selected_category = 'free' }
+    $localSel = [ordered]@{ selected_model = 'llama-local/qwen3.5-9b'; selected_category = 'local' }
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'explore'; verify = @(1, 6); files = @() }) -ModelLocality $remoteSel
+    Assert 'O1 read-only explore role -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.predictedRamMB -gt 0 -and $w.source) "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'plan' })
+    Assert 'O2 plan role (no verify/model) -> light' ($w.class -eq 'light' -and $w.predictedCpuThreads -eq 2) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'documenter'; taskKind = 'doc-only'; verify = @(1, 6); files = @('docs/guide.md') }) -ModelLocality $remoteSel
+    Assert 'O3 doc-only documenter -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal)) "class=$($w.class) src=$($w.source)"
+    $codingTask = [ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); files = @('src/app.py') }
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
+    Assert 'O4 remote-model coding without heavy build/test -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.source -match 'remote') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 6); files = @('project.godot', 'scenes/main.tscn') }) -ModelLocality $remoteSel
+    Assert 'O5 godot files -> heavy / 38 threads' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 38 -and $w.predictedRamMB -gt 0) "class=$($w.class) threads=$($w.predictedCpuThreads)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 6); files = @('tools/dispatch-throttle.ps1') }) -ModelLocality $remoteSel
+    Assert 'O6 harness file (.ps1 under tools/) -> heavy' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -ge 24) "class=$($w.class) threads=$($w.predictedCpuThreads)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 3, 6); files = @('docs/notes.md') }) -ModelLocality $remoteSel
+    Assert 'O7 local build/test verify stage (3) -> heavy' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -ge 24) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; taskKind = 'serve'; verify = @(1, 6) }) -ModelLocality $remoteSel
+    Assert 'O8 serve taskKind -> heavy / serve profile' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 12 -and $w.predictedRamMB -eq 512) "class=$($w.class) threads=$($w.predictedCpuThreads) ram=$($w.predictedRamMB)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $localSel
+    Assert 'O9 local GPU model -> heavy, localModel/gpuLocal true' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal -and $w.predictedRamMB -ge 12288) "class=$($w.class) local=$($w.localModel) gpu=$($w.gpuLocal) ram=$($w.predictedRamMB)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel 'basalt/qwen4-local' -SelectedCategory 'local'
+    Assert 'O10 basalt local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight
+    Assert 'O11 missing metadata/model -> fail closed standard (not light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'mystery-role'; verify = @(1, 6) }) -ModelLocality $remoteSel
+    Assert 'O12 unknown role -> fail closed standard' ($w.class -eq 'standard' -and $w.predictedCpuThreads -eq 16) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task $codingTask
+    Assert 'O13 coding with unknown model locality -> standard (never light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'documenter'; taskKind = 'doc-only'; verify = @(1, 6); resourceClass = 'turbo' }) -ModelLocality $remoteSel
+    Assert 'O14 unknown explicit resourceClass floors at standard' ($w.class -eq 'standard' -and $w.source -match 'resourceClass-unknown-fail-closed') "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 3, 6); resourceClass = 'light' }) -ModelLocality $remoteSel
+    Assert 'O15 explicit resourceClass light cannot downgrade heavy metadata' ($w.class -eq 'heavy') "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); childKind = 'light' }) -ModelLocality $localSel
+    Assert 'O16 caller childKind light cannot downgrade local model' ($w.class -eq 'heavy' -and (-not (Get-Command Get-DispatchTaskWeight).Parameters.ContainsKey('ChildKind'))) "class=$($w.class)"
+    $probeSel = [ordered]@{
+        selected_model    = 'opencode-go/hy4-flash'
+        selected_category = 'free'
+        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @('llama-local/qwen3.5-9b'); reason = 'resident_conflict: llama-local/qwen3.5-9b excluded' }
+    }
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $probeSel
+    Assert 'O17 remote selection with excluded-local probe stays light (no false heavy)' ($w.class -eq 'light' -and (-not $w.localModel)) "class=$($w.class) src=$($w.source)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'opencode-go/hy4-flash'; selected_category = 'free' }) -ResidentConflict $true
+    Assert 'O18 explicit resident_conflict signal -> heavy' ($w.class -eq 'heavy' -and $w.localModel) "class=$($w.class)"
+    $wRemote = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
+    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'llama-local/qwen3.5-4b'; selected_category = 'local'; swapped_from = 'commandcode/z-ai/glm-5.3-flash' })
+    Assert 'O19 429 remote->local swap reclassifies light -> heavy' ($wRemote.class -eq 'light' -and $wLocal.class -eq 'heavy' -and $wLocal.localModel -and $wLocal.gpuLocal) "remote=$($wRemote.class) local=$($wLocal.class)"
+
+    # ========================================================================
+    Write-Host 'P. T947 / #874 class-aware admission (light bypass, heavy headroom, reservations)'
+    $wLight = [pscustomobject]@{ class = 'light'; predictedCpuThreads = 2; predictedRamMB = 128; gpuLocal = $false; localModel = $false; source = 'test:light' }
+    $wHeavy12 = [pscustomobject]@{ class = 'heavy'; predictedCpuThreads = 12; predictedRamMB = 2048; gpuLocal = $false; localModel = $false; source = 'test:heavy12' }
+    $memOk = @{ PagesInputPerSec = 0; AvailableMB = 16384; TotalMB = 32768; MemoryCompressionMB = 0 }
+
+    # --- light class: bypass CPU/wave-procs/ratio/sustained/cooldown ---
+    $spL = New-StatePath 't947-light'
+    Seed-State -Path $spL -Leases @([ordered]@{ at = $now; expiresAt = (Get-ClockSec 80); childKind = 'godot'; costClass = 'heavy'; threads = 38 }) -Samples @(
+        [ordered]@{ at = (Get-ClockSec -30); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -20); cpuPercent = 72; waveThreads = 10; waveProcs = 1 },
+        [ordered]@{ at = (Get-ClockSec -10); cpuPercent = 72; waveThreads = 10; waveProcs = 1 }
+    )
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 72 -WaveProcs 8 -WaveThreads 102 -LogicalCpus 28 -TaskWeight $wLight -StatePath $spL -Now $now
+    Assert 'P1 light ignores wave-procs/cooldown/ratio/sustained/moderate CPU -> GO delay <= 1' ($d.Verdict -eq 'GO' -and $d.RecommendedDelaySec -le 1 -and $d.TaskClass -eq 'light' -and $d.Reason -match 'light class') "verdict=$($d.Verdict) delay=$($d.RecommendedDelaySec) reason=$($d.Reason)"
+    $st = Get-State $spL
+    Assert 'P2 light records no heavy lease and no reservation (seeded lease preserved)' (@($st.leases).Count -eq 1 -and @($st.leases)[0].costClass -eq 'heavy' -and @($st.reservations).Count -eq 0) "leases=$(@($st.leases).Count) res=$(@($st.reservations).Count)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wLight -NoRecord -Now $now -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400
+    Assert 'P3 light held on memory thrash backstop' ($d.Verdict -eq 'HOLD' -and $d.MemoryThrash -and $d.RecommendedDelaySec -eq 30 -and $d.Reason -match 'light-class emergency backstop') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 96 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wLight -NoRecord -Now $now
+    Assert 'P4 light held on extreme CPU >= 95%' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'extreme CPU saturation 96%') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 94 -WaveProcs 8 -WaveThreads 102 -LogicalCpus 16 -TaskWeight $wLight -NoRecord -Now $now
+    Assert 'P5 light passes at CPU 94 (< 95) even above MaxLoad 75' ($d.Verdict -eq 'GO' -and $d.RecommendedDelaySec -eq 1) "verdict=$($d.Verdict) delay=$($d.RecommendedDelaySec)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wLight -NoRecord -Now $now -PagesInputPerSec 0 -AvailableMB 512 -TotalMB 32768 -MemoryCompressionMB 0
+    Assert 'P6 light held on free RAM below safety floor without thrash' ($d.Verdict -eq 'HOLD' -and (-not $d.MemoryThrash) -and $d.Reason -match 'safety floor') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wLight -NoRecord -Now $now -PagesInputPerSec 0 -AvailableMB 4096 -TotalMB 32768 -MemoryCompressionMB 0
+    Assert 'P7 light passes at 12.5% free RAM above safety floor' ($d.Verdict -eq 'GO') "verdict=$($d.Verdict) reason=$($d.Reason)"
+
+    # --- gateway weight reservation (heavy -> released via caller) ---
+    $spQ = New-StatePath 't947-heavy-headroom'
+    Seed-State -Path $spQ -Reservations @([ordered]@{ id = 'r1'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 24; ramMB = 2048; gpuLocal = $false; childKind = 'heavy' })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now @memOk
+    Assert 'Q1 heavy held on thread headroom (24 active + 12 > 32 = 2x16)' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'headroom 32' -and $d.ActiveHeavyThreads -eq 24) "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $spQ = New-StatePath 't947-heavy-hardcap'
+    Seed-State -Path $spQ -Reservations @([ordered]@{ id = 'r1'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 48; ramMB = 2048; gpuLocal = $false; childKind = 'heavy' })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now -NoRecord
+    Assert 'Q2 heavy held on hard cap (48 + 12 > 56 = 3.5x16)' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'hard cap 56') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $spQ = New-StatePath 't947-heavy-ok'
+    Seed-State -Path $spQ -Reservations @([ordered]@{ id = 'r1'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 20; ramMB = 1024; gpuLocal = $false; childKind = 'heavy' })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now -ReservationId 'res-q3' @memOk
+    Assert 'Q3 heavy GO at exact soft headroom (20+12=32 <= 2x16) with reservation' ($d.Verdict -eq 'GO' -and $d.ReservationId -eq 'res-q3' -and $d.Reason -match 'heavy admission ok') "verdict=$($d.Verdict) res=$($d.ReservationId) reason=$($d.Reason)"
+    $st = Get-State $spQ
+    $r2 = @($st.reservations | Where-Object { $_.id -eq 'res-q3' })
+    $ttlSec = -1
+    if (@($r2).Count -eq 1) { $ttlSec = ((ConvertTo-DispatchTime $r2[0].expiresAt) - (ConvertTo-DispatchTime $r2[0].at)).TotalSeconds }
+    Assert 'Q4 reservation record fields + TTL 300s' (@($r2).Count -eq 1 -and $r2[0].threads -eq 12 -and $r2[0].ramMB -eq 2048 -and $r2[0].costClass -eq 'heavy' -and $ttlSec -eq 300) "count=$(@($r2).Count) ttl=$ttlSec"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -NoRecord -Now $now -PagesInputPerSec 0 -AvailableMB 3000 -TotalMB 32768 -MemoryCompressionMB 0
+    Assert 'Q5 heavy held when free RAM < predicted + reserve' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'free RAM 3000MB < predicted 2048MB \+ reserve 2048MB') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -NoRecord -Now $now -PagesInputPerSec 0 -AvailableMB 4096 -TotalMB 32768 -MemoryCompressionMB 0
+    Assert 'Q6 heavy GO at exact RAM headroom 4096 = 2048+2048' ($d.Verdict -eq 'GO') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $spQ = New-StatePath 't947-heavy-trees'
+    Seed-State -Path $spQ -Reservations @([ordered]@{ id = 'r1'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 8; ramMB = 512; gpuLocal = $false; childKind = 'heavy' })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 0 -WaveThreads 0 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now -MaxWaveProcs 2 -ReservationId 'res-q7' @memOk
+    Assert 'Q7 heavy GO while active heavy trees 1 < MaxWaveProcs 2' ($d.Verdict -eq 'GO') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 0 -WaveThreads 0 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now (Get-ClockSec 1) -MaxWaveProcs 2 @memOk
+    Assert 'Q8 heavy HOLD at active heavy trees 2 >= MaxWaveProcs 2' ($d.Verdict -eq 'HOLD' -and $d.Reason -match '2 active heavy trees') "verdict=$($d.Verdict) reason=$($d.Reason)"
+    $spQ = New-StatePath 't947-heavy-ttl'
+    Seed-State -Path $spQ -Reservations @([ordered]@{ id = 'old'; at = (Get-ClockSec -400); expiresAt = (Get-ClockSec -100); costClass = 'heavy'; threads = 38; ramMB = 2048; gpuLocal = $false; childKind = 'godot' })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now -NoRecord
+    Assert 'Q9 expired reservation ignored by TTL' ($d.Verdict -eq 'GO' -and $d.ActiveHeavyReservations -eq 0) "verdict=$($d.Verdict) active=$($d.ActiveHeavyReservations)"
+    $spQ = New-StatePath 't947-heavy-cd'
+    Seed-State -Path $spQ -Leases @([ordered]@{ at = $now; expiresAt = (Get-ClockSec 80); childKind = 'godot'; costClass = 'heavy'; threads = 38 })
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spQ -Now $now -NoRecord
+    Assert 'Q10 heavy held on heavy-class cooldown' ($d.Verdict -eq 'HOLD' -and $d.CooldownRemainingSec -eq 80 -and $d.Reason -match 'cooldown 80s') "verdict=$($d.Verdict) cd=$($d.CooldownRemainingSec)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wLight -StatePath $spQ -Now $now -NoRecord
+    Assert 'Q11 light ignores heavy lease cooldown (class-scoped)' ($d.Verdict -eq 'GO' -and $d.RecommendedDelaySec -eq 1 -and $d.CooldownRemainingSec -eq 0) "verdict=$($d.Verdict) cd=$($d.CooldownRemainingSec)"
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 80 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -NoRecord -Now $now
+    Assert 'Q12 heavy still held on host CPU saturation' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'CPU load 80%') "verdict=$($d.Verdict)"
+    $spQ = New-StatePath 't947-gpu-res'
+    $wGpu = [pscustomobject]@{ class = 'heavy'; predictedCpuThreads = 24; predictedRamMB = 12288; gpuLocal = $true; localModel = $true; source = 'test:gpu' }
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 0 -WaveThreads 0 -LogicalCpus 16 -TaskWeight $wGpu -StatePath $spQ -Now $now -ReservationId 'gpu-res' -PagesInputPerSec 0 -AvailableMB 16384 -TotalMB 32768 -MemoryCompressionMB 0
+    $st = Get-State $spQ
+    Assert 'Q13 gpuLocal heavy reservation records gpuLocal flag' ($d.Verdict -eq 'GO' -and $d.GpuLocal -and @($st.reservations)[0].gpuLocal -eq $true) "verdict=$($d.Verdict) gpu=$($d.GpuLocal)"
+
+    # --- CLI integration: light/heavy classification, reservations, GPU BLOCK ---
+    $spC = New-StatePath 't947-cli-light'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 72 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -ChildKind godot -Agent explore -StatePath $spC -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'P8 CLI explore task -> light GO delay 1 despite wave-procs/cooldown' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.reservationId -eq '') "exit=$code class=$($j.taskClass) delay=$($j.recommendedDelaySec)"
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 96 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Agent explore -StatePath $spC -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'P9 CLI light extreme CPU 96 -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'light') "exit=$code verdict=$($j.verdict)"
+    $taskJson = '{"agent":"implementer","verify":[1,2,6],"files":["src/app.py"]}'
+    $locJson = '{"selected_model":"commandcode/z-ai/glm-5.3-flash","selected_category":"free"}'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -TaskJson $taskJson -ModelLocalityJson $locJson -StatePath (New-StatePath 't947-cli-remote') -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'P10 CLI remote-model coding -> light GO delay 1' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1) "exit=$code class=$($j.taskClass) reason=$($j.reason)"
+    $spH = New-StatePath 't947-cli-heavy'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Agent implementer -Verify 3 -Files src/app.py -StatePath $spH -Now $now -Json -ReservationId 'cli-res-1' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'Q14 CLI heavy task (verify stage 3) -> GO heavy with recorded reservation' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'heavy' -and $j.reservationId -eq 'cli-res-1' -and $j.recommendedDelaySec -ge 1) "exit=$code class=$($j.taskClass) res=$($j.reservationId) reason=$($j.reason)"
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Agent implementer -Verify 3 -Files src/app.py -StatePath $spH -Now (Get-ClockSec 1) -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'Q15 second heavy dispatch held on reservation headroom (24 + 24 > 32)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -match 'headroom 32' -and $j.activeHeavyThreads -eq 24) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    $fixture = Join-Path $work 't947-basalt-loaded.json'
+    [System.IO.File]::WriteAllText($fixture, '{"data":[{"id":"basalt/qwen4-local","status":{"value":"loaded"}}]}', (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel 'llama-local/qwen3.5-4b' -RequestedProvider 'llama-local' -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'Q16 GPU-local residency BLOCK preserved (exit 3) even for heavy task' ($code -eq 3 -and $j.verdict -eq 'BLOCK' -and $j.reason -match 'resident-model conflict') "exit=$code verdict=$($j.verdict)"
+
+    # --- atomic reservations, release, lock hygiene ---
+    $spR = New-StatePath 't947-release'
+    Seed-State -Path $spR -Reservations @(
+        [ordered]@{ id = 'keep'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 8; ramMB = 512; gpuLocal = $false; childKind = 'heavy' },
+        [ordered]@{ id = 'drop'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 24; ramMB = 2048; gpuLocal = $false; childKind = 'heavy' }
+    )
+    $rel = Release-DispatchReservation -Path $spR -Id 'drop' -Now $now
+    $st = Get-State $spR
+    Assert 'R1 release removes reservation atomically, keeps others' ($rel.Released -and $rel.ActiveReservations -eq 1 -and $rel.ActiveHeavyThreads -eq 8 -and @($st.reservations).Count -eq 1 -and @($st.reservations)[0].id -eq 'keep') "released=$($rel.Released) active=$($rel.ActiveReservations) count=$(@($st.reservations).Count)"
+    $rel = Release-DispatchReservation -Path $spR -Id 'missing' -Now $now
+    Assert 'R2 release unknown id is a no-op' (-not $rel.Released -and @((Get-State $spR).reservations).Count -eq 1) "released=$($rel.Released)"
+    Seed-State -Path $spR -Reservations @(
+        [ordered]@{ id = 'expired'; at = (Get-ClockSec -300); expiresAt = (Get-ClockSec -60); costClass = 'heavy'; threads = 24; ramMB = 2048; gpuLocal = $false; childKind = 'heavy' },
+        [ordered]@{ id = 'keep2'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 8; ramMB = 512; gpuLocal = $false; childKind = 'heavy' }
+    )
+    $rel = Release-DispatchReservation -Path $spR -Id 'keep2' -Now $now
+    Assert 'R3 release prunes expired reservations too' ($rel.Released -and $rel.ActiveReservations -eq 0 -and @((Get-State $spR).reservations).Count -eq 0)
+    $spR = New-StatePath 't947-cli-release'
+    Seed-State -Path $spR -Reservations @([ordered]@{ id = 'cli-release-me'; at = $now; expiresAt = (Get-ClockSec 120); costClass = 'heavy'; threads = 24; ramMB = 2048; gpuLocal = $false; childKind = 'heavy' })
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ReleaseReservation 'cli-release-me' -StatePath $spR -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'R4 CLI -ReleaseReservation frees reservation (exit 0 OK, no lock left)' ($code -eq 0 -and $j.verdict -eq 'OK' -and $j.released -and $j.activeReservations -eq 0 -and (-not (Test-Path -LiteralPath "$spR.lock"))) "exit=$code out=$out"
+    $spR = New-StatePath 't947-lock'
+    Seed-State -Path $spR -Samples @()
+    $lk = Enter-DispatchStateLock -Path $spR -TimeoutMs 100
+    $lockExists = Test-Path -LiteralPath "$spR.lock"
+    $secondFailed = $false
+    try { $null = Enter-DispatchStateLock -Path $spR -TimeoutMs 60 } catch { $secondFailed = $true }
+    Exit-DispatchStateLock $lk
+    Assert 'R5 state lock is exclusive while held and removed on exit' ($lockExists -and $secondFailed -and (-not (Test-Path -LiteralPath "$spR.lock"))) "exists=$lockExists second=$secondFailed"
+    $spR = New-StatePath 't947-stale-lock'
+    [System.IO.File]::WriteAllText("$spR.lock", 'stale')
+    [System.IO.File]::SetLastWriteTimeUtc("$spR.lock", [DateTime]::UtcNow.AddSeconds(-120))
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -StatePath $spR -Now $now
+    Assert 'R6 stale state lock broken and decision writes state' ($d.Verdict -eq 'GO' -and (Test-Path -LiteralPath $spR) -and (-not (Test-Path -LiteralPath "$spR.lock"))) "verdict=$($d.Verdict)"
+    $spR = New-StatePath 't947-nolock'
+    $null = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spR -Now $now -ReservationId 'r-nolock' @memOk
+    Assert 'R7 decision leaves no lock file behind' ((-not (Test-Path -LiteralPath "$spR.lock")) -and (Test-Path -LiteralPath $spR))
+    $spR = New-StatePath 't947-heavy-norec'
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 0 -WaveThreads 0 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spR -Now $now -NoRecord
+    Assert 'R8 -NoRecord heavy GO writes no state and returns no reservationId' ($d.Verdict -eq 'GO' -and $d.ReservationId -eq '' -and (-not (Test-Path -LiteralPath $spR))) "verdict=$($d.Verdict) res=$($d.ReservationId)"
+    $spR = New-StatePath 't947-lock-hold'
+    [System.IO.File]::WriteAllText("$spR.lock", 'busy')
+    $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spR -Now $now -LockTimeoutMs 60
+    Remove-Item -LiteralPath "$spR.lock" -Force -ErrorAction SilentlyContinue
+    Assert 'R9 lock timeout fails closed to HOLD with no write' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'lock unavailable' -and (-not (Test-Path -LiteralPath $spR))) "verdict=$($d.Verdict) reason=$($d.Reason)"
 }
 finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

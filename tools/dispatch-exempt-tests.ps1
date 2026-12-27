@@ -18,6 +18,16 @@ function Assert([string]$name,[bool]$cond,[string]$detail = '') {
 }
 $work = Join-Path $env:TEMP ('dispatch-exempt-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+# T569 (#748): default-on owner lease - pin a hermetic live owner fixture so
+# the exempt-path CLI smoke assertions still exercise their branches.
+$prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$ownerFixture = Join-Path $work 'owner-live.json'
+$ownerNow = (Get-Date).ToUniversalTime().ToString('o')
+$ownerFixtureJson = [ordered]@{ sessionID = 'dispatch-exempt-tests-suite'; host = [System.Environment]::MachineName; pid = 0; acquiredAt = $ownerNow; heartbeatAt = $ownerNow } | ConvertTo-Json
+[System.IO.File]::WriteAllText($ownerFixture, $ownerFixtureJson, (New-Object System.Text.UTF8Encoding($false)))
+$env:HARNESS_OWNER_STATE_PATH = $ownerFixture
+$env:OPENCODE_SESSION_ID = 'dispatch-exempt-tests-suite'
 $now = [DateTimeOffset]::UtcNow
 try {
     # E1: -DispatchExempt GO/0 under extreme CPU, waves, cooldown, ramp-up, heavy child kind
@@ -75,7 +85,11 @@ try {
     Assert 'E7 exempt JSON reports no CIM host probing (cpu/cores/waveTrees=0)' (
         $e7 -match '"cpuPercent"\s*:\s*0' -and $e7 -match '"logicalCpus"\s*:\s*0' -and $e7 -match '"waveProcessTrees"\s*:\s*0') $e7
 }
-finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+finally {
+    $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
 Write-Output ''
 Write-Output "Results: $passed passed, $failed failed"
 if ($failed -gt 0) { exit 1 }

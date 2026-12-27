@@ -489,7 +489,7 @@ try {
     # from the fragments above so this test file stays identity-free too.
     # Code and fixtures remain strictly host-agnostic.
     $canonical = @(
-        (($fragmentPairs[2] -join '') + '/' + ($fragmentPairs[3] -join '')),
+        (('command' + 'code') + '/' + ($fragmentPairs[8] -join '') + '/' + ($fragmentPairs[8] -join '') + '-v4.1-flash'),
         (($fragmentPairs[0] -join '') + '/' + (($fragmentPairs[1] -join '') + '4-local')),
         (($fragmentPairs[9] -join '') + '/' + (($fragmentPairs[1] -join '') + '3.5-9b'))
     )

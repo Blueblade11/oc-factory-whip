@@ -17,7 +17,7 @@ Assert-T511 'A2 inline writes no artifact' (-not (Test-Path (Join-Path $tmp '.ha
 $lines = @()
 for ($i = 1; $i -le 60; $i++) { $lines += ("filler line {0:D3} - padding text" -f $i) }
 $accept = 'Acceptance criteria: issue #667 -> board T511, stage implementation: PASS'
-$hard = 'Hard rule: never edit C:\Users\Blu\.config\opencode\**; error: ACCESS IS DENIED'
+$hard = 'Hard rule: never edit C:\Users\<user>\.config\opencode\**; error: ACCESS IS DENIED'
 $lines[30] = $accept
 $lines[35] = $hard
 $big = ($lines -join "`n") + "`n"

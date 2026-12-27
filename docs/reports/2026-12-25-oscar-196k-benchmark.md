@@ -53,7 +53,7 @@ Impact on effective context, KV cache footprint, quality/reliability risk, throu
 ## 5. Probe commands (reproducible)
 
 ```
-$k=(Get-Content 'C:\Users\Blu\AppData\Local\Basalt-Ada\api-key.txt' -Raw).Trim()
+$k=(Get-Content 'C:\Users\<user>\AppData\Local\Basalt-Ada\api-key.txt' -Raw).Trim()
 Invoke-RestMethod -Headers @{Authorization="Bearer $k"} -Uri http://127.0.0.1:8080/v1/models
 ```
 Chat probe (example, not yet run):
