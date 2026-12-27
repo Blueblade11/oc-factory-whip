@@ -53,7 +53,7 @@ $initialFree = @(
     'stealth/crux-alpha:free'
 )
 $fixtureSame = Join-Path $work 'catalog-same.json'
-New-CatalogFixture -Path $fixtureSame -FreeIds (@('tencent/hy4-flash') + $initialFree)
+New-CatalogFixture -Path $fixtureSame -FreeIds (@('z-ai/glm-5.3-flash') + $initialFree)
 
 $infPath = Join-Path $regDir 'infinite-quota-registry.json'
 $bucketPath = Join-Path $regDir 'model-category-buckets.json'
@@ -91,7 +91,7 @@ Assert 'A13 other bucket free entries unchanged' (($bucketOtherAfter -join "`n")
 # B. add + remove diff -> snapshot + diff record + atomic surgical updates
 $fixtureDiff = Join-Path $work 'catalog-diff.json'
 New-CatalogFixture -Path $fixtureDiff -FreeIds @(
-    'tencent/hy4-flash',
+    'z-ai/glm-5.3-flash',
     'recursive/flint-v1.1:free',
     'reflection/beam-contributor:free',
     'stealth/glyph-cluster:free',
@@ -117,7 +117,7 @@ $diffRec = Get-Content -LiteralPath $ap.diff_record -Raw | ConvertFrom-Json
 Assert 'B8 diff record format + fields' ($diffRec.kind -eq 'commandcode-free-model-diff' -and $diffRec.provider -eq 'commandcode' -and $diffRec.diff_changed -eq $true -and (Get-Iso $diffRec.generated_at) -eq '2026-12-27T01:00:00Z' -and $diffRec.snapshot -eq $ap.snapshot)
 Assert 'B9 diff record added/removed match' (($diffRec.added -join ',') -eq 'recursive/new-free:free,stealth/nova:free' -and ($diffRec.removed -join ',') -eq 'stealth/crux-alpha:free')
 $snapCatalog = Get-Content -LiteralPath $ap.snapshot -Raw | ConvertFrom-Json
-Assert 'B10 snapshot holds full catalog (paid + free)' (@($snapCatalog.data).Count -eq 6 -and (@($snapCatalog.data | Where-Object { $_.id -eq 'tencent/hy4-flash' }).Count -eq 1))
+Assert 'B10 snapshot holds full catalog (paid + free)' (@($snapCatalog.data).Count -eq 6 -and (@($snapCatalog.data | Where-Object { $_.id -eq 'z-ai/glm-5.3-flash' }).Count -eq 1))
 
 $infDiff = Get-Content -LiteralPath $infPath -Raw | ConvertFrom-Json
 $ccDiff = @($infDiff.entries | Where-Object { $_.provider -eq 'commandcode' })
@@ -130,7 +130,7 @@ Assert 'B14 matched entries refreshed to now' (@($ccDiff | Where-Object { $_.mod
 $bucketDiff = Get-Content -LiteralPath $bucketPath -Raw | ConvertFrom-Json
 $bucketCc = @($bucketDiff.buckets.free.entries | Where-Object { $_.provider -eq 'commandcode' } | ForEach-Object { $_.model })
 Assert 'B15 bucket free commandcode entries match live set (crux removed, 2 added)' ((($bucketCc | Sort-Object) -join ',') -eq ((@('commandcode/recursive/flint-v1.1:free','commandcode/reflection/beam-contributor:free','commandcode/stealth/glyph-cluster:free','commandcode/recursive/new-free:free','commandcode/stealth/nova:free') | Sort-Object) -join ','))
-Assert 'B16 glm pin absent (no commandcode/glm CHEAP entries)' (@($bucketDiff.buckets.cheap.entries | Where-Object { $_.model -match 'glm' -or $_.provider -eq 'commandcode' }).Count -eq 0)
+Assert 'B16 cheap GLM pin untouched' (@($bucketDiff.buckets.cheap.entries | Where-Object { $_.model -eq 'commandcode/z-ai/glm-5.3-flash' }).Count -eq 1 -and @($bucketDiff.buckets.cheap.entries | Where-Object { $_.provider -eq 'commandcode' }).Count -eq 1)
 Assert 'B17 other registry providers still unchanged' ((@($infDiff.entries | Where-Object { $_.provider -ne 'commandcode' } | ConvertTo-Json -Depth 20) -join "`n") -eq ($otherBefore -join "`n"))
 Assert 'B18 other bucket free entries still unchanged' ((@($bucketDiff.buckets.free.entries | Where-Object { $_.provider -ne 'commandcode' } | ConvertTo-Json -Depth 20) -join "`n") -eq ($bucketOtherBefore -join "`n"))
 

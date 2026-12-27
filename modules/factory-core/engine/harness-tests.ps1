@@ -4629,7 +4629,11 @@ Run-H $p239c @('claim', '-Id', 'T002', '-Agent', 'implementer')
 Run-H $p239c @('start', '-Id', 'T002')
 Run-H $p239c @('impl-done', '-Id', 'T002', '-Files', 'b.txt', '-Tests', 't2')
 Run-H $p239c @('verify', '-Id', 'T002', '-Stage', '1', '-Result', 'pass', '-By', 'verifier-y')
-Run-H $p239c @('complete', '-Id', 'T002', '-Note', 'done')
+# T925/#847: issue-backed completion requires merge proof; seed an ACCEPT admission record
+$adm239f = Join-Path $p239c '.harness\evidence\admission\T002-239f'
+New-Item -ItemType Directory -Force -Path $adm239f | Out-Null
+'{"verdict":"ACCEPT","task":"T002","ref":"239f","reasons":[]}' | Set-Content -LiteralPath (Join-Path $adm239f 'record.json') -Encoding utf8
+Run-H $p239c @('complete', '-Id', 'T002', '-Note', 'done', '-NoPrReason', 'test fixture: issue-comments render, no PR')
 
 $r239com = Invoke-HInProcess $p239c @('issue-comments')
 $out239 = $r239com.Out
@@ -5774,7 +5778,11 @@ $r907verify = @()
 for ($s907 = 1; $s907 -le 6; $s907++) {
     $r907verify += Invoke-HInProcess $p907 @('verify', '-Id', 'T001', '-Stage', "$s907", '-Result', 'pass', '-By', 'external-verifier', '-GhExe', $mock907.mock)
 }
-$r907complete = Invoke-HInProcess $p907 @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-GhExe', $mock907.mock)
+# T925/#847: issue-backed completion requires merge proof; seed an ACCEPT admission record
+$adm907 = Join-Path $p907 '.harness\evidence\admission\T001-907'
+New-Item -ItemType Directory -Force -Path $adm907 | Out-Null
+'{"verdict":"ACCEPT","task":"T001","ref":"907","reasons":[]}' | Set-Content -LiteralPath (Join-Path $adm907 'record.json') -Encoding utf8
+$r907complete = Invoke-HInProcess $p907 @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: OrderedHashtable propagation, no PR', '-GhExe', $mock907.mock)
 $st907 = Get-Content -LiteralPath $statePath907 -Raw | ConvertFrom-Json
 $t907 = $st907.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
 $gh907 = Get-Content -LiteralPath $mock907.state -Raw | ConvertFrom-Json
@@ -6282,6 +6290,90 @@ if ($r566m.Exit -eq 0 -and $t566m.status -eq 'Failed' -and [int]$t566m.attempts 
     $script:Pass++; Write-Host 'PASS  T566m replay of default verify-fail unchanged (Failed, attempts restored) - refusal events (failure-class-gate) replay-accepted'
 }
 else { $script:Fail++; $script:Failures += 'T566m'; Write-Host "FAIL  T566m - exit=$($r566m.Exit) status=$($t566m.status) attempts=$($t566m.attempts)" }
+
+# ---------------------------------------------------------------- T925 / #847 complete merge-proof gate
+# Completion of an issue-backed task requires merge proof (ACCEPT admission
+# record, 'merge'/'merge-admission' ACCEPT journal event) or an explicit no-PR
+# escape reason; refusals and escapes are journalled as merge-proof-gate events
+# and accepted escapes survive journal rebuild as noPrReason.
+function New-T925VerifiedIssueTask {
+    param([string]$Name, [string]$Issue = '847')
+    $proj = New-TestProject $Name
+    Run-H $proj @('init')
+    Run-H $proj @('add', '-Id', 'T001', '-Title', 't925 gate fixture', '-Issue', $Issue, '-Verify', '1,2,3', '-Files', 'src/a.ps1')
+    Run-H $proj @('claim', '-Id', 'T001', '-Agent', 'implementer')
+    Run-H $proj @('start', '-Id', 'T001')
+    Run-H $proj @('impl-done', '-Id', 'T001', '-Files', 'src/a.ps1', '-Tests', 'suite green')
+    $man = Join-Path $proj 'verify-manifest-t925.json'
+    '{"id":"T001","by":"external-verifier","stages":[{"stage":1,"result":"pass","note":"impl ok"},{"stage":2,"result":"pass","note":"static ok"},{"stage":3,"result":"pass","note":"tests green"}]}' | Set-Content -LiteralPath $man -Encoding utf8
+    & $script:Harness verify-batch -Project $proj -Manifest $man | Out-Null
+    return $proj
+}
+
+# a: no merge proof -> complete refused, task stays Verified, refusal journalled.
+$p925a = New-T925VerifiedIssueTask 'proj-t925-refuse'
+$h925a = Invoke-HInProcess $p925a @('complete', '-Id', 'T001')
+$st925a = Read-StateJson (Join-Path $p925a '.harness\tasks.json')
+$t925a = $st925a.tasks | Where-Object { $_.id -eq 'T001' }
+$j925a = @(Get-Content (Join-Path $p925a '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'merge-proof-gate' -and $_.task -eq 'T001' })
+Assert-True 'T-925a issue-backed task without merge proof is refused; stays Verified; merge-proof-gate refusal journalled' (
+    $h925a.Threw -and $h925a.Err -like '*requires merge proof*' -and $t925a.status -eq 'Verified' -and
+    $j925a.Count -eq 1 -and $j925a[0].detail -like 'complete refused; linked issue #847*') "threw=$($h925a.Threw) err=$($h925a.Err) status=$($t925a.status) gate=$($j925a.Count)"
+
+# b: explicit no-PR escape -> complete accepted, reason persisted + journalled.
+$h925b = Invoke-HInProcess $p925a @('complete', '-Id', 'T001', '-NoPrReason', 'doc/audit task only, no PR')
+$st925b = Read-StateJson (Join-Path $p925a '.harness\tasks.json')
+$t925b = $st925b.tasks | Where-Object { $_.id -eq 'T001' }
+$j925b = @(Get-Content (Join-Path $p925a '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'merge-proof-gate' -and $_.task -eq 'T001' -and $_.detail -like 'complete accepted via -NoPrReason escape*' })
+Assert-True 'T-925b -NoPrReason escape completes, persists noPrReason, journals accepted escape' (
+    (-not $h925b.Threw) -and $t925b.status -eq 'Completed' -and $t925b.noPrReason -eq 'doc/audit task only, no PR' -and $j925b.Count -eq 1) "threw=$($h925b.Threw) err=$($h925b.Err) status=$($t925b.status) reason=$($t925b.noPrReason)"
+
+# c: journal rebuild accepts both refusal + accepted escape events and restores noPrReason.
+$statePath925 = Join-Path $p925a '.harness\tasks.json'
+$st925c = Read-StateJson $statePath925
+if ($st925c) {
+    @($st925c.tasks | Where-Object { $_.id -eq 'T001' })[0].status = 'BogusStatus'
+    $st925c | ConvertTo-Json -Depth 25 | Set-Content $statePath925 -Encoding utf8
+}
+$r925c = Invoke-HFile $p925a @('list')
+$st925c2 = Read-StateJson $statePath925
+$t925c = @($st925c2.tasks | Where-Object { $_.id -eq 'T001' })[0]
+Assert-True 'T-925c journal rebuild replays merge-proof-gate events (Completed + noPrReason restored)' (
+    $r925c.Exit -eq 0 -and $t925c.status -eq 'Completed' -and $t925c.noPrReason -eq 'doc/audit task only, no PR') "exit=$($r925c.Exit) err=$($r925c.Err.Trim()) status=$($t925c.status) reason=$($t925c.noPrReason)"
+
+# d: a REJECT admission record is NOT merge proof; ACCEPT record satisfies the gate.
+$p925d = New-T925VerifiedIssueTask 'proj-t925-admission'
+$admDir925 = Join-Path $p925d '.harness\evidence\admission\T001-t925d'
+New-Item -ItemType Directory -Force -Path $admDir925 | Out-Null
+'{"verdict":"REJECT","task":"T001","ref":"t925d","reasons":["coverage:missing-tests"]}' | Set-Content -LiteralPath (Join-Path $admDir925 'record.json') -Encoding utf8
+$h925d1 = Invoke-HInProcess $p925d @('complete', '-Id', 'T001')
+$st925d1 = Read-StateJson (Join-Path $p925d '.harness\tasks.json')
+$t925d1 = $st925d1.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-925d1 REJECT admission record does not satisfy merge-proof gate' (
+    $h925d1.Threw -and $h925d1.Err -like '*requires merge proof*' -and $t925d1.status -eq 'Verified') "threw=$($h925d1.Threw) err=$($h925d1.Err) status=$($t925d1.status)"
+'{"verdict":"ACCEPT","task":"T001","ref":"t925d","reasons":[]}' | Set-Content -LiteralPath (Join-Path $admDir925 'record.json') -Encoding utf8
+$h925d2 = Invoke-HInProcess $p925d @('complete', '-Id', 'T001')
+$st925d2 = Read-StateJson (Join-Path $p925d '.harness\tasks.json')
+$t925d2 = $st925d2.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-925d2 ACCEPT admission record satisfies merge-proof gate' (
+    (-not $h925d2.Threw) -and $t925d2.status -eq 'Completed') "threw=$($h925d2.Threw) err=$($h925d2.Err) status=$($t925d2.status)"
+
+# e: 'merge' journal event satisfies the gate.
+$p925e = New-T925VerifiedIssueTask 'proj-t925-merge-event'
+$h925e0 = Invoke-HInProcess $p925e @('event', '-Type', 'merge', '-Id', 'T001', '-Detail', 'merged commit abc on origin/main')
+$h925e1 = Invoke-HInProcess $p925e @('complete', '-Id', 'T001')
+$st925e = Read-StateJson (Join-Path $p925e '.harness\tasks.json')
+$t925e = $st925e.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-925e merge journal event satisfies merge-proof gate' (
+    (-not $h925e0.Threw) -and (-not $h925e1.Threw) -and $t925e.status -eq 'Completed') "evt=$($h925e0.Threw)/$($h925e0.Err) complete=$($h925e1.Threw)/$($h925e1.Err) status=$($t925e.status)"
+
+# f: documented alias is accepted for the escape hatch.
+$p925f = New-T925VerifiedIssueTask 'proj-t925-alias'
+$h925f = Invoke-HInProcess $p925f @('complete', '-Id', 'T001', '-NoMergeProofReason', 'audit-only task, no PR')
+$st925f = Read-StateJson (Join-Path $p925f '.harness\tasks.json')
+$t925f = $st925f.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T-925f escape alias -NoMergeProofReason accepted' (
+    (-not $h925f.Threw) -and $t925f.status -eq 'Completed' -and $t925f.noPrReason -eq 'audit-only task, no PR') "threw=$($h925f.Threw) err=$($h925f.Err) status=$($t925f.status)"
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

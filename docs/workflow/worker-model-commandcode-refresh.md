@@ -1,4 +1,4 @@
-# Command Code Provider — FREE Rotation, Daily Diff (T584, #775, 2026-12-26)
+# Command Code Provider — FREE Rotation, CHEAP Pin, Daily Diff (T584, #775, 2026-12-26)
 
 Provider `commandcode` (`https://commandcode.ai`, GOAT plan) is wired into worker model allocation via
 **registry/bucket data only** — `worker-model-select.ps1` stays provider-agnostic and hermetic.
@@ -21,13 +21,20 @@ per request`, `source_urls: ["https://api.commandcode.ai/provider/v1/models"]`) 
 `opencode-go` free models at depth 1 (`hard_environment_facts` now reads "FREE = opencode-go free models
 AND Command Code free models"). Depth 2 never uses free rotation; opencode-go free order is unchanged.
 
-## No lead/CHEAP pin — paid fallback (T952/#888, owner directive 2026-12-27)
+## CHEAP pin (exactly one Command Code paid model)
 
-The temporary depth-1 `lead` override and the sole Command Code CHEAP pin were removed from
-`model-category-buckets.json` because the model was too expensive. No Command Code paid entry
-remains in `buckets.cheap.entries`; depth-1 dispatch is free-first again (the free rotation cursor
-is unchanged), and the paid fallback is `commandcode/deepseek/deepseek-v4.1-flash` (180k-capped).
-No other Command Code paid model is added.
+`commandcode/z-ai/glm-5.3-flash` is the **sole** Command Code entry in `buckets.cheap.entries` (owner
+directive): 1,048,576 context, $0.15 in / $0.50 out / $0.03 cache read per 1M, GOAT boosted allowance
+$100, `/chat/completions` + `/messages`, `variants: []`, `default_variant: null`. `z-ai/glm-5.3-flashx`
+and all other Command Code paid models are deliberately NOT added.
+
+**Temporary depth-1 lead (T590/#786, owner directive 2026-12-26, reversible):** this same model is also the top-level `lead` in `model-category-buckets.json`, so depth-1 dispatch tries it FIRST before the FREE rotation. Cooldown/exclude still applies and the free rotation cursor is unchanged. Remove the `lead` key to restore the previous free-first chain (no code change).
+
+Cheapest paid chat audit on the catalog (input + 3×output per 1M): `tencent/hy4.1-flash` and
+`tencent/hy4-flash` at $0.07 / $0.281 (composite $0.913) are the per-token cheapest; GLM-5.3 Flash
+(composite $1.65) is the value pick because of the $100 GOAT allowance. Owner reported a `503
+overloaded_error` on `/messages` only for GLM-5.3 Flash (`/chat/completions` unaffected); root cause
+still to confirm with owner.
 
 ## Daily free-model diff / refresh tool
 
