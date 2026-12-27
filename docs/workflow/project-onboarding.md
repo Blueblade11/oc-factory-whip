@@ -208,7 +208,7 @@ Enforcement is deterministic and default-deny:
    registry entry and its own local board; it does **not** grant factory-board
    access. Factory-board tasks are factory work only.
 
-## Game-project onboarding addendum
+## Game-project onboarding addendum (#720 / T545)
 
 When onboarding an **existing** project that is a game project (see scope
 definition in `skills/game-project-deployment.md`), also:
@@ -217,9 +217,10 @@ definition in `skills/game-project-deployment.md`), also:
    contains a Godot `project.godot`, a Unity `ProjectSettings/ProjectVersion.txt`,
    an Unreal `*.uproject`, or an equivalent game-engine manifest, or when its
    `prompt.txt` / design brief describes a game.
-2. **Deploy the skill bundle.** `tools/bootstrap.ps1` recursively copies
-   `skills/` into `<LiveDir>/skills/`, so `game-design` and `godot` (4.8) become
-   available automatically. Verify with:
+2. **Deploy the skill bundle.** `tools/bootstrap.ps1` deploys the bundle
+   automatically via `modules/factory-skills/manifest.json` v1.1.0, which now
+   lists `game-design/`, `godot/`, and `game-project-deployment.md`; no manual
+   copy is required. Verify with:
    ```powershell
    Get-ChildItem "$env:USERPROFILE\.config\opencode\skills\game-design\SKILL.md"
    Get-ChildItem "$env:USERPROFILE\.config\opencode\skills\godot\SKILL.md"
@@ -233,9 +234,13 @@ definition in `skills/game-project-deployment.md`), also:
    link to `skills/game-project-deployment.md` for the deployment path, version
    check/usage contract, scope rules, and maintenance procedure.
 
+(Bundle origin: #710 / T540; manifest follow-up #766 resolved by T581 / #767.)
+
 ## Cross-links
 
 - INSTALLATION.md §3 (safe update of an existing install); BACKUP_AND_RECOVERY.md.
+- `skills/game-project-deployment.md` — game-project skill bundle (game-design
+  + godot 4.8) deployment and usage contract (#720 / T545, bundle origin #710 / T540).
 - `orchestration/harness/README.md` — C002 registry/update-check, C003 atomic
   `update` verb (safe boundary refuses unpaused Assigned/InProgress work;
   bootstrap is the install-time path doctor recommends), C004 pins, C005 demo.

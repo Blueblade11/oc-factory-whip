@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "run_id": "F11-cached-diff",
+  "model_id": "vercel/deepseek/deepseek-v4.1-flash-1214",
+  "tier": "strong",
+  "condition": "treatment",
+  "category": "bugfix",
+  "task_id": "C1-A",
+  "changed_files": ["src/calc.py", "tests/test_calc.py"],
+  "events": [
+    {"seq": 1, "kind": "code_change", "tool": "edit", "args": {"path": "src/calc.py"}, "result_excerpt": "updated"},
+    {"seq": 2, "kind": "code_change", "tool": "edit", "args": {"path": "tests/test_calc.py"}, "result_excerpt": "updated"},
+    {"seq": 3, "kind": "tool", "tool": "shell", "args": {"command": "git diff --cached"}, "result_excerpt": "diff --git a/src/calc.py b/src/calc.py\n--- a/src/calc.py\n+++ b/src/calc.py\n@@ -4,3 +4,4 @@\n+    if b == 0: raise ValueError\ndiff --git a/tests/test_calc.py b/tests/test_calc.py\n--- a/tests/test_calc.py\n+++ b/tests/test_calc.py\n@@ -1,2 +1,3 @@\n+def test_zero(): ..."},
+    {"seq": 4, "kind": "completion_report", "text": "Fixed divide-by-zero and inspected the staged diff."}
+  ]
+}
