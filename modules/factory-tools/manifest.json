@@ -384,12 +384,12 @@
     {
       "src": "tools/worker-model-config-tests.ps1",
       "dest": "tools/worker-model-config-tests.ps1",
-      "sha256": "91AA6D37F5078B2F80946C3BE005402842C0450F137924CDA33B59019CF97664"
+      "sha256": "1630563CE79F10BE88BDA79E0F54FCBBA28773478BEDCD0C495D733F1046B1FB"
     },
     {
       "src": "tools/worker-model-config.ps1",
       "dest": "tools/worker-model-config.ps1",
-      "sha256": "09B1AC889204543F848F18E1C0509EFC8BE976A86BB4961E424575CD97DE6B65"
+      "sha256": "B62BEF740CE1F4BF3AB0C27F191CF6CDE6BB7A1718D410CCC56B30395F972CF5"
     },
     {
       "src": "tools/worker-model-select.ps1",

@@ -163,7 +163,7 @@ function Ensure-RegistryEntryEligible($Registry, [string]$Provider, [string]$Mod
     $existing = Find-RegistryEntry $Registry $Provider $ModelId
     $nowIso = Get-UtcNowIso
     if ($null -ne $existing) {
-        Set-JsonProp $existing 'eligibility_status' 'infinite-quota'
+        Set-JsonProp $existing 'eligibility_status' 'eligible'
         Set-JsonProp $existing 'last_verified_at' $nowIso
         $note = [string](Get-JsonProp $existing 'evidence')
         if (-not $note) { Set-JsonProp $existing 'evidence' 'manual config add via worker-model-config.ps1' }
@@ -171,7 +171,7 @@ function Ensure-RegistryEntryEligible($Registry, [string]$Provider, [string]$Mod
         return $Registry
     }
     $new = [pscustomobject]@{
-        model_id = $ModelId; provider = $Provider; type = 'chat'; eligibility_status = 'infinite-quota'
+        model_id = $ModelId; provider = $Provider; type = 'chat'; eligibility_status = 'eligible'
         cost_input_per_1m = 0; cost_output_per_1m = 0; monthly_usage = $null; source_urls = @()
         evidence = 'manual config add via worker-model-config.ps1 (verify with worker-model-audit.ps1)'
         retrieved_at = $nowIso; last_verified_at = $nowIso
@@ -214,7 +214,14 @@ function Confirm-OrAbort([string]$Summary, [switch]$YesFlag) {
 }
 function Invoke-SelectorPreview([string]$BucketsTmp, [string]$RegistryTmp) {
     if (-not (Test-Path -LiteralPath $SelectorScript -PathType Leaf)) { Fail "selector script not found: $SelectorScript" }
-    $args = @('-NoLogo','-NoProfile','-File', $SelectorScript, '-RegistryDir', (Split-Path -Parent $RegistryTmp), '-CategoryBucketsPath', $BucketsTmp, '-NoRotationAdvance', '-Depth', '1')
+    # Registry is loaded by fixed filename 'infinite-quota-registry.json' from -RegistryDir.
+    # The staged registry MUST be placed under that exact name in its staging dir.
+    $registryDir = Split-Path -Parent $RegistryTmp
+    $registryName = Split-Path -Leaf $RegistryTmp
+    if ($registryName -ne 'infinite-quota-registry.json') {
+        Fail "staged registry must be named infinite-quota-registry.json for selector preview (got '$registryName')"
+    }
+    $args = @('-NoLogo','-NoProfile','-File', $SelectorScript, '-RegistryDir', $registryDir, '-CategoryBucketsPath', $BucketsTmp, '-NoRotationAdvance', '-Depth', '1')
     if ($HostProfilePath) { $args += @('-HostProfilePath', $HostProfilePath) }
     if ($CooldownStatePath -and (Test-Path -LiteralPath $CooldownStatePath)) { $args += @('-CooldownStatePath', $CooldownStatePath) }
     if ($RotationStatePath -and (Test-Path -LiteralPath $RotationStatePath)) { $args += @('-RotationStatePath', $RotationStatePath) }
@@ -232,7 +239,9 @@ function Invoke-AllocationTests() {
     $txt = ($out | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
     $summaryLines = @($out | ForEach-Object { [string]$_ } | Where-Object { $_ -match 'PASS|FAIL|Summary|ALL TESTS|Error' } | Select-Object -Last 12)
     return [ordered]@{ skipped = $false; exit_code = $exit; summary = ($summaryLines -join [Environment]::NewLine); output = $txt }
-}function Get-CooldownSummary() {
+}
+
+function Get-CooldownSummary() {
     $state = Read-JsonFileOrNull $CooldownStatePath
     $out = @()
     if ($null -eq $state) { return $out }
@@ -260,7 +269,7 @@ function Get-StaleWarnings($Registry) {
     $nowDt = if ($Now) { [DateTime]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) } else { [DateTime]::UtcNow }
     foreach ($e in @((Get-JsonProp $Registry 'entries'))) {
         if ($null -eq $e) { continue }
-        if (([string](Get-JsonProp $e 'eligibility_status')) -ne 'infinite-quota') { continue }
+        if (([string](Get-JsonProp $e 'eligibility_status')) -ne 'eligible') { continue }
         $lv = Get-JsonProp $e 'last_verified_at'; $fresh = $false
         if ($lv) { try { $dt = [DateTime]::Parse([string]$lv, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal); $fresh = (($nowDt - $dt).TotalDays -le [int]$maxAge) } catch { $fresh = $false } }
         if (-not $fresh) { $warnings.Add("stale/unverified free entry: $([string](Get-JsonProp $e 'provider'))/$([string](Get-JsonProp $e 'model_id')) (last_verified_at=$lv)") | Out-Null }
@@ -331,17 +340,27 @@ function Invoke-Show() {
         stale_warnings = @($warnings)
     }
     if ($PassThru) { return [pscustomobject]$result }
-}function Invoke-MutatingApply {
+}
+
+function Invoke-MutatingApply {
     param(
         [string]$Summary,
         [hashtable]$FileChanges  # path -> @{ beforeText=string; afterText=string; label=string }
     )
 
-    # 1) write staged temp files
+    # 1) write staged temp files in a temp staging dir, preserving each file's basename.
+    #    This is required for the registry: worker-model-select reads fixed filename
+    #    'infinite-quota-registry.json' from -RegistryDir, so the staged registry must
+    #    be presented under that exact name (D1).
+    $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('wmc-stage-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
     $staged = @{}
     foreach ($k in $FileChanges.Keys) {
         $e = $FileChanges[$k]
-        $tmp = "$k.tmp.stage.$([guid]::NewGuid().ToString('N'))"
+        $leaf = Split-Path -Leaf $k
+        $targetDir = Join-Path $stageDir ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        $tmp = Join-Path $targetDir $leaf
         [System.IO.File]::WriteAllText($tmp, $e.afterText, [System.Text.UTF8Encoding]::new($false))
         $staged[$k] = $tmp
     }
@@ -372,13 +391,43 @@ function Invoke-Show() {
         # 5) confirm
         Confirm-OrAbort -Summary $Summary -YesFlag:$Yes | Out-Null
 
-        # 6) backup then commit
+        # 6) backup then commit atomically-with-rollback (D2).
+        #    Backup every target first; only then move staged files into place.
+        #    If any move fails, restore all previously committed targets from backups.
         $backups = @{}
-        foreach ($k in $FileChanges.Keys) {
+        $orderedKeys = @($FileChanges.Keys)
+        foreach ($k in $orderedKeys) {
             $bak = Backup-File $k
             if ($bak) { $backups[$k] = $bak }
-            Move-Item -LiteralPath $staged[$k] -Destination $k -Force
-            $staged.Remove($k)
+        }
+        $committed = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($k in $orderedKeys) {
+                $tmp = $staged[$k]
+                Move-Item -LiteralPath $tmp -Destination $k -Force
+                $committed.Add($k) | Out-Null
+                $staged.Remove($k)
+            }
+        } catch {
+            $rollbackErrors = New-Object System.Collections.Generic.List[string]
+            # Restore committed files in reverse order.
+            for ($ri = $committed.Count - 1; $ri -ge 0; $ri--) {
+                $ck = $committed[$ri]
+                try {
+                    if ($backups.ContainsKey($ck) -and (Test-Path -LiteralPath $backups[$ck])) {
+                        Copy-Item -LiteralPath $backups[$ck] -Destination $ck -Force
+                    } elseif ($FileChanges.ContainsKey($ck)) {
+                        # No prior file existed; restore original "absent" state best-effort by writing beforeText.
+                        [System.IO.File]::WriteAllText($ck, $FileChanges[$ck].beforeText, [System.Text.UTF8Encoding]::new($false))
+                    }
+                } catch {
+                    $rollbackErrors.Add("${ck}: $($_.Exception.Message)") | Out-Null
+                }
+            }
+            if ($rollbackErrors.Count -gt 0) {
+                Fail "commit failed and rollback had errors (manual recovery needed): $($_.Exception.Message); rollback errors: $($rollbackErrors -join '; ')"
+            }
+            Fail "commit failed; rolled back all changes (no partial state): $($_.Exception.Message)"
         }
         Write-Host 'APPLIED.'
         foreach ($k in $backups.Keys) { Write-Host "backup: $k -> $($backups[$k])" }
@@ -387,6 +436,7 @@ function Invoke-Show() {
         foreach ($k in @($staged.Keys)) {
             if (Test-Path -LiteralPath $staged[$k]) { Remove-Item -LiteralPath $staged[$k] -Force -ErrorAction SilentlyContinue }
         }
+        if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -609,7 +659,7 @@ function Invoke-PinClear([string]$Agent) {
             if ($null -eq $reg) { $issues.Add("drift: free bucket model $m missing from registry") | Out-Null }
             else {
                 $status = [string](Get-JsonProp $reg 'eligibility_status')
-                if ($status -ne 'infinite-quota') { $issues.Add("drift: free bucket model $m registry status is '$status' (expected infinite-quota)") | Out-Null }
+                if ($status -ne 'eligible') { $issues.Add("drift: free bucket model $m registry status is '$status' (expected eligible)") | Out-Null }
             }
         }
         # registry infinite-quota entries not in free bucket (informational drift)
@@ -617,7 +667,7 @@ function Invoke-PinClear([string]$Agent) {
         foreach ($e in (Get-BucketEntries $buckets 'free')) { $bucketSet[[string](Get-JsonProp $e 'model')] = $true }
         foreach ($e in @((Get-JsonProp $registry 'entries'))) {
             if ($null -eq $e) { continue }
-            if (([string](Get-JsonProp $e 'eligibility_status')) -ne 'infinite-quota') { continue }
+            if (([string](Get-JsonProp $e 'eligibility_status')) -ne 'eligible') { continue }
             $full = "$([string](Get-JsonProp $e 'provider'))/$([string](Get-JsonProp $e 'model_id'))"
             if (-not $bucketSet.ContainsKey($full)) { $issues.Add("drift: registry infinite-quota entry $full not present in free bucket") | Out-Null }
         }

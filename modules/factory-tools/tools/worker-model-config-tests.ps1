@@ -17,8 +17,8 @@ try {
     $registry = @{
         schema_version='1.0'; generated_at='2026-12-27T00:00:00Z'; retrieved_at='2026-12-27T00:00:00Z'; max_age_days=7
         source_urls=@('https://example.test/models'); entries=@(
-            @{ model_id='free-a'; provider='opencode-go'; type='chat'; eligibility_status='infinite-quota'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null },
-            @{ model_id='free-b'; provider='commandcode'; type='chat'; eligibility_status='infinite-quota'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null }
+            @{ model_id='free-a'; provider='opencode-go'; type='chat'; eligibility_status='eligible'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null },
+            @{ model_id='free-b'; provider='commandcode'; type='chat'; eligibility_status='eligible'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null }
         )
     }
     $regPath = Join-Path $regDir 'infinite-quota-registry.json'
@@ -93,7 +93,7 @@ try {
     $reg2 = Get-Content $regPath -Raw | ConvertFrom-Json
     $regEntry = @($reg2.entries | Where-Object { $_.provider -eq 'opencode-go' -and $_.model_id -eq 'free-c' } | Select-Object -First 1)
     Assert 'T03 registry entry created' ($null -ne $regEntry)
-    Assert 'T03 registry entry eligible' ($regEntry.eligibility_status -eq 'infinite-quota')
+    Assert 'T03 registry entry eligible' ($regEntry.eligibility_status -eq 'eligible')
     $bak = Get-ChildItem (Split-Path $bucketsPath) -Filter 'model-category-buckets.json.bak.*' -ErrorAction SilentlyContinue
     Assert 'T03 backup created' ($bak.Count -ge 1)
 
@@ -199,6 +199,115 @@ try {
     $r = Run-Cfg -ArgList (@('doctor') + $driftOcCommon)
     Assert 'T15 doctor pin drift exits 1' ($r.exit_code -eq 1) "exit=$($r.exit_code)"
     Assert 'T15 doctor reports pin drift' ($r.text -match 'opencode pin')
+
+    # T16 (D1) selector preview reads STAGED registry (not real registry).
+    # Real registry has free-a as ineligible + no cheap/local buckets => preview would fail if it read real registry.
+    # Staged mutation (free add opencode-go/free-a) makes it eligible => preview succeeds only when staged registry is read.
+    $d1Dir = Join-Path $work 'd1'
+    New-Item -ItemType Directory -Force -Path $d1Dir | Out-Null
+    $d1Registry = @{
+        schema_version='1.0'; generated_at='2026-12-27T00:00:00Z'; retrieved_at='2026-12-27T00:00:00Z'; max_age_days=7
+        source_urls=@('https://example.test/models'); entries=@(
+            @{ model_id='free-a'; provider='opencode-go'; type='chat'; eligibility_status='ineligible'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null }
+        )
+    }
+    $d1RegPath = Join-Path $d1Dir 'infinite-quota-registry.json'
+    [System.IO.File]::WriteAllText($d1RegPath, ($d1Registry | ConvertTo-Json -Depth 20) + "`n")
+    $d1Buckets = @{
+        schema_version='1.0'; policy='test'; approved_at='2026-12-27'; order=@('free','local','cheap')
+        refresh = @{ mode='test'; procedure='test'; sources=@('https://example.test') }
+        hard_environment_facts = @('test fact')
+        provider_policy = @{ denied_providers=@('opencode'); note='test' }
+        buckets = @{
+            free = @{ approved='test'; providers=@('opencode-go'); entries=@(
+                @{ model='opencode-go/free-a'; provider='opencode-go'; variants=@(); default_variant=$null; cost_input_per_1m=0; cost_output_per_1m=0; source_url='https://example.test'; note='fixture' }
+            ) }
+            cheap = @{ approved='test'; entries=@(); fallback_entries=@() }
+            local = @{ approved='test'; entries=@() }
+        }
+    }
+    $d1BucketsPath = Join-Path $d1Dir 'model-category-buckets.json'
+    [System.IO.File]::WriteAllText($d1BucketsPath, ($d1Buckets | ConvertTo-Json -Depth 40) + "`n")
+    $d1Oc = Join-Path $d1Dir 'opencode.json'
+    [System.IO.File]::WriteAllText($d1Oc, (@{ agent = @{} } | ConvertTo-Json -Depth 10) + "`n")
+    $d1Common = @('-RegistryPath', $d1RegPath, '-BucketsPath', $d1BucketsPath, '-OpencodeConfigPath', $d1Oc, '-CooldownStatePath', $cooldownPath, '-Now', '2026-12-27T00:00:00Z', '-AllocationTestsScript', $fakePassTests)
+    $r = Run-Cfg -ArgList (@('free','add','opencode-go/free-a','-Yes') + $d1Common)
+    Assert 'T16 D1 staged registry previewed (command succeeds)' ($r.exit_code -eq 0) "exit=$($r.exit_code)`n$($r.text)"
+    $d1RegAfter = Get-Content $d1RegPath -Raw | ConvertFrom-Json
+    $d1Entry = @($d1RegAfter.entries | Where-Object { $_.provider -eq 'opencode-go' -and $_.model_id -eq 'free-a' } | Select-Object -First 1)
+    Assert 'T16 D1 real registry updated to eligible after staged-preview success' ($d1Entry.eligibility_status -eq 'eligible')
+    Assert 'T16 D1 selector preview reported selected model' ($r.text -match 'selected_model' -or $r.text -match 'opencode-go/free-a')
+
+    # T17 (D1 negative) failing preview blocks write (no partial write)
+    $d1nDir = Join-Path $work 'd1n'
+    New-Item -ItemType Directory -Force -Path $d1nDir | Out-Null
+    $d1nReg = @{ schema_version='1.0'; generated_at='2026-12-27T00:00:00Z'; retrieved_at='2026-12-27T00:00:00Z'; max_age_days=7; source_urls=@(); entries=@() }
+    $d1nRegPath = Join-Path $d1nDir 'infinite-quota-registry.json'
+    [System.IO.File]::WriteAllText($d1nRegPath, ($d1nReg | ConvertTo-Json -Depth 20) + "`n")
+    $d1nBuckets = @{
+        schema_version='1.0'; policy='test'; approved_at='2026-12-27'; order=@('free','local','cheap')
+        refresh = @{ mode='test'; procedure='test'; sources=@() }; hard_environment_facts=@(); provider_policy=@{ denied_providers=@('opencode') }
+        buckets = @{ free=@{approved='test';providers=@();entries=@()}; cheap=@{approved='test';entries=@();fallback_entries=@()}; local=@{approved='test';entries=@()} }
+    }
+    $d1nBucketsPath = Join-Path $d1nDir 'model-category-buckets.json'
+    [System.IO.File]::WriteAllText($d1nBucketsPath, ($d1nBuckets | ConvertTo-Json -Depth 40) + "`n")
+    $d1nOc = Join-Path $d1nDir 'opencode.json'
+    [System.IO.File]::WriteAllText($d1nOc, (@{ agent = @{} } | ConvertTo-Json -Depth 10) + "`n")
+    $beforeD1nReg = Get-Content $d1nRegPath -Raw
+    $beforeD1nBuckets = Get-Content $d1nBucketsPath -Raw
+    $fakeFailSelector = Join-Path $work 'fake-fail-selector.ps1'
+    [System.IO.File]::WriteAllText($fakeFailSelector, "Write-Output '{`"selected_model`":null,`"fallback_chain`":[]}'; exit 1`n")
+    $d1nCommon = @('-RegistryPath', $d1nRegPath, '-BucketsPath', $d1nBucketsPath, '-OpencodeConfigPath', $d1nOc, '-CooldownStatePath', $cooldownPath, '-Now', '2026-12-27T00:00:00Z', '-AllocationTestsScript', $fakePassTests, '-SelectorScript', $fakeFailSelector)
+    $r = Run-Cfg -ArgList (@('free','add','opencode-go/free-z','-Yes') + $d1nCommon)
+    Assert 'T17 D1 failing preview blocks write (exit nonzero)' ($r.exit_code -ne 0) "exit=$($r.exit_code)"
+    Assert 'T17 D1 no partial write to registry on preview fail' ((Get-Content $d1nRegPath -Raw) -eq $beforeD1nReg)
+    Assert 'T17 D1 no partial write to buckets on preview fail' ((Get-Content $d1nBucketsPath -Raw) -eq $beforeD1nBuckets)
+
+    # T18 (D2) mid-commit failure leaves no partial state (rollback or no-commit).
+    # Lock the registry target with an exclusive handle so Move-Item cannot replace it.
+    # Regardless of move order, both targets must end in pre-mutation state (no divergence).
+    $d2Dir = Join-Path $work 'd2'
+    New-Item -ItemType Directory -Force -Path $d2Dir | Out-Null
+    $d2Reg = @{
+        schema_version='1.0'; generated_at='2026-12-27T00:00:00Z'; retrieved_at='2026-12-27T00:00:00Z'; max_age_days=7
+        source_urls=@('https://example.test/models'); entries=@(
+            @{ model_id='free-a'; provider='opencode-go'; type='chat'; eligibility_status='eligible'; cost_input_per_1m=0; cost_output_per_1m=0; monthly_usage=$null; source_urls=@('https://example.test'); evidence='fixture'; retrieved_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; caveats=@(); docs_corroboration=$null }
+        )
+    }
+    $d2RegPath = Join-Path $d2Dir 'infinite-quota-registry.json'
+    [System.IO.File]::WriteAllText($d2RegPath, (($d2Reg | ConvertTo-Json -Depth 20) + "`n"))
+    $d2Buckets = @{
+        schema_version='1.0'; policy='test'; approved_at='2026-12-27'; order=@('free','local','cheap')
+        refresh = @{ mode='test'; procedure='test'; sources=@('https://example.test') }; hard_environment_facts=@('test fact')
+        provider_policy = @{ denied_providers=@('opencode'); note='test' }
+        buckets = @{
+            free = @{ approved='test'; providers=@('opencode-go'); entries=@(
+                @{ model='opencode-go/free-a'; provider='opencode-go'; variants=@(); default_variant=$null; cost_input_per_1m=0; cost_output_per_1m=0; source_url='https://example.test'; note='fixture' }
+            ) }
+            cheap = @{ approved='test'; entries=@(); fallback_entries=@() }
+            local = @{ approved='test'; entries=@() }
+        }
+    }
+    $d2BucketsPath = Join-Path $d2Dir 'model-category-buckets.json'
+    [System.IO.File]::WriteAllText($d2BucketsPath, (($d2Buckets | ConvertTo-Json -Depth 40) + "`n"))
+    $d2Oc = Join-Path $d2Dir 'opencode.json'
+    [System.IO.File]::WriteAllText($d2Oc, (@{ agent = @{} } | ConvertTo-Json -Depth 10) + "`n")
+    $beforeD2Buckets = Get-Content $d2BucketsPath -Raw
+    $beforeD2Reg = Get-Content $d2RegPath -Raw
+    # Lock registry target so backup can read it but Move-Item cannot replace it (mid-commit failure).
+    $lock = [System.IO.File]::Open($d2RegPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        $d2Common = @('-RegistryPath', $d2RegPath, '-BucketsPath', $d2BucketsPath, '-OpencodeConfigPath', $d2Oc, '-CooldownStatePath', $cooldownPath, '-Now', '2026-12-27T00:00:00Z', '-AllocationTestsScript', $fakePassTests)
+        $r = Run-Cfg -ArgList (@('free','add','opencode-go/free-a','-Yes') + $d2Common)
+    } finally {
+        $lock.Dispose()
+    }
+    Assert 'T18 D2 commit failure exits nonzero' ($r.exit_code -ne 0) "exit=$($r.exit_code)`n$($r.text)"
+    $afterD2Buckets = Get-Content $d2BucketsPath -Raw
+    $afterD2Reg = Get-Content $d2RegPath -Raw
+    Assert 'T18 D2 buckets unchanged after failed commit (no partial state)' ($afterD2Buckets -eq $beforeD2Buckets)
+    Assert 'T18 D2 registry unchanged after failed commit (no partial state)' ($afterD2Reg -eq $beforeD2Reg)
+    Assert 'T18 D2 error indicates commit failure/rollback' ($r.text -match 'commit failed|rolled back|no partial state|manual recovery')
 
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
