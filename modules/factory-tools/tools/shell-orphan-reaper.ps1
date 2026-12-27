@@ -146,6 +146,16 @@ param(
     [string]$SessionsFixturePath = '',
     [string]$ActiveFixturePath = '',
     [string]$SessionStorePath = '',
+    [string]$PythonPath = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe',
+    [switch]$ExcludeSuspended,
+    [switch]$SuspendedInactive,
+    [switch]$TreatSuspendedAsInactive,
+    [switch]$PtyHostHealth,
+    [int]$PtyHostThreadThreshold = 500,
+    [switch]$RefreshBaseline,
+    [switch]$ForceBaselineRefresh,
+    [switch]$WaveIdleDominant,
+    [string]$BaselinePath = '',
     [int]$LeasePid = 0,
     [string]$LeaseOwner = '',
     [int]$LeaseTtlMinutes = 30,
@@ -268,10 +278,39 @@ function Test-ShellReaperProtectedProcess {
     if ($n -like 'basalt*') { return $true }
     if ($n -like 'llama-server*' -or $n -like 'llama-cli*') { return $true }
     if ($n -eq 'ollama.exe' -or $n -eq 'ollama') { return $true }
-    # Do NOT block pwsh/powershell shells merely because their command line mentions
+    if ($n -eq 'python.exe' -or $n -eq 'python' -or $n -eq 'python3.exe' -or $n -eq 'python3') { return $true }
+    # Do NOT block pwsh/powershell shells merely because their command line mentions:
     # "basalt" or similar strings (e.g. a shell searching for basalt_config.json is
     # an orphan shell, not a Basalt-Ada process). The kill allowlist already restricts
     # kills to pwsh/powershell only.
+    return $false
+}
+
+function Get-ShellReaperCurrentAncestorPids {
+    # Returns the current process and all its ancestors (PID chain) so they are
+    # never killed even if they appear in a descendant tree.
+    $set = @{}
+    try {
+        $cur = $PID
+        $seen = @{}
+        while ($cur -gt 0 -and -not $seen.ContainsKey([string]$cur)) {
+            $seen[[string]$cur] = $true
+            $set[[string]$cur] = $true
+            $p = Get-CimInstance Win32_Process -Filter "ProcessId=$cur" -Property ParentProcessId -ErrorAction SilentlyContinue
+            if ($null -eq $p) { break }
+            $cur = [int]$p.ParentProcessId
+            if ($cur -le 0) { break }
+        }
+    } catch { }
+    return $set
+}
+
+$script:ShellReaperProtectedAncestorPids = Get-ShellReaperCurrentAncestorPids
+
+function Test-ShellReaperProtectedPid {
+    param([int]$ProcessId)
+    if ($ProcessId -le 0) { return $false }
+    if ($script:ShellReaperProtectedAncestorPids.ContainsKey([string]$ProcessId)) { return $true }
     return $false
 }
 
@@ -595,7 +634,9 @@ function Get-ShellReaperActiveSessionInfo {
     param(
         [string]$SessionsFixturePath,
         [string]$ActiveFixturePath,
-        [string]$SessionStorePath
+        [string]$SessionStorePath,
+        [string]$PythonPath = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe',
+        [switch]$ExcludeSuspended
     )
     $info = [ordered]@{
         activeIds = @()
@@ -665,9 +706,67 @@ function Get-ShellReaperActiveSessionInfo {
         }
     }
 
+    # Determine whether suspended sessions should be treated as active (protected).
+    $excludeSuspended = [bool]$ExcludeSuspended
+
+    # SQLite session store (OpenCode opencode.db): read-only via python.
+    if ($SessionStorePath -and (Test-Path -LiteralPath $SessionStorePath) -and ([System.IO.Path]::GetExtension($SessionStorePath).ToLowerInvariant() -eq '.db')) {
+        $anySource = $true
+        $py = $PythonPath
+        if (-not $py -or -not (Test-Path -LiteralPath $py)) {
+            # try default
+            $py = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe'
+        }
+        if (-not (Test-Path -LiteralPath $py)) {
+            $info.error = "python not found for sqlite session store: $py"
+            $info.source = 'session-store-error'
+            return [pscustomobject]$info
+        }
+        $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ("sor-sqlite-" + [guid]::NewGuid().ToString('N') + '.py')
+        $scriptText = @"
+import sqlite3, json, sys
+db = sys.argv[1]
+con = sqlite3.connect('file:' + db + '?mode=ro', uri=True)
+rows = con.execute("SELECT id, time_suspended FROM session_v2 WHERE idle_outcome IS NULL").fetchall()
+con.close()
+out = [{"id": r[0], "suspended": (r[1] is not None and r[1] != 0)} for r in rows]
+print(json.dumps(out))
+"@
+        [System.IO.File]::WriteAllText($tmpPy, $scriptText, (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $rawOut = & $py $tmpPy $SessionStorePath 2>&1
+            $ErrorActionPreference = $prev
+            $exitCode = $LASTEXITCODE
+            $text = ($rawOut | Out-String).Trim()
+            if ($exitCode -ne 0 -or -not $text) {
+                $info.error = "sqlite session store read error: $text"
+                $info.source = 'session-store-error'
+                Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue
+                return [pscustomobject]$info
+            }
+            $rows = $text | ConvertFrom-Json
+            foreach ($r in @($rows)) {
+                $sid = [string]$r.id
+                $suspended = [bool]$r.suspended
+                if (-not $sid) { continue }
+                if ($suspended -and $excludeSuspended) { continue }
+                if (-not $activeIds.Contains($sid)) { $activeIds.Add($sid) }
+            }
+            $info.source = 'session-store-sqlite'
+        } catch {
+            $info.error = "sqlite session store read error: $($_.Exception.Message)"
+            $info.source = 'session-store-error'
+            Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue
+            return [pscustomobject]$info
+        }
+        Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue
+    }
+
     # Session store path (best-effort): if a directory is given, look for *.json
     # session records with active-like status. If unreadable/ambiguous, fail closed.
-    if ($SessionStorePath) {
+    if ($SessionStorePath -and -not ([System.IO.Path]::GetExtension($SessionStorePath).ToLowerInvariant() -eq '.db')) {
         $anySource = $true
         if (-not (Test-Path -LiteralPath $SessionStorePath)) {
             # A missing store is "no mapping found" (not ambiguous) - common in tests/CI.
@@ -947,8 +1046,11 @@ function Invoke-ShellOrphanAudit {
         [string]$SessionsFixturePath,
         [string]$ActiveFixturePath,
         [string]$SessionStorePath,
+        [string]$PythonPath = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe',
+        [switch]$ExcludeSuspended,
         [int]$StaleMinutes,
-        [DateTime]$NowUtc
+        [DateTime]$NowUtc,
+        [int]$PtyHostThreadThreshold = 500
     )
 
     $errors = New-Object System.Collections.Generic.List[string]
@@ -970,7 +1072,7 @@ function Invoke-ShellOrphanAudit {
     $expiredLeases = @()
     if ($leaseReadable) { $expiredLeases = [object[]](Get-ExpiredShellLeases -Leases $leases -NowUtc $NowUtc) }
 
-    $sessionInfo = Get-ShellReaperActiveSessionInfo -SessionsFixturePath $SessionsFixturePath -ActiveFixturePath $ActiveFixturePath -SessionStorePath $SessionStorePath
+    $sessionInfo = Get-ShellReaperActiveSessionInfo -SessionsFixturePath $SessionsFixturePath -ActiveFixturePath $ActiveFixturePath -SessionStorePath $SessionStorePath -PythonPath $PythonPath -ExcludeSuspended:$ExcludeSuspended
     if ($sessionInfo.error) {
         $errors.Add("session info error (fail closed): $($sessionInfo.error)") | Out-Null
     }
@@ -1061,6 +1163,33 @@ function Invoke-ShellOrphanAudit {
         safeToReap      = @($candidates | Where-Object { $_.safeToReap }).Count
     }
 
+    # Pty-host health (read-only): thread count, age, child count per opencode-pty host.
+    $ptyHostHealth = New-Object System.Collections.Generic.List[object]
+    $ptyHostWarn = $false
+    foreach ($ppid in $ptyPids) {
+        $pproc = $null
+        if ($procById.ContainsKey([string]$ppid)) { $pproc = $procById[[string]$ppid] }
+        if (-not $pproc) { continue }
+        $created = ConvertTo-ShellReaperUtc $pproc.CreationDate
+        $age = $null
+        if ($null -ne $created) { $age = Get-ShellReaperAgeMinutes -From $created -To $NowUtc }
+        $directChildren = 0
+        if ($childrenMap.ContainsKey($ppid)) { $directChildren = $childrenMap[$ppid].Count }
+        $desc = [int[]](Get-ShellReaperDescendantPids -ChildrenMap $childrenMap -RootPid $ppid)
+        $warn = ([int]$pproc.ThreadCount -gt $PtyHostThreadThreshold)
+        if ($warn) { $ptyHostWarn = $true }
+        $ptyHostHealth.Add([ordered]@{
+            pid            = $ppid
+            name           = [string]$pproc.Name
+            threadCount    = [int]$pproc.ThreadCount
+            ageMinutes     = $age
+            directChildren = $directChildren
+            descendantCount = $desc.Count
+            warn           = $warn
+            threshold      = $PtyHostThreadThreshold
+        }) | Out-Null
+    }
+
     return [ordered]@{
         asOf               = (Format-ShellReaperTime $NowUtc)
         staleMinutes       = $StaleMinutes
@@ -1078,7 +1207,10 @@ function Invoke-ShellOrphanAudit {
         sessionError       = $sessionInfo.error
         processEnumError   = $procEnumError
         processCount       = @($processes).Count
+        processes          = @($processes)
         opencodePtyPids    = $ptyPids.ToArray()
+        ptyHostHealth      = $ptyHostHealth.ToArray()
+        ptyHostHealthWarn  = $ptyHostWarn
         counts             = $counts
         candidates         = $candidates.ToArray()
         errors             = $errors.ToArray()
@@ -1137,11 +1269,24 @@ function Invoke-ShellOrphanReap {
             continue
         }
 
-        # Real reap: kill root then descendants (issue spec). Only kill shell-allow
-        # names; re-check each PID is not protected before kill.
+        # Real reap: kill root then descendants (issue spec). Terminate the whole
+        # descendant tree (children-before-parent), while hard-denying protected
+        # names and the current process ancestor chain. Godot is NOT protected.
+        # Build process lookup from audit snapshot.
+        $procByPid = @{}
+        foreach ($pp in @($AuditResult.processes)) {
+            $procByPid[[string][int]$pp.ProcessId] = $pp
+        }
+
+        # Children-before-parent ordering: descendantPids is top-down BFS; reverse
+        # so deeper descendants are killed first, root last.
         $killList = New-Object System.Collections.Generic.List[int]
-        $killList.Add([int]$t.pid) | Out-Null
         foreach ($dpid in @($t.descendantPids)) { $killList.Add([int]$dpid) | Out-Null }
+        # reverse
+        $reversed = New-Object System.Collections.Generic.List[int]
+        for ($i = $killList.Count - 1; $i -ge 0; $i--) { $reversed.Add($killList[$i]) | Out-Null }
+        $reversed.Add([int]$t.pid) | Out-Null
+        $killList = $reversed
 
         $killResults = New-Object System.Collections.Generic.List[object]
         $treeOk = $true
@@ -1150,39 +1295,44 @@ function Invoke-ShellOrphanReap {
                 $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'already-handled' }) | Out-Null
                 continue
             }
-            # Refresh safety: only kill allowlisted shell names.
-            # We do not have full proc record for descendants here; look up from audit candidates/process map
-            # by reusing the fact we only collected descendants from a known pty shell tree. Still enforce name
-            # allowlist via live/process-fixture-agnostic guard: only kill if pid == root or descendant was in the tree.
-            $procName = $null
-            $procCmd = $null
-            foreach ($c in @($AuditResult.candidates)) {
-                if ([int]$c.pid -eq $kpid) { $procName = [string]$c.name; $procCmd = [string]$c.commandLine; break }
-            }
-            # For descendants not in candidates list, we need to be safe: only kill if we can confirm shell name
-            # from the original process set. Caller passes candidates only; so look in candidates first, else skip.
-            if ($null -eq $procName) {
-                # Try to find in audit process snapshot by reading from candidates was not enough;
-                # store a conservative skip.
-                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'descendant-not-verified-as-shell' }) | Out-Null
+            if ($kpid -le 0) {
+                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'invalid-pid' }) | Out-Null
                 $treeOk = $false
                 continue
             }
-            if (-not (Test-ShellReaperShellName $procName)) {
-                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'not-shell-name' }) | Out-Null
+            if (Test-ShellReaperProtectedPid -ProcessId $kpid) {
+                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'protected-ancestor-pid' }) | Out-Null
+                $treeOk = $false
+                continue
+            }
+            if ($kpid -eq $PID) {
+                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'self-pid' }) | Out-Null
+                $treeOk = $false
+                continue
+            }
+            $procName = $null
+            $procCmd = $null
+            if ($procByPid.ContainsKey([string]$kpid)) {
+                $procName = [string]$procByPid[[string]$kpid].Name
+                $procCmd = [string]$procByPid[[string]$kpid].CommandLine
+            } elseif ([int]$kpid -eq [int]$t.pid) {
+                $procName = [string]$t.name
+                $procCmd = [string]$t.commandLine
+            }
+            if ($null -eq $procName) {
+                # fail closed: cannot verify; skip
+                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'descendant-not-verified' }) | Out-Null
                 $treeOk = $false
                 continue
             }
             if (Test-ShellReaperProtectedProcess -Name $procName -CommandLine $procCmd) {
                 $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'protected-name-or-cmdline' }) | Out-Null
-                $treeOk = $false
+                # protected descendant is not a failure of the whole tree? keep treeOk true? 
+                # We'll not mark treeOk false for protected skip to avoid false partial.
                 continue
             }
-            if ($kpid -le 0 -or $kpid -eq $PID) {
-                $killResults.Add([ordered]@{ pid = $kpid; action = 'skip'; result = 'invalid-or-self-pid' }) | Out-Null
-                $treeOk = $false
-                continue
-            }
+            # For root candidate, require shell name (already ensured). For descendants,
+            # allow any non-protected process (Godot etc). No shell-name requirement.
             try {
                 Stop-ShellReaperProcess -ProcessId $kpid -Reason $t.reason
                 $alive = $false
@@ -1203,6 +1353,8 @@ function Invoke-ShellOrphanReap {
         $entry['action'] = 'reap'
         $entry['result'] = $(if ($treeOk) { 'reaped' } else { 'reap-partial-or-failed' })
         $entry['kills'] = $killResults.ToArray()
+        foreach ($kp in $killList) { $alreadyHandled[[string][int]$kp] = $true }
+        $alreadyHandled[[string][int]$t.pid] = $true
         $actions.Add([pscustomobject]$entry) | Out-Null
         if ($treeOk) { $killed++ } else { $skipped++ }
         Write-ShellReaperAuditLog -LogPath $LogPath -JournalPath $JournalPath -Event $entry
@@ -1303,6 +1455,9 @@ function Format-ShellOrphanAuditText {
     $lines.Add("lease: $($AuditResult.leasePath) present=$($AuditResult.leasePresent) readable=$($AuditResult.leaseReadable) active=$($AuditResult.activeLeaseCount) expired=$($AuditResult.expiredLeaseCount)") | Out-Null
     $lines.Add("sessions: source=$($AuditResult.sessionSource) known=$($AuditResult.sessionKnown) activeIds=$(@($AuditResult.activeSessionIds) -join ',') error=$($AuditResult.sessionError)") | Out-Null
     $lines.Add("processes: total=$($AuditResult.processCount) opencode-pty=$(@($AuditResult.opencodePtyPids) -join ',') enumError=$($AuditResult.processEnumError)") | Out-Null
+    foreach ($h in @($AuditResult.ptyHostHealth)) {
+        $lines.Add(("  pty-host pid={0} threads={1} ageMin={2} children={3} descendants={4} warn={5}" -f $h.pid, $h.threadCount, $h.ageMinutes, $h.directChildren, $h.descendantCount, $h.warn)) | Out-Null
+    }
     $c = $AuditResult.counts
     $lines.Add("candidates: total=$($c.totalCandidates) active=$($c.active) stale=$($c.stale) zombie=$($c.zombie) ambiguous=$($c.ambiguous) protected=$($c.protected) safeToReap=$($c.safeToReap)") | Out-Null
     foreach ($cand in @($AuditResult.candidates)) {
@@ -1345,6 +1500,17 @@ function Invoke-ShellOrphanReaper {
     $optSessionsFixturePath = [string]$Params.SessionsFixturePath
     $optActiveFixturePath = [string]$Params.ActiveFixturePath
     $optSessionStorePath = [string]$Params.SessionStorePath
+    $optPythonPath = [string]$Params.PythonPath
+    $optExcludeSuspended = [bool]$Params.ExcludeSuspended
+    $optSuspendedInactive = [bool]$Params.SuspendedInactive
+    $optTreatSuspendedAsInactive = [bool]$Params.TreatSuspendedAsInactive
+    $optPtyHostHealth = [bool]$Params.PtyHostHealth
+    $optPtyHostThreadThreshold = [int]$Params.PtyHostThreadThreshold
+    $optRefreshBaseline = [bool]$Params.RefreshBaseline
+    $optForceBaselineRefresh = [bool]$Params.ForceBaselineRefresh
+    $optWaveIdleDominant = [bool]$Params.WaveIdleDominant
+    $optBaselinePath = [string]$Params.BaselinePath
+    if ($optPtyHostThreadThreshold -le 0) { $optPtyHostThreadThreshold = 500 }
     $optLeasePid = [int]$Params.LeasePid
     $optLeaseOwner = [string]$Params.LeaseOwner
     $optLeaseTtlMinutes = [int]$Params.LeaseTtlMinutes
@@ -1353,6 +1519,11 @@ function Invoke-ShellOrphanReaper {
 
     if (-not $optProjectPath) { $optProjectPath = '.' }
     if (-not $optHarnessDir) { $optHarnessDir = Join-Path $optProjectPath '.harness' }
+    if (-not $optPythonPath) { $optPythonPath = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe' }
+    if (-not $optSessionStorePath) {
+        $defaultDb = 'C:\Users\Blu\.local\share\opencode\opencode.db'
+        if (Test-Path -LiteralPath $defaultDb) { $optSessionStorePath = $defaultDb }
+    }
     if (-not $optLeasePath) { $optLeasePath = Get-ShellLeaseDefaultPath -HarnessDir $optHarnessDir }
     if (-not $optLogPath) { $optLogPath = Join-Path (Join-Path $optHarnessDir 'state') 'shell-orphan-reaper.jsonl' }
     if (-not $optJournalPath) { $optJournalPath = $optLogPath }
@@ -1367,13 +1538,14 @@ function Invoke-ShellOrphanReaper {
     if ($null -eq $nowUtc) { throw "invalid -Now value: $optNow" }
 
     # Mode resolution
-    $modeCount = @($optAudit, $optReap, $optCheckBeforeDispatch, $optRegisterLease, $optSweepLeases) | Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
+    $modeCount = @($optAudit, $optReap, $optCheckBeforeDispatch, $optRegisterLease, $optSweepLeases, $optPtyHostHealth) | Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
     if ($modeCount -gt 1) { throw "choose only one mode: -Audit, -Reap, -CheckBeforeDispatch, -RegisterLease, -SweepLeases" }
     $mode = 'audit'
     if ($optReap) { $mode = 'reap' }
     elseif ($optCheckBeforeDispatch) { $mode = 'check-before-dispatch' }
     elseif ($optRegisterLease) { $mode = 'register-lease' }
     elseif ($optSweepLeases) { $mode = 'sweep-leases' }
+    elseif ($optPtyHostHealth) { $mode = 'pty-host-health' }
 
     # Register lease
     if ($mode -eq 'register-lease') {
@@ -1422,7 +1594,20 @@ function Invoke-ShellOrphanReaper {
     }
 
     # Audit / Check / Reap
-    $auditResult = Invoke-ShellOrphanAudit -HarnessDir $optHarnessDir -LeasePath $optLeasePath -ProcessFixturePath $optProcessFixturePath -SessionsFixturePath $optSessionsFixturePath -ActiveFixturePath $optActiveFixturePath -SessionStorePath $optSessionStorePath -StaleMinutes $optStaleMinutes -NowUtc $nowUtc
+    $auditResult = Invoke-ShellOrphanAudit -HarnessDir $optHarnessDir -LeasePath $optLeasePath -ProcessFixturePath $optProcessFixturePath -SessionsFixturePath $optSessionsFixturePath -ActiveFixturePath $optActiveFixturePath -SessionStorePath $optSessionStorePath -PythonPath $optPythonPath -ExcludeSuspended:($optExcludeSuspended -or $optSuspendedInactive -or $optTreatSuspendedAsInactive) -StaleMinutes $optStaleMinutes -NowUtc $nowUtc -PtyHostThreadThreshold $optPtyHostThreadThreshold
+
+    if ($mode -eq 'pty-host-health') {
+        $result = [ordered]@{
+            mode           = 'pty-host-health'
+            asOf           = $auditResult.asOf
+            ptyHostHealth  = @($auditResult.ptyHostHealth)
+            ptyHostHealthWarn = [bool]$auditResult.ptyHostHealthWarn
+            threshold      = $optPtyHostThreadThreshold
+            recommendation = $(if ($auditResult.ptyHostHealthWarn) { 'controlled restart window recommended (threads > threshold); never kill opencode-pty' } else { 'ok' })
+        }
+        $exit = 0
+        return [pscustomobject]@{ ExitCode = $exit; Result = [pscustomobject]$result }
+    }
 
     if ($mode -eq 'check-before-dispatch') {
         $check = Invoke-ShellOrphanCheckBeforeDispatch -AuditResult $auditResult -OrphanThreshold $optOrphanThreshold
@@ -1446,6 +1631,43 @@ function Invoke-ShellOrphanReaper {
 
     if ($mode -eq 'reap') {
         $reap = Invoke-ShellOrphanReap -AuditResult $auditResult -DryRun:$optDryRun -LogPath $optLogPath -JournalPath $optJournalPath -NowUtc $nowUtc
+        # Gate-aware lifecycle: refresh baseline only when wave is idle-dominated
+        # (or forced) and a reap actually happened.
+        $baselineRefreshed = $false
+        $baselineRefreshReason = ''
+        $baselineRefreshRecommended = ($reap.killed -gt 0)
+        if ($optRefreshBaseline -and $reap.killed -gt 0 -and -not $optDryRun) {
+            $bp = $optBaselinePath
+            if (-not $bp) { $bp = Join-Path (Join-Path $optHarnessDir 'state') 'dispatch-baseline.json' } # not exact default but ok
+            # Actually default baseline path is tools/dispatch-baseline.json; use provided.
+            if (-not $optBaselinePath) { $bp = 'tools/dispatch-baseline.json' }
+            $idleOk = [bool]($optWaveIdleDominant -or $optForceBaselineRefresh)
+            if (-not $idleOk) {
+                $baselineRefreshReason = 'skipped: wave not idle-dominated'
+            } elseif ($optForceBaselineRefresh -and -not $optWaveIdleDominant) {
+                # forced refresh even if wave active
+                $pids = @($auditResult.processes | ForEach-Object { [int]$_.ProcessId })
+                # write baseline file
+                try {
+                    $obj = [ordered]@{ capturedAt = (Format-ShellReaperTime $nowUtc); pids = @($pids) }
+                    $dir = Split-Path -Parent $bp
+                    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+                    ($obj | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $bp -Encoding UTF8
+                    $baselineRefreshed = $true
+                    $baselineRefreshReason = 'refreshed (forced)'
+                } catch { $baselineRefreshReason = "refresh error: $($_.Exception.Message)" }
+            } else {
+                $pids = @($auditResult.processes | ForEach-Object { [int]$_.ProcessId })
+                try {
+                    $obj = [ordered]@{ capturedAt = (Format-ShellReaperTime $nowUtc); pids = @($pids) }
+                    $dir = Split-Path -Parent $bp
+                    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+                    ($obj | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $bp -Encoding UTF8
+                    $baselineRefreshed = $true
+                    $baselineRefreshReason = 'refreshed (idle-dominated wave)'
+                } catch { $baselineRefreshReason = "refresh error: $($_.Exception.Message)" }
+            }
+        }
         $result = [ordered]@{
             mode      = 'reap'
             asOf      = $auditResult.asOf
@@ -1465,10 +1687,15 @@ function Invoke-ShellOrphanReaper {
             processEnumError = $auditResult.processEnumError
             processCount = $auditResult.processCount
             opencodePtyPids = @($auditResult.opencodePtyPids)
+            ptyHostHealth = @($auditResult.ptyHostHealth)
+            ptyHostHealthWarn = [bool]$auditResult.ptyHostHealthWarn
             counts    = $auditResult.counts
             killed    = $reap.killed
             wouldReap = $reap.wouldReap
             skipped   = $reap.skipped
+            baselineRefreshRecommended = $baselineRefreshRecommended
+            baselineRefreshed = $baselineRefreshed
+            baselineRefreshReason = $baselineRefreshReason
             errors    = @($auditResult.errors) + @($reap.errors)
             actions   = @($reap.actions)
             candidates = @($auditResult.candidates)
@@ -1499,6 +1726,8 @@ function Invoke-ShellOrphanReaper {
         processEnumError = $auditResult.processEnumError
         processCount = $auditResult.processCount
         opencodePtyPids = @($auditResult.opencodePtyPids)
+        ptyHostHealth = @($auditResult.ptyHostHealth)
+        ptyHostHealthWarn = [bool]$auditResult.ptyHostHealthWarn
         counts = $auditResult.counts
         candidates = @($auditResult.candidates)
         errors = @($auditResult.errors)
@@ -1530,6 +1759,16 @@ if ($MyInvocation.InvocationName -ne '.') {
             SessionsFixturePath = $SessionsFixturePath
             ActiveFixturePath = $ActiveFixturePath
             SessionStorePath = $SessionStorePath
+            PythonPath = $PythonPath
+            ExcludeSuspended = $ExcludeSuspended
+            SuspendedInactive = $SuspendedInactive
+            TreatSuspendedAsInactive = $TreatSuspendedAsInactive
+            PtyHostHealth = $PtyHostHealth
+            PtyHostThreadThreshold = $PtyHostThreadThreshold
+            RefreshBaseline = $RefreshBaseline
+            ForceBaselineRefresh = $ForceBaselineRefresh
+            WaveIdleDominant = $WaveIdleDominant
+            BaselinePath = $BaselinePath
             LeasePid = $LeasePid
             LeaseOwner = $LeaseOwner
             LeaseTtlMinutes = $LeaseTtlMinutes
@@ -1557,7 +1796,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                     leaseCount = $res.leaseCount; activeLeaseCount = $res.activeLeaseCount; expiredLeaseCount = $res.expiredLeaseCount
                     sessionSource = $res.sessionSource; sessionKnown = $res.sessionKnown; activeSessionIds = $res.activeSessionIds
                     sessionError = $res.sessionError; processEnumError = $res.processEnumError; processCount = $res.processCount
-                    opencodePtyPids = $res.opencodePtyPids; counts = $res.counts; candidates = $res.candidates; errors = $res.errors
+                    opencodePtyPids = $res.opencodePtyPids; ptyHostHealth = $res.ptyHostHealth; ptyHostHealthWarn = $res.ptyHostHealthWarn; counts = $res.counts; candidates = $res.candidates; errors = $res.errors
                 }
                 Write-Output (Format-ShellOrphanAuditText -AuditResult $auditView)
                 if ($res.mode -eq 'reap') {
