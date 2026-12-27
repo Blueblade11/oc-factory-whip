@@ -262,6 +262,36 @@ key to restore free-first). The paid fallback is `commandcode/deepseek/deepseek-
   `-BasaltModelsFixturePath`. Exit 0 with `selected_model`; empty chain => non-zero, `tier: none`, "no eligible
   worker model — escalate to Oscar/owner".
 
+## Paid routing guard + daily spend watchdog (T920 / #837, T916 audit R4)
+
+`tools/paid-routing-guard.ps1` (module: `modules/factory-tools/tools/paid-routing-guard.ps1`) is a
+zero-inference guard (no network, no model calls) that reads OpenCode spend from the local SQLite DB
+(read-only) and enforces paid-routing budgets.
+
+- **Watchdog (daily spend alert, 0-token shell automation):** alerts when daily cost (`$`) exceeds the cap
+  or median prompt tokens exceed the threshold (also reports p90). Exit 1 = ALERT, 0 = OK.
+  ```powershell
+  pwsh tools/paid-routing-guard.ps1 -Watch -Json
+  ```
+- **Dispatch guard (per-day / per-session / per-task paid budget):** before dispatching a paid model, run
+  `-CheckDispatch`. When any budget is exceeded it returns HOLD and emits `exclude_models` (the restricted
+  paid routes from config) so the orchestrator passes them as `-ExcludeModel` to `worker-model-select.ps1`
+  (preferring free/cheap). Exit 1 = HOLD, 0 = GO.
+  ```powershell
+  pwsh tools/paid-routing-guard.ps1 -CheckDispatch -Json -TaskId T920 -SessionId <sessionId>
+  pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel vercel/deepseek/deepseek-v4.1-flash-1214 -ExcludeModel commandcode/deepseek/deepseek-v4.1-flash-fast
+  ```
+- **Per-task/session recording:** after a paid dispatch completes, record spend into the local ledger
+  (`orchestration/state/paid-routing-ledger.json`, gitignored runtime state):
+  ```powershell
+  pwsh tools/paid-routing-guard.ps1 -RecordCostUsd 0.42 -TaskId T920 -SessionId <sessionId>
+  ```
+- **Config (data-driven, no hardcoded paid default):** `config/paid-routing-budget.json` holds
+  `daily_usd_cap`, `per_session_usd_cap`, `per_task_usd_cap`, median/p90 prompt alert thresholds, and
+  `restricted_paid_models`. Default restricted paid routes (T916 R4): `vercel/deepseek/deepseek-v4.1-flash-1214`,
+  `commandcode/deepseek/deepseek-v4.1-flash-fast`. Adjust caps/routes in config; the selector stays the
+  authority and is never hardcoded to a paid default.
+
 ## Operating rules and examples
 
 - Depth chain order strict; swap forward only; free models rotate at depth 1, never at depth 2. On

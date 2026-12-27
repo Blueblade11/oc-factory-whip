@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "description": "Paid routing guard budgets (T920/#837, T916 audit R4). Restrict paid routes and cap spend. No model is hardcoded as a paid default; the selector remains the authority.",
+  "daily_usd_cap": 5.0,
+  "per_session_usd_cap": 2.0,
+  "per_task_usd_cap": 1.0,
+  "median_prompt_tokens_alert": 100000,
+  "p90_prompt_tokens_alert": 150000,
+  "restricted_paid_models": [
+    "vercel/deepseek/deepseek-v4.1-flash-1214",
+    "commandcode/deepseek/deepseek-v4.1-flash-fast"
+  ],
+  "watchdog": {
+    "hours": 24,
+    "daily_usd_alert": 5.0,
+    "median_prompt_tokens_alert": 100000,
+    "p90_prompt_tokens_alert": 150000
+  },
+  "notes": [
+    "Budgets are caps/alert thresholds, not billing sources. Spend is computed read-only from the OpenCode SQLite DB.",
+    "restricted_paid_models are excluded from dispatch selection when a budget is exceeded (CheckDispatch/HOLD) or when -RestrictPaid is set.",
+    "per_task_usd_cap is enforced via the local ledger (Record mode) keyed by task id; per_session_usd_cap via DB session_id cost sum."
+  ]
+}
