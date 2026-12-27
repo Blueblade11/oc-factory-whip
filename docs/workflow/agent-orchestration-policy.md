@@ -26,6 +26,14 @@ Subagent models are chosen **at dispatch time** with `tools/worker-model-select.
 (or `-Escalation` for hard-engineering only); never a static per-agent pin.
 Full policy: `docs/workflow/worker-model-allocation.md`.
 
+- **Reasoning-effort default (T915 / #832, owner directive 2026-12-26):** every
+  model class (paid / cheap / free / local) and every dispatch chain defaults to
+  `low` or `none` reasoning where the provider exposes the variant; emitted
+  model strings carry `#low` / `#none` (models that expose no thinking variants
+  stay bare). Raise to `high` / `xhigh` only when the owner explicitly directs
+  it. Applies to the selector chains, the constrained role pool (`verifier`,
+  `explorer`) and live agent model pins (`agents.<id>.variant`: `low`/`none`, or
+  the `#low`/`#none` model suffix — host-applied, documented in the T915 PR).
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
   `iceman-contributor-free`) -> `basalt/qwen4-local`
@@ -50,12 +58,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   depth-2 chain for their children (they remain bound by the same budget +
   child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
 - **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** both
-  roles use free rotation (`iceman-contributor-free`, `beam-contributor`,
-  `hy4-flash`) plus `basalt/qwen4-local` only — never the legacy paid
+  roles use free rotation (`iceman-contributor-free`, `beam-contributor#low`,
+  `hy4-flash#none`) plus `basalt/qwen4-local#low` only — never the legacy paid
   Hy4-Flash pin. Membership, cooldown fallback and forbidden entries live in
   `docs/registries/role-model-pool.json` (content), enforced by the
   provider-agnostic `tools/role-model-pool.ps1` and
-  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7).
+  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7); variant-suffixed entries keep
+  base-model-id cooldown/exclusion/config matching.
 
 ## Per-worker child budget
 
