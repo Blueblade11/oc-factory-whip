@@ -389,7 +389,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "C9E837266F7D69C5555A3C8F836A7059036980CC3AA107E9D1834C4248266021"
+      "sha256": "5EB89C0A19A26C1E803BDBAA313EF1B2412837F9C41C629C11790E68D51EDB72"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
@@ -410,6 +410,11 @@
       "src": "tools/z-delegation-gate.ps1",
       "dest": "tools/z-delegation-gate.ps1",
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
+    },
+    {
+      "src": "tools/dispatch-model-string.ps1",
+      "dest": "tools/dispatch-model-string.ps1",
+      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
     }
   ]
 }
