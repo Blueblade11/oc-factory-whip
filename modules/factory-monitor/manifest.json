@@ -14,7 +14,7 @@
     {
       "src": "dashboard/launch.ps1",
       "dest": "tools/dashboard/launch.ps1",
-      "sha256": "A9AE71EE16861D967C2629277E15360A61BFE716776507AAECEBD4C7B915A3EF"
+      "sha256": "6B5193F6D39DDE432A5DF31B92D5FFC64C99380936BBCD2BC1600982607F8879"
     },
     {
       "src": "dashboard/index.html",

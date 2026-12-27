@@ -109,7 +109,7 @@
     {
       "src": "tools/doctor.ps1",
       "dest": "tools/doctor.ps1",
-      "sha256": "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
+      "sha256": "4708E151BB73157B7972574A33ED8406A956197C337CBA0342C4A01DE580F29A"
     },
     {
       "src": "tools/factory-lifecycle-tests.ps1",

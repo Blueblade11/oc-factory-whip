@@ -157,7 +157,7 @@ if ($ghVer) { Write-Ok "gh $ghVer (optional)" } else { Write-Warn2 'gh (GitHub C
 # T068 (epic #151): modules/** is the source of truth. Verify manifests with the
 # shared verifier (factory-modules.ps1): valid JSON, required fields, DAG sane
 # (requires exist and ranges satisfy), src files exist with matching sha256,
-# dests safe/expected, no duplicate names/dests, and the canonical 7 modules
+# dests safe/expected, no duplicate names/dests, and the canonical 9 modules
 # present. A deployed live install has no modules/ -> skipped with a WARN.
 Write-Info '=== modules ==='
 $factoryModulesHelper = Join-Path $PSScriptRoot 'factory-modules.ps1'

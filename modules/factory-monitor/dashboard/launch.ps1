@@ -49,7 +49,10 @@ function Get-FreePort {
 $dashboardDir = $PSScriptRoot
 
 if ([string]::IsNullOrEmpty($RepoRoot)) {
-    if (Test-Path -LiteralPath 'D:\oc-factory-whip') {
+    if (Test-Path -LiteralPath 'D:\oc-factory-whip.worktrees\origin-main') {
+        $RepoRoot = 'D:\oc-factory-whip.worktrees\origin-main'
+    }
+    elseif (Test-Path -LiteralPath 'D:\oc-factory-whip') {
         $RepoRoot = 'D:\oc-factory-whip'
     }
     else {
@@ -65,7 +68,12 @@ catch {
 }
 
 if ([string]::IsNullOrEmpty($BoardPath)) {
-    $BoardPath = Join-Path $repoRootFull '.harness\tasks.json'
+    if (Test-Path -LiteralPath 'D:\oc-factory-whip\.harness\tasks.json') {
+        $BoardPath = 'D:\oc-factory-whip\.harness\tasks.json'
+    }
+    else {
+        $BoardPath = Join-Path $repoRootFull '.harness\tasks.json'
+    }
 }
 if (-not [System.IO.Path]::IsPathRooted($BoardPath)) {
     $BoardPath = Join-Path $repoRootFull $BoardPath
@@ -287,6 +295,7 @@ $ServerScriptBlock = {
         # ---- engine version ----
         $engineVersion = $null
         $engineCandidates = @(
+            'D:\oc-factory-whip.worktrees\origin-main\modules\factory-core\engine\harness.ps1',
             (Join-Path $Root 'modules\factory-core\engine\harness.ps1'),
             (Join-Path $Root 'orchestration\harness\harness.ps1')
         )
@@ -307,6 +316,17 @@ $ServerScriptBlock = {
                 if ($m) { $liveEngineVersion = $m.Matches[0].Groups[1].Value }
             }
             catch { }
+        }
+        if (-not $liveEngineVersion) {
+            foreach ($ce in @('D:\oc-factory-whip.worktrees\origin-main\modules\factory-core\engine\harness.ps1','D:\oc-factory-whip.worktrees\origin-main\orchestration\harness\harness.ps1')) {
+                if (Test-Path -LiteralPath $ce) {
+                    try {
+                        $m = Select-String -LiteralPath $ce -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+                        if ($m) { $liveEngineVersion = $m.Matches[0].Groups[1].Value; break }
+                    }
+                    catch { }
+                }
+            }
         }
 
         # ---- agents ----
@@ -344,16 +364,26 @@ $ServerScriptBlock = {
         $opencodePath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json'
         $opencode = Read-JsonFile $opencodePath
         $builtInAgents = @()
-        if ($null -ne $opencode -and $opencode.PSObject.Properties['agent']) {
-            foreach ($p in $opencode.agent.PSObject.Properties) {
+        $agentKey = $null
+        if ($null -ne $opencode) {
+            if ($opencode.PSObject.Properties['agents']) { $agentKey = 'agents' }
+            elseif ($opencode.PSObject.Properties['agent']) { $agentKey = 'agent' }
+        }
+        if ($agentKey) {
+            foreach ($p in $opencode.$agentKey.PSObject.Properties) {
                 $m = ''
                 try { $m = [string]$p.Value.model } catch { $m = '' }
                 $builtInAgents += [ordered]@{ name = $p.Name; model = $m; source = 'opencode.json' }
             }
         }
         $providerNames = @()
-        if ($null -ne $opencode -and $opencode.PSObject.Properties['provider']) {
-            $providerNames = @($opencode.provider.PSObject.Properties | ForEach-Object { $_.Name })
+        $providerKey = $null
+        if ($null -ne $opencode) {
+            if ($opencode.PSObject.Properties['providers']) { $providerKey = 'providers' }
+            elseif ($opencode.PSObject.Properties['provider']) { $providerKey = 'provider' }
+        }
+        if ($providerKey) {
+            $providerNames = @($opencode.$providerKey.PSObject.Properties | ForEach-Object { $_.Name })
         }
 
         # ---- model routing / gate / budget ----
@@ -375,7 +405,15 @@ $ServerScriptBlock = {
         $agentBudgetState = Read-JsonFile (Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\agent-budget.json')
         $rotation = Read-JsonFile (Join-Path $Root 'orchestration\state\worker-model-rotation.json')
         $projects = Read-JsonFile (Join-Path $env:USERPROFILE '.config\opencode\orchestration\state\projects.json')
-        $cronRegistry = Read-JsonFile (Join-Path $Root 'config\cron-registry.json')
+        $cronRegistry = $null
+        $cronCandidates = @(
+            (Join-Path $Root 'config\cron-registry.json'),
+            'D:\oc-factory-whip.worktrees\origin-main\config\cron-registry.json',
+            'D:\oc-factory-whip.worktrees\implementer-sf0vb6\config\cron-registry.json'
+        )
+        foreach ($cc in $cronCandidates) {
+            if (Test-Path -LiteralPath $cc) { $cronRegistry = Read-JsonFile $cc; break }
+        }
         $cronCount = 0
         if ($null -ne $cronRegistry) {
             if ($cronRegistry -is [System.Array]) { $cronCount = $cronRegistry.Count }
@@ -417,6 +455,7 @@ $ServerScriptBlock = {
             try {
                 $lj = Read-JsonFile $ledgerPath
                 if ($lj -is [System.Array]) { $humanAuthCount = $lj.Count }
+                elseif ($null -ne $lj -and $lj.PSObject.Properties['authorizations']) { $humanAuthCount = @($lj.authorizations.PSObject.Properties).Count }
                 elseif ($null -ne $lj -and $lj.PSObject.Properties['entries']) { $humanAuthCount = @($lj.entries).Count }
                 elseif ($null -ne $lj -and $lj.PSObject.Properties['records']) { $humanAuthCount = @($lj.records).Count }
             }
@@ -430,16 +469,26 @@ $ServerScriptBlock = {
         $laptopOpencodePath = Join-Path $laptopClone 'opencode.json'
         if (Test-Path -LiteralPath $laptopOpencodePath) { $laptopOpencode = Read-JsonFile $laptopOpencodePath }
         $laptopAgents = @()
-        if ($null -ne $laptopOpencode -and $laptopOpencode.PSObject.Properties['agent']) {
-            $laptopAgents = @($laptopOpencode.agent.PSObject.Properties | ForEach-Object {
+        $laptopAgentKey = $null
+        if ($null -ne $laptopOpencode) {
+            if ($laptopOpencode.PSObject.Properties['agents']) { $laptopAgentKey = 'agents' }
+            elseif ($laptopOpencode.PSObject.Properties['agent']) { $laptopAgentKey = 'agent' }
+        }
+        if ($laptopAgentKey) {
+            $laptopAgents = @($laptopOpencode.$laptopAgentKey.PSObject.Properties | ForEach-Object {
                 $m = ''
                 try { $m = [string]$_.Value.model } catch { $m = '' }
                 [ordered]@{ name = $_.Name; model = $m }
             })
         }
         $laptopProviders = @()
-        if ($null -ne $laptopOpencode -and $laptopOpencode.PSObject.Properties['provider']) {
-            $laptopProviders = @($laptopOpencode.provider.PSObject.Properties | ForEach-Object { $_.Name })
+        $laptopProviderKey = $null
+        if ($null -ne $laptopOpencode) {
+            if ($laptopOpencode.PSObject.Properties['providers']) { $laptopProviderKey = 'providers' }
+            elseif ($laptopOpencode.PSObject.Properties['provider']) { $laptopProviderKey = 'provider' }
+        }
+        if ($laptopProviderKey) {
+            $laptopProviders = @($laptopOpencode.$laptopProviderKey.PSObject.Properties | ForEach-Object { $_.Name })
         }
         $machineOverrides = Read-JsonFile (Join-Path $laptopClone 'sync\machine-overrides.json')
         $laptopHardware = $null
@@ -470,6 +519,11 @@ $ServerScriptBlock = {
 
         # ---- drift ----
         $drift = @()
+        # Board root vs code root mismatch (live board vs origin-main code tree).
+        $boardRoot = Split-Path -Parent (Split-Path -Parent $BoardPath)
+        if ($boardRoot -and ($boardRoot -ne $Root)) {
+            $drift += [ordered]@{ id = 'board-root-mismatch'; severity = 'info'; area = 'board'; doc = 'live board root'; config = $boardRoot; live = $Root; disk = 'board root differs from code root' }
+        }
         # stale bak files
         if ($staleBak.Count -gt 0) {
             $drift += [ordered]@{ id = 'stale-bak'; severity = 'warn'; area = 'agents'; doc = 'live agents dir clean'; config = ''; live = ''; disk = ('stale *.bak: ' + ($staleBak -join ', ')) }
