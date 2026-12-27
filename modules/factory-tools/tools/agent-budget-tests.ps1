@@ -473,6 +473,25 @@ Assert-True 'T948-corrective renew exits 0' ($rRen.Code -eq 0)
 Assert-True 'T948-corrective renew releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
 Remove-Item -LiteralPath $log,$g -Force -ErrorAction SilentlyContinue
 
+# T948 corrective (attempt 3): acquire success-path write failure releases reservation and propagates error
+$sp = New-TempState
+# Seed valid state so Read-StateFile succeeds; hold a read-only share lock so
+# Write-StateFile fails on Remove-Item/Move-Item (deterministic I/O fault).
+'{"maxTotal":20,"maxChildrenPerParent":2,"slots":[]}' | Set-Content -LiteralPath $sp -Encoding UTF8
+$log = Join-Path $env:TEMP "ab-log-writefail-$([guid]::NewGuid()).txt"
+$g = New-ReservationGate -LogPath $log
+$taskJson = '{"id":"T948","agent":"implementer","files":["tools/agent-budget.ps1"],"taskKind":"harness"}'
+$fs = [System.IO.File]::Open($sp, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+try {
+    $rW = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','wfail','-TaskId','TWF','-StatePath',$sp,'-GateScriptPath',$g,'-TaskJson',$taskJson,'-AgentRole','implementer')
+} finally {
+    $fs.Close(); $fs.Dispose()
+}
+$logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+Assert-True 'T948-corrective write-failure propagates error' ($rW.Code -ne 0)
+Assert-True 'T948-corrective write-failure releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
+Remove-Item -LiteralPath $log,$g,$sp -Force -ErrorAction SilentlyContinue
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 

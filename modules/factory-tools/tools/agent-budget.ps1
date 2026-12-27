@@ -386,83 +386,92 @@ try {
         # gate's own dispatch-exempt.json policy (D-236/D-238).
         # T948/#875: capture heavy reservation id (if any) so Release can free it.
         $gateReservationId = Invoke-DispatchGateCheck -Action 'acquire'
-
-        # idempotency: existing active slot same owner/task/kind/parent
-        foreach ($s in @($state.slots)) {
-            if ($s.owner -eq $Owner -and $s.task_id -eq $TaskId -and $s.kind -eq $Kind) {
-                $parentMatch = $true
-                if ($Kind -eq 'child') {
-                    if ($s.parent_slot -ne $ParentSlot) { $parentMatch = $false }
+        $slotPersisted = $false
+        try {
+            # idempotency: existing active slot same owner/task/kind/parent
+            foreach ($s in @($state.slots)) {
+                if ($s.owner -eq $Owner -and $s.task_id -eq $TaskId -and $s.kind -eq $Kind) {
+                    $parentMatch = $true
+                    if ($Kind -eq 'child') {
+                        if ($s.parent_slot -ne $ParentSlot) { $parentMatch = $false }
+                    }
+                    if ($parentMatch) {
+                        # T948 corrective: do not leak a reservation on idempotent no-op acquire.
+                        Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                        Write-StateFile -Path $StatePath -State $state
+                        Write-Output $s.slot_id
+                        exit 0
+                    }
                 }
-                if ($parentMatch) {
-                    # T948 corrective: do not leak a reservation on idempotent no-op acquire.
-                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
-                    Write-StateFile -Path $StatePath -State $state
-                    Write-Output $s.slot_id
-                    exit 0
-                }
             }
-        }
 
-        # global capacity
-        if (@($state.slots).Count -ge $state.maxTotal) {
-            # T948 corrective: release reservation before failing capacity.
-            Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
-            Write-StateFile -Path $StatePath -State $state
-            Write-Error "capacity exhausted: global active-agent budget ($($state.maxTotal)) full"
-            exit 1
-        }
-
-        # child rules
-        $depth = 0
-        $parent = $null
-        if ($Kind -eq 'child') {
-            if (-not $ParentSlot) {
-                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
-                throw "child acquire requires -ParentSlot"
-            }
-            $parent = @($state.slots | Where-Object { $_.slot_id -eq $ParentSlot }) | Select-Object -First 1
-            if (-not $parent) {
-                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
-                throw "parent slot not found or expired: $ParentSlot"
-            }
-            if ($parent.kind -ne 'top-level') {
-                Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
-                throw "child cannot parent: slot $ParentSlot is not top-level"
-            }
-            $childCount = @($state.slots | Where-Object { $_.kind -eq 'child' -and $_.parent_slot -eq $ParentSlot }).Count
-            if ($childCount -ge $state.maxChildrenPerParent) {
-                # T948 corrective: release reservation before failing child-cap.
+            # global capacity
+            if (@($state.slots).Count -ge $state.maxTotal) {
+                # T948 corrective: release reservation before failing capacity.
                 Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
                 Write-StateFile -Path $StatePath -State $state
-                Write-Error "capacity exhausted: parent $ParentSlot already has $childCount child(ren) (max $($state.maxChildrenPerParent))"
+                Write-Error "capacity exhausted: global active-agent budget ($($state.maxTotal)) full"
                 exit 1
             }
-            $depth = 1
-        }
 
-        $slotId = New-SlotId
-        $now = (Get-Date).ToUniversalTime()
-        $expiry = $now.AddSeconds($LeaseSeconds).ToString('o')
-        $parentSlotVal = if ($Kind -eq 'child') { $ParentSlot } else { $null }
-        $record = [ordered]@{
-            slot_id = $slotId
-            kind = $Kind
-            parent_slot = $parentSlotVal
-            depth = $depth
-            owner = $Owner
-            task_id = $TaskId
-            acquired_at = $now.ToString('o')
-            lease_expires_at = $expiry
+            # child rules
+            $depth = 0
+            $parent = $null
+            if ($Kind -eq 'child') {
+                if (-not $ParentSlot) {
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                    throw "child acquire requires -ParentSlot"
+                }
+                $parent = @($state.slots | Where-Object { $_.slot_id -eq $ParentSlot }) | Select-Object -First 1
+                if (-not $parent) {
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                    throw "parent slot not found or expired: $ParentSlot"
+                }
+                if ($parent.kind -ne 'top-level') {
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                    throw "child cannot parent: slot $ParentSlot is not top-level"
+                }
+                $childCount = @($state.slots | Where-Object { $_.kind -eq 'child' -and $_.parent_slot -eq $ParentSlot }).Count
+                if ($childCount -ge $state.maxChildrenPerParent) {
+                    # T948 corrective: release reservation before failing child-cap.
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                    Write-StateFile -Path $StatePath -State $state
+                    Write-Error "capacity exhausted: parent $ParentSlot already has $childCount child(ren) (max $($state.maxChildrenPerParent))"
+                    exit 1
+                }
+                $depth = 1
+            }
+
+            $slotId = New-SlotId
+            $now = (Get-Date).ToUniversalTime()
+            $expiry = $now.AddSeconds($LeaseSeconds).ToString('o')
+            $parentSlotVal = if ($Kind -eq 'child') { $ParentSlot } else { $null }
+            $record = [ordered]@{
+                slot_id = $slotId
+                kind = $Kind
+                parent_slot = $parentSlotVal
+                depth = $depth
+                owner = $Owner
+                task_id = $TaskId
+                acquired_at = $now.ToString('o')
+                lease_expires_at = $expiry
+            }
+            # T948/#875: persist heavy admission reservation id for deterministic release.
+            if (-not [string]::IsNullOrWhiteSpace([string]$gateReservationId)) {
+                $record['reservation_id'] = [string]$gateReservationId
+            }
+            $state.slots = @($state.slots) + $record
+            Write-StateFile -Path $StatePath -State $state
+            $slotPersisted = $true
+            Write-Output $slotId
+            exit 0
+        } catch {
+            # T948 corrective: if acquire throws after gate reserved headroom (e.g. state
+            # write I/O failure), release reservation best-effort so it is not orphaned
+            # until TTL. Double-release is harmless (idempotent/best-effort).
+            if (-not $slotPersisted) { Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId) }
+            throw
         }
-        # T948/#875: persist heavy admission reservation id for deterministic release.
-        if (-not [string]::IsNullOrWhiteSpace([string]$gateReservationId)) {
-            $record['reservation_id'] = [string]$gateReservationId
-        }
-        $state.slots = @($state.slots) + $record
-        Write-StateFile -Path $StatePath -State $state
-        Write-Output $slotId
-        exit 0
     }
 
     throw "No operation specified. Use -Acquire/-Release/-Renew/-Status/-Reap/-ReleaseAll."
