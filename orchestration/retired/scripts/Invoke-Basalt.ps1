@@ -18,7 +18,7 @@
     .\Invoke-Basalt.ps1 -Action unload -Model qwen4-local
     .\Invoke-Basalt.ps1 -Action wait-offline -TimeoutSec 240
 .NOTES
-    Part of the global orchestration layer: C:\Users\Blu\.config\opencode\orchestration
+    Part of the global orchestration layer: C:\Users\<user>\.config\opencode\orchestration
 #>
 [CmdletBinding()]
 param(

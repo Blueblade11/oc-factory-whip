@@ -5,7 +5,7 @@ reproduced here.
 
 ## Verified fact
 
-`C:\Users\Blu\.config\opencode\opencode.json` (live global config, outside this repository) was changed
+`C:\Users\<user>\.config\opencode\opencode.json` (live global config, outside this repository) was changed
 so that every free-model agent that supports a low reasoning variant uses it:
 
 | Agent | Model before | Model after |
@@ -39,7 +39,7 @@ model identity.
 
 ## Backup
 
-`C:\Users\Blu\.config\opencode\opencode.json.bak-20261221-thinking`
+`C:\Users\<user>\.config\opencode\opencode.json.bak-20261221-thinking`
 
 ## Verification performed
 

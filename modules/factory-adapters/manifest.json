@@ -139,7 +139,7 @@
     {
       "src": "adapters/reasoning-language/benchmark/results/full1/props.json",
       "dest": "factory/adapters/reasoning-language/benchmark/results/full1/props.json",
-      "sha256": "D7A8B1C8D301094E86A700787192C1449CFC96E656C3AD9B8387B9C28049F5A9"
+      "sha256": "ADFBAC5BCBD00ACA0D61105840D4E1F77AE6EFF61B64A24D52227154F89C095A"
     },
     {
       "src": "adapters/reasoning-language/benchmark/results/full1/summary.md",
@@ -159,7 +159,7 @@
     {
       "src": "adapters/reasoning-language/benchmark/results/smoke1/props.json",
       "dest": "factory/adapters/reasoning-language/benchmark/results/smoke1/props.json",
-      "sha256": "D7A8B1C8D301094E86A700787192C1449CFC96E656C3AD9B8387B9C28049F5A9"
+      "sha256": "ADFBAC5BCBD00ACA0D61105840D4E1F77AE6EFF61B64A24D52227154F89C095A"
     },
     {
       "src": "adapters/reasoning-language/benchmark/results/smoke1/summary.md",
@@ -179,7 +179,7 @@
     {
       "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/props.json",
       "dest": "factory/adapters/reasoning-language/benchmark/results/exp001b-pilot/props.json",
-      "sha256": "3BFAC2926BCF9F6C187B68BDF59740854BD8469CCECEFBC1D9322246C94A058E"
+      "sha256": "3331F73129EF74C7A0149ED8065EF8A2FB910037D850855BFA1CD1BA6455D590"
     },
     {
       "src": "adapters/reasoning-language/benchmark/results/exp001b-pilot/summary.md",
