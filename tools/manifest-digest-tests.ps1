@@ -228,7 +228,8 @@ try {
     $realRoot = Join-Path $repoRoot 'modules'
     $realConv = Invoke-FactoryModuleCheckConvention -ModulesRoot $realRoot
     Assert 'H1 real repo convention check PASS' ($realConv.Ok) ((@($realConv.Errors) -join '; '))
-    Assert 'H2 real repo scanned 8 manifests' ($realConv.ManifestsScanned -eq 8) "got $($realConv.ManifestsScanned)"
+    $expectedManifestCount = @($script:FactoryExpectedModules).Count
+    Assert 'H2 real repo scanned all expected manifests' ($realConv.ManifestsScanned -eq $expectedManifestCount) "got $($realConv.ManifestsScanned) expected $expectedManifestCount"
     Assert 'H3 real repo checked entries > 0' ($realConv.EntriesChecked -gt 0) "got $($realConv.EntriesChecked)"
 }
 finally {
