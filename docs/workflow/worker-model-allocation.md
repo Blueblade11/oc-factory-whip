@@ -4,6 +4,10 @@ Owner directive 2026-12-18 (current harness; supersedes 2026-12-17 strict tier o
 
 Canonical records (audit history, decisions, evidence, issues/PRs): `.harness/DECISIONS.md`, `.harness/evidence/`, `.harness/WORKFLOW.md`, https://github.com/Blueblade11/oc-factory-whip/issues/398 (outage investigation), PRs #404 (T331/#399), #405 (T332/#400), #407 (T333/#402).
 
+## Human-facing config tool (T962 / #914)
+
+Use `modules/factory-tools/tools/worker-model-config.ps1` for safe routing config changes (`show`, `free add|remove|list`, `lead set|clear`, `provider allow|deny`, `pin set|clear`, `doctor`). Mutating verbs back up files, run selector preview (`-NoRotationAdvance`) + allocation tests, print diff, and require confirmation unless `-Yes`. The thin OpenCode command is `/model-config` (`modules/factory-commands/commands/model-config.md`).
+
 ## Dispatch-time chains
 
 Models are chosen **at dispatch time** from the chain for the dispatched subagent's depth — never a fixed

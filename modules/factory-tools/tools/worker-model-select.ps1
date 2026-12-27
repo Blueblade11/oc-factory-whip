@@ -580,12 +580,39 @@ function Get-VariantOfModel {
     if ($ModelId -match '^.*#([^#]+)$') { return $Matches[1] }
     return $null
 }
-function Test-UmbrellaOpencodeModel {
-    # Hard environment fact (#756): umbrella-provider `opencode/*` models are
-    # rejected by the runtime; never emit them in any bucket.
+function Get-DeniedProvidersFromBuckets {
+    # Data-driven provider policy (T962/#914): buckets.provider_policy.denied_providers.
+    # Default preserves the hard environment fact: deny umbrella 'opencode'.
+    $denied = New-Object System.Collections.Generic.List[string]
+    $hasPolicy = $false
+    if ($categoryBuckets) {
+        $pp = Get-JsonPropertyValue $categoryBuckets 'provider_policy'
+        if ($pp) {
+            $hasPolicy = $true
+            foreach ($p in @(Get-JsonPropertyValue $pp 'denied_providers')) {
+                $pv = ([string]$p).Trim()
+                if ($pv -and -not $denied.Contains($pv)) { $denied.Add($pv) }
+            }
+        }
+    }
+    if (-not $hasPolicy) { $denied.Add('opencode') } # backward-compat default
+    return @($denied.ToArray())
+}
+function Test-DeniedProviderModel {
+    # Data-driven provider deny policy (T962/#914) with backward-compat default
+    # denying umbrella 'opencode/*' (hard environment fact #756).
     param([string]$ModelId)
     if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
-    return ((Get-BaseModelId $ModelId) -match '^opencode/')
+    $base = Get-BaseModelId $ModelId
+    $prov = if ($base -match '^([^/]+)/') { $Matches[1] } else { '' }
+    if (-not $prov) { return $false }
+    $denied = @(Get-DeniedProvidersFromBuckets)
+    return ($denied -contains $prov)
+}
+function Test-UmbrellaOpencodeModel {
+    # Backward-compat alias; policy is now data-driven (T962/#914).
+    param([string]$ModelId)
+    return (Test-DeniedProviderModel $ModelId)
 }
 function Get-PolicyThinkingVariant {
     # T915 (#832) owner directive 2026-12-26: every model class defaults to
