@@ -164,7 +164,7 @@
     {
       "src": "tools/shell-orphan-reaper.ps1",
       "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "4430B895798DBC402FB1342E766112345DC146CA1A635A47603CCF2B99A4DF02"
+      "sha256": "8B7E8D0F58E3F878150CFA90F87F5012365692B1F3EA258828E488275EC7986D"
     },
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
