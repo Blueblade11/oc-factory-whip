@@ -39,7 +39,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "CEEE4FDCB74D56BC3A07D5E8265A84B8DFE2DB104750F10C31734C39F5538778"
+      "sha256": "1489F83AC5047E74116D3E3C9797A17914D9CEE2ACFE6BD9313115EE02021D1C"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -249,7 +249,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "565E8F978896E0B9C6F855F91ACC6309FC3684217A4B704AEB8559DABFA24BF6"
+      "sha256": "AB371FB1FE84BA9A7FB6BB68A0BF272A21A754C0B606D4520CCE64C4BA8E1417"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -354,7 +354,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "FE2A250CF9B3E93E0141A0C1D8F409631AF584CC1ED395414F8EADB9A7328479"
+      "sha256": "6DAE65D5DE72EC622F32A9EA38A583C0FCEF10CABE1F3588023CE436456697B6"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -364,7 +364,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "1B41EBE4D23F870F0A025D2F9B67CB79385A8DCC073B16197145FABB4DF422DC"
+      "sha256": "A697DE2B8E56E67021B29C8E7BF721B2C27233BB0E99FB3D834AFA9F6E51F603"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
