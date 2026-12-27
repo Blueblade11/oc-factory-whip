@@ -1,4 +1,4 @@
-harness.ps1 self-tests  (temp root: C:\Users\Blu\AppData\Local\Temp\harness-tests-29c65867)
+harness.ps1 self-tests  (temp root: C:\Users\<user>\AppData\Local\Temp\harness-tests-29c65867)
 
 PASS  T-01a init creates state
 PASS  T-01b state shape (version, maxParallel)

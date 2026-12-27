@@ -15,7 +15,7 @@ Scope: MEASURE and OFFLOAD always-loaded harness-rules context with >=50% token 
 
 | Artifact | Baseline lines / chars / approx tokens | After lines / chars / approx tokens | Reduction |
 |---|---|---|---|
-| Live `C:\Users\Blu\.config\opencode\AGENTS.md` (read-only reference) | 17 / 3425 / 856 | **proposed deploy target** (not deployed): 14 / 1703 / 426 | **50.3%** |
+| Live `C:\Users\<user>\.config\opencode\AGENTS.md` (read-only reference) | 17 / 3425 / 856 | **proposed deploy target** (not deployed): 14 / 1703 / 426 | **50.3%** |
 | Deployed canonical `D:\oc-factory-whip\config\AGENTS.md` (read-only reference) | 222 / 16198 / 4050 | 26 / 2293 / 573 (canonical repo file) | **85.8%** |
 | Shipped `config/AGENTS.md` @ `6447b946` (PR base) | 20 / 4677 / 1169 | 26 / 2293 / 573 | **51.0%** |
 | `modules/factory-config/config/AGENTS.md` (byte-exact mirror) | 20 / 4677 / 1169 | 26 / 2293 / 573 | **51.0%** |
@@ -110,4 +110,4 @@ Protocol gates also preserved via trigger table: G1-G8 + PR merge API + D-220 wa
 ## G7 / deploy note
 
 G7 paths changed: `config/AGENTS.md`, `modules/factory-config/config/AGENTS.md` (canonical rules source + exact mirror). No `agents/**`, `config/opencode.json.template`, or `.github/**` changes.
-Live user config (`C:\Users\Blu\.config\opencode\AGENTS.md`) was NOT modified - it is a deployed mirror. Owner review + explicit approval required before deploying the proposed ultra-lean target from `docs/workflow/harness-token-hygiene.md`.
+Live user config (`C:\Users\<user>\.config\opencode\AGENTS.md`) was NOT modified - it is a deployed mirror. Owner review + explicit approval required before deploying the proposed ultra-lean target from `docs/workflow/harness-token-hygiene.md`.

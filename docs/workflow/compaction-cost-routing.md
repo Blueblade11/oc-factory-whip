@@ -11,7 +11,7 @@
 - Official docs: `https://opencode.ai/docs/compaction/` (fetched 2026-12-21). Confirms the same top-level fields and states: "By default OpenCode writes the summary itself, using the session's model. Set `agents.compaction.model` to use another model for summaries:" (example `agents.compaction.model = "anthropic/claude-sonnet-5-5"`). Also states: "If that model cannot be resolved, OpenCode falls back to the session's model."
 - Schema confirms `agents` accepts any agent name with `Config.AgentEncoded` (`model` supported), so `agents.compaction.model` is a valid supported equivalent (not `compaction.model`).
 - Provider/model `settings.compaction.type` (`summary` | `native`) is a different control (local summary vs provider-native compaction endpoint). It does **not** route compaction to a different model; native compaction uses the session's model/provider per docs.
-- Live config (read-only): `C:\Users\Blu\.config\opencode\opencode.json` currently `compaction: { auto: true, background: true, buffer: "45%", keep: { tokens: 15000 } }`. No `agents.compaction` override is present. Top-level/orchestrator model are local Basalt pins (LOCAL mode) and were not touched.
+- Live config (read-only): `C:\Users\<user>\.config\opencode\opencode.json` currently `compaction: { auto: true, background: true, buffer: "45%", keep: { tokens: 15000 } }`. No `agents.compaction` override is present. Top-level/orchestrator model are local Basalt pins (LOCAL mode) and were not touched.
 
 ## How compaction cost behaves (relevant mechanics)
 
@@ -45,7 +45,7 @@ Rationale:
 
 ## Live config state
 
-**Untouched.** No write was performed against `C:\Users\Blu\.config\opencode\opencode.json`. Verified current compaction block remains: `auto=true`, `background=true`, `buffer="45%"`, `keep.tokens=15000` (read-only confirmation during this task).
+**Untouched.** No write was performed against `C:\Users\<user>\.config\opencode\opencode.json`. Verified current compaction block remains: `auto=true`, `background=true`, `buffer="45%"`, `keep.tokens=15000` (read-only confirmation during this task).
 
 ## Constraints / compliance
 
