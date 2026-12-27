@@ -8,7 +8,7 @@
     -RecordFailure : increment a local consecutive-failure counter (with TTL
                      reset after -WindowMinutes). When >= -Threshold, auto-
                      escalate agents.orchestrator.model to -EscalateModel
-                     (default opencode-go/hy4-flash) with backup-first atomic
+                     (default commandcode/z-ai/glm-5.3-flash) with backup-first atomic
                      edit, saving the previous model in an escalation state
                      file. Does NOT touch top-level model or any other agent.
     -Escalate      : escalate immediately (e.g. owner says "it's stuck").
@@ -28,7 +28,7 @@ param(
     [switch]$Quiet,
     [int]$Threshold = 3,
     [int]$WindowMinutes = 30,
-    [string]$EscalateModel = 'opencode-go/hy4-flash',
+    [string]$EscalateModel = 'commandcode/z-ai/glm-5.3-flash',
     [string]$ConfigPath = '',
     [string]$StatePath = ''
 )

@@ -78,7 +78,7 @@ that boundary instant** (gate config remains the single source of truth;
 `gate.py` and `gate-config.json` are unchanged):
 
 - **Pre-peak triggers (00:59, 05:59)** match a window START boundary; start
-  is inclusive, so the decision is PEAK → `opencode-go/hy4-flash`.
+  is inclusive, so the decision is PEAK → `commandcode/z-ai/glm-5.3-flash`.
 - **Post-peak triggers (04:01, 10:01)** match a window END boundary; end is
   exclusive, so the decision is OFF-PEAK → `opencode-go/deepseek-v4.1-flash`.
 - **Covered CN holidays still override:** at a holiday pre-peak instant the

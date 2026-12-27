@@ -27,7 +27,7 @@
       "steps": 500
     },
     "time-routed": {
-      "model": "opencode-go/hy4-flash"
+      "model": "commandcode/z-ai/glm-5.3-flash"
     },
     "verifier": {
       "model": "opencode-go/iceman-contributor-free"

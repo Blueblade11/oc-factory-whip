@@ -218,7 +218,7 @@ var ARCH_DATA = {
     chain: [
       { label: '1', title: 'Free opencode-go rotation', detail: 'opencode-go free-model rotation (first choice, no marginal cost).' },
       { label: '2', title: 'llama-local/qwen3.5-4b', detail: 'First paid fallback; local worker model served via llama.cpp.' },
-      { label: '3', title: 'opencode-go/hy4-flash', detail: 'Fallback of last resort before escalation.' }
+      { label: '3', title: 'commandcode/z-ai/glm-5.3-flash', detail: 'Fallback of last resort before escalation.' }
     ],
     rules: [
       'Run worker-model-select.ps1 -Depth <N> before each dispatch; pass selected_model to the subagent tool.',
