@@ -27,6 +27,9 @@ Inputs (each hashed with SHA-256 over exact UTF-8 bytes):
 2. Linked GitHub issue body via `gh issue view --json body --jq .body` when
    available; offline fallback skips the body and records a warning in
    `<deferred>` and on stdout (never calls the network with `-NoIssue`).
+   When fetched, the body is stored as a content-addressed artifact under
+   `<Project>/.harness/evidence/issue-bodies/<sha256>.md` and provenance
+   references that repo/project-relative path (no pseudo-URI).
 3. `.harness/CONTEXT.md` and `.harness/evidence/<taskId>/CONTEXT.md` — the
    six-block convention from `docs/workflow/structured-context.md` (opt-in).
 4. `.harness/DECISIONS.md` and `docs/DECISIONS.md` — **pointer-only** references
