@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oc-factory.local/schemas/epic-741/role-contract.schema.json",
+  "title": "Factory Actor-Agnostic Role Contract v1",
+  "description": "Role definition independent of harness, model identity and actor implementation. Specialists have no authority over factory state; the coordinator alone owns orchestration state.",
+  "type": "object",
+  "required": [
+    "schemaVersion", "roleId", "purpose", "authority", "responsibilities",
+    "prohibitions", "requiredCapabilities", "contextPolicy", "budgetPolicy",
+    "inputContract", "outputContract"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "roleId": {
+      "type": "string",
+      "enum": ["coordinator", "planning", "research", "implementation", "verification", "expert_review"]
+    },
+    "purpose": { "type": "string", "minLength": 1 },
+    "authority": {
+      "type": "object",
+      "required": ["ownsFactoryState", "canDispatch", "canTransitionState", "canEscalate", "canWriteStateDir"],
+      "additionalProperties": false,
+      "properties": {
+        "ownsFactoryState": { "type": "boolean" },
+        "canDispatch": { "type": "boolean" },
+        "canTransitionState": { "type": "boolean" },
+        "canEscalate": { "type": "boolean" },
+        "canWriteStateDir": { "type": "boolean" }
+      }
+    },
+    "responsibilities": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "prohibitions": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "requiredCapabilities": {
+      "type": "object",
+      "description": "Predicates evaluated against a capability declaration; no model or provider identifiers.",
+      "additionalProperties": false,
+      "properties": {
+        "minUsableContextTokens": { "type": "integer", "minimum": 1 },
+        "toolsRequired": { "type": "boolean" },
+        "structuredOutputRequired": { "type": "boolean" },
+        "minToolsReliability": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minCodingScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minReasoningScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minInstructionFollowing": { "type": "number", "minimum": 0, "maximum": 1 },
+        "allowedEconomicTiers": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["local", "free", "economic"] },
+          "minItems": 1
+        },
+        "maxCostClass": { "type": "string", "enum": ["zero", "metered", "host_resource"] }
+      }
+    },
+    "contextPolicy": {
+      "type": "object",
+      "required": ["maxContextTokens", "allowedSources"],
+      "additionalProperties": false,
+      "properties": {
+        "maxContextTokens": { "type": "integer", "minimum": 1 },
+        "allowedSources": { "type": "array", "items": { "type": "string" } },
+        "compactionStrategy": { "type": "string" }
+      }
+    },
+    "budgetPolicy": {
+      "type": "object",
+      "required": ["maxInputTokens", "maxOutputTokens", "maxRequests", "maxRetries"],
+      "additionalProperties": false,
+      "properties": {
+        "maxInputTokens": { "type": "integer", "minimum": 1 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "maxRequests": { "type": "integer", "minimum": 1 },
+        "maxRetries": { "type": "integer", "minimum": 0 },
+        "wallClockMs": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "inputContract": { "const": "task-envelope/1" },
+    "outputContract": { "const": "task-result/1" },
+    "escalationTarget": {
+      "type": "string",
+      "enum": ["coordinator", "owner_question", "none"]
+    }
+  }
+}

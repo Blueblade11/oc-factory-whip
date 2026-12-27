@@ -26,6 +26,14 @@ Subagent models are chosen **at dispatch time** with `tools/worker-model-select.
 (or `-Escalation` for hard-engineering only); never a static per-agent pin.
 Full policy: `docs/workflow/worker-model-allocation.md`.
 
+- **Reasoning-effort default (T915 / #832, owner directive 2026-12-26):** every
+  model class (paid / cheap / free / local) and every dispatch chain defaults to
+  `low` or `none` reasoning where the provider exposes the variant; emitted
+  model strings carry `#low` / `#none` (models that expose no thinking variants
+  stay bare). Raise to `high` / `xhigh` only when the owner explicitly directs
+  it. Applies to the selector chains, the constrained role pool (`verifier`,
+  `explorer`) and live agent model pins (`agents.<id>.variant`: `low`/`none`, or
+  the `#low`/`#none` model suffix — host-applied, documented in the T915 PR).
 - **Depth 1** (subagent dispatched by the orchestrator / top-level session):
   free `opencode-go` models in rotation (`beam-contributor`,
   `iceman-contributor-free`) -> `basalt/qwen4-local`
@@ -50,12 +58,13 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   depth-2 chain for their children (they remain bound by the same budget +
   child-cap rules). `llama-local/qwen3.5-4b` is no longer in any dispatch chain.
 - **Constrained role pool (`verifier`, `explorer`; #683 / #669 / D-243):** both
-  roles use free rotation (`iceman-contributor-free`, `beam-contributor`,
-  `hy4-flash`) plus `basalt/qwen4-local` only — never the legacy paid
+  roles use free rotation (`iceman-contributor-free`, `beam-contributor#low`,
+  `hy4-flash#none`) plus `basalt/qwen4-local#low` only — never the legacy paid
   Hy4-Flash pin. Membership, cooldown fallback and forbidden entries live in
   `docs/registries/role-model-pool.json` (content), enforced by the
   provider-agnostic `tools/role-model-pool.ps1` and
-  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7).
+  `tools/role-model-pool-tests.ps1` (PS5.1 + PS7); variant-suffixed entries keep
+  base-model-id cooldown/exclusion/config matching.
 
 ## Per-worker child budget
 
@@ -64,7 +73,7 @@ Each top-level worker may sponsor at most 2 children; a third acquire is rejecte
 ## Global active-agent budget
 
 Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGENT_BUDGET_STATE_PATH`, e.g. test isolation). Centralized single-writer manager `tools/agent-budget.ps1` (exclusive lock file, atomic temp+rename writes, unique slot ids, lease/TTL, idempotent acquire/release).
-- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-236/D-238, task-agnostic). Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset.
+- **Dispatch-gate enforcement (T446 / #540):** `-Acquire` and `-Renew` invoke `tools/dispatch-gate.ps1 -Json -NoRecord` as a fail-closed precondition and refuse on HOLD (exit 2) with the gate reason surfaced. Exemptions: explicit `-DispatchExempt` passthrough and the gate's own `tools/dispatch-exempt.json` policy (D-236/D-238, task-agnostic). Hermetic test hooks (T503 / #650): `-GateVerdictFixture <path>` (JSON `{"verdict":"GO"|"HOLD","reason":"..."}`) or `-GateScriptPath <path>`; env fallbacks `AGENT_BUDGET_GATE_VERDICT_FIXTURE` / `AGENT_BUDGET_GATE_SCRIPT_PATH` (params win). Production behavior unchanged when unset. T588/T900 (#785): `-RequestedModel` / `-RequestedProvider` are forwarded verbatim to the gate so its resident-model BLOCK (gate exit 3; refused here as exit 2 with the reason surfaced) applies; with `-DispatchExempt` plus a requested model/provider the gate still runs because residency BLOCK is not exempt. Omitting both keeps the legacy behavior.
 - Operations: `-Acquire -Kind top-level|child [-ParentSlot <id>] -Owner <id> -TaskId <t> [-LeaseSeconds N]`, `-Release -Slot <id>`, `-Renew -Slot <id> [-LeaseSeconds N]`, `-Status`, `-Reap`, `-ReleaseAll -Force [-Reason ...]`.
 - Slot record: `slot_id`, `kind` (top-level|child), `parent_slot`, `depth`, `owner`, `task_id`, `acquired_at`, `lease_expires_at`.
 - Capacity exhausted (global cap or per-parent child cap) ⇒ explicit refusal: non-zero exit + clear `capacity exhausted` message; never blocks/waits.

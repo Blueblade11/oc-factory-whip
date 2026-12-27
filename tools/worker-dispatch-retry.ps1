@@ -83,6 +83,9 @@ param(
     [string]$RegistryDir = $null,
     [string]$CooldownStatePath = $null,
     [string]$RotationStatePath = $null,
+    [string]$DuplicateGuardStatePath = $null,
+    [string]$DuplicateGuardScriptPath = $null,
+    [string]$DuplicateGuardGateVerdictFixture = $null,
     [int]$Depth = 1,
     [int]$MaxRetries = 5,
     [switch]$ExcludeLocalModels
@@ -758,6 +761,46 @@ try {
             $notes.Add("session $($ev.session) is active; no duplicate dispatch for $taskId")
             $actionLog.Add($decision)
             continue
+        }
+
+        # D-224 / T578: deterministic duplicate-dispatch guard at the real
+        # re-queue acquisition point - UNCONDITIONAL on every non-read-only
+        # dispatch acquisition. -DuplicateGuardStatePath / -DuplicateGuardScriptPath
+        # are OVERRIDES for hermetic tests, never an enable switch. Default state
+        # path is derived from the active retry/harness state directory so a
+        # production-form invocation (no guard params) still has concrete paths.
+        $guardScript = if ($DuplicateGuardScriptPath) { $DuplicateGuardScriptPath } else { Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1' }
+        $guardState = if ($DuplicateGuardStatePath) { $DuplicateGuardStatePath } else { Join-Path (Split-Path -Parent $RetryStatePath) 'dispatch-inflight.json' }
+        $guardBudgetState = if ($HarnessDir) { Join-Path (Split-Path -Parent $RetryStatePath) 'agent-budget.json' } else { $null }
+        if ($DuplicateGuardStatePath) { $guardBudgetState = Join-Path (Split-Path -Parent $DuplicateGuardStatePath) 'agent-budget.json' }
+        if (-not $readOnly) {
+            $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$taskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState)
+            if ($ev.session) { $gArgs += @('-SessionId',[string]$ev.session) }
+            if ($guardBudgetState) { $gArgs += @('-BudgetStatePath',$guardBudgetState) }
+            $gateFixture = if ($DuplicateGuardGateVerdictFixture) { $DuplicateGuardGateVerdictFixture } else { $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE }
+            if ($gateFixture) { $gArgs += @('-GateVerdictFixture',$gateFixture) }
+            $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+            $go = [System.IO.Path]::GetTempFileName()
+            $ge = [System.IO.Path]::GetTempFileName()
+            try {
+                $gProc = Start-Process -FilePath $psExeGuard -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $go -RedirectStandardError $ge
+            } finally {
+                Remove-Item -LiteralPath $go,$ge -Force -ErrorAction SilentlyContinue
+            }
+            if ($gProc.ExitCode -eq 2) {
+                $decision.action = 'duplicate-refused'
+                $decision.reason = 'duplicate-in-flight-dispatch'
+                $notes.Add("task $taskId duplicate in-flight dispatch refused by D-224 guard; no slot consumed")
+                $actionLog.Add($decision)
+                continue
+            }
+            if ($gProc.ExitCode -ne 0) {
+                $decision.action = 'guard-error'
+                $decision.reason = "duplicate-guard-exit-$($gProc.ExitCode)"
+                $notes.Add("task $taskId D-224 guard failed closed (exit $($gProc.ExitCode)); no re-queue")
+                $actionLog.Add($decision)
+                continue
+            }
         }
 
         $existing = @($queue | Where-Object { $_.task -eq $taskId -and $_.state -eq 'queued' })
