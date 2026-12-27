@@ -12,8 +12,8 @@ per-agent pin:
 | Depth / Mode | Chain (first try -> fallback) |
 |---|---|
 | **1** - orchestrator / top-level | **temporary lead/first_pick** (`basalt/qwen4-local#low`, data-driven; T590/#786, reassigned T953/#890, reversible) -> **free rotation (`opencode-go` + 4 `commandcode` `:free` models; see [T584](worker-model-commandcode-refresh.md))** -> local -> CHEAP (remaining) |
-| **2** - child of a level-1 worker | `opencode-go/hy4-flash` |
-| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
+| **2** - child of a level-1 worker | `commandcode/deepseek/deepseek-v4.1-flash` |
+| **Escalation** (`-Escalation`, hard engineering only) | `opencode-go/deepseek-v4.1-flash` -> `commandcode/deepseek/deepseek-v4.1-flash` -> `basalt/qwen4-local` (DeepSeek omitted during peak; see below) |
 
 - **Temporary depth-1 lead (T590/#786, owner directive 2026-12-26; reassigned T953/#890, owner directive 2026-12-27, reversible):** top-level `lead` (or `first_pick`) in `docs/registries/worker-models/model-category-buckets.json` names a model dispatched FIRST at depth 1, before the FREE rotation. It currently names `basalt/qwen4-local` (emitted as `basalt/qwen4-local#low` via the LOCAL entry's `default_variant`) to saturate the resident 6-slot local server; it supersedes the former expensive Command Code lead (removed by T952/#888). It must resolve to an existing ACTIVE bucket entry (its `default_variant` is applied); removing the `lead` key restores the previous free-first chain with NO code change. The lead is NOT part of the rotation cursor math; cooldown / lease / `-ExcludeModel` still apply (if the lead is cooling/excluded, selection continues to the free rotation). Depth 2 and escalation are unchanged.
 - **No Command Code CHEAP pin (T952/#888, owner directive 2026-12-27):** the expensive Command Code lead/first_pick override and CHEAP pin were removed from `model-category-buckets.json`; no Command Code paid entry remains in CHEAP. Removing the `lead` key gives free-first dispatch with NO selector code change; cooldown / lease / `-ExcludeModel` still apply. The paid fallback is `commandcode/deepseek/deepseek-v4.1-flash` (180k-capped).
@@ -41,8 +41,8 @@ never applied by the implementer).
 - Depth follows runtime `experimental.subagent_depth`; depth 2 never uses free models. Chain order is strict; swap forward only.
 - **Local maintenance switch (#302):** `-ExcludeLocalModels` drops all `basalt/*` / `llama-local/*` models for
   that dispatch (default OFF, read-only; never loads/unloads/restarts/stops servers; skips the advisory health
-  probe). With it ON: depth 1 = free rotation -> `opencode-go/hy4-flash`; depth 2 = `opencode-go/hy4-flash`;
-  escalation = `opencode-go/deepseek-v4.1-flash` -> `opencode-go/hy4-flash`.
+  probe). With it ON: depth 1 = free rotation -> `commandcode/deepseek/deepseek-v4.1-flash`; depth 2 = `commandcode/deepseek/deepseek-v4.1-flash`;
+  escalation = `opencode-go/deepseek-v4.1-flash` -> `commandcode/deepseek/deepseek-v4.1-flash`.
 - **Local/remote orchestrator switch (#314):** `local-remote-toggle` skill (`modules/factory-skills/skills/local-remote-toggle/`) edits only top-level `model` and `agents.orchestrator.model` in the OpenCode config (backup, atomic write, read-back, fail-closed, idempotent), never starting/stopping servers; worker dispatch chains are unaffected.
 - **T067/Q-2 invariant:** no model IDs in `agents/**` or `modules/factory-core/**`; config model pins are
   defaults only when no explicit `model` was passed.
@@ -66,7 +66,7 @@ traffic and cannot see `opencode-go/*` requests, hence this dispatch-layer gate.
 - `tools/worker-model-select.ps1` evaluates the schedule via `tools/model-schedule/deepseek-peak-gate.ps1` and
   **omits every DeepSeek model from ALL emitted chains during peak** (free rotation, depth 1/2, escalation),
   reporting `deepseek_gate` (`allowed`, `reason_code`, `reason`, `gate_config_path`, `evaluated_at`). Peak
-  escalation = `opencode-go/hy4-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
+  escalation = `commandcode/deepseek/deepseek-v4.1-flash` -> `basalt/qwen4-local`; off-peak/holidays DeepSeek is allowed and
   preferred. **Fail closed** on corrupt/missing config/calendar, invalid schedule or unparseable instant
   (`gate_error`).
 - **Manual/direct pins** bypass the selector: before pinning DeepSeek run
@@ -249,10 +249,10 @@ key to restore free-first). The paid fallback is `commandcode/deepseek/deepseek-
   start/stop/unload/restart anything; `-ExcludeLocalModels` skips it; legacy llama.cpp probe params accepted for
   compatibility.
 - **Cheaper-model audit / cadence:** rank top 3 paid chat models by cost, capability, context, reliability,
-  excluding free, decision/embedding types and ambiguous pricing; `hy4-flash` is the audited top cheaper model
-  and first paid fallback. Periodic audit `pwsh tools/worker-model-audit.ps1` (scheduling is deployment-only).
+  excluding free, decision/embedding types and ambiguous pricing; `commandcode/deepseek/deepseek-v4.1-flash` is the
+  paid (CHEAP) fallback (180k-capped). Periodic audit `pwsh tools/worker-model-audit.ps1` (scheduling is deployment-only).
 - **Selector:** `tools/worker-model-select.ps1 -Depth <1|2>` (or `-Escalation`) prints `depth`,
-  `selected_model`, `fallback_chain`, `tier` (`free-rotation`|`hy4-flash`|`local`|`none`),
+  `selected_model`, `fallback_chain`, `tier` (`free-rotation`|`commandcode/deepseek/deepseek-v4.1-flash`|`local`|`none`),
   `exclude_local_models`, `deepseek_gate`, `rotation_index`, `rotation_count`, `provider_health`,
   `healthy_candidates`, `reasons`, `registry_evidence_timestamps`, `local_availability`, `checked_at`. Options:
   `-Escalation`, `-ExcludeModel`, `-ExcludeLocalModels`, `-GateConfigPath`, `-CooldownStatePath`,
