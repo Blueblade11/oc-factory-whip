@@ -23,7 +23,7 @@
     {
       "src": "agents/orchestrator.md",
       "dest": "agents/orchestrator.md",
-      "sha256": "0CCCD76CAC8804580C2C9621A9CEA2616100B2F4AB8EEE03288F88B4F61286E4"
+      "sha256": "21DE4E9888A1FE414E3FE9AE2803B146F8F77C113F57D28F789E9FB43F03F912"
     },
     {
       "src": "agents/verifier.md",

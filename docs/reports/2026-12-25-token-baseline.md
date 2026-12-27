@@ -1,7 +1,7 @@
 # Token baseline report (T513, issue #666) — 2026-12-25
 
 ## Source
-Read-only snapshot of C:\Users\Blu\.local\share\opencode\opencode.db (v2 schema), via
+Read-only snapshot of C:\Users\<user>\.local\share\opencode\opencode.db (v2 schema), via
 tools/deepseek-usage-audit.py --out .harness/evidence/T513/out.
 Window: **full DB span at snapshot time, 2026-12-17 through 2026-12-25 UTC** (the audit
 tool has no date filter; per-day rows in by_day.csv are authoritative). Totals below are

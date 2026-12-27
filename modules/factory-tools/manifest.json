@@ -89,7 +89,7 @@
     {
       "src": "tools/deployed-tools-drift-check-tests.ps1",
       "dest": "tools/deployed-tools-drift-check-tests.ps1",
-      "sha256": "F4F156073C99398E9428A70ABE1E7429BB55591E67143B56939399342FCA5FBF"
+      "sha256": "B98FAC0E654B99F2FE064D36C4661EFB1BB30F9DE6702B01F81CAA37D11969DE"
     },
     {
       "src": "tools/deployed-tools-drift-check.ps1",
@@ -164,12 +164,12 @@
     {
       "src": "tools/shell-orphan-reaper.ps1",
       "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "4430B895798DBC402FB1342E766112345DC146CA1A635A47603CCF2B99A4DF02"
+      "sha256": "8B7E8D0F58E3F878150CFA90F87F5012365692B1F3EA258828E488275EC7986D"
     },
     {
       "src": "tools/shell-orphan-reaper-tests.ps1",
       "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "2C1DC2C145A68E2EF44F92EACEF933E164562D3FC71293ED0ECD31885A028DB3"
+      "sha256": "562529BCA7CE57634D4F33CAAB2714372D97B88E4D3EB255B0A828AAE26372CF"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",
@@ -219,12 +219,12 @@
     {
       "src": "tools/model-drift-guard-tests.ps1",
       "dest": "tools/model-drift-guard-tests.ps1",
-      "sha256": "D3DCB1EA6F13A2D32E62556407AE2A4C858A402CF6405BD6E012BE9D0C492CEE"
+      "sha256": "1859D0570887C5F5CA2E4ADA1C0DE4027FCB36AC79D4AF99E5E2B8F1A22F6392"
     },
     {
       "src": "tools/model-drift-guard.ps1",
       "dest": "tools/model-drift-guard.ps1",
-      "sha256": "0857664A6B68A235FCF09BC32EC3A8D1E7974854C5C875067FC78BD08414F3D0"
+      "sha256": "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
@@ -239,17 +239,17 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "31F6E956D3E49D43200BB6166473A0471E4DB79E110F007620741B191365B7D6"
+      "sha256": "64B34871C214D380E923B532884247580AC8F0C75472D49834BFC61AF45871F8"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
       "dest": "tools/model-schedule/set-time-routed-model.ps1",
-      "sha256": "16DFDF65EA52EFA1E0BD0189929C26A5259479439CC2893683FBE488D6583732"
+      "sha256": "BB3308AD833A93C1F5EAD85741410D4860E02F72F25E97AEED239C038E1B12E3"
     },
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "AB371FB1FE84BA9A7FB6BB68A0BF272A21A754C0B606D4520CCE64C4BA8E1417"
+      "sha256": "7FAB8F64278757219DAD67962CF1AECBE559A3CDAB269485F1DE3C5E656C9007"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -274,7 +274,7 @@
     {
       "src": "tools/perry-fallback-tests.ps1",
       "dest": "tools/perry-fallback-tests.ps1",
-      "sha256": "D812A698FDA68EF5D35C0217F6593433DC7171833B91E08AC27AC92C8A1F5BBC"
+      "sha256": "CE02EAB547916E1102DFE25B9BA034D609B8CC8663685CC6800157F6F85EDAFB"
     },
     {
       "src": "tools/perry-fallback.ps1",
@@ -304,12 +304,12 @@
     {
       "src": "tools/qwen35-worker/benchmark.ps1",
       "dest": "tools/qwen35-worker/benchmark.ps1",
-      "sha256": "C08C1054F088F64B226935479A3DC18621528AFDAFFD731C675CF44FC7584EC5"
+      "sha256": "007A7B4EFB26B61A9128F8D1AEC7718144BA01A15371CE68D0DEF4A5608CFA43"
     },
     {
       "src": "tools/qwen35-worker/worker-swap.ps1",
       "dest": "tools/qwen35-worker/worker-swap.ps1",
-      "sha256": "3E33AB89A92A3455BF01FC66B4542B5AAA7835886015ACC411C1D8C4859AE9AC"
+      "sha256": "F3BEDC8110F59D3DE2D365B2548FEFD9D8A996CE614E5E067F52DBB88B1F853D"
     },
     {
       "src": "tools/repo-access-baseline.json",
@@ -324,7 +324,7 @@
     {
       "src": "tools/scope-config-audit-tests.ps1",
       "dest": "tools/scope-config-audit-tests.ps1",
-      "sha256": "6BA3D868E7B4EC1576A313BCDEBE6BCC71E0A8BEDDD833AB524851907A3AC0ED"
+      "sha256": "59DA45767C6E0937CC6C089799B19DE44B9D8C82146FBFFE9C3F7CC28CC32B2A"
     },
     {
       "src": "tools/scope-config-audit.ps1",
@@ -354,7 +354,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "579B3348A5EBA84B3AABB020901120767C46B73D3B5EF7EDEB2AF2DF028CACA5"
+      "sha256": "9EEDED571178060F7C1CC5847086B0BDD8D413D16386AAA41BC72C271C87E5B4"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -369,12 +369,12 @@
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "D963E6F57B78AA9BF7806286295A42D8F0B94466789FD6232F133DF79503D740"
+      "sha256": "5E569C63D7FD096E8ED70801062E8FE2AAF6612641AC3DABA92AD9BB2A4CC8A1"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
       "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "63E7366B1E513CF7DCCDB19BC5EE3D5BB2A93F8F1928653FD97AA67C257BFB96"
+      "sha256": "F2C1CB9F95B38EEF064DDD3B5ED79920B68C3D6F68C122D5D1CBA12D56CD3825"
     },
     {
       "src": "tools/z-delegation-gate-tests.ps1",

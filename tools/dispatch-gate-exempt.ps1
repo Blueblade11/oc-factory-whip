@@ -11,6 +11,8 @@
     Forwards all arguments to tools/dispatch-gate.ps1 -DispatchExempt.
     T500 (#645): OWNER-CONFLICT is NEVER bypassed by exempt mode - dispatch-gate.ps1
     evaluates the owner lease before the exempt short-circuit (fail closed).
+    T569 (#748): NO-OWNER (missing/stale lease) is likewise never bypassed - the
+    gate HOLDs (exit 2) until the board owner lease is acquired/refreshed.
 #>
 [CmdletBinding()]
 param(

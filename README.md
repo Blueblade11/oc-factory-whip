@@ -194,14 +194,14 @@ immutable; see `orchestration/README.md` and `MIGRATION.md`.
 **Engine version and self-tests:** `pwsh modules/factory-core/engine/harness.ps1 help`
 reports `engine v2.2.5, state schema v1` (source:
 `modules/factory-core/engine/harness.ps1:128`). The protocol README pins
-**754 assertions** (`modules/factory-core/engine/README.md:1084`, checked by
+**829 assertions** (`modules/factory-core/engine/README.md:1084`, checked by
 `tools/doctor.ps1 -SelfTest`); an earlier root-README record claimed
 **396/396 passing on PowerShell 7 (2026-12-20)**. Local rerun on **2026-12-24**
 (`pwsh orchestration/harness/harness-tests.ps1`, PS 7) did **not** achieve a clean
 pass: exit 1 with **673 PASS / 36 FAIL** (709 assertions executed before a
 terminating error); all 36 failures are T-325/T-328 `state_index.py` mirror and
 migration checks because Python is not on PATH in this environment (log:
-`C:\Users\BLULAP23\AppData\Local\Temp\opencode\selftest-T002.log`). Re-run
+`C:\Users\<user>\AppData\Local\Temp\opencode\selftest-T002.log`). Re-run
 `pwsh modules/factory-core/engine/harness-tests.ps1` (or `tools/doctor.ps1 -SelfTest`)
 after ensuring Python is available; no clean full-suite pass is claimed here.
 

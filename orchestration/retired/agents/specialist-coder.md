@@ -28,14 +28,14 @@ MANDATORY PROTOCOL, in order:
    is missing or the task is unclear, do NOT guess - report back instead.
 
 2. Run:
-   `powershell -NoProfile -File C:\Users\Blu\.config\opencode\orchestration\scripts\Ensure-PrimaryOffline.ps1`
+   `powershell -NoProfile -File C:\Users\<user>\.config\opencode\orchestration\scripts\Ensure-PrimaryOffline.ps1`
    This guarantees the primary model is not resident on the GPU while you work.
    If the script FAILS, stop working: write `result.json` (status "failed",
    error = script output), run step 5, and report.
 
 3. If step 2 reported `action_taken: "unload-issued"`, your model may have been
    loaded partially while the primary still held VRAM. Force a clean reload:
-   `powershell -NoProfile -File C:\Users\Blu\.config\opencode\orchestration\scripts\Invoke-Ollama.ps1 -Action stop -Model qwen3.5:9b`
+   `powershell -NoProfile -File C:\Users\<user>\.config\opencode\orchestration\scripts\Invoke-Ollama.ps1 -Action stop -Model qwen3.5:9b`
    (Your next inference then reloads you fully into the freed VRAM. If step 2
    reported `none-needed`, skip this step.)
 
@@ -56,7 +56,7 @@ MANDATORY PROTOCOL, in order:
    `notes`, `error`.
 
 6. Run:
-   `powershell -NoProfile -File C:\Users\Blu\.config\opencode\orchestration\scripts\Complete-DelegationTask.ps1 -ProjectId <project id> -TaskId <task id>`
+   `powershell -NoProfile -File C:\Users\<user>\.config\opencode\orchestration\scripts\Complete-DelegationTask.ps1 -ProjectId <project id> -TaskId <task id>`
    This validates your result, stops your model, verifies your GPU memory was
    released, reloads the primary model (Qwen4) and releases the delegation
    lock. It may take ~30 s (primary reload). Never edit task.json or

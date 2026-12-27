@@ -42,7 +42,7 @@ Downstream savings estimate (chars/4): not claimed as a real reduction. The herm
 ## Safety / invariant confirmation
 
 - No Basalt restart/terminate/load/unload (status probe is GET-only; no load endpoint called).
-- No live global config edits (`C:\Users\Blu\.config\opencode\**` untouched).
+- No live global config edits (`C:\Users\<user>\.config\opencode\**` untouched).
 - No model pinned in `agents/**` or factory-core.
 - No `.github/**` changes.
 - Never-compress protected lines (acceptance criteria, hard rules, issue<->board mappings, decision entries, verify-stage declarations, exact paths/commands/errors, git identity) preserved verbatim in appended block; originals never rewritten (hermetic fidelity test).

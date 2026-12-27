@@ -4,7 +4,7 @@ Date: 2026-12-14 · Agent: Oscar (orchestrator) · Status: VERIFIED end-to-end
 
 ## Change
 
-Global config `C:\Users\Blu\.config\opencode\opencode.json` (backup: `opencode.json.pre-worktrees.bak`):
+Global config `C:\Users\<user>\.config\opencode\opencode.json` (backup: `opencode.json.pre-worktrees.bak`):
 
 ```json
 "plugins": [
