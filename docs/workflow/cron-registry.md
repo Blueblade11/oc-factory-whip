@@ -36,7 +36,7 @@ Inspect live state with `tools.automation.list` (Code Mode) or
 - `deepseek-pricegate-watchdog` previously had an AtLogOn trigger; with crons,
   logon recovery depends on the OpenCode service being started at logon. On
   this machine `-PythonExe` points at
-  `C:\Users\BLULAP23\AppData\Local\Programs\Python\Python312\pythonw.exe`
+  `C:\Users\<user>\AppData\Local\Programs\Python\Python312\pythonw.exe`
   because `python.exe` on PATH is the WindowsApps stub with no sibling
   `pythonw.exe`.
 - `time-routed-model-boundary` fires at `boundary+60s` UTC for Mon–Fri

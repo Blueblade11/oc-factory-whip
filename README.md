@@ -201,7 +201,7 @@ reports `engine v2.2.5, state schema v1` (source:
 pass: exit 1 with **673 PASS / 36 FAIL** (709 assertions executed before a
 terminating error); all 36 failures are T-325/T-328 `state_index.py` mirror and
 migration checks because Python is not on PATH in this environment (log:
-`C:\Users\BLULAP23\AppData\Local\Temp\opencode\selftest-T002.log`). Re-run
+`C:\Users\<user>\AppData\Local\Temp\opencode\selftest-T002.log`). Re-run
 `pwsh modules/factory-core/engine/harness-tests.ps1` (or `tools/doctor.ps1 -SelfTest`)
 after ensuring Python is available; no clean full-suite pass is claimed here.
 

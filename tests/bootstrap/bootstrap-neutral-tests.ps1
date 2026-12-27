@@ -6,7 +6,7 @@
 .DESCRIPTION
     Exercises the shipped bootstrap.ps1 and profile-render.ps1 module sources and
     their root-path compatibility shims against TEMPORARY directories and fixture
-    profiles only. The live user config (C:\Users\Blu\.config\opencode) is never
+    profiles only. The live user config (C:\Users\<user>\.config\opencode) is never
     read or written; no real inference server, provider or API key is used.
 
     Coverage:

@@ -178,7 +178,7 @@ try {
     $res = Invoke-Check -Path $tool -Arguments @{ RepoRoot = (Join-Path $r5 'repo') } -EnvOverrides @{ DEPLOYED_TOOLS_DIR = $null; OPENCODE_DEPLOYED_TOOLS_DIR = $null }
     Assert 'S5 exit 2' ($res.Code -eq 2) "exit=$($res.Code) out=$($res.Out)"
     Assert 'S5 explains DEPLOYED_TOOLS_DIR' ($res.Out -match 'DEPLOYED_TOOLS_DIR') $res.Out
-    Assert 'S5 no hardcoded host path' ($res.Out -notmatch 'C:\\Users\\Blu') $res.Out
+    Assert 'S5 no hardcoded host path' ($res.Out -notmatch 'C:\\Users\\<user>') $res.Out
 
     # ---------------------------------------------------------------- S6
     Write-Host 'S6 env var default'
