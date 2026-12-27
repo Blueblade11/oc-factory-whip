@@ -274,3 +274,6 @@ no wiring); task-id in branch names (D-003 accepted); verifier targeting of
 isolated work (workflow convention via briefs/skill); `.worktreeinclude` for
 harness state (not exercised); health-check automation (none); research-workflow
 formalisation (ad-hoc only). Details and roadmap: audit §7–§10.
+
+## Factory Monitor
+Dashboard moved to modules/factory-monitor/ (launch.ps1, /api/architecture). See modules/factory-monitor/dashboard/README.md.

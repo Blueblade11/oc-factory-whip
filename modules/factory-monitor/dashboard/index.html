@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Monitor - Architecture Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Factory Monitor</h1>
+  <div class="topbar-actions">
+    <button id="refreshBtn" type="button">Refresh</button>
+    <button id="themeBtn" type="button">Dark</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Pipeline Map</h2>
+    <div id="pipeline" class="pipeline"></div>
+    <div id="legend" class="legend"></div>
+  </section>
+
+  <section class="card">
+    <h2>Status</h2>
+    <div id="statusLine" class="status-line">Loading...</div>
+    <div id="loading" class="loading">Loading architecture...</div>
+    <div id="error" class="error" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>Drift Panel</h2>
+    <div id="drift" class="drift"></div>
+  </section>
+
+  <section class="card">
+    <h2>Desktop Deployment</h2>
+    <pre id="desktop" class="pre"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Laptop Deployment</h2>
+    <pre id="laptop" class="pre"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Task Board Summary</h2>
+    <div id="tasks" class="tasks"></div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
