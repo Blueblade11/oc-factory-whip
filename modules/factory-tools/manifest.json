@@ -97,6 +97,11 @@
       "sha256": "A29354B2A65DB52D69E9C78AE10181ECE1BE49878F87AB90237DFFE75BFDF0FB"
     },
     {
+      "src": "tools/dispatch-model-string.ps1",
+      "dest": "tools/dispatch-model-string.ps1",
+      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
+    },
+    {
       "src": "tools/docs-linter-tests.ps1",
       "dest": "tools/docs-linter-tests.ps1",
       "sha256": "235E60F998CB6F4B529DAD3DD305AFF3D2FE9586FDA3D61C777416C89EFEF7B7"
@@ -170,16 +175,6 @@
       "src": "tools/hung-worker-scanner-tests.ps1",
       "dest": "tools/hung-worker-scanner-tests.ps1",
       "sha256": "73CA75DCEB2E17F9B4AA26886F05C35C67442081ACA48735BFD16AE5718C64E4"
-    },
-    {
-      "src": "tools/shell-orphan-reaper.ps1",
-      "dest": "tools/shell-orphan-reaper.ps1",
-      "sha256": "8B7E8D0F58E3F878150CFA90F87F5012365692B1F3EA258828E488275EC7986D"
-    },
-    {
-      "src": "tools/shell-orphan-reaper-tests.ps1",
-      "dest": "tools/shell-orphan-reaper-tests.ps1",
-      "sha256": "562529BCA7CE57634D4F33CAAB2714372D97B88E4D3EB255B0A828AAE26372CF"
     },
     {
       "src": "tools/hung-worker-scanner.ps1",
@@ -362,6 +357,16 @@
       "sha256": "36D7CEC8C63C0051D66B43D26D5A0E4782AE8BDB1B303297242F79B5DB53B9B7"
     },
     {
+      "src": "tools/shell-orphan-reaper-tests.ps1",
+      "dest": "tools/shell-orphan-reaper-tests.ps1",
+      "sha256": "562529BCA7CE57634D4F33CAAB2714372D97B88E4D3EB255B0A828AAE26372CF"
+    },
+    {
+      "src": "tools/shell-orphan-reaper.ps1",
+      "dest": "tools/shell-orphan-reaper.ps1",
+      "sha256": "8B7E8D0F58E3F878150CFA90F87F5012365692B1F3EA258828E488275EC7986D"
+    },
+    {
       "src": "tools/task-complete-guard.ps1",
       "dest": "tools/task-complete-guard.ps1",
       "sha256": "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
@@ -377,9 +382,19 @@
       "sha256": "4A4818FB7EC3E87FA92FFE626B1D1783B78D22A0E247CE9DA14DA70231B71DAF"
     },
     {
+      "src": "tools/worker-model-config-tests.ps1",
+      "dest": "tools/worker-model-config-tests.ps1",
+      "sha256": "A3D2B5247FCC0BF76550C4A0EF73D27DE49869065FA55F3EA6D169354ED62B20"
+    },
+    {
+      "src": "tools/worker-model-config.ps1",
+      "dest": "tools/worker-model-config.ps1",
+      "sha256": "DE16E9AE7655E982263BED63C3520F040F60AD4B90B300529B711E29EE9424C6"
+    },
+    {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "C9E837266F7D69C5555A3C8F836A7059036980CC3AA107E9D1834C4248266021"
+      "sha256": "1A3B08C927CE79285B6F0B22BF70C2025972349A0AD1F1EC6EEAF7DC2DFEFA28"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
@@ -400,11 +415,6 @@
       "src": "tools/z-delegation-gate.ps1",
       "dest": "tools/z-delegation-gate.ps1",
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
-    },
-    {
-      "src": "tools/dispatch-model-string.ps1",
-      "dest": "tools/dispatch-model-string.ps1",
-      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
     }
   ]
 }
