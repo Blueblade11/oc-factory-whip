@@ -45,7 +45,34 @@ DeepSeek is **never used during peak**. Source of truth: `tools/deepseek-gate/ga
 - **Manual/direct pins** bypass the selector: before pinning DeepSeek run `pwsh tools/model-schedule/deepseek-peak-gate.ps1 -Model <provider/model>` (exit 0 allowed; exit 3 BLOCKED). No `-Model` prints decision JSON.
 - **Search delegation (T104 / #218):** every search operation (`websearch`/`webfetch`; `grep`, `glob`, `explore`-style lookups) runs in a subagent explicitly dispatched with `model: opencode-go/hy4-flash` and a self-contained brief — never inline by the orchestrator, even when the session model matches. Narrow override of depth/rotation for searches only; all non-search dispatches keep the chains. Rate-limit swap rules still apply (after `hy4-flash`, follow the dispatch's chain). Record model, subagent `sessionID`, query/brief and artifact for the verifier; a search without a real subagent session does not satisfy this rule.
 
-## Rate limits / failures — in-session swap (T314, D-224, #356)
+## Paid routing guard + daily spend watchdog (T920, #837)
+
+Audit (T916/#833) found paid spend concentrated on `vercel/deepseek/deepseek-v4.1-flash-1214` and
+`commandcode/deepseek/deepseek-v4.1-flash-fast` with large median prompts. The guard restricts those
+routes and caps paid spend.
+
+- **Policy (data, auditable):** `docs/registries/worker-models/paid-routing-policy.json` (schema v1.0).
+  Defaults: restricted paid models = `vercel/deepseek/deepseek-v4.1-flash-1214`,
+  `commandcode/deepseek/deepseek-v4.1-flash-fast`; `enforce_restricted_models=true`;
+  per-task paid budget `1.00 USD`; per-session paid budget `3.00 USD`; daily paid budget `5.00 USD`;
+  watchdog alert thresholds `daily_cost_alert_usd=5.0`, `median_prompt_threshold=150000`.
+- **Selector enforcement:** `tools/worker-model-select.ps1` (module: `modules/factory-tools/tools/worker-model-select.ps1`)
+  reads the policy and removes restricted paid models from the emitted chain (and, when budget state/DB
+  shows a budget exceeded, removes paid models). Additive output field `paid_routing_guard` records the
+  decision. Override/test seams: `-PaidRoutingPolicyPath`, `-PaidRoutingStatePath`, `-PaidRoutingDbPath`,
+  `-PaidRoutingSessionId`, `-PaidRoutingTaskId`, `-PaidRoutingNowMs`, `-NoPaidRoutingGuard` (emergency only).
+- **Guard tool (0-token shell):** `tools/paid-routing-guard.ps1` (module + root shim).
+  - `-Mode guard -Model <id> [-SessionId ...] [-TaskId ...]` -> evaluates restricted route + budgets;
+    exit 0 allowed, exit 1 blocked, exit 2 error; JSON via `-Json`.
+  - `-Mode watchdog [-Hours 24]` -> reads OpenCode `opencode.db` read-only (python sqlite3) and alerts on
+    daily paid cost and median prompt size; exit 1 ALERT, 0 OK, exit 2 error. Designed for a 0-token shell
+    cron / scheduled task (no LLM).
+- **Budget state (gitignored):** `orchestration/state/paid-routing-budget-state.json` (per-task/session
+  accumulated paid cost recorded by the guard with `-RecordCostUsd`).
+- **Never reintroduce `glm-5.3-flash`.** Do not bypass the guard to re-enable restricted routes without
+  owner direction and a policy update.
+
+## Rate limits / failures - in-session swap (T314, D-224, #356)
 
 On HTTP 429 / quota exhaustion, timeout, or unavailable provider/model, **swap the model inside the same subagent session**: resume the existing child via the `subagent` tool with its recorded `sessionID`, the next `fallback_chain` entry as `model`, and the **same brief**. Spawn a fresh worker only if resumption is impossible (different parent, child gone/compacted). Never retry the same model; if it was last, escalate (`tier: none` / owner) — never silently drop a task or hand-pin a single model. Record each swap (model, reason, timestamp) in the task note/journal.
 

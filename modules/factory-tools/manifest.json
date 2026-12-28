@@ -257,6 +257,16 @@
       "sha256": "BAB8EC80F4F9E5ED31684F727F2377B13A7507759524CEBE638AB229017269E8"
     },
     {
+      "src": "tools/paid-routing-guard-tests.ps1",
+      "dest": "tools/paid-routing-guard-tests.ps1",
+      "sha256": "79E8F3058F007302D2A6D5B35BD6F018D7DAF70BDECF1CC9D950FB8025C248CA"
+    },
+    {
+      "src": "tools/paid-routing-guard.ps1",
+      "dest": "tools/paid-routing-guard.ps1",
+      "sha256": "F2C2D4B0601E8BE448112A1879E22E77492390D702334FF984120118605646AF"
+    },
+    {
       "src": "tools/parallel-throttle-tests.ps1",
       "dest": "tools/parallel-throttle-tests.ps1",
       "sha256": "984FC6562E94FDA785CA5C7C65106574A41FDC69DCBE7A458A0B15A463BD26CF"
@@ -374,7 +384,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "9EEDED571178060F7C1CC5847086B0BDD8D413D16386AAA41BC72C271C87E5B4"
+      "sha256": "4FB5333C892DFF261367C0DB0929BF0FE37062A89E0CC9E2A702833FBB1DA76E"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -394,7 +404,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "1A3B08C927CE79285B6F0B22BF70C2025972349A0AD1F1EC6EEAF7DC2DFEFA28"
+      "sha256": "EF61E1C3BC995DFC2C4E44A965D8F53BCE8C8B8A83AAF3D28F11A707BC9BF1BE"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",

@@ -195,7 +195,14 @@ param(
     [switch]$NoCategoryBuckets,                     # legacy mode: no category buckets, no thinking-variant rewrite
     [switch]$AllowStandaloneDeepseek,               # opt-in: activate standalone deepseek/* fallback entries (inactive by default)
     [switch]$AllowLocalGpu,                         # T588 (#785): explicit opt-in for GPU-spawning local candidates (residency-safe; requires verified no loaded resident)
-    [string]$ResidentModelsFixturePath = ''         # T588 (#785): optional local /v1/models JSON fixture for residency tests (no network)
+    [string]$ResidentModelsFixturePath = '',        # T588 (#785): optional local /v1/models JSON fixture for residency tests (no network)
+    [string]$PaidRoutingPolicyPath = '',             # T920 (#837): paid routing policy JSON (default: docs/registries/worker-models/paid-routing-policy.json)
+    [string]$PaidRoutingStatePath = '',              # T920 (#837): per-task/session paid budget state JSON (default: orchestration/state/paid-routing-budget-state.json)
+    [string]$PaidRoutingDbPath = '',                 # T920 (#837): opencode sqlite DB for budget checks (default: ~/.local/share/opencode/opencode.db)
+    [string]$PaidRoutingSessionId = '',              # T920 (#837): session id for per-session paid budget
+    [string]$PaidRoutingTaskId = '',                 # T920 (#837): task id for per-task paid budget
+    [Nullable[long]]$PaidRoutingNowMs = $null,       # T920 (#837): test seam for budget window
+    [switch]$NoPaidRoutingGuard                      # T920 (#837): disable paid routing guard (emergency/test only)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -334,6 +341,7 @@ if ($profilePath) {
                 healthy_candidates = @()
                 cooldown_state = [ordered]@{ path = $CooldownStatePath; active = @() }
                 deepseek_gate = $null
+                paid_routing_guard = $null
                 checked_at = $checkedAt
             }
             Write-Output ($failResult | ConvertTo-Json -Depth 20)
@@ -1620,6 +1628,198 @@ function Get-CategoryBucketSummary {
     return $summary
 }
 
+# --- Paid routing guard (T920, #837) -----------------------------------------
+# Restricts expensive paid routes and enforces per-task/session/daily paid budgets.
+# Policy is data-driven (docs/registries/worker-models/paid-routing-policy.json).
+# Restricted-model enforcement is fail-closed when policy is present/defaulted;
+# DB budget checks are fail-soft when DB/python is unavailable (restriction still applies).
+$paidRoutingGuard = [ordered]@{
+    enabled = $false
+    policy_path = $null
+    policy_source = 'none'
+    restricted_models = @()
+    blocked_models = @()
+    budget_blocked = $false
+    budget_reason = $null
+    daily_usd = $null
+    session_usd = $null
+    task_usd = $null
+}
+if (-not $NoPaidRoutingGuard) {
+    $paidRoutingGuard.enabled = $true
+    $prPolicyPath = $PaidRoutingPolicyPath
+    if (-not $prPolicyPath) { $prPolicyPath = Join-Path $repoRoot 'docs\registries\worker-models\paid-routing-policy.json' }
+    $paidRoutingGuard.policy_path = $prPolicyPath
+    $prPolicy = $null
+    if (Test-Path -LiteralPath $prPolicyPath -PathType Leaf) {
+        try {
+            $prRaw = [System.IO.File]::ReadAllText($prPolicyPath)
+            if (-not [string]::IsNullOrWhiteSpace($prRaw)) { $prPolicy = $prRaw | ConvertFrom-Json; $paidRoutingGuard.policy_source = 'file' }
+        } catch {
+            $reasons.Add("paid routing policy unreadable; using defaults ($prPolicyPath): $($_.Exception.Message)")
+            $prPolicy = $null
+        }
+    }
+    if ($null -eq $prPolicy) {
+        # Safe defaults matching T916 R4 / #837
+        $prPolicy = [pscustomobject]@{
+            enforce_restricted_models = $true
+            enforce_budgets = $true
+            restricted_paid_models = @('vercel/deepseek/deepseek-v4.1-flash-1214', 'commandcode/deepseek/deepseek-v4.1-flash-fast')
+            restricted_model_patterns = @()
+            per_task_paid_budget_usd = 1.0
+            per_session_paid_budget_usd = 3.0
+            daily_paid_budget_usd = 5.0
+        }
+        if ($paidRoutingGuard.policy_source -eq 'none') { $paidRoutingGuard.policy_source = 'default' }
+    }
+    $prEnforceRestricted = $true
+    $prEnforceBudgets = $true
+    $prRestricted = @('vercel/deepseek/deepseek-v4.1-flash-1214', 'commandcode/deepseek/deepseek-v4.1-flash-fast')
+    $prPatterns = @()
+    $prDailyBudget = 5.0
+    $prSessionBudget = 3.0
+    $prTaskBudget = 1.0
+    $p = $prPolicy.PSObject.Properties['enforce_restricted_models']; if ($p) { $prEnforceRestricted = [bool]$p.Value }
+    $p = $prPolicy.PSObject.Properties['enforce_budgets']; if ($p) { $prEnforceBudgets = [bool]$p.Value }
+    $p = $prPolicy.PSObject.Properties['restricted_paid_models']; if ($p -and $null -ne $p.Value) { $prRestricted = @($p.Value) }
+    $p = $prPolicy.PSObject.Properties['restricted_model_patterns']; if ($p -and $null -ne $p.Value) { $prPatterns = @($p.Value) }
+    $p = $prPolicy.PSObject.Properties['daily_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prDailyBudget = [double]$p.Value }
+    $p = $prPolicy.PSObject.Properties['per_session_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prSessionBudget = [double]$p.Value }
+    $p = $prPolicy.PSObject.Properties['per_task_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prTaskBudget = [double]$p.Value }
+    $paidRoutingGuard.restricted_models = @($prRestricted)
+
+    function Test-PrModelRestricted([string]$ModelId) {
+        $base = Get-BaseModelId $ModelId
+        foreach ($m in @($prRestricted)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
+        foreach ($pat in @($prPatterns)) {
+            if (-not $pat) { continue }
+            try { if ($base -match [string]$pat) { return [string]$pat } } catch { }
+        }
+        return $null
+    }
+    function Test-PrPaidModel([string]$ModelId) {
+        $base = Get-BaseModelId $ModelId
+        if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return $false }
+        $prov = if ($base -match '^([^/]+)/') { $Matches[1] } else { '' }
+        if ($profileLocalProviders -and $profileLocalProviders.ContainsKey($prov)) { return $false }
+        return $true
+    }
+
+    # Budget check (daily/session/task). DB read is fail-soft.
+    $prBudgetBlockPaid = $false
+    if ($prEnforceBudgets) {
+        $prDb = $PaidRoutingDbPath
+        if (-not $prDb) { $prDb = Join-Path $env:USERPROFILE '.local\share\opencode\opencode.db' }
+        $prNowMs = if ($null -ne $PaidRoutingNowMs) { [long]$PaidRoutingNowMs } else { [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
+        # task budget from state file
+        $prStatePath = $PaidRoutingStatePath
+        if (-not $prStatePath) { $prStatePath = Join-Path $repoRoot 'orchestration\state\paid-routing-budget-state.json' }
+        if ($PaidRoutingTaskId -and (Test-Path -LiteralPath $prStatePath -PathType Leaf)) {
+            try {
+                $stRaw = [System.IO.File]::ReadAllText($prStatePath)
+                if (-not [string]::IsNullOrWhiteSpace($stRaw)) {
+                    $st = $stRaw | ConvertFrom-Json
+                    $tp = $st.PSObject.Properties['tasks']
+                    if ($tp -and $null -ne $tp.Value) {
+                        $te = $tp.Value.PSObject.Properties[$PaidRoutingTaskId]
+                        if ($te -and $null -ne $te.Value) {
+                            $cv = $te.Value.PSObject.Properties['cost_usd']
+                            if ($cv) { $paidRoutingGuard.task_usd = [double]$cv.Value }
+                        }
+                    }
+                }
+            } catch { }
+        }
+        # daily/session from DB via python (fail-soft)
+        if (Test-Path -LiteralPath $prDb -PathType Leaf) {
+            $prPy = @'
+import json, math, sqlite3, sys
+db, hours, now_ms, session_id = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), (sys.argv[4] if len(sys.argv)>4 else '')
+cutoff = now_ms - int(hours * 3600 * 1000)
+uri = 'file:' + db.replace('\\','/') + '?mode=ro'
+con = sqlite3.connect(uri, uri=True)
+try:
+    cost=0.0; sess=0.0
+    for raw, sid in con.execute("SELECT data, session_id FROM session_message WHERE type='assistant' AND time_created >= ?", (cutoff,)):
+        try: data=json.loads(raw)
+        except: continue
+        tok=data.get('tokens')
+        if not isinstance(tok, dict): continue
+        c=data.get('cost')
+        if isinstance(c,(int,float)) and c>0:
+            cost += float(c)
+            if session_id and sid == session_id: sess += float(c)
+    print(json.dumps({'ok':True,'daily_usd':round(cost,6),'session_usd':round(sess,6)}))
+finally:
+    con.close()
+'@
+            $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ("prg-sel-" + [Guid]::NewGuid().ToString('n') + '.py')
+            try {
+                [System.IO.File]::WriteAllText($tmpPy, $prPy, (New-Object System.Text.UTF8Encoding($false)))
+                $pyOut = & python $tmpPy $prDb '24' ([string]$prNowMs) $PaidRoutingSessionId 2>&1
+                if ($LASTEXITCODE -eq 0) {
+                    $pyTxt = (($pyOut | ForEach-Object { [string]$_ }) -join "`n").Trim()
+                    if ($pyTxt) {
+                        $pyObj = $pyTxt | ConvertFrom-Json
+                        if ($pyObj.ok) {
+                            $paidRoutingGuard.daily_usd = [double]$pyObj.daily_usd
+                            if ($PaidRoutingSessionId) { $paidRoutingGuard.session_usd = [double]$pyObj.session_usd }
+                        }
+                    }
+                } else {
+                    $reasons.Add('paid routing guard: DB budget check skipped (python query failed)')
+                }
+            } catch {
+                $reasons.Add("paid routing guard: DB budget check skipped ($($_.Exception.Message))")
+            } finally {
+                Remove-Item -LiteralPath $tmpPy -ErrorAction SilentlyContinue
+            }
+        }
+        if ($null -ne $paidRoutingGuard.daily_usd -and [double]$paidRoutingGuard.daily_usd -ge $prDailyBudget) {
+            $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
+            $paidRoutingGuard.budget_reason = "daily paid budget exceeded: $($paidRoutingGuard.daily_usd) >= $prDailyBudget USD"
+        } elseif ($PaidRoutingSessionId -and $null -ne $paidRoutingGuard.session_usd -and [double]$paidRoutingGuard.session_usd -ge $prSessionBudget) {
+            $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
+            $paidRoutingGuard.budget_reason = "session paid budget exceeded: $($paidRoutingGuard.session_usd) >= $prSessionBudget USD"
+        } elseif ($PaidRoutingTaskId -and $null -ne $paidRoutingGuard.task_usd -and [double]$paidRoutingGuard.task_usd -ge $prTaskBudget) {
+            $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
+            $paidRoutingGuard.budget_reason = "task paid budget exceeded: $($paidRoutingGuard.task_usd) >= $prTaskBudget USD"
+        }
+        if ($prBudgetBlockPaid) { $reasons.Add("paid routing guard: $($paidRoutingGuard.budget_reason)") }
+    }
+
+    # Apply filter
+    $prKept = New-Object System.Collections.Generic.List[string]
+    $prBlocked = New-Object System.Collections.Generic.List[string]
+    foreach ($m in $ordered) {
+        $base = Get-BaseModelId $m
+        $blockReason = $null
+        if ($prEnforceRestricted) {
+            $hit = Test-PrModelRestricted $m
+            if ($hit) { $blockReason = "restricted_paid_route:$hit" }
+        }
+        if (-not $blockReason -and $prBudgetBlockPaid -and (Test-PrPaidModel $m)) {
+            $blockReason = "paid_budget_exceeded"
+        }
+        if ($blockReason) {
+            $prBlocked.Add($m)
+            $reasons.Add("paid routing guard: excluded $m ($blockReason)")
+        } else {
+            $prKept.Add($m)
+        }
+    }
+    if ($prBlocked.Count -gt 0) {
+        $ordered = $prKept
+        $paidRoutingGuard.blocked_models = @($prBlocked.ToArray())
+        $reasons.Add("paid routing guard: removed $($prBlocked.Count) candidate(s); $($ordered.Count) remain")
+    } else {
+        $reasons.Add('paid routing guard: no candidates blocked')
+    }
+} else {
+    $reasons.Add('paid routing guard disabled (-NoPaidRoutingGuard)')
+}
+
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
 if ($infReg) { $evidence.infinite_quota = if ($freeEvidence) { $freeEvidence } else { $infReg.retrieved_at } }
 if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
@@ -1659,6 +1859,7 @@ if ($ordered.Count -eq 0) {
         healthy_candidates = @()
         cooldown_state = $cooldownState
         deepseek_gate = $deepseekGateInfo
+        paid_routing_guard = $paidRoutingGuard
         checked_at = $checkedAt
     }
     Emit-Result $result
@@ -1712,6 +1913,7 @@ $result = [ordered]@{
     healthy_candidates = @($ordered.ToArray())
     cooldown_state = $cooldownState
     deepseek_gate = $deepseekGateInfo
+    paid_routing_guard = $paidRoutingGuard
     checked_at = $checkedAt
 }
 Emit-Result $result
