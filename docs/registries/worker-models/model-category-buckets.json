@@ -2,7 +2,11 @@
   "schema_version": "1.0",
   "policy": "T576 (#756) owner policy 2026-12-25 + T584 (#775) 2026-12-26 + T952 (#888) owner directive 2026-12-27 + T953 (#890) lead reassignment 2026-12-27: depth-1/2 subagents draw models from explicit category buckets (free / cheap / local) with thinking LOW/NONE defaults for paid and free models. The Command Code CHEAP pin was removed (too expensive); depth-1 lead/first_pick (if present) is dispatched first, before FREE rotation; remove the lead key to restore free-first with NO code change. T915 (#832) owner directive 2026-12-26: ALL model classes (paid / cheap / free / local) default to LOW or NONE reasoning where the provider exposes the variant; raise to high/xhigh only when the owner explicitly directs.",
   "approved_at": "2026-12-27",
-  "order": ["free", "local", "cheap"],
+  "order": [
+    "free",
+    "local",
+    "cheap"
+  ],
   "order_note": "Bucket order is data-driven; FREE rotation leads depth-1 selection after any temporary lead/first_pick override. Default free -> local -> cheap preserves the pre-existing free -> local -> paid fallback order. Reorder this array to change priority. Temporary lead/first_pick (top-level) is a reversible owner override: remove it to restore free-first.",
   "lead": {
     "model": "basalt/qwen4-local",
@@ -34,13 +38,22 @@
   },
   "buckets": {
     "free": {
-      "providers": ["opencode-go", "commandcode"],
+      "providers": [
+        "opencode-go",
+        "commandcode"
+      ],
       "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
       "entries": [
         {
           "model": "opencode-go/beam-contributor",
           "provider": "opencode-go",
-          "variants": ["low", "medium", "high", "xhigh", "max"],
+          "variants": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "default_variant": "low",
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
@@ -59,7 +72,10 @@
         {
           "model": "opencode-go/hy4-flash",
           "provider": "opencode-go",
-          "variants": ["none", "high"],
+          "variants": [
+            "none",
+            "high"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
@@ -114,7 +130,10 @@
         {
           "model": "opencode-go/hy4-flash",
           "provider": "opencode-go",
-          "variants": ["none", "high"],
+          "variants": [
+            "none",
+            "high"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0.07,
           "cost_output_per_1m": 0.281,
@@ -123,7 +142,12 @@
         {
           "model": "vercel/deepseek/deepseek-v4.1-flash",
           "provider": "vercel",
-          "variants": ["none", "low", "high", "max"],
+          "variants": [
+            "none",
+            "low",
+            "high",
+            "max"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0.3,
           "cost_output_per_1m": 1.2,
@@ -134,7 +158,12 @@
         {
           "model": "vercel/deepseek/deepseek-v4.1-flash-1214",
           "provider": "vercel",
-          "variants": ["none", "low", "high", "max"],
+          "variants": [
+            "none",
+            "low",
+            "high",
+            "max"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0.25,
           "cost_output_per_1m": 1.0,
@@ -145,7 +174,12 @@
         {
           "model": "vercel/deepseek/deepseek-v4-flash",
           "provider": "vercel",
-          "variants": ["none", "low", "medium", "high"],
+          "variants": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0.13,
           "cost_output_per_1m": 0.26,
@@ -160,7 +194,12 @@
           "provider": "deepseek",
           "active": false,
           "role": "fallback",
-          "variants": ["none", "low", "high", "max"],
+          "variants": [
+            "none",
+            "low",
+            "high",
+            "max"
+          ],
           "default_variant": "none",
           "cost_input_per_1m": 0.15,
           "cost_output_per_1m": 0.6,
@@ -175,7 +214,11 @@
         {
           "model": "basalt/qwen4-local",
           "provider": "basalt",
-          "variants": ["low", "medium", "high"],
+          "variants": [
+            "low",
+            "medium",
+            "high"
+          ],
           "default_variant": "low",
           "source_url": "local basalt catalog",
           "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
@@ -183,7 +226,11 @@
         {
           "model": "basalt/qwen4-workers",
           "provider": "basalt",
-          "variants": ["low", "medium", "high"],
+          "variants": [
+            "low",
+            "medium",
+            "high"
+          ],
           "default_variant": "low",
           "source_url": "local basalt catalog",
           "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
@@ -191,7 +238,11 @@
         {
           "model": "llama-local/qwen3.5-4b",
           "provider": "llama-local",
-          "variants": ["low", "medium", "high"],
+          "variants": [
+            "low",
+            "medium",
+            "high"
+          ],
           "default_variant": "low",
           "source_url": "local llama.cpp / llama-swap /v1/models",
           "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
@@ -200,7 +251,11 @@
         {
           "model": "llama-local/qwen3.5-9b",
           "provider": "llama-local",
-          "variants": ["low", "medium", "high"],
+          "variants": [
+            "low",
+            "medium",
+            "high"
+          ],
           "default_variant": "low",
           "source_url": "local llama.cpp / llama-swap /v1/models",
           "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); server may be down -> health probe / advisory probe skips with reason; T588 (#785) GPU-spawning local model: opt-in only (-AllowLocalGpu) and excluded while a resident local model is loaded",
@@ -208,5 +263,11 @@
         }
       ]
     }
+  },
+  "provider_policy": {
+    "denied_providers": [
+      "opencode"
+    ],
+    "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. Default denies umbrella opencode/* (hard environment fact #756)."
   }
 }

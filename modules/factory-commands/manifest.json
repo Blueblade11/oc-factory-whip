@@ -11,6 +11,11 @@
   ],
   "files": [
     {
+      "src": "commands/model-config.md",
+      "dest": "commands/model-config.md",
+      "sha256": "0CCD081CB4A97F8431EAFAE1050FB536485BDAF3A1D21AA7AA658FE160726CB1"
+    },
+    {
       "src": "commands/pause.md",
       "dest": "commands/pause.md",
       "sha256": "0704409F889E6CDE8A139278A62EA786E9334A47F40F71085E72021D4CE7D590"

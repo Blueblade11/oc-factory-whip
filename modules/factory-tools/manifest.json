@@ -97,6 +97,11 @@
       "sha256": "A29354B2A65DB52D69E9C78AE10181ECE1BE49878F87AB90237DFFE75BFDF0FB"
     },
     {
+      "src": "tools/dispatch-model-string.ps1",
+      "dest": "tools/dispatch-model-string.ps1",
+      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
+    },
+    {
       "src": "tools/docs-linter-tests.ps1",
       "dest": "tools/docs-linter-tests.ps1",
       "sha256": "235E60F998CB6F4B529DAD3DD305AFF3D2FE9586FDA3D61C777416C89EFEF7B7"
@@ -387,9 +392,19 @@
       "sha256": "4A4818FB7EC3E87FA92FFE626B1D1783B78D22A0E247CE9DA14DA70231B71DAF"
     },
     {
+      "src": "tools/worker-model-config-tests.ps1",
+      "dest": "tools/worker-model-config-tests.ps1",
+      "sha256": "A3D2B5247FCC0BF76550C4A0EF73D27DE49869065FA55F3EA6D169354ED62B20"
+    },
+    {
+      "src": "tools/worker-model-config.ps1",
+      "dest": "tools/worker-model-config.ps1",
+      "sha256": "DE16E9AE7655E982263BED63C3520F040F60AD4B90B300529B711E29EE9424C6"
+    },
+    {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "5EB89C0A19A26C1E803BDBAA313EF1B2412837F9C41C629C11790E68D51EDB72"
+      "sha256": "EF61E1C3BC995DFC2C4E44A965D8F53BCE8C8B8A83AAF3D28F11A707BC9BF1BE"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
@@ -410,11 +425,6 @@
       "src": "tools/z-delegation-gate.ps1",
       "dest": "tools/z-delegation-gate.ps1",
       "sha256": "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
-    },
-    {
-      "src": "tools/dispatch-model-string.ps1",
-      "dest": "tools/dispatch-model-string.ps1",
-      "sha256": "EE11D242F4FA284685993541B13A211DCEEDA8198D90295C1663E53927C0C4DE"
     }
   ]
 }
