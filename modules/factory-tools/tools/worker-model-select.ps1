@@ -757,6 +757,46 @@ function Get-FreeBucketVariantMap {
     }
     return $map
 }
+function Get-WorkerQuarantineModels {
+    # T968 (#927): data-driven worker-role quarantine. Models listed here are
+    # excluded from worker-model-select rotation/fallback (worker dispatch) until
+    # they pass a bounded worker-role usability test. Catalog/registry eligibility
+    # is unchanged; re-enable by removing the entry from model-category-buckets.json.
+    # Read-only: consults the already-loaded buckets object, or falls back to the
+    # buckets file on disk so quarantine applies even when category-buckets mode is off.
+    $out = New-Object System.Collections.Generic.List[string]
+    $src = $categoryBuckets
+    if (-not $src) {
+        $bucketCandidate = if ($CategoryBucketsPath) { $CategoryBucketsPath } else { Join-Path $RegistryDir 'model-category-buckets.json' }
+        if (Test-Path -LiteralPath $bucketCandidate -PathType Leaf) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($bucketCandidate)
+                if (-not [string]::IsNullOrWhiteSpace($raw)) { $src = $raw | ConvertFrom-Json }
+            } catch { $src = $null }
+        }
+    }
+    if (-not $src) { return ,$out }
+    $q = Get-JsonPropertyValue $src 'worker_quarantine'
+    if (-not $q) { return ,$out }
+    foreach ($m in @(Get-JsonPropertyValue $q 'models')) {
+        $id = [string](Get-JsonPropertyValue $m 'model')
+        if (-not $id) { $id = [string]$m }
+        $id = $id.Trim()
+        if ($id -and -not ($out -contains $id)) { $out.Add($id) }
+    }
+    return ,$out
+}
+
+function Test-WorkerQuarantinedModel {
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
+    $base = Get-BaseModelId $ModelId
+    foreach ($q in @(Get-WorkerQuarantineModels)) {
+        if ($q -eq $ModelId -or $q -eq $base) { return $true }
+    }
+    return $false
+}
+
 function Get-LeadBucketModels {
     # T590/#786 temporary owner override: optional top-level "lead" / "first_pick"
     # (object or list) naming a model to emit FIRST at depth 1, before the FREE
@@ -1212,6 +1252,9 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
             if ($freeBucketProviders.Count -gt 0 -and ($freeBucketProviders -notcontains $entryProvider)) { continue }
         } elseif ($freeProviders.Count -gt 0 -and ($freeProviders -notcontains $entryProvider)) { continue }
         if ($ExcludeModel -contains $id) { continue }
+        # T968 (#927): worker-role quarantine (data-driven). Exclude before freshness/
+        # rotation so a quarantined model cannot enter the worker fallback chain.
+        if (Test-WorkerQuarantinedModel $id) { $reasons.Add("$id omitted from rotation: worker-quarantined (model-category-buckets.json worker_quarantine; T968/#927)"); continue }
         $ts = $e.last_verified_at
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
@@ -1377,6 +1420,9 @@ function Add-ChainCandidate {
         }
     }
     if (($ExcludeModel -contains $ModelId) -or ($ExcludeModel -contains $base)) { $reasons.Add("$ModelId excluded by -ExcludeModel"); return }
+    # T968 (#927): worker-quarantine (data-driven). Applies to all categories so a
+    # quarantined model can never enter the worker fallback chain.
+    if (Test-WorkerQuarantinedModel $ModelId) { $reasons.Add("$ModelId excluded: worker-quarantined (model-category-buckets.json worker_quarantine; T968/#927)"); return }
     if ($ExcludeLocalModels -and ((Test-LocalModelId $ModelId) -or $Category -eq 'local')) { $reasons.Add("$ModelId excluded by -ExcludeLocalModels (local provider)"); return }
     # T588 (#785): deterministic resident safeguard. GPU-spawning local candidates
     # are opt-in only and residency-safe; a candidate that would replace a loaded
