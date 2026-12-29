@@ -269,5 +269,14 @@
       "opencode"
     ],
     "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. Default denies umbrella opencode/* (hard environment fact #756)."
+  },
+  "worker_quarantine": {
+    "note": "Models excluded from worker-model-select rotation/fallback (worker-role dispatch) until each passes a bounded worker-role usability test (short brief -> edits landed -> summary under reply cap). Catalog eligibility/registry facts unchanged; re-enable by removing the entry.",
+    "models": [
+      {
+        "model": "commandcode/stealth/crux-alpha:free",
+        "reason": "T968/#927: 3/3 subagent dispatches in 2026-12-28 d2f-cutover errored (output-token truncation x2, cancelled x1) with zero edits landed; quarantined from worker-role dispatch until fresh bounded usability evidence exists."
+      }
+    ]
   }
 }

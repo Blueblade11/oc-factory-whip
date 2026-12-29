@@ -13,7 +13,7 @@ entries are not dropped by pin validation or health gating.
 | `commandcode/recursive/flint-v1.1:free` | Flint 1.1 | 262,144 | free tier |
 | `commandcode/reflection/beam-contributor:free` | Beam 1.0 Contributor | 1,048,576 | free tier |
 | `commandcode/stealth/glyph-cluster:free` | Glyph Cluster | 256,000 | free tier |
-| `commandcode/stealth/crux-alpha:free` | Crux Alpha | 1,048,576 | free only until 00:00 UTC 2026-01-05 |
+| `commandcode/stealth/crux-alpha:free` | Crux Alpha | 1,048,576 | **WORKER-QUARANTINED (T968/#927, 2026-12-29)** - 3/3 d2f-cutover subagent dispatches errored (output-token truncation x2, cancelled x1) with zero edits landed; excluded from worker-model-select rotation/fallback until a bounded worker-role usability test passes (short brief -> edits landed -> summary under reply cap). Catalog/registry eligibility unchanged; free-until 2026-01-05. |
 
 All 4 are `eligible` and fresh in `infinite-quota-registry.json` (evidence `free tier (:free id) - $0
 per request`, `source_urls: ["https://api.commandcode.ai/provider/v1/models"]`) and listed in
@@ -61,3 +61,17 @@ Do **NOT** register a live task in T584; these are deployment-only instructions.
 
 See [`worker-model-allocation.md`](worker-model-allocation.md) for the dispatch chains and
 [`../registries/worker-models/README.md`](../registries/worker-models/README.md) for registry files.
+
+
+## Worker-role usability verdict (T968/#927, 2026-12-29)
+
+Vetting matrix record (per #921 "Command Code GOAT free models: worker-role usability"):
+
+| Model | implementer | general | verifier | explorer | Verdict |
+|---|---|---|---|---|---|
+| commandcode/recursive/flint-v1.1:free | unproven (no worker-role evidence in this change) | unproven | unproven | unproven | remains in rotation (catalog-eligible) |
+| commandcode/reflection/beam-contributor:free | unproven | unproven | unproven | unproven | remains in rotation |
+| commandcode/stealth/glyph-cluster:free | unproven | unproven | unproven | unproven | remains in rotation |
+| commandcode/stealth/crux-alpha:free | **FAIL** (d2f S1: truncation, 0 edits) | **FAIL** (d2f S3: truncation, 0 edits; S2 cancelled before landing) | unproven | unproven | **QUARANTINED** from worker dispatch (selector excludes; see model-category-buckets.json worker_quarantine) |
+
+Evidence: issue #927 (2026-12-28 d2f-cutover dispatch). Re-enable only with fresh worker-role evidence.
