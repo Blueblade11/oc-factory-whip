@@ -10,6 +10,10 @@
     task. Canonical LF/UTF-8-no-BOM JSON at
     orchestration/state/agent-fallback-ledger.json. Never kills processes or
     mutates the task board. Verbs: record, swap, close, audit.
+
+    D-224 audit trail (#1064): every record/swap appends to the entry's `swaps`
+    history ({at, action, fromModel, toModel, reason, sessionId}) so each swap
+    logs model, reason and timestamp; `audit` reports swaps per active entry.
 #>
 [CmdletBinding()]
 param(
@@ -87,7 +91,20 @@ if ($null -ne $loaded -and $null -ne $loaded.entries) {
     foreach ($p in $loaded.entries.PSObject.Properties) {
         $h = @{}
         foreach ($vp in $p.Value.PSObject.Properties) {
-            $h[$vp.Name] = if ($vp.Value -is [System.Array]) { @($vp.Value | ForEach-Object { [string]$_ }) } else { $vp.Value }
+            if ($vp.Name -eq 'swaps' -and $vp.Value -is [System.Array]) {
+                # Preserve the per-swap audit history as objects, not strings.
+                $hist = New-Object System.Collections.Generic.List[object]
+                foreach ($item in @($vp.Value)) {
+                    if ($null -eq $item) { continue }
+                    $row = @{}
+                    foreach ($ip in $item.PSObject.Properties) { $row[[string]$ip.Name] = $ip.Value }
+                    $hist.Add($row)
+                }
+                $h[$vp.Name] = $hist.ToArray()
+            }
+            else {
+                $h[$vp.Name] = if ($vp.Value -is [System.Array]) { @($vp.Value | ForEach-Object { [string]$_ }) } else { $vp.Value }
+            }
         }
         $entries[[string]$p.Name] = $h
     }
@@ -103,10 +120,12 @@ switch ($Action) {
             @($FallbackChain | ForEach-Object { ([string]$_ -split ',') } | ForEach-Object { $_.Trim("'","`"",' ') } | Where-Object { $_ })
         } else { Get-DefaultChain }
         $first = if ($Model) { $Model } elseif ($chain.Count -gt 0) { $chain[0] } else { '' }
+        $recordReason = if ($Reason) { $Reason } else { 'initial dispatch' }
         $entries[$TaskId] = @{
             taskId = $TaskId; sessionId = $SessionId; worktree = ''
             originalModel = $first; attemptedModels = @($first); fallbackChain = $chain
             nextModel = ''; status = 'active'; recordedAt = $stamp; updatedAt = $stamp
+            swaps = @(@{ at = $stamp; action = 'record'; fromModel = ''; toModel = $first; reason = $recordReason; sessionId = $SessionId })
         }
         Save-Ledger $LedgerPath $entries $stamp
         Write-Output "recorded $TaskId -> $SessionId (model=$first, chain=$($chain -join ','))"
@@ -124,13 +143,20 @@ switch ($Action) {
             Write-Output "ESCALATION REQUIRED: D-224 fallback_chain exhausted for task '$TaskId' ($($attempted -join ',')). Do NOT spawn a duplicate worker - ask owner or reopen with explicit escalation."
             exit 3
         }
+        $prevModel = ''
+        if (@($attempted).Count -gt 0) { $prevModel = [string]@($attempted)[@($attempted).Count - 1] }
         $attempted += $next
         $e.attemptedModels = @($attempted)
         $e.nextModel = $next
         $e.status = 'swapped'
         $e.updatedAt = $stamp
         $e.lastSwapAt = $stamp
+        $swapReason = if ($Reason) { $Reason } else { 'model swap' }
         if ($Reason) { $e.lastReason = $Reason }
+        $history = New-Object System.Collections.Generic.List[object]
+        foreach ($sw in @($e.swaps)) { if ($null -ne $sw) { $history.Add($sw) } }
+        $history.Add(@{ at = $stamp; action = 'swap'; fromModel = $prevModel; toModel = $next; reason = $swapReason; sessionId = [string]$e.sessionId })
+        $e.swaps = $history.ToArray()
         $entries[$TaskId] = $e
         Save-Ledger $LedgerPath $entries $stamp
         Write-Output "D-224 SAME-SESSION SWAP (no new worker):"
@@ -154,7 +180,7 @@ switch ($Action) {
         $staleSlots = @($slots | Where-Object { $activeIds -notcontains [string]$_.task_id } | ForEach-Object { [string]$_.task_id } | Sort-Object)
         $missingSlots = @($active | Where-Object { @($slots | Where-Object { [string]$_.task_id -eq [string]$_.taskId }).Count -eq 0 } | ForEach-Object { [string]$_.taskId } | Sort-Object)
         $activeReport = @($active | ForEach-Object {
-            [ordered]@{ taskId=$_.taskId; sessionId=$_.sessionId; status=$_.status; nextModel=$_.nextModel; attemptedModels=@($_.attemptedModels) }
+            [ordered]@{ taskId=$_.taskId; sessionId=$_.sessionId; status=$_.status; nextModel=$_.nextModel; attemptedModels=@($_.attemptedModels); swapCount=@($_.swaps).Count; swaps=@($_.swaps) }
         })
         $report = [ordered]@{
             at = $stamp; activeSessions = $active.Count; budgetSlots = $slots.Count
