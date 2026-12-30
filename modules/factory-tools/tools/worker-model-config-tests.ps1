@@ -10,6 +10,12 @@ function Assert { param([string]$Name,[bool]$Cond,[string]$Detail='')
 
 $work = Join-Path $env:TEMP ('wmc-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic home (T1105 integration): keep the host OpenCode spend DB out of the
+# selector invocations so the paid-routing budget guard cannot trip or write
+# the repo paid-spend ledger.
+$origUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 try {
     # fixtures
     $regDir = Join-Path $work 'reg'
@@ -61,7 +67,9 @@ try {
 
     function Run-Cfg {
         param([string[]]$ArgList, [switch]$ExpectFail)
-        $out = & pwsh -NoLogo -NoProfile -File $script @ArgList 2>&1
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $out = & pwsh -NoLogo -NoProfile -File $script @ArgList 2>&1 } finally { $ErrorActionPreference = $prevEap }
         $code = $LASTEXITCODE
         $txt = ($out | ForEach-Object { [string]$_ }) -join "`n"
         return [pscustomobject]@{ exit_code=$code; text=$txt }
@@ -310,6 +318,7 @@ try {
     Assert 'T18 D2 error indicates commit failure/rollback' ($r.text -match 'commit failed|rolled back|no partial state|manual recovery')
 
 } finally {
+    $env:USERPROFILE = $origUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

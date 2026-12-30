@@ -368,9 +368,10 @@ try {
     $selectModule = Join-Path $repoModulesRoot 'factory-tools\tools\worker-model-select.ps1'
     $selectProfile = Join-Path $work 'select-host-profile.json'
     [System.IO.File]::WriteAllText($selectProfile, '{ "schema_version": "1.0", "name": "layout-test", "chains": { "depth2": ["layout-test/model-a", "layout-test/model-b"] } }')
-    $selShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectOld -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile 2>&1 | Out-String
+    $paidHermetic = @('-PaidRoutingDbPath', (Join-Path $work 'no-paid-db.sqlite'), '-PaidSpendLedgerPath', (Join-Path $work 'sel-paid-ledger.json'))
+    $selShim = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectOld -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile @paidHermetic 2>&1 | Out-String
     $selShimCode = $LASTEXITCODE
-    $selDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectModule -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile 2>&1 | Out-String
+    $selDirect = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $selectModule -Depth 2 -SkipLocalProbe -HostProfilePath $selectProfile @paidHermetic 2>&1 | Out-String
     $selDirectCode = $LASTEXITCODE
     Assert 'P7 worker-model-select shim: exit 0' ($selShimCode -eq 0) "exit=$selShimCode"
     Assert 'P8 worker-model-select shim exit matches module' ($selShimCode -eq $selDirectCode)

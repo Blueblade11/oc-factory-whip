@@ -685,7 +685,8 @@ Assert 'T576 LOCAL bucket contains basalt/qwen4-local + basalt/qwen4-workers + l
 Assert 'T576 FREE bucket opencode-go entries unchanged' ((@($freeShipped | Where-Object { $_ -like 'opencode-go/*' }) -join ',') -eq 'opencode-go/beam-contributor,opencode-go/iceman-contributor-free') "got=$($freeShipped -join ',')"
 Assert 'T576 FREE bucket carries opencode/hy4-flash-free (T987/T1087)' (($freeShipped -contains 'opencode/hy4-flash-free') -and -not ($freeShipped -contains 'opencode-go/hy4-flash')) "got=$($freeShipped -join ',')"
 Assert 'T584 FREE bucket includes the 4 commandcode free entries' ((@($freeShipped | Where-Object { $_ -like 'commandcode/*' } | Sort-Object) -join ',') -eq ((@('commandcode/recursive/flint-v1.1:free','commandcode/reflection/beam-contributor:free','commandcode/stealth/glyph-cluster:free','commandcode/stealth/crux-alpha:free') | Sort-Object) -join ',')) "got=$($freeShipped -join ',')"
-Assert 'T576 shipped bucket file lists opencode/hy4-flash-free and no opencode-go/hy4-flash' (($bucketFileText -match '"model"\s*:\s*"opencode/hy4-flash-free"') -and -not ($bucketFileText -match '"model"\s*:\s*"opencode-go/hy4-flash"'))
+$bucketsShippedText = (ConvertTo-Json -InputObject $bucketShipped.buckets -Depth 30)
+Assert 'T576 shipped bucket entries list opencode/hy4-flash-free and no opencode-go/hy4-flash' (($bucketsShippedText -match '"model"\s*:\s*"opencode/hy4-flash-free"') -and -not ($bucketsShippedText -match '"model"\s*:\s*"opencode-go/hy4-flash"'))
 Assert 'T584 shipped bucket free providers are opencode-go + commandcode + opencode' ((@($bucketShipped.buckets.free.providers) -join ',') -eq 'opencode-go,commandcode,opencode') "got=$((@($bucketShipped.buckets.free.providers) -join ','))"
 $bucketShippedRaw = [System.IO.File]::ReadAllText((Join-Path $shippedRegDir 'model-category-buckets.json'))
 Assert 'T952/T953 shipped bucket lead is basalt/qwen4-local (no first_pick)' ($bucketShipped.lead.model -eq 'basalt/qwen4-local' -and $null -eq $bucketShipped.first_pick)
@@ -696,7 +697,7 @@ Assert 'T952 shipped registry has no glm-5.3 entry' (@($shippedInf.entries | Whe
 # depth 1 with buckets: temporary lead/first_pick (T590/#786; T953/#890 -> basalt/qwen4-local#low) -> free rotation -> local -> cheap
 # T588 (#785): GPU-spawning local bucket entries are opt-in (-AllowLocalGpu);
 # the localHealthy fixture reports no loaded resident, so the opt-in is allowed.
-$selCat = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat1.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat1.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -NoRotationAdvance | ConvertFrom-Json)
+$selCat = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-cat1.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\cat1.json') -LocalModelsFixturePath $localHealthy -PaidRoutingDbPath (Join-Path $work 'no-paid-db.sqlite') -PaidSpendLedgerPath (Join-Path $work 'paid-ledger-t576.json') -AllowLocalGpu -NoRotationAdvance | ConvertFrom-Json)
 Assert 'T576 depth1 bucket selector exits 0' ($LASTEXITCODE -eq 0)
 Assert 'T953 depth1 selected lead basalt/qwen4-local#low first' ($selCat.selected_model -eq 'basalt/qwen4-local#low') "got=$($selCat.selected_model)"
 Assert 'T953 depth1 selected_category is lead' ($selCat.selected_category -eq 'lead') "got=$($selCat.selected_category)"

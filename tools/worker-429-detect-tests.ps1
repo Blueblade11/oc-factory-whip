@@ -2,6 +2,15 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'worker-429-detect.ps1')
 
+# Hermetic home (T1105 integration): keep the host OpenCode spend DB and repo
+# rotation state out of the selector invocation triggered by Classify-Failure.
+$origUserProfile = $env:USERPROFILE
+$origRotationState = $env:WORKER_ROTATION_STATE_PATH
+$fakeHome = Join-Path $env:TEMP ('worker-429-home-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -ItemType Directory -Force -Path $fakeHome | Out-Null
+$env:USERPROFILE = $fakeHome
+$env:WORKER_ROTATION_STATE_PATH = Join-Path $fakeHome 'rotation.json'
+
 $pass = 0; $fail = 0
 function Assert-True($cond, $msg) { if ($cond) { $script:pass++ } else { $script:fail++; Write-Host "FAIL: $msg" } }
 
@@ -67,4 +76,6 @@ Assert-True ($iev.Count -ge 1) 'integration: event recorded via wired path'
 Write-Host "PASS=$pass FAIL=$fail"
 if (Test-Path $journal) { Remove-Item $journal }
 if (Test-Path $ijournal) { Remove-Item $ijournal }
+$env:USERPROFILE = $origUserProfile
+$env:WORKER_ROTATION_STATE_PATH = $origRotationState
 if ($fail -gt 0) { exit 1 } else { exit 0 }
