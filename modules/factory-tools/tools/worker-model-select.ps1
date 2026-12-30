@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Dispatch-time selector for worker model allocation: free-model rotation plus a
     host-profile-driven fallback chain (portable; no host identity in this file).
@@ -290,7 +290,11 @@ if (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) {
     $profileExplicit = $true
 }
 if (-not $profilePath) {
-    $homeDir = $HOME
+    # T1104: prefer USERPROFILE so a test/CI harness that isolates the home via
+    # USERPROFILE is honoured on Windows PowerShell 5.1 too ($HOME is fixed at
+    # startup there and cannot be overridden from inside a process).
+    $homeDir = $env:USERPROFILE
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = $HOME }
     if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
     $profileCandidates = @(
         (Join-Path $repoRoot 'docs\host-profiles\host-profile.json'),
@@ -1123,6 +1127,7 @@ if ($circuitsDirty) {
 # --- rate-limit cooldown state (advisory; corrupt/unreadable is ignored without blocking dispatch) ---
 if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
 $cooling = @{}
+$softCooling = @{}
 try {
     if (Test-Path -LiteralPath $CooldownStatePath) {
         $cdRaw = [System.IO.File]::ReadAllText($CooldownStatePath)
@@ -1134,10 +1139,24 @@ try {
                     if ($until -and $until -gt $utc) { $cooling[[string]$p.Name] = $until }
                 }
             }
+            # T1104: soft/one-shot backoff records from non-corroborated 429s.
+            # Honoured for selection only when blocks_selection is true (the
+            # last-routable guard writes blocks_selection=false so that model
+            # stays selectable).
+            if ($cdObj.soft_backoffs) {
+                foreach ($p in $cdObj.soft_backoffs.PSObject.Properties) {
+                    $blocks = $true
+                    if ($p.Value -and $p.Value.PSObject.Properties['blocks_selection']) { $blocks = [bool]$p.Value.blocks_selection }
+                    if (-not $blocks) { continue }
+                    $sUntil = ConvertTo-UtcOrNull $p.Value.soft_backoff_until
+                    if ($sUntil -and $sUntil -gt $utc) { $softCooling[[string]$p.Name] = $sUntil }
+                }
+            }
         }
     }
 } catch {
     $cooling = @{}
+    $softCooling = @{}
     $reasons.Add("cooldown state unreadable; ignored ($CooldownStatePath)")
 }
 
@@ -1478,6 +1497,10 @@ function Add-ChainCandidate {
     if ($cooling.ContainsKey($ModelId) -or $cooling.ContainsKey($base)) {
         $until = if ($cooling.ContainsKey($ModelId)) { $cooling[$ModelId] } else { $cooling[$base] }
         $reasons.Add("$ModelId cooling off until $(Iso $until) (rate limited); skipped"); return
+    }
+    if ($softCooling.ContainsKey($ModelId) -or $softCooling.ContainsKey($base)) {
+        $sUntil = if ($softCooling.ContainsKey($ModelId)) { $softCooling[$ModelId] } else { $softCooling[$base] }
+        $reasons.Add("$ModelId soft backoff until $(Iso $sUntil) (single-session 429 not corroborated; T1104); skipped"); return
     }
     if (-not $deepseekAllowed -and (Test-DeepSeekModelId $base)) {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
@@ -1869,7 +1892,7 @@ finally:
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
 if ($infReg) { $evidence.infinite_quota = if ($freeEvidence) { $freeEvidence } else { $infReg.retrieved_at } }
 if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
-$cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object) }
+$cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object); soft_active = @($softCooling.Keys | Sort-Object) }
 $residentConflictInfo = [ordered]@{
     checked        = [bool]$residencyChecked
     endpoint       = $effectiveLocalUrl
@@ -1878,6 +1901,160 @@ $residentConflictInfo = [ordered]@{
     excluded       = @($residentConflictExcluded.ToArray())
     reason         = $(if ($residentConflictReasons.Count -gt 0) { ($residentConflictReasons.ToArray() -join '; ') } else { $null })
 }
+
+# --- T1104 fail-open: a fully cooled/excluded chain must not return null while
+# a resident local or verified-ZDR model exists (0-token deterministic fallback).
+# Candidate derivation is data-driven (buckets + host profile local providers):
+# no host identity is hardcoded in this shipped tool.
+$failOpenInfo = [ordered]@{ used = $false; model = $null; category = $null; reason = $null }
+if ($ordered.Count -eq 0) {
+    $failOpenModel = $null
+    $failOpenCategory = $null
+    $failOpenReason = $null
+    $localCandidates = New-Object System.Collections.Generic.List[string]
+    if ($ExcludeLocalModels) {
+        $reasons.Add('fail-open skipped: local models excluded (-ExcludeLocalModels)')
+    } else {
+        $localBaseSet = @{}
+        foreach ($e in (Get-BucketEntries 'local')) {
+            if (-not $e.model) { continue }
+            if (-not $e.active -and -not $AllowStandaloneDeepseek) { continue }
+            $em = Format-BucketCandidate ([string]$e.model) ([string]$e.default_variant)
+            $eb = Get-BaseModelId $em
+            if ($eb) { $localBaseSet[$eb] = $true }
+            if (-not ($localCandidates -contains $em)) { $localCandidates.Add($em) }
+        }
+        $slotSets = @()
+        $slotSets += ,@(Get-ProfileChain 'depth1')
+        $slotSets += ,@(Get-ProfileChain 'depth2')
+        $slotSets += ,@(Get-ProfileChain 'escalation')
+        foreach ($slotSet in $slotSets) {
+            foreach ($slot in $slotSet) {
+                if (-not $slot) { continue }
+                $sb = Get-BaseModelId ([string]$slot)
+                if (-not $sb) { continue }
+                $sp = Get-ProviderKeyFromModel $sb
+                $isLocalSlot = ($localProviders.Count -gt 0 -and ($localProviders -contains $sp)) -or $localBaseSet.ContainsKey($sb) -or (Test-LocalModelId $sb)
+                if (-not $isLocalSlot) { continue }
+                $em = [string]$slot
+                if ($categoryBucketsEnabled -and -not (Get-VariantOfModel $em)) {
+                    $dv = Get-BucketDefaultVariantForBase $sb
+                    if ($dv) { $em = Format-BucketCandidate $em $dv }
+                }
+                if (-not ($localCandidates -contains $em)) { $localCandidates.Add($em) }
+            }
+        }
+        foreach ($localModel in $localCandidates) {
+            $baseLocal = Get-BaseModelId $localModel
+            if (($ExcludeModel -contains $localModel) -or ($ExcludeModel -contains $baseLocal)) {
+                $reasons.Add("fail-open skipped for ${localModel}: excluded by -ExcludeModel"); continue
+            }
+            if (Test-WorkerQuarantinedModel $localModel) {
+                $reasons.Add("fail-open skipped for ${localModel}: worker-quarantined"); continue
+            }
+            if (Test-UmbrellaOpencodeModel $localModel) {
+                $reasons.Add("fail-open skipped for ${localModel}: umbrella provider rejected"); continue
+            }
+            if ($localReachable -eq $false) {
+                $reasons.Add("fail-open skipped for ${localModel}: local endpoint unreachable per advisory probe"); continue
+            }
+            $localKind = Get-LocalCandidateKind $localModel
+            if ($localKind -eq 'gpu-local') {
+                if (-not $AllowLocalGpu -or -not $residencyChecked) {
+                    $reasons.Add("fail-open skipped for ${localModel}: GPU-local candidate requires -AllowLocalGpu and verified residency"); continue
+                }
+                if (@($loadedResidentIds).Count -gt 0) {
+                    $reasons.Add("fail-open skipped for ${localModel}: loaded resident '$([string](@($loadedResidentIds)[0]))' blocks GPU-local spawn"); continue
+                }
+            } elseif ($localKind -eq 'resident' -and $residencyChecked -and (@($loadedResidentIds).Count -gt 0)) {
+                $matchesResident = $false
+                foreach ($rid in @($loadedResidentIds)) {
+                    if ($rid -and (($baseLocal -ieq $rid) -or ($baseLocal -match ('/' + [regex]::Escape($rid) + '$')))) { $matchesResident = $true }
+                }
+                if (-not $matchesResident) {
+                    $reasons.Add("fail-open skipped for ${localModel}: loaded resident '$([string](@($loadedResidentIds)[0]))' would be replaced"); continue
+                }
+            }
+            if (-not $deepseekAllowed -and (Test-DeepSeekModelId $baseLocal)) {
+                $reasons.Add("fail-open skipped for ${localModel}: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))"); continue
+            }
+            $provLocal = Get-ProviderKeyFromModel $baseLocal
+            $cLocal = Get-CircuitRecord $provLocal
+            if ($cLocal.state -eq 'open') {
+                $reasons.Add("fail-open skipped for ${localModel}: $provLocal circuit OPEN"); continue
+            }
+            $gateBlocked = $false
+            foreach ($gateKey in $providerGateMap.Keys) {
+                $gatedProviders = @($providerGateMap[$gateKey])
+                if ($gatedProviders -notcontains $provLocal) { continue }
+                $h = if ($providerHealth.Contains($gateKey)) { $providerHealth[$gateKey] } else { $null }
+                if ($SkipLocalProbe -or $ExcludeLocalModels) { continue }
+                if ($null -eq $h -or $h.healthy -ne $true) {
+                    $reasons.Add("fail-open skipped for ${localModel}: health probe '$gateKey' unhealthy"); $gateBlocked = $true; break
+                }
+            }
+            if ($gateBlocked) { continue }
+            if ($paidRoutingGuard -and $paidRoutingGuard.Contains('blocked_models')) {
+                $prBlocked = @($paidRoutingGuard.blocked_models)
+                if (($prBlocked -contains $localModel) -or ($prBlocked -contains $baseLocal)) {
+                    $reasons.Add("fail-open skipped for ${localModel}: paid routing guard blocked"); continue
+                }
+            }
+            $failOpenModel = $localModel
+            $failOpenCategory = 'local'
+            $failOpenReason = "fail-open (T1104): all candidates cooled/excluded; falling back to resident local $localModel"
+            break
+        }
+    }
+    if (-not $failOpenModel -and $RegistryDir) {
+        # verified-ZDR registry entry (data-driven; never assumed)
+        $regPathZ = Join-Path $RegistryDir 'infinite-quota-registry.json'
+        if (Test-Path -LiteralPath $regPathZ) {
+            try {
+                $regObjZ = [System.IO.File]::ReadAllText($regPathZ) | ConvertFrom-Json
+                $maxAgeZ = 7
+                if ($regObjZ.max_age_days) { $maxAgeZ = [int]$regObjZ.max_age_days }
+                foreach ($e in @($regObjZ.entries)) {
+                    if (-not $e) { continue }
+                    if ([string]$e.eligibility_status -ne 'eligible') { continue }
+                    if ($e.type -and [string]$e.type -ne 'chat') { continue }
+                    $isZdr = $false
+                    if ($e.PSObject.Properties['zdr'] -and [bool]$e.zdr) { $isZdr = $true }
+                    if ($e.PSObject.Properties['zero_data_retention'] -and [bool]$e.zero_data_retention) { $isZdr = $true }
+                    if ([string]$e.reliability_notes -match 'zdr\s*=\s*true') { $isZdr = $true }
+                    if (-not $isZdr) { continue }
+                    $mid = [string]$e.model_id; $prov = [string]$e.provider
+                    if (-not $mid -or -not $prov) { continue }
+                    $zid = "$prov/$mid"
+                    $zbase = Get-BaseModelId $zid
+                    if (($ExcludeModel -contains $zid) -or ($ExcludeModel -contains $zbase)) { continue }
+                    if (Test-WorkerQuarantinedModel $zid) { continue }
+                    if ($ExcludeLocalModels -and (Test-LocalModelId $zid)) { continue }
+                    if ($paidRoutingGuard -and $paidRoutingGuard.Contains('blocked_models')) {
+                        $prBlocked = @($paidRoutingGuard.blocked_models)
+                        if (($prBlocked -contains $zid) -or ($prBlocked -contains $zbase)) { continue }
+                    }
+                    $ts = if ($e.last_verified_at) { $e.last_verified_at } else { $e.retrieved_at }
+                    if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAgeZ)) { continue }
+                    $failOpenModel = $zid
+                    $failOpenCategory = 'zdr'
+                    $failOpenReason = "fail-open (T1104): all candidates cooled/excluded; falling back to verified-ZDR $zid"
+                    break
+                }
+            } catch {
+                $reasons.Add("fail-open ZDR scan failed: $($_.Exception.Message)")
+            }
+        }
+    }
+    if ($failOpenModel) {
+        $ordered.Add($failOpenModel)
+        $foBase = Get-BaseModelId $failOpenModel
+        if (-not $modelCategory.ContainsKey($foBase)) { $modelCategory[$foBase] = $failOpenCategory }
+        $reasons.Add($failOpenReason)
+        $failOpenInfo = [ordered]@{ used = $true; model = $failOpenModel; category = $failOpenCategory; reason = $failOpenReason }
+    }
+}
+
 
 if ($ordered.Count -eq 0) {
     $reasons.Add('no eligible worker model - escalate to Oscar/owner')
@@ -1898,6 +2075,7 @@ if ($ordered.Count -eq 0) {
         tier = 'none'
         rotation_index = $null
         rotation_count = 0
+        fail_open = $failOpenInfo
         reasons = @($reasons)
         registry_evidence_timestamps = $evidence
         local_availability = $localSnapshot
@@ -1952,6 +2130,7 @@ $result = [ordered]@{
     tier = Get-Tier $selected
     rotation_index = $rotationIndex
     rotation_count = $freeCandidates.Count
+    fail_open = $failOpenInfo
     reasons = @($reasons)
     registry_evidence_timestamps = $evidence
     local_availability = $localSnapshot
