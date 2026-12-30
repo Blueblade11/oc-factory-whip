@@ -22,8 +22,7 @@
     "verifier": {
       "free_rotation": [
         "opencode-go/iceman-contributor-free",
-        "opencode-go/beam-contributor#low",
-        "opencode-go/hy4-flash#none"
+        "opencode-go/beam-contributor#low"
       ],
       "local_fallback": [
         "basalt/qwen4-local#low"
@@ -33,8 +32,7 @@
     "explorer": {
       "free_rotation": [
         "opencode-go/iceman-contributor-free",
-        "opencode-go/beam-contributor#low",
-        "opencode-go/hy4-flash#none"
+        "opencode-go/beam-contributor#low"
       ],
       "local_fallback": [
         "basalt/qwen4-local#low"

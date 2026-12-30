@@ -263,6 +263,10 @@
       {
         "model": "commandcode/stealth/crux-alpha:free",
         "reason": "T968/#927: 3/3 subagent dispatches in 2026-12-28 d2f-cutover errored (output-token truncation x2, cancelled x1) with zero edits landed; quarantined from worker-role dispatch until fresh bounded usability evidence exists."
+      },
+      {
+        "model": "opencode-go/hy4-flash",
+        "reason": "Owner directive 2026-12-30: remove hy4-flash (opencode-go) from subagent dispatch rotation. Repeated 429/rate-limit errors across verifier and implementer dispatches (T1084, T1087, T1091, T1092 verifiers errored 'Rate limit exceeded'); excluded from worker-model-select rotation/fallback until owner re-enables. Catalog entry and free-bucket eligibility unchanged."
       }
     ]
   }
