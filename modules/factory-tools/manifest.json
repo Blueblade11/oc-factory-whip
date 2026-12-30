@@ -259,7 +259,7 @@
                   {
                       "src":  "tools/paid-routing-guard-tests.ps1",
                       "dest":  "tools/paid-routing-guard-tests.ps1",
-                      "sha256":  "B574BA01A216F8F8D5A175446E3E2C3DDB79618F7883E053202DB5F8D48E7754"
+                      "sha256":  "93E14D0E8AE49FB2DB03EE8C316A941182314100C63092FEEBDE5930F5C06AD2"
                   },
                   {
                       "src":  "tools/paid-routing-guard.ps1",
@@ -399,12 +399,12 @@
                   {
                       "src":  "tools/worker-model-config.ps1",
                       "dest":  "tools/worker-model-config.ps1",
-                      "sha256":  "85C92069C4AA1A61261E78CE22DC7BC23F94E62EB8B62F2A5ABA5D31D090884E"
+                      "sha256":  "260F1914AC853E66F55E2009A5D0A6347BFC5BC2A3C0FC0D527575628FBA7E36"
                   },
                   {
                       "src":  "tools/worker-model-select.ps1",
                       "dest":  "tools/worker-model-select.ps1",
-                      "sha256":  "44BFDADD0F23A77BDBB9697FBB30B9A7A80F001B132453924F707E550179B29A"
+                      "sha256":  "7F3EA1D2334B4217F2350CEE4B2683769456E0BEC4046361F45B0D4E35990DAC"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check-tests.ps1",

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 # T1105 (#1080): deterministic $5/day paid-model spend cap (owner decision D-251).

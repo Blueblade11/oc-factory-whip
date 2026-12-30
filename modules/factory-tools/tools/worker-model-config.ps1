@@ -469,9 +469,9 @@ function Invoke-FreeAdd([string]$Model) {
         $denied = @((Get-JsonProp $pp 'denied_providers') | ForEach-Object { [string]$_ })
         if ($denied -contains $mi.provider) { Fail "provider '$($mi.provider)' is denied by provider_policy; run 'provider allow $($mi.provider)' first" }
     }
-    # (T987/T1087 owner directive 2026-12-30) umbrella provider models are no
-    # longer hard-rejected here: provider_policy.denied_providers is the single
-    # data-driven deny source (opencode was emptied to allow free opencode/hy4-flash-free).
+    # (T1117/#1100 restores the opencode deny) umbrella provider models are
+    # rejected via provider_policy.denied_providers, the single data-driven
+    # deny source (the default bucket data denies the opencode provider).
 
     $entries = New-Object System.Collections.Generic.List[object]
     foreach ($e in (Get-BucketEntries $buckets 'free')) { $entries.Add($e) }
