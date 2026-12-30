@@ -54,6 +54,19 @@
     being emitted twice. The checker never modifies sessions: it only emits the
     directive and the orchestrator performs the resume.
 
+    Provider error classes and stuck children (D-224, issue #1064): besides
+    HTTP 429 / rate-limit signals, provider errors classified as swap-eligible
+    - provider.go-active ("OpenCode Go is active"), provider.rejected
+    ("Provider rejected this request"), provider.unavailable ("Upstream model
+    provider is temporarily unavailable") and provider.health-probe-skipped
+    ("provider health probe skipped") - cool the model and emit a directive on
+    the same path (error_class + reason). A session still listed running whose
+    LATEST message carries a swap-eligible error is STUCK (time_busy child
+    stuck after its 429) and emits its directive instead of being suppressed;
+    a running session with newer non-error activity stays suppressed as
+    session-running. Each emitted directive also yields a swap_audit entry
+    (model, reason, timestamp) for the D-224 swap log.
+
     -DispatchLedgerPath <file> optionally points at the orchestrator's
     dispatch/retry ledger (JSON, read-only; schema in
     docs/workflow/worker-model-allocation.md). Per sessionID it supplies the
@@ -548,6 +561,35 @@ $activeIds = @()
 $rateLimitEvents = New-Object System.Collections.Generic.List[object]
 $briefBySession = @{}
 $sessionById = @{}
+# D-224 (#1064): latest message still carrying a swap-eligible provider error
+# per session (stuck detection). Cleared when a newer non-error message exists.
+$stuckBySession = @{}
+
+# D-224 (#1064): swap-triggering provider errors, same path as HTTP 429.
+# Deterministic case-insensitive match on type/status/message; unknown errors
+# return $null and are ignored (existing non-429 behaviour unchanged).
+function Get-SwapErrorClass {
+    param([string]$ErrType, [string]$ErrStatus, [string]$ErrMessage)
+    $t = [string]$ErrType
+    $s = [string]$ErrStatus
+    $m = [string]$ErrMessage
+    if ($s -eq '429' -or $t -match '(?i)rate.?limit' -or $m -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') {
+        return [pscustomobject]@{ error_class = 'rate-limit'; reason = 'HTTP 429 / rate limit' }
+    }
+    if ($t -match '(?i)go-active' -or $m -match '(?i)opencode\s+go\s+is\s+active') {
+        return [pscustomobject]@{ error_class = 'provider.go-active'; reason = 'OpenCode Go is active (switch to an OpenCode Go model)' }
+    }
+    if ($m -match '(?i)provider\s+rejected\s+this\s+request') {
+        return [pscustomobject]@{ error_class = 'provider.rejected'; reason = 'Provider rejected this request' }
+    }
+    if ($m -match '(?i)upstream\s+model\s+provider\s+is\s+temporarily\s+unavailable') {
+        return [pscustomobject]@{ error_class = 'provider.unavailable'; reason = 'Upstream model provider is temporarily unavailable' }
+    }
+    if ($m -match '(?i)provider\s+health\s+probe\s+skipped') {
+        return [pscustomobject]@{ error_class = 'provider.health-probe-skipped'; reason = 'provider health probe skipped' }
+    }
+    return $null
+}
 
 if (-not $SkipDetection) {
     $fixtureMode = [bool]($SessionsFixturePath -or $ActiveFixturePath -or $MessagesFixtureDir)
@@ -660,6 +702,7 @@ if (-not $SkipDetection) {
 
         if (-not $msgResp -or -not $msgResp.data) { continue }
 
+        $lastOrderTs = $null
         foreach ($msg in @($msgResp.data)) {
             if (-not $msg) { continue }
             # capture the brief once: first user message text (read-only)
@@ -680,16 +723,41 @@ if (-not $SkipDetection) {
                 $err = $msg.error
                 if ($msg.time -and $msg.time.updated) { $atMs = $msg.time.updated }
             }
-            if (-not $err) { continue }
+            $swapClass = $null
+            if ($err) {
+                $swapClass = Get-SwapErrorClass -ErrType ([string]$err.type) -ErrStatus ([string]$err.status) -ErrMessage ([string]$err.message)
+            }
 
-            $errType = [string]$err.type
-            $errStatus = [string]$err.status
-            $errMsg = [string]$err.message
-            $isRateLimit = $false
-            if ($errType -match 'rate.?limit') { $isRateLimit = $true }
-            elseif ($errStatus -eq '429') { $isRateLimit = $true }
-            elseif ($errMsg -match 'rate.?limit|too many requests|\b429\b') { $isRateLimit = $true }
-            if (-not $isRateLimit) { continue }
+            # D-224 (#1064): track the session's LATEST message (timestamp,
+            # ties -> later array position). A latest message that still
+            # carries a swap-eligible provider error marks the session STUCK.
+            $orderTs = $null
+            if ($msg.time) {
+                foreach ($tk in @('updated', 'completed', 'created')) {
+                    $tv = ConvertFrom-EpochMs $msg.time.$tk
+                    if ($tv) { $orderTs = $tv; break }
+                }
+            }
+            if (-not $orderTs -and $atMs) { $orderTs = ConvertFrom-EpochMs $atMs }
+            if (($null -eq $lastOrderTs) -or ($null -eq $orderTs) -or ($orderTs -ge $lastOrderTs)) {
+                $lastOrderTs = $orderTs
+                if ($swapClass) {
+                    $stuckTs = $utc
+                    if ($orderTs) { $stuckTs = $orderTs }
+                    $stuckBySession[$sid] = [ordered]@{
+                        error_class = $swapClass.error_class
+                        reason = $swapClass.reason
+                        message_id = (Get-MessageId $msg)
+                        at = (Iso $stuckTs)
+                        at_ms = $atMs
+                    }
+                } elseif ($stuckBySession.ContainsKey($sid)) {
+                    $stuckBySession.Remove($sid)
+                }
+            }
+
+            if (-not $err) { continue }
+            if (-not $swapClass) { continue }
 
             $evtUtc = ConvertFrom-EpochMs $atMs
             if (-not $evtUtc) {
@@ -702,7 +770,8 @@ if (-not $SkipDetection) {
             $mid = $null
             $pid2 = $null
             if ($msg.model) { $mid = [string]$msg.model.id; $pid2 = [string]$msg.model.providerID }
-            if (-not $mid -or -not $pid2) { $notes.Add("rate-limit message without model in $sid"); continue }
+            if ((-not $mid -or -not $pid2) -and $s.model) { $mid = [string]$s.model.id; $pid2 = [string]$s.model.providerID }
+            if (-not $mid -or -not $pid2) { $notes.Add("swap-eligible error message without model in $sid"); continue }
 
             $modelKey = "$pid2/$mid"
             $rawRetryMs = 0.0
@@ -718,6 +787,8 @@ if (-not $SkipDetection) {
 
             # T1104: corroborate across distinct sessions within the lookback
             # window (live events + active hard cooldown + active soft backoff).
+            # D-224 (#1064): swap-eligible provider error classes ride the same
+            # corroboration path with their classified status.
             if (-not $sessionEvents.ContainsKey($modelKey)) { $sessionEvents[$modelKey] = @{} }
             $sessionEvents[$modelKey][$sid] = (Iso $evtUtc)
             $corrSessions = New-Object System.Collections.Generic.List[string]
@@ -740,12 +811,14 @@ if (-not $SkipDetection) {
                     }
                 }
             }
+            $statusVal = 429
+            if ($swapClass.error_class -ne 'rate-limit') { $statusVal = $swapClass.error_class }
             if ($corrSessions.Count -ge $CorroborateSessions) {
-                $cooled = Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status 429 -Sessions $corrSessions.ToArray() -Corroborated $true -RetryClamped $retryClamped
-                if ($cooled) { $notes.Add("429 corroborated for $modelKey ($($corrSessions.Count) sessions >= $CorroborateSessions); hard cooldown recorded (T1104)") }
+                $cooled = Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status $statusVal -Sessions $corrSessions.ToArray() -Corroborated $true -RetryClamped $retryClamped
+                if ($cooled) { $notes.Add("$($swapClass.error_class) corroborated for $modelKey ($($corrSessions.Count) sessions >= $CorroborateSessions); hard cooldown recorded (T1104)") }
             } else {
-                Add-SoftBackoff -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Sessions $corrSessions.ToArray() -RetryClamped $retryClamped -Reason "single-session 429 not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)" | Out-Null
-                $notes.Add("429 for $modelKey not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)")
+                Add-SoftBackoff -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Sessions $corrSessions.ToArray() -RetryClamped $retryClamped -Reason "single-session $($swapClass.error_class) not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)" | Out-Null
+                $notes.Add("$($swapClass.error_class) for $modelKey not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)")
             }
             $rateLimitsDetected++
             $rateLimitEvents.Add([ordered]@{
@@ -755,6 +828,8 @@ if (-not $SkipDetection) {
                 at = (Iso $evtUtc)
                 retry_after_ms = $(if ($rawRetryMs -gt 0) { [long][Math]::Round($rawRetryMs) } else { $null })
                 retry_after_clamped = $retryClamped
+                error_class = $swapClass.error_class
+                reason = $swapClass.reason
             })
         }
     }
@@ -931,6 +1006,7 @@ function Get-TaskLabel {
 
 $resumeDirectives = New-Object System.Collections.Generic.List[object]
 $suppressedDirectives = New-Object System.Collections.Generic.List[object]
+$swapAudit = New-Object System.Collections.Generic.List[object]
 $eventsBySession = @{}
 foreach ($ev in $rateLimitEvents) {
     if (-not $eventsBySession.ContainsKey($ev.session)) { $eventsBySession[$ev.session] = New-Object System.Collections.Generic.List[object] }
@@ -1006,6 +1082,13 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
     elseif (@('completed', 'done') -contains $ledgerStatus) { $suppress = 'session-completed' }
     elseif ($ledgerStatus -eq 'running') { $suppress = 'session-running' }
     elseif ($ledgerEntry -and $ledgerEntry.retry_keys -and (@($ledgerEntry.retry_keys) -contains $retryKey)) { $suppress = 'retry-recorded' }
+    # D-224 (#1064): running is only "progressing" when the child's latest
+    # message is NOT a swap-eligible provider error. A stuck time_busy child
+    # emits the directive so the orchestrator can resume it in-session.
+    $stuckEntry = $null
+    if ($stuckBySession.ContainsKey($sid)) { $stuckEntry = $stuckBySession[$sid] }
+    $isStuck = ($null -ne $stuckEntry)
+    if ($suppress -eq 'session-running' -and $isStuck) { $suppress = $null }
 
     # brief reference: ledger path/text wins; else the session's first user message
     $brief = [ordered]@{ source = 'unavailable'; message_id = $null; path = $null; text = $null }
@@ -1028,6 +1111,11 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
     $parentId = $null
     if ($sessObj) { $agentName = [string]$sessObj.agent; $parentId = [string]$sessObj.parentID }
 
+    $errorClass = [string]$latest.error_class
+    $reasonText = [string]$latest.reason
+    if (-not $errorClass -and $stuckEntry) { $errorClass = [string]$stuckEntry.error_class }
+    if (-not $reasonText -and $stuckEntry) { $reasonText = [string]$stuckEntry.reason }
+
     $directive = [ordered]@{
         sessionID = $sid
         task = $task
@@ -1036,6 +1124,9 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
         failed_model = [string]$latest.model
         failed_message_id = [string]$latest.message_id
         rate_limited_at = [string]$latest.at
+        error_class = $errorClass
+        reason = $reasonText
+        stuck = [bool]$isStuck
         mode = $mode
         next_model = $nextModel
         next_selection = [ordered]@{
@@ -1059,6 +1150,17 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
         $suppressedDirectives.Add($directive)
     } else {
         $resumeDirectives.Add($directive)
+        # D-224 (#1064): audit-log each emitted swap (model, reason, timestamp).
+        $swapAudit.Add([ordered]@{
+            timestamp = $checkedAt
+            sessionID = $sid
+            task = $task
+            failed_model = [string]$latest.model
+            next_model = $nextModel
+            error_class = $errorClass
+            reason = $reasonText
+            retry_key = $retryKey
+        })
     }
 }
 
@@ -1082,6 +1184,7 @@ $result = [ordered]@{
     next_selection = $nextSelection
     resume_directives = $resumeDirectives.ToArray()
     suppressed_resume_directives = $suppressedDirectives.ToArray()
+    swap_audit = $swapAudit.ToArray()
     notes = @($loadWarnings) + @($notes)
 }
 $json = $result | ConvertTo-Json -Depth 20

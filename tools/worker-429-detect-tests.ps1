@@ -28,12 +28,24 @@ Assert-True (-not (Test-Worker429Response -Response $null -Body 'ok')) 'null res
 $r500 = [pscustomobject]@{ StatusCode = 500 }
 Assert-True (-not (Test-Worker429Response -Response $r500 -Body 'server error')) 'non-429 status not detected'
 
+# D-224 (#1064): swap-eligible provider error classes
+Assert-True ((Get-WorkerSwapErrorClass -ErrMessage 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.') -eq 'provider.go-active') 'class: go-active'
+Assert-True ((Get-WorkerSwapErrorClass -ErrType 'provider.go-active') -eq 'provider.go-active') 'class: go-active by type'
+Assert-True ((Get-WorkerSwapErrorClass -ErrMessage 'Provider rejected this request') -eq 'provider.rejected') 'class: rejected'
+Assert-True ((Get-WorkerSwapErrorClass -ErrMessage 'Upstream model provider is temporarily unavailable') -eq 'provider.unavailable') 'class: unavailable'
+Assert-True ((Get-WorkerSwapErrorClass -ErrMessage 'provider health probe skipped; cached provider_health used') -eq 'provider.health-probe-skipped') 'class: health-probe-skipped'
+Assert-True ((Get-WorkerSwapErrorClass -ErrStatus '429' -ErrMessage 'rate limit') -eq 'rate-limit') 'class: rate-limit'
+Assert-True ($null -eq (Get-WorkerSwapErrorClass -ErrMessage 'internal server error')) 'class: unknown error ignored'
+foreach ($p in @('OpenCode Go is active. Switch to an OpenCode Go model', 'Provider rejected this request', 'Upstream model provider is temporarily unavailable', 'provider health probe skipped')) {
+    Assert-True (Test-Worker429Response -Body $p) "swap-eligible body detected: $p"
+}
+
 # recording
 $journal = Join-Path $env:TEMP 'worker-429-events-test.jsonl'
 if (Test-Path $journal) { Remove-Item $journal }
 $evt = Record-Worker429Event -TaskId 'T1' -SessionId 'ses-abc' -Model 'm' -Worktree 'w' -Source 'dispatch' -JournalPath $journal
 Assert-True ($evt.kind -eq 'http-429') 'event kind'
-$evs = Get-Worker429Events -JournalPath $journal
+$evs = @(Get-Worker429Events -JournalPath $journal)
 Assert-True ($evs.Count -eq 1) 'one recorded'
 Assert-True ($evs[0].sessionId -eq 'ses-abc') 'session recorded'
 

@@ -19,20 +19,44 @@ function Get-Worker429JournalPath {
     return (Join-Path $env:TEMP 'worker-429-events.jsonl')
 }
 
+function Get-WorkerSwapErrorClass {
+    # D-224 (#1064): swap-eligible provider error classes (same path as HTTP
+    # 429): rate-limit, provider.go-active, provider.rejected,
+    # provider.unavailable, provider.health-probe-skipped. Returns the class
+    # string or $null for non-swap-eligible errors.
+    param([string]$ErrType = '', [string]$ErrStatus = '', [string]$ErrMessage = '')
+    $t = [string]$ErrType
+    $s = [string]$ErrStatus
+    $m = [string]$ErrMessage
+    if ($s -eq '429' -or $t -match '(?i)rate.?limit' -or $m -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') { return 'rate-limit' }
+    if ($t -match '(?i)go-active' -or $m -match '(?i)opencode\s+go\s+is\s+active') { return 'provider.go-active' }
+    if ($m -match '(?i)provider\s+rejected\s+this\s+request') { return 'provider.rejected' }
+    if ($m -match '(?i)upstream\s+model\s+provider\s+is\s+temporarily\s+unavailable') { return 'provider.unavailable' }
+    if ($m -match '(?i)provider\s+health\s+probe\s+skipped') { return 'provider.health-probe-skipped' }
+    return $null
+}
+
 function Test-Worker429Response {
     param([object]$Response, [string]$Body)
+    $status = ''
+    $type = ''
+    $message = [string]$Body
     if ($null -ne $Response) {
         try { if ([int]$Response.StatusCode -eq 429) { return $true } } catch { }
         try { if ([int]$Response.Status -eq 429) { return $true } } catch { }
+        try { if ($Response.Status) { $status = [string]$Response.Status } } catch { }
+        try { if ($Response.type) { $type = [string]$Response.type } } catch { }
+        try { if ($Response.message) { $message = "$message $([string]$Response.message)" } } catch { }
+        try { if ($Response.error) { $message = "$message $([string]$Response.error)" } } catch { }
     }
-    if ($Body -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') { return $true }
+    if ($null -ne (Get-WorkerSwapErrorClass -ErrType $type -ErrStatus $status -ErrMessage $message)) { return $true }
     return $false
 }
 
 function Record-Worker429Event {
     param(
         [string]$TaskId, [string]$SessionId, [string]$Model, [string]$Worktree, [string]$Source,
-        [string]$JournalPath
+        [string]$JournalPath, [string]$ErrorClass = 'rate-limit'
     )
     $jp = Get-Worker429JournalPath -JournalPath $JournalPath
     $evt = [ordered]@{
@@ -43,6 +67,7 @@ function Record-Worker429Event {
         worktree   = $Worktree
         source     = $Source
         kind       = 'http-429'
+        errorClass = $ErrorClass
     }
     $line = ($evt | ConvertTo-Json -Compress)
     Add-Content -Path $jp -Value $line -Encoding UTF8

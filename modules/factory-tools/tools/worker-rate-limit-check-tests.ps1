@@ -243,8 +243,8 @@ $dirMsgJson = @"
 "@
 [System.IO.File]::WriteAllText((Join-Path $dirMsg 'ses_dir.json'), $dirMsgJson)
 
-function Invoke-Checker([string]$CooldownPath, [string]$RotationPath, [string]$ActivePath = $dirActiveEmpty, [string]$LedgerPath = $null) {
-    $p = @{ Now = $now; CooldownStatePath = $CooldownPath; SessionsFixturePath = $dirSessions; ActiveFixturePath = $ActivePath; MessagesFixtureDir = $dirMsg; RegistryDir = $regDir; RotationStatePath = $RotationPath; LookbackMinutes = 15 }
+function Invoke-Checker([string]$CooldownPath, [string]$RotationPath, [string]$ActivePath = $dirActiveEmpty, [string]$LedgerPath = $null, [string]$SessionsPath = $dirSessions, [string]$MessagesPath = $dirMsg) {
+    $p = @{ Now = $now; CooldownStatePath = $CooldownPath; SessionsFixturePath = $SessionsPath; ActiveFixturePath = $ActivePath; MessagesFixtureDir = $MessagesPath; RegistryDir = $regDir; RotationStatePath = $RotationPath; LookbackMinutes = 15 }
     if ($LedgerPath) { $p['DispatchLedgerPath'] = $LedgerPath }
     $raw = & $checkScript @p 2>&1
     return ($raw | ConvertFrom-Json)
@@ -297,10 +297,28 @@ Assert 'exhausted: no next model' ($null -eq $d3.next_model)
 Assert 'exhausted: retry_key marked exhausted' ($d3.retry_key -eq 'ses_dir|exhausted')
 
 # --- T12: idempotency - running / completed / already-retried are suppressed ---
+# D-224 (#1064): a running child whose LATEST message still carries a
+# swap-eligible provider error is STUCK and emits its directive instead of
+# being suppressed as session-running.
 $cdD4 = Join-Path $stateDir 'cooldown-d4.json'
 $rD4 = Invoke-Checker $cdD4 (Join-Path $work 'rotD4.json') $dirActiveRunning $ledgerReady
-Assert 'idempotency: running session not emitted again' (@($rD4.resume_directives).Count -eq 0 -and @($rD4.suppressed_resume_directives).Count -eq 1)
-Assert 'idempotency: running suppression reason' (@($rD4.suppressed_resume_directives)[0].suppression_reason -eq 'session-running')
+Assert 'stuck: running child with latest 429 emits directive (not suppressed)' (@($rD4.resume_directives).Count -eq 1 -and @($rD4.suppressed_resume_directives).Count -eq 0 -and @($rD4.resume_directives)[0].stuck -eq $true) "emitted=$(@($rD4.resume_directives).Count) suppressed=$(@($rD4.suppressed_resume_directives).Count)"
+
+# non-stuck running child: newer non-error activity after the 429 -> suppressed
+$runOkWork = Join-Path $dirWork 'runok'
+New-Item -ItemType Directory -Force -Path $runOkWork | Out-Null
+$runOkSessions = Join-Path $runOkWork 'sessions.json'
+$runOkActive = Join-Path $runOkWork 'active.json'
+$runOkMsgs = Join-Path $runOkWork 'messages'
+New-Item -ItemType Directory -Force -Path $runOkMsgs | Out-Null
+$runOkSessionsJson = '{ "data": [ { "id":"ses_runok", "parentID":"ses_parent", "agent":"implementer", "title":"T309 resume directive", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1259 + ' } } ] }'
+[System.IO.File]::WriteAllText($runOkSessions, $runOkSessionsJson)
+[System.IO.File]::WriteAllText($runOkActive, '{ "data": { "ses_runok": { "type":"running" } } }')
+$runOkMsgsJson = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T309: emit the resume directive." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1258 + ' }, "retry":{ "attempt":9, "at":' + $u1258 + ', "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":32399000 } } }, { "id":"m2", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1259 + ' }, "parts":[ { "type":"text", "text":"Working on the brief." } ] } ] }'
+[System.IO.File]::WriteAllText((Join-Path $runOkMsgs 'ses_runok.json'), $runOkMsgsJson)
+$cdD4b = Join-Path $stateDir 'cooldown-d4b.json'
+$rD4b = Invoke-Checker $cdD4b (Join-Path $work 'rotD4b.json') $runOkActive $null $runOkSessions $runOkMsgs
+Assert 'non-stuck running child suppressed (session-running)' (@($rD4b.resume_directives).Count -eq 0 -and @($rD4b.suppressed_resume_directives).Count -eq 1 -and @($rD4b.suppressed_resume_directives)[0].suppression_reason -eq 'session-running' -and @($rD4b.suppressed_resume_directives)[0].stuck -eq $false) "emitted=$(@($rD4b.resume_directives).Count) suppressed=$(@($rD4b.suppressed_resume_directives).Count)"
 
 $ledgerDone = Join-Path $dirWork 'ledger-done.json'
 Write-Ledger $ledgerDone 'completed' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a" ]' '[]'
@@ -334,6 +352,47 @@ foreach ($f in $roInputs) { if ($roBefore[$f] -ne $roAfter[$f]) { $roSame = $fal
 Assert 'read-only: session/message/ledger inputs unchanged' $roSame
 $roFilesAfter = @(Get-ChildItem -LiteralPath $dirWork -Recurse -File | ForEach-Object { $_.FullName } | Sort-Object)
 Assert 'read-only: no new files next to fixtures (only cooldown state written)' ((Compare-Object $roFilesBefore $roFilesAfter).Count -eq 0)
+
+# --- D-224 (#1064): swap-eligible provider error classes + per-swap audit ---
+# Besides HTTP 429, four provider error classes cool the model and yield a
+# directive with error_class/reason; unknown errors are ignored. Each emitted
+# directive yields a swap_audit entry (model, reason, timestamp).
+$errDir = Join-Path $work 'errclasses'
+$errMsgs = Join-Path $errDir 'messages'
+New-Item -ItemType Directory -Force -Path $errMsgs | Out-Null
+$errSessions = Join-Path $errDir 'sessions.json'
+$errActive = Join-Path $errDir 'active.json'
+[System.IO.File]::WriteAllText($errActive, '{ "data": {} }')
+$errSessionRows = @(
+  ('{ "id":"ses_e_go", "parentID":"ses_parent", "agent":"implementer", "title":"T309 go-active", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_rej", "parentID":"ses_parent", "agent":"implementer", "title":"T309 rejected", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_unavail", "parentID":"ses_parent", "agent":"implementer", "title":"T309 unavailable", "model":{ "id":"paid-u", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_probe", "parentID":"ses_parent", "agent":"implementer", "title":"T309 probe-skip", "model":{ "id":"paid-p", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_other", "parentID":"ses_parent", "agent":"implementer", "title":"T309 other", "model":{ "id":"paid-o", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }')
+)
+[System.IO.File]::WriteAllText($errSessions, '{ "data": [ ' + ($errSessionRows -join ', ') + ' ] }')
+$errCases = @(
+  @{ sid='ses_e_go'; mid='free-a'; pid='opencode-go'; cls='provider.go-active'; type='provider.go-active'; msg='OpenCode Go is active. Switch to an OpenCode Go model to keep going.' },
+  @{ sid='ses_e_rej'; mid='free-b'; pid='opencode-go'; cls='provider.rejected'; type='provider.error'; msg='Provider rejected this request' },
+  @{ sid='ses_e_unavail'; mid='paid-u'; pid='opencode-go'; cls='provider.unavailable'; type='provider.error'; msg='Upstream model provider is temporarily unavailable' },
+  @{ sid='ses_e_probe'; mid='paid-p'; pid='opencode-go'; cls='provider.health-probe-skipped'; type='provider.error'; msg='provider health probe skipped; cached provider_health used' },
+  @{ sid='ses_e_other'; mid='paid-o'; pid='opencode-go'; cls=''; type='provider.error'; msg='internal server error' }
+)
+foreach ($ec in $errCases) {
+    $m = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T309: emit the resume directive." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"' + $ec.mid + '", "providerID":"' + $ec.pid + '" }, "time":{ "created":' + $u1258 + ', "updated":' + $u1258 + ' }, "error":{ "type":"' + $ec.type + '", "message":"' + $ec.msg + '" } } ] }'
+    [System.IO.File]::WriteAllText((Join-Path $errMsgs ($ec.sid + '.json')), $m)
+}
+$cdErr = Join-Path $stateDir 'cooldown-errclasses.json'
+$rErr = Invoke-Checker $cdErr (Join-Path $work 'rot-errclasses.json') $errActive $null $errSessions $errMsgs
+$errDirectives = @($rErr.resume_directives)
+Assert 'error classes: only the 4 swap-eligible classes emit directives' ($errDirectives.Count -eq 4 -and $rErr.rate_limits_detected -eq 4) "directives=$($errDirectives.Count) detected=$($rErr.rate_limits_detected)"
+foreach ($ec in @($errCases | Where-Object { $_.cls })) {
+    $d = @($errDirectives | Where-Object { $_.sessionID -eq $ec.sid })
+    Assert "error class: $($ec.cls) emits directive with classified error_class + reason" ($d.Count -eq 1 -and $d[0].error_class -eq $ec.cls -and -not [string]::IsNullOrWhiteSpace([string]$d[0].reason)) "got=$($d | ConvertTo-Json -Compress)"
+}
+Assert 'error classes: non-swap error ignored' (@($errDirectives | Where-Object { $_.sessionID -eq 'ses_e_other' }).Count -eq 0)
+$errAudit = @($rErr.swap_audit)
+Assert 'swap audit: one entry per emitted directive with model, reason, timestamp' ($errAudit.Count -eq 4 -and @($errAudit | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.timestamp) -or [string]::IsNullOrWhiteSpace([string]$_.failed_model) -or [string]::IsNullOrWhiteSpace([string]$_.reason) -or [string]::IsNullOrWhiteSpace([string]$_.error_class) }).Count -eq 0) "audit=$($errAudit.Count)"
 
 # --- T510 (#669): hy4-flash cooldown fallback via checker next_selection -----
 $regT510 = Join-Path $work 'reg-t510'

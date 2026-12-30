@@ -409,12 +409,12 @@
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
       "dest": "tools/worker-rate-limit-check-tests.ps1",
-      "sha256": "5E569C63D7FD096E8ED70801062E8FE2AAF6612641AC3DABA92AD9BB2A4CC8A1"
+      "sha256": "0BC427ABA83C7C5BAF2E6A890C368BFFBF3FFFF877310E2B9968894E162C7244"
     },
     {
       "src": "tools/worker-rate-limit-check.ps1",
       "dest": "tools/worker-rate-limit-check.ps1",
-      "sha256": "F2C1CB9F95B38EEF064DDD3B5ED79920B68C3D6F68C122D5D1CBA12D56CD3825"
+      "sha256": "4048B1DF2B386F89F931345205D74FFC632C63E2513A5ABB49BF302898AD512F"
     },
     {
       "src": "tools/z-delegation-gate-tests.ps1",
