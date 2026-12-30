@@ -130,10 +130,12 @@
     reports unreachable is skipped with an explicit reason and the chain
     continues (graceful degradation, never a hard fail).
 
-    Hard environment fact (issue #756 policy correction, 2026-12-25): models
-    under the umbrella `opencode/` provider (e.g. opencode/*-free) are rejected
-    in this environment ("OpenCode Go is active..."). They are NEVER emitted in
-    any bucket and are defensively dropped at selection time.
+    Provider deny policy (T962/#914 data-driven; T987/T1087 owner directive
+    2026-12-30): buckets.provider_policy.denied_providers is the single deny
+    list. The opencode umbrella provider is re-allowed for the free
+    `opencode/<free>-free` model (denied_providers emptied); the earlier
+    issue #756 policy correction (2026-12-25) that rejected opencode/* models is
+    superseded for this slot. With no provider_policy no provider is denied.
 
     Owner provider rule (issue #756 correction 2026-12-25 + clarification
     2026-12-26): the ACTIVE DeepSeek path is the `vercel` provider ONLY - DeepSeek
@@ -531,8 +533,9 @@ $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRo
 # raise to high/xhigh only when the owner explicitly directs. Models exposing
 # no thinking variants are emitted as-is; explicit inline '#variant' overrides
 # are preserved.
-# Hard environment fact: umbrella `opencode/` provider models are rejected in
-# this environment and are NEVER selected, in any bucket.
+# Provider deny policy (T962/#914; T987/T1087 owner directive 2026-12-30):
+# data-driven via provider_policy.denied_providers; empty list re-allows the
+# opencode umbrella provider for the free opencode/<free>-free model.
 $categoryBucketsEnabled = $false
 $categoryBucketsResolvedPath = $null
 $categoryBuckets = $null
@@ -590,25 +593,23 @@ function Get-VariantOfModel {
 }
 function Get-DeniedProvidersFromBuckets {
     # Data-driven provider policy (T962/#914): buckets.provider_policy.denied_providers.
-    # Default preserves the hard environment fact: deny umbrella 'opencode'.
+    # No provider_policy present -> empty deny list (T987/T1087 superseded the old
+    # hardcoded opencode denial).
     $denied = New-Object System.Collections.Generic.List[string]
-    $hasPolicy = $false
     if ($categoryBuckets) {
         $pp = Get-JsonPropertyValue $categoryBuckets 'provider_policy'
         if ($pp) {
-            $hasPolicy = $true
             foreach ($p in @(Get-JsonPropertyValue $pp 'denied_providers')) {
                 $pv = ([string]$p).Trim()
                 if ($pv -and -not $denied.Contains($pv)) { $denied.Add($pv) }
             }
         }
     }
-    if (-not $hasPolicy) { $denied.Add('opencode') } # backward-compat default
     return @($denied.ToArray())
 }
 function Test-DeniedProviderModel {
-    # Data-driven provider deny policy (T962/#914) with backward-compat default
-    # denying umbrella 'opencode/*' (hard environment fact #756).
+    # Data-driven provider deny policy (T962/#914): denied providers come only
+    # from buckets.provider_policy.denied_providers (T987/T1087).
     param([string]$ModelId)
     if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
     $base = Get-BaseModelId $ModelId
@@ -1237,7 +1238,7 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $mid) { continue }
         $id = if ($entryProvider) { "$entryProvider/$mid" } else { $mid }
         if (Test-UmbrellaOpencodeModel $id) {
-            $reasons.Add("$id omitted from rotation: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+            $reasons.Add("$id omitted from rotation: provider '$entryProvider' is denied by provider_policy.denied_providers (T987/T1087 re-allowed free opencode/<free>-free)")
             continue
         }
         # owner provider rule (#756 correction + clarification): the active
@@ -1401,7 +1402,7 @@ function Add-ChainCandidate {
     if ($chain -contains $ModelId) { return }
     $base = Get-BaseModelId $ModelId
     if (Test-UmbrellaOpencodeModel $ModelId) {
-        $reasons.Add("$ModelId excluded: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+        $reasons.Add("$ModelId excluded: provider is denied by provider_policy.denied_providers (T987/T1087 re-allowed free opencode/<free>-free)")
         return
     }
     # OWNER PROVIDER RULE STOP
