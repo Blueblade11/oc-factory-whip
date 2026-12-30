@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Dispatch-time selector for worker model allocation: free-model rotation plus a
     host-profile-driven fallback chain (portable; no host identity in this file).
@@ -203,6 +203,7 @@ param(
     [string]$PaidRoutingDbPath = '',                 # T920 (#837): opencode sqlite DB for budget checks (default: ~/.local/share/opencode/opencode.db)
     [string]$PaidRoutingSessionId = '',              # T920 (#837): session id for per-session paid budget
     [string]$PaidRoutingTaskId = '',                 # T920 (#837): task id for per-task paid budget
+    [string]$PaidSpendLedgerPath = '',               # T1105 (#1080): UTC-day paid spend ledger JSON (default: orchestration/state/paid-spend-ledger.json)
     [Nullable[long]]$PaidRoutingNowMs = $null,       # T920 (#837): test seam for budget window
     [switch]$NoPaidRoutingGuard                      # T920 (#837): disable paid routing guard (emergency/test only)
 )
@@ -1689,8 +1690,18 @@ $paidRoutingGuard = [ordered]@{
     budget_blocked = $false
     budget_reason = $null
     daily_usd = $null
+    daily_window = 'utc_day'
+    utc_day = $null
+    ledger_path = $null
+    ledger_usd = $null
+    db_utc_day_usd = $null
     session_usd = $null
     task_usd = $null
+    routed_to_free = @()
+    routed_to_local = @()
+    drop_reason = $null
+    drop_recorded = $false
+    drop_record_error = $null
 }
 if (-not $NoPaidRoutingGuard) {
     $paidRoutingGuard.enabled = $true
@@ -1736,6 +1747,19 @@ if (-not $NoPaidRoutingGuard) {
     $p = $prPolicy.PSObject.Properties['per_task_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prTaskBudget = [double]$p.Value }
     $paidRoutingGuard.restricted_models = @($prRestricted)
 
+    # T1105 (#1080): UTC-day paid spend ledger (deterministic spend events +
+    # DB UTC-day snapshot; effective daily = max(ledger, db)).
+    $prLedgerPath = $PaidSpendLedgerPath
+    if (-not $prLedgerPath) { $prLedgerPath = Join-Path $repoRoot 'orchestration\state\paid-spend-ledger.json' }
+    $paidRoutingGuard.ledger_path = $prLedgerPath
+
+    # Local provider set (host profile local.providers + gpu/resident providers).
+    $profileLocalProviders = @{}
+    foreach ($lp in @(Get-LocalProviderList)) { if ($lp) { $profileLocalProviders[[string]$lp] = $true } }
+    foreach ($lpKey in @('gpu_providers', 'resident_providers')) {
+        foreach ($lp in @(Get-LocalProfileProviders $lpKey)) { if ($lp) { $profileLocalProviders[[string]$lp] = $true } }
+    }
+
     function Test-PrModelRestricted([string]$ModelId) {
         $base = Get-BaseModelId $ModelId
         foreach ($m in @($prRestricted)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
@@ -1745,20 +1769,155 @@ if (-not $NoPaidRoutingGuard) {
         }
         return $null
     }
-    function Test-PrPaidModel([string]$ModelId) {
+    function Test-PrFreeModel([string]$ModelId) {
         $base = Get-BaseModelId $ModelId
-        if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return $false }
+        if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return $true }
+        return $false
+    }
+    function Test-PrLocalModel([string]$ModelId) {
+        $base = Get-BaseModelId $ModelId
         $prov = if ($base -match '^([^/]+)/') { $Matches[1] } else { '' }
-        if ($profileLocalProviders -and $profileLocalProviders.ContainsKey($prov)) { return $false }
+        if ($localProviders -contains $prov) { return $true }
+        if ($profileLocalProviders -and $profileLocalProviders.ContainsKey($prov)) { return $true }
+        return $false
+    }
+    function Test-PrPaidModel([string]$ModelId) {
+        if (Test-PrFreeModel $ModelId) { return $false }
+        if (Test-PrLocalModel $ModelId) { return $false }
         return $true
     }
+    function Save-PrLedgerDrop {
+        # Record the routing drop decision (paid -> free/local) on the UTC-day
+        # ledger entry. Cross-process lock ($Path.lock, FileShare.None) + atomic
+        # temp/move so concurrent guard recorders never lose data.
+        param([string]$Path, [long]$NowMsEpoch, [string]$DayKey, [string]$Reason, [string[]]$Dropped, [string[]]$Free, [string[]]$Local, [string]$Selected)
+        $dir = Split-Path -Parent $Path
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $lockPath = "$Path.lock"
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $fs = $null
+        while ($null -eq $fs) {
+            try { $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None) }
+            catch {
+                if ($sw.ElapsedMilliseconds -ge 20000) { throw "paid-spend ledger lock timeout: $lockPath" }
+                Start-Sleep -Milliseconds 15
+            }
+        }
+        try {
+            $ledger = [ordered]@{ schema_version = '1.0'; currency = 'USD'; updated_at = $null; days = [ordered]@{} }
+            $raw = $null
+            for ($a = 0; $a -lt 25; $a++) {
+                if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $raw = $null; break }
+                try { $raw = [System.IO.File]::ReadAllText($Path); break }
+                catch [System.IO.IOException] { Start-Sleep -Milliseconds 20 }
+                catch [System.UnauthorizedAccessException] { Start-Sleep -Milliseconds 20 }
+            }
+            if ($raw -and -not [string]::IsNullOrWhiteSpace($raw)) {
+                try {
+                    $obj = $raw | ConvertFrom-Json
+                    $daysNode = Get-JsonPropertyValue $obj 'days'
+                    if ($null -ne $daysNode) {
+                        foreach ($dp in $daysNode.PSObject.Properties) {
+                            $d = $dp.Value
+                            $provs = [ordered]@{}
+                            $pn = Get-JsonPropertyValue $d 'providers'
+                            if ($null -ne $pn) { foreach ($x in $pn.PSObject.Properties) { $provs[[string]$x.Name] = [double]$x.Value } }
+                            $evs = @()
+                            $en = Get-JsonPropertyValue $d 'events'
+                            if ($null -ne $en) { $evs = @($en) }
+                            $evTotal = 0.0
+                            $et = Get-JsonPropertyValue $d 'events_total_usd'
+                            if ($null -ne $et) { $evTotal = [double]$et }
+                            $ledger.days[[string]$dp.Name] = [ordered]@{
+                                date = [string]$dp.Name
+                                events_total_usd = $evTotal
+                                providers = $provs
+                                events = $evs
+                                measured = (Get-JsonPropertyValue $d 'measured')
+                                last_drop = (Get-JsonPropertyValue $d 'last_drop')
+                                updated_at = (Get-JsonPropertyValue $d 'updated_at')
+                            }
+                        }
+                    }
+                } catch { }
+            }
+            if (-not $ledger.days.Contains($DayKey)) {
+                $ledger.days[$DayKey] = [ordered]@{ date = $DayKey; events_total_usd = 0.0; providers = [ordered]@{}; events = @(); measured = $null; last_drop = $null; updated_at = $null }
+            }
+            $at = ([DateTimeOffset]::FromUnixTimeMilliseconds($NowMsEpoch)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            $ledger.days[$DayKey].last_drop = [ordered]@{
+                at = $at
+                day = $DayKey
+                reason = $Reason
+                on_exceed = $true
+                dropped_models = @($Dropped)
+                routed_to_free = @($Free)
+                routed_to_local = @($Local)
+                selected_model = $Selected
+            }
+            $ledger.days[$DayKey].updated_at = [DateTimeOffset]::UtcNow.ToString('o')
+            $ledger['updated_at'] = [DateTimeOffset]::UtcNow.ToString('o')
+            $tmp = "$Path.tmp-$PID-$([Guid]::NewGuid().ToString('n'))"
+            [System.IO.File]::WriteAllText($tmp, ($ledger | ConvertTo-Json -Depth 14), (New-Object System.Text.UTF8Encoding($false)))
+            Move-Item -LiteralPath $tmp -Destination $Path -Force
+        } finally {
+            if ($fs) { $fs.Dispose() }
+        }
+    }
 
-    # Budget check (daily/session/task). DB read is fail-soft.
+    # Budget check (UTC-day daily + session + task). DB read is fail-soft; the
+    # UTC-day ledger is evaluated even when the DB is unavailable.
     $prBudgetBlockPaid = $false
     if ($prEnforceBudgets) {
         $prDb = $PaidRoutingDbPath
         if (-not $prDb) { $prDb = Join-Path $env:USERPROFILE '.local\share\opencode\opencode.db' }
         $prNowMs = if ($null -ne $PaidRoutingNowMs) { [long]$PaidRoutingNowMs } else { [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
+        $prNowDto = [DateTimeOffset]::FromUnixTimeMilliseconds($prNowMs)
+        $prUtcDay = $prNowDto.UtcDateTime.ToString('yyyy-MM-dd')
+        $prDayMidnightUtc = [DateTime]::SpecifyKind($prNowDto.UtcDateTime.Date, [System.DateTimeKind]::Utc)
+        $prDayStartMs = [long]([DateTimeOffset]$prDayMidnightUtc).ToUnixTimeMilliseconds()
+        $prDayEndMs = $prDayStartMs + 86400000
+        $paidRoutingGuard.utc_day = $prUtcDay
+
+        # ledger spend for the UTC day (event total vs measured snapshot; max)
+        $prLedgerUsd = 0.0
+        $prLedgerFound = $false
+        $prDbSpendRead = $false
+        if (Test-Path -LiteralPath $prLedgerPath -PathType Leaf) {
+            for ($la = 0; $la -lt 25; $la++) {
+                try {
+                    $lr = [System.IO.File]::ReadAllText($prLedgerPath)
+                    if (-not [string]::IsNullOrWhiteSpace($lr)) {
+                        $lo = $lr | ConvertFrom-Json
+                        $daysP = $lo.PSObject.Properties['days']
+                        if ($daysP -and $daysP.Value) {
+                            $dayP = $daysP.Value.PSObject.Properties[$prUtcDay]
+                            if ($dayP -and $dayP.Value) {
+                                $prLedgerFound = $true
+                                $dd = $dayP.Value
+                                $evP = $dd.PSObject.Properties['events_total_usd']
+                                if ($evP -and $null -ne $evP.Value) { $prLedgerUsd = [double]$evP.Value }
+                                $mvP = $dd.PSObject.Properties['measured']
+                                if ($mvP -and $mvP.Value) {
+                                    $mcP = $mvP.Value.PSObject.Properties['cost_usd']
+                                    if ($mcP -and $null -ne $mcP.Value -and [double]$mcP.Value -gt $prLedgerUsd) { $prLedgerUsd = [double]$mcP.Value }
+                                }
+                            }
+                        }
+                    }
+                    break
+                } catch [System.IO.IOException] {
+                    Start-Sleep -Milliseconds 20
+                } catch [System.UnauthorizedAccessException] {
+                    Start-Sleep -Milliseconds 20
+                } catch {
+                    $reasons.Add("paid routing guard: ledger unreadable ($($_.Exception.Message))")
+                    break
+                }
+            }
+        }
+        $paidRoutingGuard.ledger_usd = [math]::Round($prLedgerUsd, 6)
+
         # task budget from state file
         $prStatePath = $PaidRoutingStatePath
         if (-not $prStatePath) { $prStatePath = Join-Path $repoRoot 'orchestration\state\paid-routing-budget-state.json' }
@@ -1778,39 +1937,67 @@ if (-not $NoPaidRoutingGuard) {
                 }
             } catch { }
         }
-        # daily/session from DB via python (fail-soft)
+        # daily/session from DB over the UTC day via python (fail-soft)
         if (Test-Path -LiteralPath $prDb -PathType Leaf) {
             $prPy = @'
-import json, math, sqlite3, sys
-db, hours, now_ms, session_id = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), (sys.argv[4] if len(sys.argv)>4 else '')
-cutoff = now_ms - int(hours * 3600 * 1000)
-uri = 'file:' + db.replace('\\','/') + '?mode=ro'
+import json, sqlite3, sys
+db = sys.argv[1].replace('\\','/')
+start_ms, end_ms, now_ms = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+session_id = sys.argv[5] if len(sys.argv) > 5 else ''
+cutoff = now_ms - 720 * 3600 * 1000
+def prov_of(data):
+    m = data.get('model')
+    if isinstance(m, dict):
+        p = m.get('providerID')
+        if p:
+            return str(p)
+        mid = m.get('id')
+        if isinstance(mid, str) and '/' in mid:
+            return mid.split('/')[0]
+    mid = data.get('modelID')
+    if isinstance(mid, str) and '/' in mid:
+        return mid.split('/')[0]
+    return 'unknown'
+uri = 'file:' + db + '?mode=ro'
 con = sqlite3.connect(uri, uri=True)
 try:
-    cost=0.0; sess=0.0
-    for raw, sid in con.execute("SELECT data, session_id FROM session_message WHERE type='assistant' AND time_created >= ?", (cutoff,)):
-        try: data=json.loads(raw)
-        except: continue
-        tok=data.get('tokens')
-        if not isinstance(tok, dict): continue
-        c=data.get('cost')
-        if isinstance(c,(int,float)) and c>0:
+    cost = 0.0
+    provs = {}
+    for (raw,) in con.execute("SELECT data FROM session_message WHERE type='assistant' AND time_created >= ? AND time_created < ?", (start_ms, end_ms)):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        c = data.get('cost')
+        if isinstance(c, (int, float)) and c > 0:
             cost += float(c)
-            if session_id and sid == session_id: sess += float(c)
-    print(json.dumps({'ok':True,'daily_usd':round(cost,6),'session_usd':round(sess,6)}))
+            p = prov_of(data)
+            provs[p] = round(provs.get(p, 0.0) + float(c), 6)
+    sess = 0.0
+    if session_id:
+        for (raw,) in con.execute("SELECT data FROM session_message WHERE type='assistant' AND time_created >= ? AND session_id = ?", (cutoff, session_id)):
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            c = data.get('cost')
+            if isinstance(c, (int, float)) and c > 0:
+                sess += float(c)
+    print(json.dumps({'ok': True, 'daily_usd': round(cost, 6), 'providers': provs, 'session_usd': round(sess, 6)}))
 finally:
     con.close()
 '@
             $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ("prg-sel-" + [Guid]::NewGuid().ToString('n') + '.py')
             try {
                 [System.IO.File]::WriteAllText($tmpPy, $prPy, (New-Object System.Text.UTF8Encoding($false)))
-                $pyOut = & python $tmpPy $prDb '24' ([string]$prNowMs) $PaidRoutingSessionId 2>&1
+                $pyOut = & python $tmpPy $prDb ([string]$prDayStartMs) ([string]$prDayEndMs) ([string]$prNowMs) $PaidRoutingSessionId 2>&1
                 if ($LASTEXITCODE -eq 0) {
                     $pyTxt = (($pyOut | ForEach-Object { [string]$_ }) -join "`n").Trim()
                     if ($pyTxt) {
                         $pyObj = $pyTxt | ConvertFrom-Json
                         if ($pyObj.ok) {
-                            $paidRoutingGuard.daily_usd = [double]$pyObj.daily_usd
+                            $paidRoutingGuard.db_utc_day_usd = [double]$pyObj.daily_usd
+                            $prDbSpendRead = $true
                             if ($PaidRoutingSessionId) { $paidRoutingGuard.session_usd = [double]$pyObj.session_usd }
                         }
                     }
@@ -1823,9 +2010,15 @@ finally:
                 Remove-Item -LiteralPath $tmpPy -ErrorAction SilentlyContinue
             }
         }
-        if ($null -ne $paidRoutingGuard.daily_usd -and [double]$paidRoutingGuard.daily_usd -ge $prDailyBudget) {
+        $prHasDailySpend = ($prLedgerFound -or $prDbSpendRead)
+        $prEffectiveDaily = $prLedgerUsd
+        if ($null -ne $paidRoutingGuard.db_utc_day_usd -and [double]$paidRoutingGuard.db_utc_day_usd -gt $prEffectiveDaily) {
+            $prEffectiveDaily = [double]$paidRoutingGuard.db_utc_day_usd
+        }
+        if ($prHasDailySpend) { $paidRoutingGuard.daily_usd = [math]::Round($prEffectiveDaily, 6) }
+        if ($prHasDailySpend -and $prEffectiveDaily -ge $prDailyBudget) {
             $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
-            $paidRoutingGuard.budget_reason = "daily paid budget exceeded: $($paidRoutingGuard.daily_usd) >= $prDailyBudget USD"
+            $paidRoutingGuard.budget_reason = "daily paid budget exceeded (UTC day $prUtcDay): $([math]::Round($prEffectiveDaily,4)) >= $prDailyBudget USD (ledger=$([math]::Round($prLedgerUsd,4)), db=$($paidRoutingGuard.db_utc_day_usd))"
         } elseif ($PaidRoutingSessionId -and $null -ne $paidRoutingGuard.session_usd -and [double]$paidRoutingGuard.session_usd -ge $prSessionBudget) {
             $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
             $paidRoutingGuard.budget_reason = "session paid budget exceeded: $($paidRoutingGuard.session_usd) >= $prSessionBudget USD"
@@ -1862,6 +2055,30 @@ finally:
         $reasons.Add("paid routing guard: removed $($prBlocked.Count) candidate(s); $($ordered.Count) remain")
     } else {
         $reasons.Add('paid routing guard: no candidates blocked')
+    }
+
+    # T1105 (#1080): on budget exceed, paid models were removed and free/local
+    # candidates lead the chain. Record the drop decision (reason + routed
+    # targets) on the UTC-day ledger for auditability.
+    if ($prBudgetBlockPaid) {
+        $prRouteFree = New-Object System.Collections.Generic.List[string]
+        $prRouteLocal = New-Object System.Collections.Generic.List[string]
+        foreach ($m in $ordered) {
+            if (Test-PrFreeModel $m) { $prRouteFree.Add($m) }
+            elseif (Test-PrLocalModel $m) { $prRouteLocal.Add($m) }
+        }
+        $paidRoutingGuard.routed_to_free = @($prRouteFree.ToArray())
+        $paidRoutingGuard.routed_to_local = @($prRouteLocal.ToArray())
+        $paidRoutingGuard.drop_reason = [string]$paidRoutingGuard.budget_reason
+        $prSelFirst = if ($ordered.Count -gt 0) { [string]$ordered[0] } else { '' }
+        try {
+            Save-PrLedgerDrop -Path $prLedgerPath -NowMsEpoch $prNowMs -DayKey $prUtcDay -Reason ([string]$paidRoutingGuard.budget_reason) -Dropped @($prBlocked.ToArray()) -Free @($prRouteFree.ToArray()) -Local @($prRouteLocal.ToArray()) -Selected $prSelFirst
+            $paidRoutingGuard.drop_recorded = $true
+            $reasons.Add("paid routing guard: drop recorded on ledger ($prUtcDay): reason=$($paidRoutingGuard.budget_reason); routed_to_free=$(@($prRouteFree.ToArray()) -join ','); routed_to_local=$(@($prRouteLocal.ToArray()) -join ','); selected=$prSelFirst")
+        } catch {
+            $paidRoutingGuard.drop_record_error = $_.Exception.Message
+            $reasons.Add("paid routing guard: drop not recorded on ledger: $($_.Exception.Message)")
+        }
     }
 } else {
     $reasons.Add('paid routing guard disabled (-NoPaidRoutingGuard)')
