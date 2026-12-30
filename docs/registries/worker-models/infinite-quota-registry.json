@@ -724,25 +724,6 @@
                         "docs_corroboration":  "docs mention Beam Contributor"
                     },
                     {
-                        "model_id":  "hy4-flash-free",
-                        "provider":  "opencode",
-                        "type":  "chat",
-                        "eligibility_status":  "eligible",
-                        "cost_input_per_1m":  0,
-                        "cost_output_per_1m":  0,
-                        "monthly_usage":  null,
-                        "source_urls":  [
-                                            "https://opencode.ai/docs/models"
-                                        ],
-                        "evidence":  "T987/T1087 owner directive 2026-12-30: free Hy4.1 flash slot is opencode/hy4-flash-free (Hy4.1 flash Free, cost 0) per live opencode catalog; supersedes paid opencode-go/hy4-flash",
-                        "retrieved_at":  "2026-12-30T00:00:00Z",
-                        "last_verified_at":  "2026-12-30T00:00:00Z",
-                        "caveats":  [
-                                        "owner directive 2026-12-30 re-allows opencode umbrella provider for this free model"
-                                    ],
-                        "docs_corroboration":  null
-                    },
-                    {
                         "model_id":  "glm-5.4",
                         "provider":  "opencode-go",
                         "type":  "chat",
