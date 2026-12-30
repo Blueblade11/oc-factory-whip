@@ -259,12 +259,17 @@
     {
       "src": "tools/paid-routing-guard-tests.ps1",
       "dest": "tools/paid-routing-guard-tests.ps1",
-      "sha256": "79E8F3058F007302D2A6D5B35BD6F018D7DAF70BDECF1CC9D950FB8025C248CA"
+      "sha256": "B574BA01A216F8F8D5A175446E3E2C3DDB79618F7883E053202DB5F8D48E7754"
     },
     {
       "src": "tools/paid-routing-guard.ps1",
       "dest": "tools/paid-routing-guard.ps1",
-      "sha256": "F2C2D4B0601E8BE448112A1879E22E77492390D702334FF984120118605646AF"
+      "sha256": "742608A1CA023E9793B0D895235BB80377F121E2469A287FD4F88EED1E0B14A8"
+    },
+    {
+      "src": "tools/paid-spend-ledger-tests.ps1",
+      "dest": "tools/paid-spend-ledger-tests.ps1",
+      "sha256": "9CC2E23A060D0FCD4611BE7E776C2801A92BDFAA299F7CE239D56057068C59E0"
     },
     {
       "src": "tools/parallel-throttle-tests.ps1",
@@ -404,7 +409,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "FBF4D64E9ED92F8368285A4AA91F0A303D4D58DCE99D9727FA1B11B99AF93D04"
+      "sha256": "9D9BA26B878EC7D78D23FC2710A5926C737F5DEB4ABA36FFB6A84AA92F00075F"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
