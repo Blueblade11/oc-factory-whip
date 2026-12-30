@@ -1,4 +1,4 @@
-﻿# harness-tests.ps1 - deterministic self-tests for harness.ps1.
+# harness-tests.ps1 - deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -6551,9 +6551,277 @@ $t925f = $st925f.tasks | Where-Object { $_.id -eq 'T001' }
 Assert-True 'T-925f escape alias -NoMergeProofReason accepted' (
     (-not $h925f.Threw) -and $t925f.status -eq 'Completed' -and $t925f.noPrReason -eq 'audit-only task, no PR') "threw=$($h925f.Threw) err=$($h925f.Err) status=$($t925f.status)"
 
+# ---------------------------------------------------------------- T1081 (issue #1057): stop-all engine enforcement
+# Durable shared sentinel orchestration/state/stop-all.json (isolated via
+# -StateRoot in tests). Absent/active=false = clear; active=true = blocked;
+# corrupt/empty/missing-active/non-boolean = fail closed. Reason + time are
+# journalled; active child sessions are enumerated from the board and
+# cooperatively interrupted through the OpenCode session API (opencode CLI),
+# failing closed when the API/interrupt is unavailable.
+function Invoke-H1081 {
+    # Wrapper around Invoke-HFile with normalized string Out/Err so assertions can
+    # safely call .Trim()/.Contains() even when stdout/stderr is empty.
+    param([string]$Proj, [string[]]$Cmd)
+    $r = Invoke-HFile $Proj $Cmd
+    return [pscustomobject]@{ Exit = [int]$r.Exit; Out = ('' + $r.Out); Err = ('' + $r.Err) }
+}
+function Read-T1081Json {
+    param([string]$Path)
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+function Read-T1081Raw {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    return [string](Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
+}
+function Get-T1081RawProp {
+    param([string]$Json, [string]$Name)
+    $m = [regex]::Match($Json, '"' + [regex]::Escape($Name) + '"\s*:\s*"([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+function Get-T1081Journal {
+    param([string]$JournalPath)
+    if (-not (Test-Path -LiteralPath $JournalPath)) { return @() }
+    $events = @()
+    foreach ($line in @(Get-Content -LiteralPath $JournalPath -Encoding UTF8)) {
+        if (-not $line.Trim()) { continue }
+        try { $events += ,($line | ConvertFrom-Json) } catch { }
+    }
+    return $events
+}
+
+# T1081a: active marker blocks next (text + JSON), claim and start; journals reason/setAt; global-status reports it.
+$t1081Proj = New-TestProject 't1081-block'
+$t1081Root = Join-Path $script:TmpRoot 't1081-state-block'
+New-Item -ItemType Directory -Force -Path $t1081Root | Out-Null
+Run-H $t1081Proj @('init', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('add', '-Title', 'stop block T1', '-Id', 'T1', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('add', '-Title', 'stop block T2', '-Id', 'T2', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('claim', '-Id', 'T2', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+$t1081Marker = Join-Path $t1081Root 'stop-all.json'
+$t1081SetAt = '2026-12-30T12:34:56.7890123Z'
+$t1081Reason = 'owner stop-all (T1081 test)'
+@{ active = $true; reason = $t1081Reason; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $t1081Marker -Encoding UTF8
+
+$r1081NextTxt = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+Assert-True 'T1081a-1 next text reports STOP-ALL ACTIVE with reason and setAt' (
+    $r1081NextTxt.Exit -eq 0 -and $r1081NextTxt.Out -match 'STOP-ALL ACTIVE' -and
+    $r1081NextTxt.Out.Contains($t1081Reason) -and $r1081NextTxt.Out.Contains($t1081SetAt)) "exit=$($r1081NextTxt.Exit) out=$($r1081NextTxt.Out.Trim()) err=$($r1081NextTxt.Err.Trim())"
+
+$r1081NextJson = Invoke-H1081 $t1081Proj @('next', '-Json', '-StateRoot', $t1081Root)
+$j1081 = $null; try { $j1081 = $r1081NextJson.Out | ConvertFrom-Json } catch { }
+Assert-True 'T1081a-2 next -Json reports stop_all_active/reason/setAt and zero tasks' (
+    $r1081NextJson.Exit -eq 0 -and $null -ne $j1081 -and $j1081.paused -eq $true -and $j1081.stop_all_active -eq $true -and
+    $j1081.note -eq 'STOP-ALL ACTIVE' -and @($j1081.tasks).Count -eq 0 -and
+    $r1081NextJson.Out.Contains($t1081SetAt) -and $r1081NextJson.Out.Contains($t1081Reason)) "exit=$($r1081NextJson.Exit) out=$($r1081NextJson.Out.Trim()) err=$($r1081NextJson.Err.Trim())"
+
+Assert-Throws 'T1081a-3 claim blocked while stop-all active' $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+Assert-Throws 'T1081a-4 start blocked while stop-all active' $t1081Proj @('start', '-Id', 'T2', '-StateRoot', $t1081Root)
+
+$jv1081 = Get-T1081Journal (Join-Path $t1081Root 'journal.jsonl')
+$blocks1081 = @($jv1081 | Where-Object { $_.cmd -eq 'stop-all-block' })
+$has1081Next = @($blocks1081 | Where-Object { $_.detail -match 'op=next' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+$has1081Claim = @($blocks1081 | Where-Object { $_.detail -match 'op=claim' -and $_.task -eq 'T1' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+$has1081Start = @($blocks1081 | Where-Object { $_.detail -match 'op=start' -and $_.task -eq 'T2' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+Assert-True 'T1081a-5 journal records stop-all-block for next/claim/start with reason and setAt' (
+    $has1081Next -and $has1081Claim -and $has1081Start) "next=$has1081Next claim=$has1081Claim start=$has1081Start count=$($blocks1081.Count)"
+
+$r1081Gs = Invoke-H1081 $t1081Proj @('global-status', '-StateRoot', $t1081Root)
+Assert-True 'T1081a-6 global-status reports pause false and stop-all active with reason/setAt' (
+    $r1081Gs.Exit -eq 0 -and $r1081Gs.Out -match 'paused=False' -and $r1081Gs.Out -match 'stop_all=True' -and
+    $r1081Gs.Out.Contains($t1081Reason) -and $r1081Gs.Out.Contains($t1081SetAt)) "exit=$($r1081Gs.Exit) out=$($r1081Gs.Out.Trim()) err=$($r1081Gs.Err.Trim())"
+
+# T1081b: absent or active=false marker allows dispatch; active=false also allows claim.
+Remove-Item -LiteralPath $t1081Marker -Force -ErrorAction SilentlyContinue
+$r1081b1 = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+Assert-True 'T1081b-1 absent marker does not block next' (
+    $r1081b1.Exit -eq 0 -and $r1081b1.Out -notmatch 'STOP-ALL ACTIVE') "exit=$($r1081b1.Exit) out=$($r1081b1.Out.Trim()) err=$($r1081b1.Err.Trim())"
+@{ active = $false; clearedAt = '2026-12-30T13:00:00.0000000Z'; clearedReason = $t1081Reason } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $t1081Marker -Encoding UTF8
+$r1081b2 = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+$r1081b3 = Invoke-H1081 $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+Assert-True 'T1081b-2 active=false marker does not block next or claim' (
+    $r1081b2.Exit -eq 0 -and $r1081b2.Out -notmatch 'STOP-ALL ACTIVE' -and
+    $r1081b3.Exit -eq 0 -and $r1081b3.Out -match 'T1 -> Assigned') "nextExit=$($r1081b2.Exit) claimExit=$($r1081b3.Exit) claimErr=$($r1081b3.Err.Trim())"
+
+# T1081c: corrupt/empty/missing-active/non-boolean markers fail closed (next/claim/start refuse; clear refuses).
+$t1081Corrupts = @(
+    @{ Name = 'broken-json'; Content = '{ broken' },
+    @{ Name = 'empty'; Content = '' },
+    @{ Name = 'missing-active'; Content = '{"reason":"x"}' },
+    @{ Name = 'non-bool-active'; Content = '{"active":"yes","reason":"x"}' }
+)
+foreach ($c1081 in $t1081Corrupts) {
+    Set-Content -LiteralPath $t1081Marker -Value $c1081.Content -Encoding UTF8
+    $r1081c = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+    Assert-True "T1081c next fails closed on $($c1081.Name) marker" (
+        $r1081c.Exit -ne 0 -and ($r1081c.Err -match 'STOP-ALL ACTIVE') -and ($r1081c.Err -match 'fail closed')) "exit=$($r1081c.Exit) err=$($r1081c.Err.Trim())"
+    $r1081cClaim = Invoke-H1081 $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+    Assert-True "T1081c claim fails closed on $($c1081.Name) marker" (
+        $r1081cClaim.Exit -ne 0 -and ($r1081cClaim.Err -match 'STOP-ALL ACTIVE')) "exit=$($r1081cClaim.Exit) err=$($r1081cClaim.Err.Trim())"
+}
+Set-Content -LiteralPath $t1081Marker -Value '{ broken' -Encoding UTF8
+$raw1081cBefore = Read-T1081Raw $t1081Marker
+$r1081cClear = Invoke-H1081 $t1081Proj @('clear-stop-all', '-StateRoot', $t1081Root)
+$raw1081cAfter = Read-T1081Raw $t1081Marker
+Assert-True 'T1081c clear-stop-all refuses corrupt marker (fail closed, file unchanged)' (
+    $r1081cClear.Exit -ne 0 -and ($r1081cClear.Err -match 'not clearing') -and $raw1081cBefore -eq $raw1081cAfter) "exit=$($r1081cClear.Exit) err=$($r1081cClear.Err.Trim())"
+Remove-Item -LiteralPath $t1081Marker -Force -ErrorAction SilentlyContinue
+
+# T1081d: stop-all verb records shared state + journal reason/time and scripted-interrupts active child sessions.
+$t1081FakeLog = Join-Path $script:TmpRoot 't1081-fake-opencode.log'
+$t1081FakeOk = Join-Path $script:TmpRoot 't1081-fake-opencode-ok.ps1'
+$t1081FakeBad = Join-Path $script:TmpRoot 't1081-fake-opencode-bad.ps1'
+$t1081FakeOkBody = 'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)' + "`n" +
+    "Add-Content -LiteralPath '" + $t1081FakeLog + "' -Value (`$Rest -join ' ')"
+$t1081FakeBadBody = 'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)' + "`n" +
+    "Add-Content -LiteralPath '" + $t1081FakeLog + "' -Value ('BAD ' + (`$Rest -join ' '))" + "`nexit 7"
+Set-Content -LiteralPath $t1081FakeOk -Value $t1081FakeOkBody -Encoding UTF8
+Set-Content -LiteralPath $t1081FakeBad -Value $t1081FakeBadBody -Encoding UTF8
+Remove-Item -LiteralPath $t1081FakeLog -Force -ErrorAction SilentlyContinue
+
+$t1081p2 = New-TestProject 't1081-script'
+$t1081r2 = Join-Path $script:TmpRoot 't1081-state-script'
+New-Item -ItemType Directory -Force -Path $t1081r2 | Out-Null
+Run-H $t1081p2 @('init', '-StateRoot', $t1081r2)
+Run-H $t1081p2 @('add', '-Title', 'scripted stop', '-Id', 'T001', '-StateRoot', $t1081r2)
+Run-H $t1081p2 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r2)
+$r1081d1 = Invoke-H1081 $t1081p2 @('stop-all', '-Reason', 'owner halt', '-OpenCodeBin', $t1081FakeOk, '-StateRoot', $t1081r2)
+$m1081r2 = Join-Path $t1081r2 'stop-all.json'
+$raw1081d = Read-T1081Raw $m1081r2
+$st1081d = Read-T1081Json $m1081r2
+$setAt1081d = Get-T1081RawProp $raw1081d 'setAt'
+$jv1081d = Get-T1081Journal (Join-Path $t1081r2 'journal.jsonl')
+$setEvt1081d = @($jv1081d | Where-Object { $_.cmd -eq 'stop-all' -and $_.detail -match "reason='owner halt'" -and $_.detail.Contains("setAt='$setAt1081d'") })
+$intEvt1081d = @($jv1081d | Where-Object { $_.cmd -eq 'stop-all-interrupt' -and $_.detail -match 'session=harness-tests-suite' -and $_.detail -match 'status=ok' })
+$fakeOut1081d = if (Test-Path -LiteralPath $t1081FakeLog) { Read-T1081Raw $t1081FakeLog } else { '' }
+Assert-True 'T1081d-1 stop-all sets active state with reason/ISO setAt and journals stop-all + interrupt' (
+    $r1081d1.Exit -eq 0 -and $st1081d.active -eq $true -and $st1081d.reason -eq 'owner halt' -and
+    $setAt1081d -match '^\d{4}-\d{2}-\d{2}T.*Z$' -and $setEvt1081d.Count -ge 1 -and
+    $intEvt1081d.Count -ge 1 -and $fakeOut1081d -match 'api post /api/session/harness-tests-suite/interrupt') "exit=$($r1081d1.Exit) err=$($r1081d1.Err.Trim()) setAt='$setAt1081d' setEvt=$($setEvt1081d.Count) intEvt=$($intEvt1081d.Count) log='$($fakeOut1081d.Trim())'"
+
+# idempotent repeat: no state change, same setAt.
+$r1081d2 = Invoke-H1081 $t1081p2 @('stop-all', '-Reason', 'owner halt second', '-OpenCodeBin', $t1081FakeOk, '-StateRoot', $t1081r2)
+$raw1081d2 = Read-T1081Raw $m1081r2
+Assert-True 'T1081d-2 repeated stop-all is idempotent (no state change, setAt preserved)' (
+    $r1081d2.Exit -eq 0 -and $r1081d2.Out -match 'Already STOP-ALL active' -and (Get-T1081RawProp $raw1081d2 'setAt') -eq $setAt1081d) "exit=$($r1081d2.Exit) out=$($r1081d2.Out.Trim()) err=$($r1081d2.Err.Trim())"
+
+# clear-stop-all records clearedAt/clearedReason, journals it, and unblocks next.
+$r1081d3 = Invoke-H1081 $t1081p2 @('clear-stop-all', '-StateRoot', $t1081r2)
+$raw1081d3 = Read-T1081Raw $m1081r2
+$st1081d3 = Read-T1081Json $m1081r2
+$jv1081d3 = Get-T1081Journal (Join-Path $t1081r2 'journal.jsonl')
+$clrEvt1081d = @($jv1081d3 | Where-Object { $_.cmd -eq 'stop-all-clear' -and $_.detail -match "clearedReason='owner halt'" })
+$r1081d4 = Invoke-H1081 $t1081p2 @('next', '-StateRoot', $t1081r2)
+Assert-True 'T1081d-3 clear-stop-all sets active=false + clearedAt/clearedReason, journals clear, unblocks next' (
+    $r1081d3.Exit -eq 0 -and $st1081d3.active -eq $false -and (Get-T1081RawProp $raw1081d3 'clearedAt') -match '^\d{4}-\d{2}-\d{2}T.*Z$' -and
+    $st1081d3.clearedReason -eq 'owner halt' -and $clrEvt1081d.Count -ge 1 -and
+    $r1081d4.Exit -eq 0 -and $r1081d4.Out -notmatch 'STOP-ALL ACTIVE') "clearExit=$($r1081d3.Exit) active=$($st1081d3.active) clrEvt=$($clrEvt1081d.Count) nextOut=$($r1081d4.Out.Trim())"
+
+# T1081e: OpenCode CLI unavailable -> fail closed: sentinel stays ACTIVE, journal records fail-closed note.
+$t1081p3 = New-TestProject 't1081-nobin'
+$t1081r3 = Join-Path $script:TmpRoot 't1081-state-nobin'
+New-Item -ItemType Directory -Force -Path $t1081r3 | Out-Null
+Run-H $t1081p3 @('init', '-StateRoot', $t1081r3)
+Run-H $t1081p3 @('add', '-Title', 'nobin stop', '-Id', 'T001', '-StateRoot', $t1081r3)
+Run-H $t1081p3 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r3)
+$r1081e = Invoke-H1081 $t1081p3 @('stop-all', '-Reason', 'owner halt nobin', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r3)
+$m1081r3 = Join-Path $t1081r3 'stop-all.json'
+$st1081e = Read-T1081Json $m1081r3
+$jv1081e = Get-T1081Journal (Join-Path $t1081r3 'journal.jsonl')
+$fc1081e = @($jv1081e | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'opencode_bin_missing' -and $_.detail -match 'harness-tests-suite' })
+$r1081eNext = Invoke-H1081 $t1081p3 @('next', '-StateRoot', $t1081r3)
+Assert-True 'T1081e missing opencode CLI fails closed: sentinel stays active, fail-closed journalled, dispatch blocked' (
+    $r1081e.Exit -ne 0 -and ($r1081e.Err -match 'FAIL-CLOSED') -and ($r1081e.Err -match 'opencode CLI not found') -and
+    $st1081e.active -eq $true -and $fc1081e.Count -ge 1 -and $r1081eNext.Out -match 'STOP-ALL ACTIVE') "exit=$($r1081e.Exit) err=$($r1081e.Err.Trim()) active=$($st1081e.active) fc=$($fc1081e.Count) next=$($r1081eNext.Out.Trim())"
+
+# T1081f: interrupt failure (nonzero CLI exit) fails closed; sentinel stays ACTIVE.
+$t1081p4 = New-TestProject 't1081-badint'
+$t1081r4 = Join-Path $script:TmpRoot 't1081-state-badint'
+New-Item -ItemType Directory -Force -Path $t1081r4 | Out-Null
+Run-H $t1081p4 @('init', '-StateRoot', $t1081r4)
+Run-H $t1081p4 @('add', '-Title', 'badint stop', '-Id', 'T001', '-StateRoot', $t1081r4)
+Run-H $t1081p4 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r4)
+$r1081f = Invoke-H1081 $t1081p4 @('stop-all', '-Reason', 'owner halt badint', '-OpenCodeBin', $t1081FakeBad, '-StateRoot', $t1081r4)
+$m1081r4 = Join-Path $t1081r4 'stop-all.json'
+$st1081f = Read-T1081Json $m1081r4
+$jv1081f = Get-T1081Journal (Join-Path $t1081r4 'journal.jsonl')
+$fc1081f = @($jv1081f | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'session=harness-tests-suite' -and $_.detail -match 'exit=7' })
+$fakeOut1081f = if (Test-Path -LiteralPath $t1081FakeLog) { Read-T1081Raw $t1081FakeLog } else { '' }
+Assert-True 'T1081f failed interrupt fails closed: sentinel stays active, remaining session journalled' (
+    $r1081f.Exit -ne 0 -and ($r1081f.Err -match 'FAIL-CLOSED') -and $st1081f.active -eq $true -and
+    $fc1081f.Count -ge 1 -and $fakeOut1081f -match 'BAD api post /api/session/harness-tests-suite/interrupt') "exit=$($r1081f.Exit) err=$($r1081f.Err.Trim()) active=$($st1081f.active) fc=$($fc1081f.Count) log='$($fakeOut1081f.Trim())'"
+
+# T1081g: -DryRun plans sentinel + interrupts without writing state or invoking the CLI.
+$t1081p5 = New-TestProject 't1081-dry'
+$t1081r5 = Join-Path $script:TmpRoot 't1081-state-dry'
+New-Item -ItemType Directory -Force -Path $t1081r5 | Out-Null
+Run-H $t1081p5 @('init', '-StateRoot', $t1081r5)
+Run-H $t1081p5 @('add', '-Title', 'dry stop', '-Id', 'T001', '-StateRoot', $t1081r5)
+Run-H $t1081p5 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r5)
+$r1081g = Invoke-H1081 $t1081p5 @('stop-all', '-Reason', 'dry run', '-DryRun', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r5)
+Assert-True 'T1081g dry-run plans stop-all + interrupt without writing state or requiring CLI' (
+    $r1081g.Exit -eq 0 -and $r1081g.Out -match 'DRY-RUN stop-all: would set STOP-ALL' -and
+    $r1081g.Out -match 'would POST /api/session/harness-tests-suite/interrupt' -and
+    -not (Test-Path -LiteralPath (Join-Path $t1081r5 'stop-all.json'))) "exit=$($r1081g.Exit) out=$($r1081g.Out.Trim()) err=$($r1081g.Err.Trim())"
+
+# T1081h: -StateRoot isolates stop-all per root (rootA active does not block rootB).
+$t1081p6a = New-TestProject 't1081-iso-a'
+$t1081p6b = New-TestProject 't1081-iso-b'
+$t1081r6a = Join-Path $script:TmpRoot 't1081-state-iso-a'
+$t1081r6b = Join-Path $script:TmpRoot 't1081-state-iso-b'
+New-Item -ItemType Directory -Force -Path $t1081r6a, $t1081r6b | Out-Null
+Run-H $t1081p6a @('init', '-StateRoot', $t1081r6a)
+Run-H $t1081p6b @('init', '-StateRoot', $t1081r6b)
+Run-H $t1081p6a @('add', '-Title', 'iso a task', '-Id', 'T001', '-StateRoot', $t1081r6a)
+Run-H $t1081p6b @('add', '-Title', 'iso b task', '-Id', 'T002', '-StateRoot', $t1081r6b)
+@{ active = $true; reason = 'iso stop'; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $t1081r6a 'stop-all.json') -Encoding UTF8
+$r1081ha = Invoke-H1081 $t1081p6a @('next', '-StateRoot', $t1081r6a)
+$r1081hb = Invoke-H1081 $t1081p6b @('next', '-StateRoot', $t1081r6b)
+Assert-True 'T1081h -StateRoot isolates stop-all state between roots' (
+    $r1081ha.Exit -eq 0 -and $r1081ha.Out -match 'STOP-ALL ACTIVE' -and
+    $r1081hb.Exit -eq 0 -and $r1081hb.Out -notmatch 'STOP-ALL ACTIVE' -and
+    -not (Test-Path -LiteralPath (Join-Path $t1081r6b 'stop-all.json'))) "aOut=$($r1081ha.Out.Trim()) bOut=$($r1081hb.Out.Trim())"
+
+# T1081i: global-play clears pause only and explicitly notes stop-all remains ACTIVE; next stays blocked.
+$t1081p7 = New-TestProject 't1081-gp-note'
+$t1081r7 = Join-Path $script:TmpRoot 't1081-state-gp-note'
+New-Item -ItemType Directory -Force -Path $t1081r7 | Out-Null
+Run-H $t1081p7 @('init', '-StateRoot', $t1081r7)
+Run-H $t1081p7 @('add', '-Title', 'gp note', '-Id', 'T001', '-StateRoot', $t1081r7)
+Run-H $t1081p7 @('global-pause', '-StateRoot', $t1081r7)
+@{ active = $true; reason = 'gp note stop'; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $t1081r7 'stop-all.json') -Encoding UTF8
+$r1081i = Invoke-H1081 $t1081p7 @('global-play', '-StateRoot', $t1081r7)
+$gpSt1081i = Read-T1081Json (Join-Path $t1081r7 'global-pause.json')
+$saSt1081i = Read-T1081Json (Join-Path $t1081r7 'stop-all.json')
+$r1081iNext = Invoke-H1081 $t1081p7 @('next', '-StateRoot', $t1081r7)
+Assert-True 'T1081i global-play clears pause but notes stop-all still active and leaves dispatch blocked' (
+    $r1081i.Exit -eq 0 -and $r1081i.Out -match 'Global pause CLEARED' -and $r1081i.Out -match 'STOP-ALL is still ACTIVE' -and
+    $gpSt1081i.paused -eq $false -and $saSt1081i.active -eq $true -and $r1081iNext.Out -match 'STOP-ALL ACTIVE') "out=$($r1081i.Out.Trim()) paused=$($gpSt1081i.paused) active=$($saSt1081i.active) next=$($r1081iNext.Out.Trim())"
+
+# T1081j: board with no active child sessions sets sentinel + journals without needing the CLI, then clear works.
+$t1081p8 = New-TestProject 't1081-nochild'
+$t1081r8 = Join-Path $script:TmpRoot 't1081-state-nochild'
+New-Item -ItemType Directory -Force -Path $t1081r8 | Out-Null
+Run-H $t1081p8 @('init', '-StateRoot', $t1081r8)
+Run-H $t1081p8 @('add', '-Title', 'idle task', '-Id', 'T001', '-StateRoot', $t1081r8)
+$r1081j = Invoke-H1081 $t1081p8 @('stop-all', '-Reason', 'idle halt', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r8)
+$m1081r8 = Join-Path $t1081r8 'stop-all.json'
+$raw1081j = Read-T1081Raw $m1081r8
+$st1081j = Read-T1081Json $m1081r8
+$jv1081j = Get-T1081Journal (Join-Path $t1081r8 'journal.jsonl')
+$evt1081j = @($jv1081j | Where-Object { $_.cmd -eq 'stop-all' -and $_.detail -match "reason='idle halt'" -and $_.detail.Contains("setAt='$(Get-T1081RawProp $raw1081j 'setAt')'") })
+$r1081jClear = Invoke-H1081 $t1081p8 @('clear-stop-all', '-StateRoot', $t1081r8)
+$st1081j2 = Read-T1081Json $m1081r8
+Assert-True 'T1081j stop-all with no active child sessions sets state+journal without CLI; clear works' (
+    $r1081j.Exit -eq 0 -and $r1081j.Out -match 'No active child sessions' -and $st1081j.active -eq $true -and
+    $evt1081j.Count -ge 1 -and $r1081jClear.Exit -eq 0 -and $st1081j2.active -eq $false) "exit=$($r1081j.Exit) out=$($r1081j.Out.Trim()) err=$($r1081j.Err.Trim()) evt=$($evt1081j.Count) clear=$($r1081jClear.Exit)"
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+
+
 
 
 
