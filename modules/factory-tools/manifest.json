@@ -392,6 +392,16 @@
                       "sha256":  "FD00BCD3CEB4116D793295C877425C4DE1CFF203EC1759D27A958CD20184F909"
                   },
                   {
+                      "src":  "tools/prepush-tests.ps1",
+                      "dest":  "tools/prepush-tests.ps1",
+                      "sha256":  "8004B0BA437B474C1E8673B4E01C0D70456847760A8FE56BB04ED2AF270EE473"
+                  },
+                  {
+                      "src":  "tools/prepush.ps1",
+                      "dest":  "tools/prepush.ps1",
+                      "sha256":  "0D14808E08EBAE4FDEA42A2B6C077155AD1BEC897E1F4B379B8B2FE26B6EB0C2"
+                  },
+                  {
                       "src":  "tools/profile-render.ps1",
                       "dest":  "tools/profile-render.ps1",
                       "sha256":  "E92C035DE3767C062A4AA66B0208BC38C45F11B1E0D32A33856D86660D0EC290"
