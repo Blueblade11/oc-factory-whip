@@ -571,6 +571,8 @@ Assert 'T508 depth1 llama unhealthy + free cooled -> qwen4-local backup selected
 # --- T510 (#669): hy4-flash in shipped free-rotation registry content --------
 # Owner-confirmed 2026-12-25 free opencode API model enters via registry CONTENT
 # (provider-qualified ID opencode-go/hy4-flash), never a shipped code default.
+# T1106 (#1082) owner directive 2026-12-30: the registry/catalog entry stays,
+# but the shipped worker_quarantine excludes hy4-flash from dispatch rotation.
 $shippedRegDir = Join-Path $repoRoot 'docs\registries\worker-models'
 $shippedInf = Get-Content -LiteralPath (Join-Path $shippedRegDir 'infinite-quota-registry.json') -Raw | ConvertFrom-Json
 $shippedEligible = @($shippedInf.entries | Where-Object { $_.eligibility_status -eq 'eligible' } | ForEach-Object { "$($_.provider)/$($_.model_id)" })
@@ -578,21 +580,33 @@ Assert 'T510 shipped registry eligible pool contains hy4-flash' ($shippedEligibl
 Assert 'T510 shipped registry preserves iceman-contributor-free and beam-contributor' ($shippedEligible -contains 'opencode-go/iceman-contributor-free' -and $shippedEligible -contains 'opencode-go/beam-contributor')
 $nowT510 = '2026-12-24T12:00:00Z'   # 2026-12-18 audited entries fresh; hy4-flash confirmed 2026-12-25
 $selT510 = (& $selectScript -NoCategoryBuckets -HostProfilePath $hostProfileBackup -RegistryDir $shippedRegDir -Now $nowT510 -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-t510.json') -SkipLocalProbe -NoRotationAdvance | ConvertFrom-Json)
-Assert 'T510 rotation pool has 3 free models including hy4-flash' ($selT510.rotation_count -eq 3 -and (@($selT510.fallback_chain) -contains 'opencode-go/hy4-flash')) "count=$($selT510.rotation_count)"
-Assert 'T510 depth1 chain: free rotation -> llama -> qwen4-local backup' ((@($selT510.fallback_chain) -join ',') -eq 'opencode-go/iceman-contributor-free,opencode-go/beam-contributor,opencode-go/hy4-flash,llama-local/qwen3.5-4b,basalt/qwen4-local')
+Assert 'T510/T1106 rotation pool has 2 free models (hy4-flash worker-quarantined)' ($selT510.rotation_count -eq 2 -and (@($selT510.fallback_chain) -notcontains 'opencode-go/hy4-flash')) "count=$($selT510.rotation_count)"
+Assert 'T510/T1106 depth1 chain: free rotation -> llama -> qwen4-local backup' ((@($selT510.fallback_chain) -join ',') -eq 'opencode-go/iceman-contributor-free,opencode-go/beam-contributor,llama-local/qwen3.5-4b,basalt/qwen4-local')
+Assert 'T1106 shipped selector records hy4-flash worker-quarantine reason' ((@($selT510.reasons) -join "`n") -match 'opencode-go/hy4-flash omitted from rotation: worker-quarantined')
 $cdT510 = Join-Path $work 'cooldown-t510.json'
 [System.IO.File]::WriteAllText($cdT510, '{ "schema_version":"1.0","models": { "opencode-go/iceman-contributor-free": { "cool_off_until":"2026-12-24T13:00:00Z","source":"test" }, "opencode-go/beam-contributor": { "cool_off_until":"2026-12-24T13:00:00Z","source":"test" } } }')
 $selT510Cd = (& $selectScript -NoCategoryBuckets -HostProfilePath $hostProfileBackup -RegistryDir $shippedRegDir -Now $nowT510 -CooldownStatePath $cdT510 -RotationStatePath (Join-Path $work 'rot-t510-cd.json') -SkipLocalProbe -NoRotationAdvance | ConvertFrom-Json)
-Assert 'T510 cooldown fallback selects opencode-go/hy4-flash' ($selT510Cd.selected_model -eq 'opencode-go/hy4-flash' -and $selT510Cd.tier -eq 'free-rotation') "got=$($selT510Cd.selected_model)"
-Assert 'T510 cooled earlier rotation entries absent from chain' ((@($selT510Cd.fallback_chain) -join ',') -eq 'opencode-go/hy4-flash,llama-local/qwen3.5-4b,basalt/qwen4-local')
+Assert 'T510/T1106 cooled free rotation skips quarantined hy4-flash and selects llama-local' ($selT510Cd.selected_model -eq 'llama-local/qwen3.5-4b' -and $selT510Cd.tier -eq 'local') "got=$($selT510Cd.selected_model)"
+Assert 'T510/T1106 cooled earlier rotation entries and hy4-flash absent from chain' ((@($selT510Cd.fallback_chain) -join ',') -eq 'llama-local/qwen3.5-4b,basalt/qwen4-local') "got=$((@($selT510Cd.fallback_chain) -join ','))"
 
 # --- T576 (#756): explicit FREE / CHEAP / LOCAL category buckets + thinking defaults ---
 # Hermetic fixtures: copy the shipped bucket policy file into a temp registry dir
 # with a registry that also contains an umbrella `opencode/*` free entry (must be
 # rejected) and the three opencode-go free contributors.
+# T1106 (#1082): the shipped bucket file worker-quarantines
+# opencode-go/hy4-flash. The mechanics fixtures below use a pre-quarantine copy
+# (hy4-flash entry stripped) so the 3-entry free rotation / variant coercion
+# mechanics stay covered; the shipped quarantine itself is asserted by the T1106
+# drift guard at the end of this suite.
+function Copy-MechanicsBuckets {
+    param([string]$Destination)
+    $doc = Get-Content -LiteralPath (Join-Path $shippedRegDir 'model-category-buckets.json') -Raw | ConvertFrom-Json
+    $doc.worker_quarantine.models = @($doc.worker_quarantine.models | Where-Object { $_.model -ne 'opencode-go/hy4-flash' })
+    [System.IO.File]::WriteAllText($Destination, ($doc | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
+}
 $regCat = Join-Path $work 'reg-cat'
 New-Item -ItemType Directory -Force -Path $regCat | Out-Null
-Copy-Item -LiteralPath (Join-Path $shippedRegDir 'model-category-buckets.json') -Destination (Join-Path $regCat 'model-category-buckets.json')
+Copy-MechanicsBuckets -Destination (Join-Path $regCat 'model-category-buckets.json')
 $catRegJson = @'
 {
   "schema_version": "1.0",
@@ -806,6 +820,8 @@ New-Item -ItemType Directory -Force -Path $regNoLead | Out-Null
 Copy-Item -LiteralPath (Join-Path $regCat 'infinite-quota-registry.json') -Destination (Join-Path $regNoLead 'infinite-quota-registry.json')
 $bucketNoLead = Get-Content -LiteralPath (Join-Path $shippedRegDir 'model-category-buckets.json') -Raw | ConvertFrom-Json
 $bucketNoLead.PSObject.Properties.Remove('lead')
+# T1106 (#1082): mechanics fixture keeps the pre-quarantine 3-entry free rotation.
+$bucketNoLead.worker_quarantine.models = @($bucketNoLead.worker_quarantine.models | Where-Object { $_.model -ne 'opencode-go/hy4-flash' })
 [System.IO.File]::WriteAllText((Join-Path $regNoLead 'model-category-buckets.json'), ($bucketNoLead | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
 $selNoLead = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regNoLead -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-nolead.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\nolead.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -NoRotationAdvance | ConvertFrom-Json)
 Assert 'T952 no-lead free-first selected_model' ($selNoLead.selected_model -eq 'opencode-go/beam-contributor#low') "got=$($selNoLead.selected_model)"
@@ -838,7 +854,7 @@ Assert 'T952/T953 depth 2 chain unchanged by lead (no glm)' ((@($selLeadD2.fallb
 # --- T584 (#775) / T952 (#888): Command Code free rotation; GLM CHEAP pin removed ---
 $regCC = Join-Path $work 'reg-commandcode'
 New-Item -ItemType Directory -Force -Path $regCC | Out-Null
-Copy-Item -LiteralPath (Join-Path $shippedRegDir 'model-category-buckets.json') -Destination (Join-Path $regCC 'model-category-buckets.json')
+Copy-MechanicsBuckets -Destination (Join-Path $regCC 'model-category-buckets.json')
 # Hermetic temp copy: refresh opencode-go eligible timestamps so both providers are fresh at $nowCC
 $ccInf = Get-Content -LiteralPath (Join-Path $shippedRegDir 'infinite-quota-registry.json') -Raw | ConvertFrom-Json
 $nowCC = '2026-12-26T03:00:00Z'
@@ -946,6 +962,28 @@ $escBareObj.chains.escalation = @('basalt/qwen4-local', 'opencode-go/hy4-flash')
 $selT915Esc = (& $selectScript -Escalation -HostProfilePath $escBareProfile -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-t915-esc.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\t915-esc.json') -LocalModelsFixturePath $localHealthy 2>&1 | Out-String | ConvertFrom-Json)
 Assert 'T915 bucket-mode escalation bare slots get #low/#none defaults' ((@($selT915Esc.fallback_chain) -join ',') -eq 'basalt/qwen4-local#low,opencode-go/hy4-flash#none') "got=$((@($selT915Esc.fallback_chain) -join ','))"
 Assert 'T915 bucket-mode escalation selected model carries #low' ($selT915Esc.selected_model -eq 'basalt/qwen4-local#low') "got=$($selT915Esc.selected_model)"
+
+# --- T1106 (#1082): hy4-flash dispatch-rotation drift guard -------------------
+# Owner directive 2026-12-30 removed opencode-go/hy4-flash from subagent
+# dispatch rotation (repeated 429s, D-252). This guard fails if hy4-flash
+# reappears in any rotation/fallback path: quarantine entry removed, shipped
+# selector candidates/chain/rotation, or verifier/explorer role pools.
+Write-Host ''
+Write-Host 'T1106 (#1082): hy4-flash dispatch-rotation drift guard'
+$qModels = @($bucketShipped.worker_quarantine.models)
+$hy4Q = @($qModels | Where-Object { $_.model -eq 'opencode-go/hy4-flash' }) | Select-Object -First 1
+Assert 'T1106 worker_quarantine contains opencode-go/hy4-flash' ($null -ne $hy4Q) "quarantine=$((@($qModels | ForEach-Object { $_.model })) -join ',')"
+Assert 'T1106 hy4-flash quarantine reason cites owner directive 2026-12-30 + 429 rate limits' ($null -ne $hy4Q -and ([string]$hy4Q.reason -match '2026-12-30') -and ([string]$hy4Q.reason -match '429') -and ([string]$hy4Q.reason -match 'T1084'))
+# Catalog / free-bucket eligibility is intentionally unchanged (declaration is
+# not dispatch rotation): only the worker dispatch path is quarantined.
+Assert 'T1106 hy4-flash catalog entry remains in FREE and CHEAP buckets' (($freeShipped -contains 'opencode-go/hy4-flash') -and ($cheapShipped -contains 'opencode-go/hy4-flash'))
+Assert 'T1106 selector candidates/chain exclude hy4-flash in shipped rotation' (-not ((@($selT510.fallback_chain) -join ',') -match 'hy4-flash') -and @($selT510.candidates | Where-Object { ([string]$_.model) -match 'hy4-flash' -or ([string]$_.base_model) -match 'hy4-flash' }).Count -eq 0 -and $selT510.rotation_count -eq 2) "chain=$((@($selT510.fallback_chain) -join ','));count=$($selT510.rotation_count)"
+Assert 'T1106 selector quarantine reason recorded for hy4-flash' ((@($selT510.reasons) -join "`n") -match 'opencode-go/hy4-flash omitted from rotation: worker-quarantined')
+$rolePoolDoc = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\registries\role-model-pool.json') -Raw | ConvertFrom-Json
+foreach ($role in @('verifier', 'explorer')) {
+    $roleLists = @($rolePoolDoc.roles.$role.free_rotation) + @($rolePoolDoc.roles.$role.local_fallback) + @($rolePoolDoc.roles.$role.forbidden)
+    Assert "T1106 role pool $role has no hy4-flash in any rotation/fallback/forbidden list" (@($roleLists | Where-Object { ([string]$_) -match 'hy4-flash' }).Count -eq 0) "got=$($roleLists -join ',')"
+}
 
 # restore the host profile location before reporting (hermetic block above)
 $env:USERPROFILE = $origUserProfile
