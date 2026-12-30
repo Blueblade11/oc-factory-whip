@@ -15,6 +15,13 @@ function IsoStr($V) {
 
 $work = Join-Path $env:TEMP ('wrl-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# Hermetic home: isolate USERPROFILE for the run so the host's live OpenCode
+# spend DB cannot trip the paid-routing budget guard and alter selector chains
+# (same pattern as worker-model-allocation-tests.ps1).
+$origUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 $now = '2026-12-17T13:00:00Z'
 $stateDir = Join-Path $work 'state'
 
@@ -73,12 +80,12 @@ function Write-Msg([string]$Sid, [string]$ModelId, [string]$ProviderId, [long]$A
     $json = '{ "data": [ { "id":"m1", "type":"assistant", "agent":"implementer", "model":{ "id":"' + $ModelId + '", "providerID":"' + $ProviderId + '" }, "time":{ "created":' + $AtMs + ' }, "retry":{ "attempt":9, "at":' + $AtMs + ', "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":' + $RetryAfterMs + ' } } } ] }'
     [System.IO.File]::WriteAllText((Join-Path $msgDir "$Sid.json"), $json)
 }
-Write-Msg 'ses_child' 'free-a' 'opencode-go' $u1258 32399000    # 429 on subagent free-a, retry-after ~9h -> capped at 1h
+Write-Msg 'ses_child' 'free-a' 'opencode-go' $u1258 32399000    # 429 on subagent free-a, retry-after ~9h -> T1104 clamp ceiling 15m + soft backoff (single session)
 Write-Msg 'ses_root' 'free-b' 'opencode-go' $u1259 600000       # root session (no parentID) -> must be ignored
 Write-Msg 'ses_old' 'free-b' 'opencode-go' $u1000 600000        # old inactive subagent -> session skipped
 Write-Msg 'ses_stale' 'free-b' 'opencode-go' $u1100 600000      # recent session but message outside lookback -> ignored
 
-# --- T01: detection + cooldown cap 1h + next-priority preview ---
+# --- T01: detection + T1104 clamp + single-session soft backoff + next-priority preview ---
 $cd1 = Join-Path $stateDir 'cooldown.json'
 $rot1 = Join-Path $work 'rot1.json'
 $out = & $checkScript -Now $now -CooldownStatePath $cd1 -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir -RegistryDir $regDir -RotationStatePath $rot1 -LookbackMinutes 15 2>&1
@@ -86,17 +93,20 @@ Assert 'checker exits 0' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
 $r = $out | ConvertFrom-Json
 Assert 'sessions scanned = 2 subagents (child + stale)' ($r.sessions_scanned -eq 2) ("got=$($r.sessions_scanned)")
 Assert 'rate limits detected = 1' ($r.rate_limits_detected -eq 1) ("got=$($r.rate_limits_detected)")
-Assert 'cooled model is opencode-go/free-a' ((@($r.cooled_this_check | ForEach-Object { $_.model }) -join ',') -eq 'opencode-go/free-a')
-Assert 'cooldown capped at 1 hour (14:00:00Z)' ((IsoStr (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-a' })[0].cool_off_until)) -eq '2026-12-17T14:00:00Z') ("got=$((IsoStr (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-a' })[0].cool_off_until)))")
-Assert 'non-subagent free-b not cooled' (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0)
+Assert 'T1104 single-session 429 does not hard-cool model' (@($r.cooled_this_check).Count -eq 0 -and @($r.active_cooldowns).Count -eq 0) ("cooled=$(@($r.cooled_this_check).Count)")
+Assert 'T1104 single-session 429 records soft backoff until 13:05Z' (@($r.soft_backoffs_this_check).Count -eq 1 -and @($r.soft_backoffs_this_check)[0].model -eq 'opencode-go/free-a' -and (IsoStr @($r.soft_backoffs_this_check)[0].soft_backoff_until) -eq '2026-12-17T13:05:00Z') ("soft=$(IsoStr @($r.soft_backoffs_this_check)[0].soft_backoff_until)")
+Assert 'T1104 provider retry_after clamped to 15m ceiling' ([long]$r.active_soft_backoffs[0].session_count -eq 1 -and @($r.soft_backoffs_this_check)[0].retry_after_ms -eq 900000 -and @($r.soft_backoffs_this_check)[0].retry_after_clamped -eq $true) ("retry=$( @($r.soft_backoffs_this_check)[0].retry_after_ms ) clamped=$(@($r.soft_backoffs_this_check)[0].retry_after_clamped)")
+Assert 'T1104 clamp warning logged in notes' ((@($r.notes) -join ' ') -match 'retry_after clamped.*opencode-go/free-a.*900000')
+Assert 'non-subagent free-b not cooled' (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0 -and @($r.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0)
 Assert 'state file written' (Test-Path -LiteralPath $cd1)
 $st = Get-Content -LiteralPath $cd1 -Raw | ConvertFrom-Json
-Assert 'state free-a entries present' ($st.models.'opencode-go/free-a' -ne $null)
-Assert 'state free-a cool_off_until = 14:00Z' ((IsoStr $st.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
-Assert 'state free-a retry_after_ms recorded' ([long]$st.models.'opencode-go/free-a'.retry_after_ms -eq 32399000)
-Assert 'state source session:ses_child' ($st.models.'opencode-go/free-a'.source -eq 'session:ses_child')
+Assert 'state free-a hard cooldown absent (T1104)' ($null -eq $st.models.'opencode-go/free-a')
+Assert 'state free-a soft backoff until = 13:05Z' ($null -ne $st.soft_backoffs.'opencode-go/free-a' -and (IsoStr $st.soft_backoffs.'opencode-go/free-a'.soft_backoff_until) -eq '2026-12-17T13:05:00Z')
+Assert 'state soft retry_after_ms clamped = 900000' ([long]$st.soft_backoffs.'opencode-go/free-a'.retry_after_ms -eq 900000 -and $st.soft_backoffs.'opencode-go/free-a'.retry_after_clamped -eq $true)
+Assert 'state soft source session:ses_child' ($st.soft_backoffs.'opencode-go/free-a'.source -eq 'session:ses_child')
+Assert 'state soft sessions = ses_child' (@($st.soft_backoffs.'opencode-go/free-a'.sessions) -join ',' -eq 'ses_child')
 Assert 'state free-b absent' ($null -eq $st.models.'opencode-go/free-b')
-Assert 'next_selection skips cooled free-a -> free-b' ($r.next_selection.selected_model -eq 'opencode-go/free-b')
+Assert 'next_selection skips soft-backed free-a -> free-b' ($r.next_selection.selected_model -eq 'opencode-go/free-b') ("got=$($r.next_selection.selected_model)")
 Assert 'next_selection chain excludes free-a' ((@($r.next_selection.fallback_chain) -join ',') -notmatch 'free-a')
 Assert 'next_selection preview did not advance rotation' (-not (Test-Path -LiteralPath $rot1))
 
@@ -104,9 +114,9 @@ Assert 'next_selection preview did not advance rotation' (-not (Test-Path -Liter
 [System.IO.File]::WriteAllText((Join-Path $work 'unreach.txt'), 'UNREACHABLE')
 $selOut = & $selectScript -RegistryDir $regDir -Now $now -LocalModelsFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'selector skips cooled free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
-Assert 'selector chain excludes cooled free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
-Assert 'selector active cooldown list has free-a' (@($sel.cooldown_state.active) -contains 'opencode-go/free-a')
+Assert 'T02 selector skips soft-backed free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'T02 selector chain excludes free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+Assert 'T02 selector cooldown_state reports soft-active free-a' (@($sel.cooldown_state.soft_active) -contains 'opencode-go/free-a' -and @($sel.reasons) -join ' ' -match 'soft backoff')
 
 # --- T03: manual marking with retry-after 2 min, no retry-after => 60 min, existing later expiry preserved ---
 $cd3 = Join-Path $stateDir 'cooldown3.json'
@@ -157,11 +167,17 @@ $st7 = Get-Content -LiteralPath $cd7 -Raw | ConvertFrom-Json
 Assert 'expired entry pruned on write' ($null -eq $st7.models.'opencode-go/old-model')
 Assert 'new entry kept' ($st7.models.'opencode-go/free-a' -ne $null)
 
-# --- T07: next_selection for depth 1 skips cooling hy4 when free models also cooling ---
+# --- T07: next_selection for depth 1 keeps last free model selectable (T1104 guard); soft-backed free falls to local ---
 $cd8 = Join-Path $stateDir 'cooldown8.json'
 $out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') -HostProfilePath $hostProfile 2>&1
 $r8 = $out | ConvertFrom-Json
-Assert 'next priority after cooling free+hy4 is basalt/qwen4-local' ($r8.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8.next_selection.tier -eq 'qwen4-local')
+Assert 'T1104 last-routable guard keeps last free model (free-b) selectable' ($r8.next_selection.selected_model -eq 'opencode-go/free-b' -and $r8.next_selection.tier -eq 'free-rotation' -and (@($r8.notes) -join ' ') -match 'last-routable guard.*free-b.*category .free') ("selected=$($r8.next_selection.selected_model) tier=$($r8.next_selection.tier) notes=$(@($r8.notes) -join ' | ')")
+Assert 'T1104 last-routable guard records soft backoff with blocks_selection=false' ($null -ne $r8.active_soft_backoffs -and @($r8.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -ge 1 -and @($r8.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' })[0].blocks_selection -eq $false)
+$cd8b = Join-Path $stateDir 'cooldown8b.json'
+[System.IO.File]::WriteAllText($cd8b, '{ "schema_version":"1.0","soft_backoffs": { "opencode-go/free-a": { "soft_backoff_until":"2026-12-17T13:05:00Z","source":"test","blocks_selection":true }, "opencode-go/free-b": { "soft_backoff_until":"2026-12-17T13:05:00Z","source":"test","blocks_selection":true } } }')
+$out = & $checkScript -Now $now -CooldownStatePath $cd8b -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8b.json') -HostProfilePath $hostProfile 2>&1
+$r8b = $out | ConvertFrom-Json
+Assert 'T1104 soft-backed free models fall through to basalt/qwen4-local' ($r8b.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8b.next_selection.tier -eq 'qwen4-local') ("selected=$($r8b.next_selection.selected_model) tier=$($r8b.next_selection.tier)")
 
 # --- T08 (#299): timeout marks follow the same cool-off/rotation contract ---
 $cd9 = Join-Path $stateDir 'cooldown9.json'
@@ -254,7 +270,7 @@ Assert 'directive: chain source selector' ($d1.chain_source -eq 'selector')
 Assert 'directive: task identified from brief text' ($d1.task -eq 'T309')
 Assert 'directive: brief preserved from session user message' ($d1.brief.source -eq 'session-message' -and $d1.brief.message_id -eq 'm0' -and $d1.brief.text -match 'resume directive')
 $stD1 = Get-Content -LiteralPath $cdD1 -Raw | ConvertFrom-Json
-Assert 'directive: cooldown still capped at 1 hour' ((IsoStr $stD1.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
+Assert 'T1104 directive soft backoff recorded, no hard cooldown' ($null -eq $stD1.models.'opencode-go/free-a' -and $null -ne $stD1.soft_backoffs.'opencode-go/free-a' -and (IsoStr $stD1.soft_backoffs.'opencode-go/free-a'.soft_backoff_until) -eq '2026-12-17T13:05:00Z')
 
 # --- T10: dispatch ledger supplies recorded chain/task/brief ---
 $ledgerReady = Join-Path $dirWork 'ledger-ready.json'
@@ -370,4 +386,5 @@ Assert 'T08b -TimeoutMinutes 0 disables timeout monitoring' ($rTo0.timeout_minut
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
+$env:USERPROFILE = $origUserProfile
 if ($fail -gt 0) { exit 1 } else { exit 0 }

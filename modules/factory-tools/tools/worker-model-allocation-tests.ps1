@@ -323,15 +323,36 @@ $sel = $selOut | ConvertFrom-Json
 Assert 'SkipLocalProbe recorded' ((@($sel.reasons) -join ' ') -match 'health probe skipped')
 Assert 'SkipLocalProbe reachable null' ($null -eq $sel.local_availability.reachable)
 
-# exhausted chain still reports cooldown_state (verifier minor fix)
+# T1104 fail-open: a fully cooled chain never returns null while a resident
+# local exists; fall back to the resident local with the reason recorded and
+# keep cooldown_state visible (verifier minor fix preserved).
 $cdAll = Join-Path $work 'cooldown-all.json'
 $cdAllJson = '{ "schema_version":"1.0","models": { "opencode-go/hy4-flash": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" }, "basalt/qwen4-local": { "rate_limited_at":"' + $cdPast + '","cool_off_until":"' + $cdFuture + '","source":"test" } } }'
 [System.IO.File]::WriteAllText($cdAll, $cdAllJson)
 $selOut = & $selectScript -NoCategoryBuckets -HostProfilePath $hostProfile -RegistryDir $regNone -Now $now2 -LocalModelsFixturePath $localHealthy -RotationStatePath (Join-Path $work 'rot-cd-all.json') -CooldownStatePath $cdAll -Depth 2 2>&1
-Assert 'all-cooled chain exhausted exits non-zero' ($LASTEXITCODE -ne 0)
+Assert 'T1104 all-cooled chain fails open exits 0' ($LASTEXITCODE -eq 0)
 $sel = $selOut | ConvertFrom-Json
-Assert 'all-cooled tier none' ($sel.tier -eq 'none' -and $null -eq $sel.selected_model)
+Assert 'T1104 all-cooled fail-open selects resident local' ($sel.selected_model -eq 'basalt/qwen4-local' -and $sel.tier -eq 'qwen4-local' -and $sel.fail_open.used -eq $true -and $sel.fail_open.category -eq 'local') "got=$($sel.selected_model) tier=$($sel.tier) fail_open=$($sel.fail_open.used)"
+Assert 'T1104 all-cooled fail-open reason recorded' (((@($sel.reasons) -join ' ') -match 'fail-open \(T1104\).*resident local basalt/qwen4-local') -and (@($sel.fallback_chain) -contains 'basalt/qwen4-local')) "reasons=$(@($sel.reasons) -join ' | ')"
 Assert 'exhausted result still reports cooldown_state' ($null -ne $sel.cooldown_state -and (@($sel.cooldown_state.active) -contains 'opencode-go/hy4-flash') -and (@($sel.cooldown_state.active) -contains 'basalt/qwen4-local'))
+
+# T1104 fail-open: when the resident local is unreachable and no verified-ZDR
+# entry exists, nothing is routable -> null + exit 1.
+$selOut = & $selectScript -NoCategoryBuckets -HostProfilePath $hostProfile -RegistryDir $regNone -Now $now2 -LocalModelsFixturePath $localUnreach -RotationStatePath (Join-Path $work 'rot-cd-all-unreach.json') -CooldownStatePath $cdAll -Depth 2 2>&1
+Assert 'T1104 nothing routable exits non-zero' ($LASTEXITCODE -ne 0)
+$selU = $selOut | ConvertFrom-Json
+Assert 'T1104 nothing routable tier none null model' ($selU.tier -eq 'none' -and $null -eq $selU.selected_model -and $selU.fail_open.used -eq $false -and @($selU.fallback_chain).Count -eq 0)
+
+# T1104 fail-open: verified-ZDR registry entry selected when resident local is unavailable
+$regZdr = Join-Path $work 'reg-zdr'
+New-Item -ItemType Directory -Force -Path $regZdr | Out-Null
+$zdrJson = '{ "schema_version":"1.0","retrieved_at":"2026-12-17T12:00:00Z","max_age_days":7,"entries":[{"model_id":"zdr-x","provider":"opencode-go","type":"chat","eligibility_status":"eligible","zdr":true,"retrieved_at":"2026-12-17T12:00:00Z","last_verified_at":"2026-12-17T12:00:00Z"}] }'
+[System.IO.File]::WriteAllText((Join-Path $regZdr 'infinite-quota-registry.json'), $zdrJson)
+$selOut = & $selectScript -NoCategoryBuckets -HostProfilePath $hostProfile -RegistryDir $regZdr -Now $now2 -LocalModelsFixturePath $localUnreach -RotationStatePath (Join-Path $work 'rot-zdr.json') -CooldownStatePath $cdAll -Depth 2 2>&1
+Assert 'T1104 fail-open ZDR exits 0' ($LASTEXITCODE -eq 0)
+$selZ = $selOut | ConvertFrom-Json
+Assert 'T1104 fail-open selects verified-ZDR' ($selZ.selected_model -eq 'opencode-go/zdr-x' -and $selZ.tier -eq 'zdr' -and $selZ.fail_open.used -eq $true -and $selZ.fail_open.category -eq 'zdr') "got=$($selZ.selected_model) tier=$($selZ.tier)"
+Assert 'T1104 fail-open ZDR reason recorded' (((@($selZ.reasons) -join ' ') -match 'fail-open \(T1104\).*verified-ZDR opencode-go/zdr-x') -and (@($selZ.fallback_chain) -contains 'opencode-go/zdr-x')) "reasons=$(@($selZ.reasons) -join ' | ')"
 
 # --- escalation mode (T279: hard engineering only) ---
 $rotEsc = Join-Path $work 'rot-esc.json'
