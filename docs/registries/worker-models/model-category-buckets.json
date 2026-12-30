@@ -25,8 +25,8 @@
     ]
   },
   "hard_environment_facts": [
-    "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
-    "FREE = opencode-go free models AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free, hy4-flash free.",
+    "OWNER DIRECTIVE 2026-12-30 (T987/T1087): the free Hy4.1 flash slot is the opencode API model `opencode/hy4-flash-free` (provider `opencode`, variants none/high, default none, cost 0). This re-allows the opencode/* umbrella provider for this free model (`provider_policy.denied_providers` emptied) and supersedes the earlier issue #756 policy correction (2026-12-25) that rejected opencode/* models in this environment.",
+    "FREE = opencode-go free models, the opencode API free model, AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free. Opencode API free model: hy4-flash-free (T987/T1087 owner directive 2026-12-30; supersedes the paid opencode-go/hy4-flash).",
     "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
   ],
   "thinking_policy": {
@@ -40,7 +40,8 @@
     "free": {
       "providers": [
         "opencode-go",
-        "commandcode"
+        "commandcode",
+        "opencode"
       ],
       "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
       "entries": [
@@ -70,8 +71,8 @@
           "note": "no thinking variants exposed; emitted as-is"
         },
         {
-          "model": "opencode-go/hy4-flash",
-          "provider": "opencode-go",
+          "model": "opencode/hy4-flash-free",
+          "provider": "opencode",
           "variants": [
             "none",
             "high"
@@ -79,8 +80,8 @@
           "default_variant": "none",
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
-          "source_url": "https://opencode.ai/inference/go/v1/models",
-          "note": "free via opencode API (owner-confirmed 2026-12-25); thinking none"
+          "source_url": "https://opencode.ai/docs/models",
+          "note": "free via opencode API (T987/T1087 owner directive 2026-12-30: Hy4.1 flash Free, cost 0; replaces paid opencode-go/hy4-flash); thinking none"
         },
         {
           "model": "commandcode/recursive/flint-v1.1:free",
@@ -125,20 +126,8 @@
       ]
     },
     "cheap": {
-      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). No Command Code paid pin (T952/#888 owner directive 2026-12-27: removed, too expensive); paid fallback is commandcode/deepseek/deepseek-v4.1-flash (180k-capped). Inactive fallback metadata lives in fallback_entries below.",
+      "approved": "owner-approved now: ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). The paid opencode-go/hy4-flash entry was removed (T987/T1087 owner directive 2026-12-30: Hy4.1 flash free is opencode/hy4-flash-free in the FREE bucket, not paid opencode-go/hy4-flash). No Command Code paid pin (T952/#888 owner directive 2026-12-27: removed, too expensive); paid fallback is commandcode/deepseek/deepseek-v4.1-flash (180k-capped). Inactive fallback metadata lives in fallback_entries below.",
       "entries": [
-        {
-          "model": "opencode-go/hy4-flash",
-          "provider": "opencode-go",
-          "variants": [
-            "none",
-            "high"
-          ],
-          "default_variant": "none",
-          "cost_input_per_1m": 0.07,
-          "cost_output_per_1m": 0.281,
-          "source_url": "https://opencode.ai/inference/go/v1/models"
-        },
         {
           "model": "vercel/deepseek/deepseek-v4.1-flash",
           "provider": "vercel",
@@ -265,10 +254,8 @@
     }
   },
   "provider_policy": {
-    "denied_providers": [
-      "opencode"
-    ],
-    "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. Default denies umbrella opencode/* (hard environment fact #756)."
+    "denied_providers": [],
+    "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. T987/T1087 owner directive 2026-12-30: emptied to re-allow the opencode umbrella provider for the free opencode/hy4-flash-free model."
   },
   "worker_quarantine": {
     "note": "Models excluded from worker-model-select rotation/fallback (worker-role dispatch) until each passes a bounded worker-role usability test (short brief -> edits landed -> summary under reply cap). Catalog eligibility/registry facts unchanged; re-enable by removing the entry.",

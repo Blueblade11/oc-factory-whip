@@ -724,22 +724,21 @@
                         "docs_corroboration":  "docs mention Beam Contributor"
                     },
                     {
-                        "model_id":  "hy4-flash",
-                        "provider":  "opencode-go",
+                        "model_id":  "hy4-flash-free",
+                        "provider":  "opencode",
                         "type":  "chat",
                         "eligibility_status":  "eligible",
                         "cost_input_per_1m":  0,
                         "cost_output_per_1m":  0,
                         "monthly_usage":  null,
                         "source_urls":  [
-                                            "https://opencode.ai/inference/go/v1/models",
-                                            "https://opencode.ai/docs/go/"
+                                            "https://opencode.ai/docs/models"
                                         ],
-                        "evidence":  "owner-confirmed active session model 2026-12-25: hy4 flash free via opencode API (D-243, #669); OpenCode provider catalog reports ID as hy4-flash (provider oversight; assume hy4-flash per D-247/T539 #669)",
-                        "retrieved_at":  "2026-12-25T00:00:00Z",
-                        "last_verified_at":  "2026-12-25T00:00:00Z",
+                        "evidence":  "T987/T1087 owner directive 2026-12-30: free Hy4.1 flash slot is opencode/hy4-flash-free (Hy4.1 flash Free, cost 0) per live opencode catalog; supersedes paid opencode-go/hy4-flash",
+                        "retrieved_at":  "2026-12-30T00:00:00Z",
+                        "last_verified_at":  "2026-12-30T00:00:00Z",
                         "caveats":  [
-                                        "endpoint probe 2026-12-24T23:30Z omitted hy4-flash; provider-reported catalog ID is hy4-flash (D-247); assume hy4-flash for now"
+                                        "owner directive 2026-12-30 re-allows opencode umbrella provider for this free model"
                                     ],
                         "docs_corroboration":  null
                     },
