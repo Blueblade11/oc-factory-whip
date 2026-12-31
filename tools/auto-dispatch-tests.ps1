@@ -12,6 +12,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
 $ad = Join-Path $repoRoot 'tools\auto-dispatch.ps1'
 $engine = Join-Path $repoRoot 'modules\factory-core\engine\harness.ps1'
 $gpFile = Join-Path $repoRoot 'orchestration\state\global-pause.json'
+$stopAllFile = Join-Path $repoRoot 'orchestration\state\stop-all.json'
 
 $script:Pass = 0
 $script:Fail = 0
@@ -62,9 +63,10 @@ function Set-Status {
 }
 
 function Invoke-AD {
-    param($Proj, [switch]$Json, [string]$Edition = 'powershell', [string]$NowArg = '', [switch]$SkipGate)
+    param($Proj, [switch]$Json, [switch]$Dispatch, [string]$Edition = 'powershell', [string]$NowArg = '', [switch]$SkipGate)
     $a = @('-Project', $Proj)
     if ($Json) { $a += '-Json' }
+    if ($Dispatch) { $a += '-Dispatch' }
     if ($NowArg) { $a += @('-Now', $NowArg) }
     if ($SkipGate) { $a += '-SkipGate' }
     if ($Edition -eq 'pwsh') { $out = & pwsh -NoProfile -File $ad @a 2>&1 }
@@ -77,6 +79,9 @@ function Invoke-AD {
 $hadPause = Test-Path -LiteralPath $gpFile
 $pauseBackup = $null
 if ($hadPause) { $pauseBackup = Get-Content -LiteralPath $gpFile -Raw }
+$hadStopAll = Test-Path -LiteralPath $stopAllFile
+$stopAllBackup = $null
+if ($hadStopAll) { $stopAllBackup = Get-Content -LiteralPath $stopAllFile -Raw }
 
 $prevBudgetEnv = $env:AGENT_BUDGET_STATE_PATH
 
@@ -322,6 +327,53 @@ try {
     Assert 'T11 wiring contains no process kill' ($adSource -notmatch 'Stop-Process|taskkill|\.Kill\(')
     Assert 'T11 wiring has no rate-limit cooldown coupling' ($adSource -notmatch 'worker-model-cooldown')
     Assert 'T11 wiring never invokes harness/budget reap itself' ($adSource -notmatch "harness\.ps1[^\r\n]*-Id[^\r\n]*reap|agent-budget\.ps1[^\r\n]*-Reap")
+
+    # --- T12 (T1085/#1061): stop-all sentinel blocks dispatch fail-closed and
+    # persists reason/time; clear resumes; corrupt marker fails closed.
+    $b12 = New-Board 't12'
+    Add-Task $b12 'S001' 'ready task'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stopAllFile) | Out-Null
+    @{ active = $true; reason = 'owner stop-all test'; setAt = '2026-01-02T03:04:05.0000000Z' } | ConvertTo-Json | Set-Content -LiteralPath $stopAllFile -Encoding UTF8
+    $raw12 = Invoke-AD $b12 -Json
+    $plan12 = $raw12 | ConvertFrom-Json
+    Assert 'T12 stop-all: no tasks emitted' ($plan12.tasks.Count -eq 0) "got=$($plan12.tasks.Count)"
+    Assert 'T12 stop-all: paused flag true' ($plan12.paused -eq $true) "got=$($plan12.paused)"
+    Assert 'T12 stop-all: stop_all_active true' ($plan12.stop_all_active -eq $true) "got=$($plan12.stop_all_active)"
+    Assert 'T12 stop-all: gate HOLD' ($plan12.gate_verdict -eq 'HOLD') "got=$($plan12.gate_verdict)"
+    Assert 'T12 stop-all: reason exposed from state' ($plan12.stop_all_reason -eq 'owner stop-all test') "got=$($plan12.stop_all_reason)"
+    # Compare the emitted raw JSON string: ConvertFrom-Json (PS 7.5+) coerces
+    # ISO timestamps back to DateTime, hiding the contract this test guards.
+    $setAtMatch12 = [regex]::Match($raw12, '"stop_all_set_at"\s*:\s*"([^"]*)"')
+    $setAtRaw12 = if ($setAtMatch12.Success) { $setAtMatch12.Groups[1].Value } else { '' }
+    Assert 'T12 stop-all: setAt exposed from state' ($setAtRaw12 -eq '2026-01-02T03:04:05.0000000Z') "got=$setAtRaw12"
+    $dispatch12 = Invoke-AD $b12 -Dispatch
+    Assert 'T12 stop-all: dispatch withheld' ($dispatch12 -match 'Dispatch withheld') "out=$dispatch12"
+    Assert 'T12 stop-all: no dispatch directives emitted' ($dispatch12 -notmatch '=== ') "out=$dispatch12"
+    # Clear (active=false) resumes dispatch.
+    @{ active = $false; clearedAt = '2026-01-02T04:00:00.0000000Z' } | ConvertTo-Json | Set-Content -LiteralPath $stopAllFile -Encoding UTF8
+    $plan12b = (Invoke-AD $b12 -Json) | ConvertFrom-Json
+    Assert 'T12 clear: task emitted again' ($plan12b.tasks.Count -eq 1) "got=$($plan12b.tasks.Count)"
+    Assert 'T12 clear: paused false' ($plan12b.paused -eq $false)
+    Assert 'T12 clear: stop_all_active false' ($plan12b.stop_all_active -eq $false)
+    # Corrupt stop-all marker fails closed (no tasks, HOLD).
+    [System.IO.File]::WriteAllText($stopAllFile, '{not valid json', (New-Object System.Text.UTF8Encoding($false)))
+    $plan12c = (Invoke-AD $b12 -Json) | ConvertFrom-Json
+    Assert 'T12 corrupt marker: no tasks emitted' ($plan12c.tasks.Count -eq 0) "got=$($plan12c.tasks.Count)"
+    Assert 'T12 corrupt marker: fail-closed flagged' ($plan12c.stop_all_fail_closed -eq $true)
+    Assert 'T12 corrupt marker: gate HOLD' ($plan12c.gate_verdict -eq 'HOLD') "got=$($plan12c.gate_verdict)"
+    # Empty / non-boolean marker also fails closed.
+    [System.IO.File]::WriteAllText($stopAllFile, '{"active":"yes"}', (New-Object System.Text.UTF8Encoding($false)))
+    $plan12d = (Invoke-AD $b12 -Json) | ConvertFrom-Json
+    Assert 'T12 non-boolean active: fail closed HOLD' ($plan12d.tasks.Count -eq 0 -and $plan12d.gate_verdict -eq 'HOLD' -and $plan12d.stop_all_fail_closed -eq $true)
+    [System.IO.File]::WriteAllText($stopAllFile, '', (New-Object System.Text.UTF8Encoding($false)))
+    $plan12e = (Invoke-AD $b12 -Json) | ConvertFrom-Json
+    Assert 'T12 empty marker: fail closed HOLD' ($plan12e.tasks.Count -eq 0 -and $plan12e.gate_verdict -eq 'HOLD' -and $plan12e.stop_all_fail_closed -eq $true)
+    Remove-Item -LiteralPath $stopAllFile -Force
+    # Corrupt global-pause state also fails closed (was fail-open before T1085).
+    [System.IO.File]::WriteAllText($gpFile, '{corrupt', (New-Object System.Text.UTF8Encoding($false)))
+    $plan12f = (Invoke-AD $b12 -Json) | ConvertFrom-Json
+    Assert 'T12 corrupt global-pause: fail closed HOLD' ($plan12f.tasks.Count -eq 0 -and $plan12f.gate_verdict -eq 'HOLD' -and $plan12f.paused -eq $true)
+    Remove-Item -LiteralPath $gpFile -Force
 }
 finally {
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
@@ -329,6 +381,8 @@ finally {
     $env:AGENT_BUDGET_STATE_PATH = $prevBudgetEnv
     if ($hadPause -and $pauseBackup -ne $null) { [System.IO.File]::WriteAllText($gpFile, $pauseBackup) }
     elseif (Test-Path -LiteralPath $gpFile) { Remove-Item -LiteralPath $gpFile -Force -ErrorAction SilentlyContinue }
+    if ($hadStopAll -and $stopAllBackup -ne $null) { [System.IO.File]::WriteAllText($stopAllFile, $stopAllBackup) }
+    elseif (Test-Path -LiteralPath $stopAllFile) { Remove-Item -LiteralPath $stopAllFile -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

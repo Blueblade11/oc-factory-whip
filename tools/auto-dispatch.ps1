@@ -79,15 +79,66 @@ function Get-AdGlobalPausePath {
     return (Join-Path (Get-AdRepoRoot) 'orchestration\state\global-pause.json')
 }
 
+function Get-AdStopAllPath {
+    return (Join-Path (Get-AdRepoRoot) 'orchestration\state\stop-all.json')
+}
+
+function Get-AdRawJsonStringProperty {
+    # Read a JSON string property verbatim from raw text. ConvertFrom-Json on
+    # PS 7.5+ coerces ISO-8601 strings to DateTime, and PS 5.1 renders DateTime
+    # with the current locale, so round-tripping timestamps through the parsed
+    # object loses ISO fidelity. Returns $null when absent or not a string.
+    param([string]$Json, [string]$Name)
+    if ([string]::IsNullOrEmpty($Json) -or [string]::IsNullOrEmpty($Name)) { return $null }
+    $pattern = '"' + [regex]::Escape($Name) + '"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    $m = [regex]::Match($Json, $pattern)
+    if (-not $m.Success) { return $null }
+    $val = $m.Groups[1].Value
+    return $val.Replace('\"', '"').Replace('\\', '\')
+}
+
 function Test-AdGlobalPaused {
+    # Missing file = clear. Unreadable/empty/corrupt/malformed = FAIL CLOSED (treated
+    # as paused) to match dispatch-gate-consult.ps1 and the documented contract.
     $p = Get-AdGlobalPausePath
-    if (-not (Test-Path -LiteralPath $p)) { return $false }
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $false }
     try {
-        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
-        if (-not $raw.Trim()) { return $false }
-        $o = $raw | ConvertFrom-Json
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'global pause state is empty' }
+        $o = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $o -or -not ($o.PSObject.Properties.Name -contains 'paused')) { throw "missing 'paused'" }
+        if ($o.paused -isnot [bool]) { throw "'paused' is not boolean" }
         return [bool]$o.paused
-    } catch { return $false }
+    } catch { return $true }
+}
+
+function Read-AdStopAllState {
+    # Stop-all sentinel contract (T1085/#1061), shared with dispatch-gate-consult:
+    # absent = clear; active=false = clear; active=true = blocked; anything else
+    # (empty/corrupt/malformed/non-boolean active) = FAIL CLOSED (blocked).
+    $p = Get-AdStopAllPath
+    $res = [ordered]@{ active = $false; reason = $null; set_at = $null; fail_closed = $false; error = $null }
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $res }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'stop-all marker is empty' }
+        $o = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $o -or -not ($o.PSObject.Properties.Name -contains 'active')) { throw "stop-all marker malformed (missing 'active')" }
+        if ($o.active -isnot [bool]) { throw "stop-all marker 'active' is not boolean" }
+        $res.active = [bool]$o.active
+        if ($o.PSObject.Properties.Name -contains 'reason') { $res.reason = [string]$o.reason }
+        if ($o.PSObject.Properties.Name -contains 'setAt') {
+            # Preserve the original ISO-8601 string (avoid DateTime coercion).
+            $rawSetAt = Get-AdRawJsonStringProperty -Json $raw -Name 'setAt'
+            if ($null -ne $rawSetAt) { $res.set_at = $rawSetAt } else { $res.set_at = [string]$o.setAt }
+        }
+        return $res
+    } catch {
+        $res.active = $true
+        $res.fail_closed = $true
+        $res.error = $_.Exception.Message
+        return $res
+    }
 }
 
 function Get-AdEngineVersion {
@@ -547,6 +598,9 @@ function Get-AutoDispatchPlan {
     if ($HarnessDir) { $pinViolation = Test-AdEnginePinViolation -HDir $HarnessDir }
 
     $paused = Test-AdGlobalPaused
+    $stopAll = Read-AdStopAllState
+    $stopAllActive = [bool]$stopAll.active
+    if ($stopAllActive) { $paused = $true }
 
     Sync-AdStatusesInMemory -State $State
 
@@ -591,7 +645,8 @@ function Get-AutoDispatchPlan {
     Import-AdDispatchThrottle -RepoRoot $repoRoot | Out-Null
 
     $globalHoldReason = $null
-    if ($paused) { $globalHoldReason = 'paused' }
+    if ($stopAllActive) { $globalHoldReason = 'stop-all' }
+    elseif ($paused) { $globalHoldReason = 'paused' }
     elseif ($pinViolation) { $globalHoldReason = 'pin-violation' }
     elseif ($healthRefuse) { $globalHoldReason = 'health-refuse' }
 
@@ -683,6 +738,10 @@ function Get-AutoDispatchPlan {
     return [ordered]@{
         generated_at          = $Now
         paused                = [bool]$paused
+        stop_all_active       = [bool]$stopAllActive
+        stop_all_reason       = $stopAll.reason
+        stop_all_set_at       = $stopAll.set_at
+        stop_all_fail_closed  = [bool]$stopAll.fail_closed
         pin_violation         = $pinViolation
         health_refuse         = [bool]$healthRefuse
         health_note           = $healthNote
@@ -763,7 +822,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 Write-Output "  stuck-risk $($s.task) [$($s.severity)] reasons=$(@($s.reasons) -join ',')"
             }
         }
-        if ($Dispatch -and -not $DryRun -and $plan.gate_verdict -eq 'HOLD') { Write-Output 'Dispatch withheld: gate HOLD (paused/pin/health/host load).' }
+        if ($Dispatch -and -not $DryRun -and $plan.gate_verdict -eq 'HOLD') { Write-Output 'Dispatch withheld: gate HOLD (stop-all/paused/pin/health/host load).' }
     }
     exit 0
 }

@@ -154,7 +154,7 @@
                   {
                       "src":  "tools/global-pause.ps1",
                       "dest":  "tools/global-pause.ps1",
-                      "sha256":  "D26C22DA1ADDC14D7E4B3B966E91158B8C318D02CFEAB2F83F3EB6D806966F3D"
+                      "sha256":  "745502387955703F76A5FD1D02F094F27D434F20FA9EEF8F385E524834B46D64"
                   },
                   {
                       "src":  "tools/global-play.ps1",
