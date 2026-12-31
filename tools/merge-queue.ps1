@@ -49,6 +49,13 @@
 .PARAMETER Now
     Fixed ISO-8601 clock value for deterministic runs.
 
+.PARAMETER MinHeadAgeMinutes
+    Minimum minutes since the last `selftest` completion (default 10) before a
+    BEHIND PR may have its base updated. Prevents base-update churn that would
+    invalidate a fresh `selftest` head SHA before CI can settle. Also skips any
+    PR whose head CI is still active (IN_PROGRESS/PENDING/QUEUED/WAITING/
+    REQUESTED/EXPECTED). Use 0 to disable the age guard.
+
 .PARAMETER DryRun
     Read-only plan: query PRs and resolve worktrees, but never run merge,
     fetch, push, or `gh pr merge`.
@@ -73,6 +80,7 @@ param(
     [string]$Remote = 'origin',
     [string]$GhExe = 'gh',
     [int]$Limit = 100,
+    [int]$MinHeadAgeMinutes = 10,
     [string]$Now = '',
     [switch]$DryRun,
     [switch]$Once,
@@ -157,6 +165,65 @@ function Get-MergeSelftestState {
     return 'missing'
 }
 
+function Get-MergeActiveHeadCi {
+    param($Pr)
+    $rollup = Get-MergeProp $Pr 'statusCheckRollup' $null
+    if ($null -eq $rollup) { return @() }
+    $active = @()
+    foreach ($c in @($rollup)) {
+        if ($null -eq $c) { continue }
+        $name = [string](Get-MergeProp $c 'name' '')
+        if ([string]::IsNullOrWhiteSpace($name)) { $name = [string](Get-MergeProp $c 'context' '') }
+        if ([string]::IsNullOrWhiteSpace($name)) { $name = 'check' }
+        $status = ([string](Get-MergeProp $c 'status' '')).ToUpperInvariant()
+        $state = ([string](Get-MergeProp $c 'state' '')).ToUpperInvariant()
+        $label = ''
+        if ($status -in @('IN_PROGRESS', 'PENDING', 'QUEUED', 'WAITING', 'REQUESTED')) { $label = $status }
+        elseif ($state -in @('PENDING', 'EXPECTED')) { $label = $state }
+        if ($label -ne '') { $active += "$name=$label" }
+    }
+    return @($active)
+}
+
+function Get-MergeSelftestCompletedAt {
+    param($Pr)
+    $rollup = Get-MergeProp $Pr 'statusCheckRollup' $null
+    if ($null -eq $rollup) { return $null }
+    $latest = $null
+    foreach ($c in @($rollup)) {
+        if ($null -eq $c) { continue }
+        $name = [string](Get-MergeProp $c 'name' '')
+        if ([string]::IsNullOrWhiteSpace($name)) { $name = [string](Get-MergeProp $c 'context' '') }
+        if ($name -ne 'selftest') { continue }
+        $utc = $null
+        foreach ($prop in @('completedAt', 'startedAt', 'createdAt')) {
+            $raw = Get-MergeProp $c $prop $null
+            if ($null -eq $raw) { continue }
+            if ($raw -is [DateTimeOffset]) {
+                $utc = $raw.ToUniversalTime()
+                break
+            }
+            if ($raw -is [DateTime]) {
+                $dt = [DateTime]$raw
+                if ($dt.Kind -eq [DateTimeKind]::Unspecified) { $dt = [DateTime]::SpecifyKind($dt, [DateTimeKind]::Utc) }
+                $utc = [DateTimeOffset]$dt.ToUniversalTime()
+                break
+            }
+            $stamp = [string]$raw
+            if ([string]::IsNullOrWhiteSpace($stamp)) { continue }
+            $parsed = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParse($stamp, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
+                $utc = $parsed.ToUniversalTime()
+                break
+            }
+        }
+        if ($null -ne $utc) {
+            if ($null -eq $latest -or $utc -gt $latest) { $latest = $utc }
+        }
+    }
+    return $latest
+}
+
 function Get-MergeWorktrees {
     param([string]$RepoFull)
     $r = Invoke-MergeCommand -Exe 'git' -ArgList @('-C', $RepoFull, 'worktree', 'list', '--porcelain')
@@ -225,6 +292,7 @@ function Invoke-MergeQueue {
         [string]$RemoteName,
         [string]$GhPath,
         [int]$PrLimit,
+        [int]$MinHeadAge,
         [DateTimeOffset]$Clock,
         [bool]$DryRunFlag
     )
@@ -248,6 +316,7 @@ function Invoke-MergeQueue {
         repo_path    = $RepoFull
         base_branch  = $Base
         remote       = $RemoteName
+        min_head_age_minutes = $MinHeadAge
         dry_run      = [bool]$DryRunFlag
         gh_available = $false
         results      = @()
@@ -381,6 +450,33 @@ function Invoke-MergeQueue {
 
         if ($state -eq 'BEHIND') {
             $res.action = 'update-base'
+            $activeChecks = @(Get-MergeActiveHeadCi -Pr $pr)
+            if ($activeChecks.Count -gt 0) {
+                $res.status = 'skipped'
+                $res.detail = "head CI still active ($($activeChecks -join ', ')); deferring update-base until CI settles"
+                $counts.skipped++
+                $results += $res
+                continue
+            }
+            if ($MinHeadAge -gt 0) {
+                $selftestAt = Get-MergeSelftestCompletedAt -Pr $pr
+                if ($null -eq $selftestAt) {
+                    $res.status = 'skipped'
+                    $res.detail = "selftest completion time unknown (cannot enforce MinHeadAgeMinutes=$MinHeadAge); deferring update-base"
+                    $counts.skipped++
+                    $results += $res
+                    continue
+                }
+                $ageMinutes = ($Clock.ToUniversalTime() - $selftestAt).TotalMinutes
+                if ($ageMinutes -lt $MinHeadAge) {
+                    $ageText = [Math]::Round($ageMinutes, 2).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+                    $res.status = 'skipped'
+                    $res.detail = "selftest completed $ageText min ago (< MinHeadAgeMinutes=$MinHeadAge); deferring update-base"
+                    $counts.skipped++
+                    $results += $res
+                    continue
+                }
+            }
             if (-not $worktreesLoaded) {
                 $worktrees = @(Get-MergeWorktrees -RepoFull $RepoFull)
                 $worktreesLoaded = $true
@@ -527,9 +623,13 @@ if ($MyInvocation.InvocationName -ne '.') {
             [Console]::Error.WriteLine("merge-queue: repo path not found: $repoFull")
             exit 2
         }
+        if ($MinHeadAgeMinutes -lt 0) {
+            [Console]::Error.WriteLine('merge-queue: MinHeadAgeMinutes must be >= 0')
+            exit 2
+        }
         $clock = Get-MergeInstant -FixedNow $Now
         $run = Invoke-MergeQueue -RepoFull $repoFull -RepoName $Repo -Base $BaseBranch -RemoteName $Remote `
-            -GhPath $GhExe -PrLimit $Limit -Clock $clock -DryRunFlag ([bool]$DryRun)
+            -GhPath $GhExe -PrLimit $Limit -MinHeadAge $MinHeadAgeMinutes -Clock $clock -DryRunFlag ([bool]$DryRun)
         Write-MergeReport -Document $run.document -AsJson ([bool]$Json)
         exit $run.exitCode
     }

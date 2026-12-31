@@ -19,6 +19,8 @@
         the same pass, main never pushed directly
       - gh pr merge failure -> exit 1 + error result
       - missing gh CLI / gh pr list failure -> exit 2 fail closed
+      - base-update churn guard: active head CI / fresh selftest skip
+        update-base with no branch mutation; -MinHeadAgeMinutes overrides age
 
     Run with either edition:
       pwsh -NoProfile -File tools/merge-queue-tests.ps1
@@ -154,6 +156,20 @@ Assert-GitOk 'add clean' @('-C', $repo, 'add', 'clean.txt')
 Assert-GitOk 'commit clean' @('-C', $repo, 'commit', '-q', '-m', 'clean feature')
 Assert-GitOk 'push clean' @('-C', $repo, 'push', '-q', '-u', 'origin', 'feat/clean')
 
+Assert-GitOk 'back to main active-ci base' @('-C', $repo, 'checkout', '-q', 'main')
+Assert-GitOk 'branch active-ci' @('-C', $repo, 'checkout', '-q', '-b', 'feat/active-ci')
+Write-TextFile (Join-Path $repo 'active-ci.txt') "active ci feature`n"
+Assert-GitOk 'add active-ci' @('-C', $repo, 'add', 'active-ci.txt')
+Assert-GitOk 'commit active-ci' @('-C', $repo, 'commit', '-q', '-m', 'active ci feature')
+Assert-GitOk 'push active-ci' @('-C', $repo, 'push', '-q', '-u', 'origin', 'feat/active-ci')
+
+Assert-GitOk 'back to main fresh base' @('-C', $repo, 'checkout', '-q', 'main')
+Assert-GitOk 'branch fresh' @('-C', $repo, 'checkout', '-q', '-b', 'feat/fresh')
+Write-TextFile (Join-Path $repo 'fresh.txt') "fresh feature`n"
+Assert-GitOk 'add fresh' @('-C', $repo, 'add', 'fresh.txt')
+Assert-GitOk 'commit fresh' @('-C', $repo, 'commit', '-q', '-m', 'fresh feature')
+Assert-GitOk 'push fresh' @('-C', $repo, 'push', '-q', '-u', 'origin', 'feat/fresh')
+
 Assert-GitOk 'back to main 3' @('-C', $repo, 'checkout', '-q', 'main')
 Write-TextFile (Join-Path $repo 'base.txt') "main line`n"
 Assert-GitOk 'add main advance' @('-C', $repo, 'add', 'base.txt')
@@ -162,8 +178,12 @@ Assert-GitOk 'push main advance' @('-C', $repo, 'push', '-q', 'origin', 'main')
 
 $wtBehind = Join-Path $work 'wt-behind'
 $wtConflict = Join-Path $work 'wt-conflict'
+$wtActiveCi = Join-Path $work 'wt-active-ci'
+$wtFresh = Join-Path $work 'wt-fresh'
 Assert-GitOk 'add worktree behind' @('-C', $repo, 'worktree', 'add', '-q', $wtBehind, 'feat/behind')
 Assert-GitOk 'add worktree conflict' @('-C', $repo, 'worktree', 'add', '-q', $wtConflict, 'feat/conflict')
+Assert-GitOk 'add worktree active-ci' @('-C', $repo, 'worktree', 'add', '-q', $wtActiveCi, 'feat/active-ci')
+Assert-GitOk 'add worktree fresh' @('-C', $repo, 'worktree', 'add', '-q', $wtFresh, 'feat/fresh')
 
 $mainShaBefore = (Invoke-Git @('-C', $repo, 'rev-parse', 'main')).Out.Trim()
 $behindShaBefore = (Invoke-Git @('-C', $repo, 'rev-parse', 'feat/behind')).Out.Trim()
@@ -171,6 +191,10 @@ $conflictShaBefore = (Invoke-Git @('-C', $repo, 'rev-parse', 'feat/conflict')).O
 $cleanSha = (Invoke-Git @('-C', $repo, 'rev-parse', 'feat/clean')).Out.Trim()
 $originBehindBefore = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/behind')).Out.Trim()
 $originConflictBefore = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/conflict')).Out.Trim()
+$activeCiShaBefore = (Invoke-Git @('-C', $repo, 'rev-parse', 'feat/active-ci')).Out.Trim()
+$freshShaBefore = (Invoke-Git @('-C', $repo, 'rev-parse', 'feat/fresh')).Out.Trim()
+$originActiveCiBefore = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/active-ci')).Out.Trim()
+$originFreshBefore = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/fresh')).Out.Trim()
 
 # --- mock gh ----------------------------------------------------------------
 $mockGh = Join-Path $work 'mock-gh.cmd'
@@ -205,43 +229,43 @@ $prList = @(
     [ordered]@{
         number = 11; title = 'T101: clean PR'; headRefName = 'feat/clean'; baseRefName = 'main'
         mergeStateStatus = 'CLEAN'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = $cleanSha; url = 'https://example.invalid/pr/11'
     },
     [ordered]@{
         number = 12; title = 'T102: behind PR'; headRefName = 'feat/behind'; baseRefName = 'main'
         mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ context = 'selftest'; state = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ context = 'selftest'; state = 'SUCCESS'; createdAt = '2026-12-31T11:00:00Z' })
         headRefOid = $behindShaBefore; url = 'https://example.invalid/pr/12'
     },
     [ordered]@{
         number = 13; title = 'T103: behind conflicting PR'; headRefName = 'feat/conflict'; baseRefName = 'main'
         mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = $conflictShaBefore; url = 'https://example.invalid/pr/13'
     },
     [ordered]@{
         number = 14; title = 'T104: behind without worktree'; headRefName = 'feat/no-worktree'; baseRefName = 'main'
         mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = '0000000000000000000000000000000000000000'; url = 'https://example.invalid/pr/14'
     },
     [ordered]@{
         number = 15; title = 'T105: selftest failed'; headRefName = 'feat/fail'; baseRefName = 'main'
         mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'FAILURE' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'FAILURE'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = '0000000000000000000000000000000000000001'; url = 'https://example.invalid/pr/15'
     },
     [ordered]@{
         number = 16; title = 'T106: dirty PR'; headRefName = 'feat/dirty'; baseRefName = 'main'
         mergeStateStatus = 'DIRTY'; mergeable = 'CONFLICTING'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = '0000000000000000000000000000000000000002'; url = 'https://example.invalid/pr/16'
     },
     [ordered]@{
         number = 17; title = 'T107: release branch PR'; headRefName = 'feat/release'; baseRefName = 'release'
         mergeStateStatus = 'CLEAN'; mergeable = 'MERGEABLE'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = '0000000000000000000000000000000000000003'; url = 'https://example.invalid/pr/17'
     },
     [ordered]@{
@@ -253,7 +277,7 @@ $prList = @(
     [ordered]@{
         number = 19; title = 'T109: clean but not mergeable'; headRefName = 'feat/not-mergeable'; baseRefName = 'main'
         mergeStateStatus = 'CLEAN'; mergeable = 'CONFLICTING'; isDraft = $false
-        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+        statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' })
         headRefOid = '0000000000000000000000000000000000000005'; url = 'https://example.invalid/pr/19'
     }
 )
@@ -371,6 +395,57 @@ try {
     Assert 'D2 human/JSON output has no CR bytes' ($rDry.Out -notmatch "`r" -and $jReal.Out -notmatch "`r")
     $rDryAgain = Run-Queue -ExtraArgs @('-Once', '-DryRun')
     Assert 'D3 identical DryRun input -> byte-identical JSON' ($rDryAgain.Out -eq $rDry.Out)
+
+    Write-Host 'E. Base-update churn guard (active head CI / fresh selftest)'
+    $churnList = Join-Path $work 'pr-churn.json'
+    Write-Fixture $churnList @(
+        [ordered]@{
+            number = 21; title = 'T1168: behind PR with active head CI'; headRefName = 'feat/active-ci'; baseRefName = 'main'
+            mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
+            statusCheckRollup = @(
+                [ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T11:00:00Z' },
+                [ordered]@{ name = 'selftest-pwsh7'; status = 'IN_PROGRESS'; conclusion = ''; startedAt = '2026-12-31T12:04:30Z' }
+            )
+            headRefOid = $activeCiShaBefore; url = 'https://example.invalid/pr/21'
+        },
+        [ordered]@{
+            number = 22; title = 'T1168: behind PR with fresh selftest'; headRefName = 'feat/fresh'; baseRefName = 'main'
+            mergeStateStatus = 'BEHIND'; mergeable = 'MERGEABLE'; isDraft = $false
+            statusCheckRollup = @(
+                [ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS'; completedAt = '2026-12-31T12:04:00Z' }
+            )
+            headRefOid = $freshShaBefore; url = 'https://example.invalid/pr/22'
+        }
+    )
+    $env:MOCK_GH_LIST_JSON = $churnList
+
+    $rChurnDry = Run-Queue -ExtraArgs @('-Once', '-DryRun')
+    $jChurnDry = Read-Parsed $rChurnDry
+    $byChurnDry = Get-ResultsByNumber $jChurnDry
+    Assert 'E1 active head CI -> update-base skipped (no would-update)' ($rChurnDry.Exit -eq 0 -and $byChurnDry[[int]21].action -eq 'update-base' -and $byChurnDry[[int]21].status -eq 'skipped' -and $byChurnDry[[int]21].detail -like '*head CI still active*selftest-pwsh7=IN_PROGRESS*') "result=$($byChurnDry[[int]21] | ConvertTo-Json -Compress)"
+    Assert 'E2 fresh selftest (< default 10 min) -> update-base skipped' ($byChurnDry[[int]22].action -eq 'update-base' -and $byChurnDry[[int]22].status -eq 'skipped' -and $byChurnDry[[int]22].detail -like '*MinHeadAgeMinutes=10*') "result=$($byChurnDry[[int]22] | ConvertTo-Json -Compress)"
+    Assert 'E3 churn dry-run counts would_update=0 skipped=2 errors=0' ($jChurnDry.counts.would_update -eq 0 -and $jChurnDry.counts.skipped -eq 2 -and $jChurnDry.counts.errors -eq 0 -and $jChurnDry.min_head_age_minutes -eq 10) "counts=$($jChurnDry.counts | ConvertTo-Json -Compress)"
+
+    $rChurnConfig = Run-Queue -ExtraArgs @('-Once', '-DryRun', '-MinHeadAgeMinutes', '1')
+    $jChurnConfig = Read-Parsed $rChurnConfig
+    $byChurnConfig = Get-ResultsByNumber $jChurnConfig
+    Assert 'E4 -MinHeadAgeMinutes 1 allows 1-min-old selftest (would-update)' ($rChurnConfig.Exit -eq 0 -and $byChurnConfig[[int]22].status -eq 'would-update' -and $jChurnConfig.min_head_age_minutes -eq 1) "result=$($byChurnConfig[[int]22] | ConvertTo-Json -Compress)"
+    Assert 'E5 active head CI still skipped regardless of MinHeadAgeMinutes' ($byChurnConfig[[int]21].status -eq 'skipped' -and $jChurnConfig.counts.would_update -eq 1 -and $jChurnConfig.counts.skipped -eq 1) "counts=$($jChurnConfig.counts | ConvertTo-Json -Compress)"
+
+    if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
+    $rChurnReal = Run-Queue -ExtraArgs @('-Once')
+    $jChurnReal = Read-Parsed $rChurnReal
+    $byChurnReal = Get-ResultsByNumber $jChurnReal
+    $originActiveCiAfter = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/active-ci')).Out.Trim()
+    $originFreshAfter = (Invoke-Git @('--git-dir', $originBare, 'rev-parse', 'refs/heads/feat/fresh')).Out.Trim()
+    $activeCiHeadAfter = (Invoke-Git @('-C', $wtActiveCi, 'rev-parse', 'HEAD')).Out.Trim()
+    $freshHeadAfter = (Invoke-Git @('-C', $wtFresh, 'rev-parse', 'HEAD')).Out.Trim()
+    Assert 'E6 real pass: active CI + fresh selftest both skipped, nothing updated' ($rChurnReal.Exit -eq 0 -and $byChurnReal[[int]21].status -eq 'skipped' -and $byChurnReal[[int]22].status -eq 'skipped' -and $jChurnReal.counts.updated -eq 0 -and $jChurnReal.counts.skipped -eq 2) "counts=$($jChurnReal.counts | ConvertTo-Json -Compress)"
+    Assert 'E7 no churn: origin feat/active-ci and feat/fresh unchanged' ($originActiveCiAfter -eq $originActiveCiBefore -and $originFreshAfter -eq $originFreshBefore) "active=$originActiveCiAfter/$originActiveCiBefore fresh=$originFreshAfter/$originFreshBefore"
+    Assert 'E8 no churn: worktree HEADs unchanged and clean' ($activeCiHeadAfter -eq $activeCiShaBefore -and $freshHeadAfter -eq $freshShaBefore -and [string]::IsNullOrWhiteSpace((Invoke-Git @('-C', $wtActiveCi, 'status', '--porcelain')).Out) -and [string]::IsNullOrWhiteSpace((Invoke-Git @('-C', $wtFresh, 'status', '--porcelain')).Out))
+    $churnLog = if (Test-Path -LiteralPath $callLog) { Get-Content -LiteralPath $callLog -Raw } else { '' }
+    Assert 'E9 skipped churn PRs never call gh pr merge' ($churnLog -notmatch 'pr merge') "log=$churnLog"
+    $env:MOCK_GH_LIST_JSON = $listFile
 }
 finally {
     $env:MOCK_GH_LIST_JSON = $prevList
