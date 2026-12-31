@@ -163,7 +163,12 @@ param(
     [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
     [switch]$SyncFromGitHub,   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
     [string]$StateRoot = '',     # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
-    [string]$OpenCodeBin = 'opencode'  # T1081 (#1057): opencode CLI seam for stop-all child-session interrupt (fail closed when unavailable)
+    [string]$OpenCodeBin = 'opencode',  # T1081 (#1057): opencode CLI seam for stop-all child-session interrupt (fail closed when unavailable)
+    # T980 (issue #945): escape flag for the fail-closed linked-worktree board-write
+    # guard. Board-mutating verbs refuse when -Project resolves to a linked git
+    # worktree (.git is a `gitdir:` file pointer): .harness there is a stale mirror
+    # that splits board state. Pass this switch only when that write is deliberate.
+    [switch]$AllowLinkedWorktree
 )
 
 $ErrorActionPreference = 'Stop'
@@ -201,6 +206,8 @@ $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 # T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
 $script:LocalOnlyClaim = [bool]$LocalOnlyClaim
 $script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1')
+# T980 (issue #945): linked-worktree board-write guard escape flag (script-scope copy).
+$script:AllowLinkedWorktree = [bool]$AllowLinkedWorktree
 
 # T569 (#748): default-on owner lease - session identity resolution.
 # -SessionID wins; $env:OPENCODE_SESSION_ID is the fallback so mutating verbs
@@ -232,6 +239,89 @@ function Resolve-HarnessDir {
         return ([System.IO.Path]::GetFullPath($StateRoot))
     }
     return (Join-Path $item.FullName '.harness')
+}
+
+# ------------------------------------------------ T980 (#945) linked-worktree guard
+
+function Test-LinkedGitWorktree {
+    # T980 (issue #945): a linked git worktree has a `.git` FILE containing a
+    # `gitdir:` pointer (the primary checkout has a `.git` DIRECTORY). Pure
+    # filesystem probe: deterministic, no git subprocess.
+    param([string]$ProjectPath)
+    if ([string]::IsNullOrWhiteSpace($ProjectPath)) { return $false }
+    $root = $null
+    try { $root = (Get-Item -LiteralPath $ProjectPath -ErrorAction Stop).FullName } catch { return $false }
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $false }
+    $dotGit = Join-Path $root '.git'
+    if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { return $false }
+    $raw = ''
+    try { $raw = Get-Content -LiteralPath $dotGit -Raw -ErrorAction Stop } catch { return $false }
+    if ($null -eq $raw) { return $false }
+    return [bool]($raw -match '(?im)^\s*gitdir:\s*\S')
+}
+
+function Get-LinkedWorktreePrimaryCheckout {
+    # T980 (issue #945): best-effort primary-checkout hint from the `.git`
+    # gitdir pointer (`<primary>/.git/worktrees/<name>`). Returns $null when the
+    # pointer does not have the standard linked-worktree shape.
+    param([string]$ProjectPath)
+    $root = $null
+    try { $root = (Get-Item -LiteralPath $ProjectPath -ErrorAction Stop).FullName } catch { return $null }
+    $dotGit = Join-Path $root '.git'
+    if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { return $null }
+    $raw = ''
+    try { $raw = Get-Content -LiteralPath $dotGit -Raw -ErrorAction Stop } catch { return $null }
+    if ($null -eq $raw) { return $null }
+    $m = [regex]::Match($raw, '(?im)^\s*gitdir:\s*(.+?)\s*$')
+    if (-not $m.Success) { return $null }
+    $gitDir = $m.Groups[1].Value.Trim()
+    if (-not [System.IO.Path]::IsPathRooted($gitDir)) {
+        try { $gitDir = [System.IO.Path]::GetFullPath((Join-Path $root $gitDir)) } catch { return $null }
+    }
+    $m2 = [regex]::Match($gitDir, '^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$')
+    if (-not $m2.Success) { return $null }
+    $primary = $m2.Groups[1].Value
+    if (-not $primary) { return $null }
+    return $primary
+}
+
+function Test-HarnessBoardMutatingCommand {
+    # T980 (issue #945): which invocations mutate board state and therefore must
+    # not silently target a linked-worktree `.harness` mirror. Read-only verbs
+    # (list/next/stats/digest/report/issue-map/issue-comments/claims-check/help),
+    # `owner -Action status` and read-only `migrate` modes (-Check/-VerifyMirror)
+    # stay allowed; global-pause/play write global state outside the project board.
+    param([string]$CommandName, [string]$OwnerAction = '', [switch]$CheckMode, [switch]$VerifyMirrorMode)
+    if ([string]::IsNullOrWhiteSpace($CommandName)) { return $false }
+    $cmd = $CommandName.Trim().ToLowerInvariant()
+    if ($cmd -eq 'owner') {
+        $act = if ([string]::IsNullOrWhiteSpace($OwnerAction)) { 'status' } else { $OwnerAction.Trim().ToLowerInvariant() }
+        return ($act -ne 'status')
+    }
+    if ($cmd -eq 'migrate') { return (-not ($CheckMode -or $VerifyMirrorMode)) }
+    return ($cmd -in @(
+        'init', 'add', 'sync', 'sync-from-github', 'claim', 'start', 'impl-done', 'doc-fix',
+        'verify', 'verify-batch', 'complete', 'auto-dispatch', 'fail', 'reopen', 'reassign',
+        'block', 'unblock', 'pause', 'resume', 'retitle', 'link-issue', 'checkpoint', 'event',
+        'receipt', 'merge-admission', 'restore', 'reap', 'state-index'
+    ))
+}
+
+function Assert-LinkedWorktreeWriteAllowed {
+    # T980 (issue #945): fail-closed board-write guard. A linked git worktree
+    # carries its own `.harness/` copy (e.g. the origin-main mirror used for
+    # dispatch-gate cwd resolution); a board mutation targeting it would write a
+    # stale mirror and silently split board state. Refuse unless the caller
+    # explicitly opts in with -AllowLinkedWorktree.
+    param([string]$ProjectPath, [string]$Operation)
+    if ($script:AllowLinkedWorktree) { return }
+    if (-not (Test-LinkedGitWorktree -ProjectPath $ProjectPath)) { return }
+    $resolved = $ProjectPath
+    try { $resolved = (Get-Item -LiteralPath $ProjectPath).FullName } catch { }
+    $primary = Get-LinkedWorktreePrimaryCheckout -ProjectPath $ProjectPath
+    $primaryHint = 'the primary checkout (its .git is a directory, e.g. C:\op\oc-factory-whip or the F: junction)'
+    if ($primary) { $primaryHint = "the primary checkout '$primary'" }
+    throw "LINKED-WORKTREE REFUSED: cannot ${Operation}: -Project '$resolved' is a linked git worktree (its .git is a 'gitdir:' file pointer), so .harness there is a stale mirror that would split board state. Run against $primaryHint instead, or pass -AllowLinkedWorktree to deliberately write the linked-worktree mirror."
 }
 
 function Get-StatePath { param([string]$HarnessDir) Join-Path $HarnessDir 'tasks.json' }
@@ -8087,6 +8177,14 @@ function Invoke-StateIndex {
 
 # ---------------------------------------------------------------- dispatcher
 
+# T980 (issue #945): fail closed BEFORE the lock dir is touched or any board
+# mutation runs when -Project resolves to a linked git worktree (its .harness
+# is a stale mirror that would silently split board state). Read-only verbs and
+# `owner -Action status` stay allowed; -AllowLinkedWorktree is the explicit escape.
+if (Test-HarnessBoardMutatingCommand -CommandName $Command -OwnerAction $Action -CheckMode:$Check -VerifyMirrorMode:$VerifyMirror) {
+    Assert-LinkedWorktreeWriteAllowed -ProjectPath $Project -Operation $Command
+}
+
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
 # mutate state, including list/next/report via Sync-Statuses). Read of the lock
 # target dir happens first; init creates .harness if absent.
@@ -8450,6 +8548,18 @@ and Blueblade11/oc-factory-whip issue targets. -CanonicalSource <path|owner/repo
 designates an additional canonical source to compare against; it never downgrades
 .harness/canonical-source, and an empty/unreadable designated board fails closed.
 Ordinary projects are never compared and keep their own T001 numbering.
+
+Linked-worktree board guard (T980/#945): board-mutating verbs (init, add, sync,
+sync-from-github, claim, start, impl-done, doc-fix, verify, verify-batch, complete,
+auto-dispatch, fail, reopen, reassign, block, unblock, pause, resume, retitle,
+link-issue, checkpoint, event, receipt, merge-admission, restore, reap, state-index,
+migrate, and owner actions other than status) refuse fail-closed when -Project
+resolves to a linked git worktree (.git is a gitdir: file pointer, so .harness
+there is a stale mirror that would split board state). Run against the primary
+checkout instead, or pass -AllowLinkedWorktree to deliberately write the
+linked-worktree mirror. Read-only verbs (list, next, report, stats, digest,
+issue-map, issue-comments, claims-check, help, owner -Action status,
+migrate -Check/-VerifyMirror) stay allowed.
 "@ | Write-Output
         }
     }
