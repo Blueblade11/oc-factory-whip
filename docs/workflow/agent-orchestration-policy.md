@@ -102,6 +102,7 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 - Recursive spawning prevented: OpenCode depth 2 + budget depth rule (child cannot parent).
 - Infinite retries bounded by attempt limits (harness).
 - Stale reservations reaped via lease TTL + `reap`; orphaned sessions recovered via lease expiry + reap.
+- Report-only detection of suspected hung workers: [`hung-worker-scanner.md`](hung-worker-scanner.md) (T406; no kill/interrupt; `reap` remains a separate audited decision).
 - Capacity accounting survives interrupted/recovered orchestration sessions via durable on-disk state + rebuild-restored `agentSlot`.
 
 ## Enforcement boundary
