@@ -1,5 +1,6 @@
-﻿# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
-# Builds a throwaway tree, so no real repo files are touched.
+﻿#Requires -Version 7.0
+# tools/check-tests.ps1 - hermetic tests for tools/check.ps1 (T099).
+# Builds a throwaway tree, so no real repo files are touched. PowerShell 7 only (T402/#494).
 
 [CmdletBinding()]
 param()
@@ -19,11 +20,9 @@ function Assert([string]$Name, [bool]$Condition) {
 }
 
 $check = Join-Path $PSScriptRoot 'check.ps1'
-$hostExe = if ($PSVersionTable.PSEdition -eq 'Core') {
-    (Get-Command 'pwsh').Source
-} else {
-    (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe')
-}
+# PowerShell 7 only (T402/#494): drive check.ps1 with the current host, never a
+# powershell.exe fallback.
+$hostExe = (Get-Process -Id $PID).Path
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("check-tests-" + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path (Join-Path $tmp 'orchestration\harness') -Force

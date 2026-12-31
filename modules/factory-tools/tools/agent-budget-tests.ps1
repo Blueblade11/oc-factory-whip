@@ -1,4 +1,5 @@
-﻿# Hermetic tests for tools/agent-budget.ps1
+﻿#Requires -Version 7.0
+# Hermetic tests for tools/agent-budget.ps1 (PowerShell 7 only, T402/#494)
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
@@ -24,7 +25,7 @@ $script:MockGateHold = New-MockGate -Verdict 'HOLD' -Reason 'host saturated' -Ex
 
 function Invoke-Budget {
     param([string[]]$A, [string]$GateScript = $script:MockGateGo)
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool) + $A
@@ -108,7 +109,7 @@ $sp = New-TempState
 $procs = @()
 for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
@@ -172,7 +173,7 @@ function Invoke-DefaultStatus {
     param([string]$ScriptPath)
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -280,7 +281,7 @@ if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'ok-mock' } | ConvertTo-Json -
 exit 0
 '@
 Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $goGate -Encoding UTF8
-$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+$psExe = 'pwsh'
 $spEngine = Join-Path $root 'state.json'
 $o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
 $proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -529,9 +530,9 @@ if (`$Json) { [ordered]@{ verdict='GO'; reason='argquote-ok'; reservationId='hr-
 exit 0
 "@
 Set-Content -LiteralPath $argGate -Value $argGateContent -Encoding UTF8
-# Drive the chain from a pwsh child via a config file so the test is hermetic on
-# a Windows PowerShell 5.1 test host too (5.1's own caller-side escaper would
-# otherwise mangle the quoted TaskJson before the child ever sees it).
+# Drive the chain from a pwsh child via a config file so the test does not depend
+# on the caller's native-argument escaper mangling the quoted TaskJson before the
+# child ever sees it (PS7-only, T402/#494).
 $argDriver = Join-Path $env:TEMP "ab-argquote-driver-$([guid]::NewGuid()).ps1"
 $argCfg = Join-Path $env:TEMP "ab-argquote-cfg-$([guid]::NewGuid()).json"
 $argRes = Join-Path $env:TEMP "ab-argquote-res-$([guid]::NewGuid()).json"
@@ -555,7 +556,7 @@ $sp = New-TempState
 @{ HarnessSrc = (Join-Path $PSScriptRoot '..\..\factory-core\engine\harness.ps1')
    BudgetScript = (Join-Path $PSScriptRoot '..\..\..\tools\agent-budget.ps1')
    StatePath = $sp; TaskJson = $argTaskJson; GatePath = $argGate; ResultPath = $argRes } | ConvertTo-Json | Set-Content -LiteralPath $argCfg -Encoding UTF8
-$argExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+$argExe = 'pwsh'
 & $argExe -NoProfile -ExecutionPolicy Bypass -File $argDriver -ConfigPath $argCfg
 $argDriverExit = $LASTEXITCODE
 $argResult = $null

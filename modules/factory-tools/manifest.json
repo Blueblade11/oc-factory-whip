@@ -14,7 +14,7 @@
                   {
                       "src":  "tools/agent-budget-tests.ps1",
                       "dest":  "tools/agent-budget-tests.ps1",
-                      "sha256":  "370A51132E76CEFFD1B8DCE7D36905754498F1259D5AD91A87103EDAF397AF33"
+                      "sha256":  "02A7CA724EDD19C3467EA3821A78CB3C2FE09B636916670F37191E74624D9A1F"
                   },
                   {
                       "src":  "tools/agent-budget.ps1",
@@ -84,7 +84,7 @@
                   {
                       "src":  "tools/demo-central-engine.ps1",
                       "dest":  "tools/demo-central-engine.ps1",
-                      "sha256":  "29A17879C40952AF834A413B1D0DD7FD59A01DCD0304F253FA891391E0B885BF"
+                      "sha256":  "074D358202C2E4F11BF12726F7D5277C637A948C9EFD8D44A73157885695DCC8"
                   },
                   {
                       "src":  "tools/deployed-tools-drift-check-tests.ps1",
