@@ -46,5 +46,11 @@
       "contains": "oscar.oc.harness@protonmail.com",
       "reason": "public Oscar harness Co-authored-by identity in historical commit message on origin/main ancestry"
     }
+    ,
+    {
+      "rule": "*",
+      "path": "tools/defender-forbidden-op-guard.ps1",
+      "reason": "static AST detector defines UNC/host-path forbidden-op detection patterns, not live PII"
+    }
   ]
 }
