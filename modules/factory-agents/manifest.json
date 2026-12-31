@@ -26,6 +26,11 @@
       "sha256": "EE0A9F633FBE801876138FC41C0F1318F62573D4EAB08C745D06F67142001E71"
     },
     {
+      "src": "agents/time-routed.md",
+      "dest": "agents/time-routed.md",
+      "sha256": "348B601502DD48BA400069A921F4845712522BAA53832F9E8735C666DF1908C9"
+    },
+    {
       "src": "agents/verifier.md",
       "dest": "agents/verifier.md",
       "sha256": "9E4227FB2F4DD441EDC7CD7B649FBA19C076B84296E5CC8F5C27DC476864FDCB"
