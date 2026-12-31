@@ -232,6 +232,16 @@
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
                   },
                   {
+                      "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
+                      "dest":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
+                      "sha256":  "4DA5B4E6012C33E49235AE2DB6407A770AA299AAB6036299087323A9ADED2CFD"
+                  },
+                  {
+                      "src":  "tools/model-schedule-peak-target-drift-check.ps1",
+                      "dest":  "tools/model-schedule-peak-target-drift-check.ps1",
+                      "sha256":  "3FEBE763A7419D6137671CA2D0950A96D01A2A98C11B30248C26E353777B0C4C"
+                  },
+                  {
                       "src":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
                       "dest":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
                       "sha256":  "6EFAABC5239EB97EDE20F17E6B4E032824C54896EA2674EAA553C6A1AFC67033"
@@ -244,12 +254,12 @@
                   {
                       "src":  "tools/model-schedule/set-time-routed-model-tests.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model-tests.ps1",
-                      "sha256":  "64B34871C214D380E923B532884247580AC8F0C75472D49834BFC61AF45871F8"
+                      "sha256":  "0F629761DCA536AA1796734634525CC2E721F35C9AF16CFB13A17AF5505F0E9E"
                   },
                   {
                       "src":  "tools/model-schedule/set-time-routed-model.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model.ps1",
-                      "sha256":  "BB3308AD833A93C1F5EAD85741410D4860E02F72F25E97AEED239C038E1B12E3"
+                      "sha256":  "2A7F616788E99540087CB59B5F98F2266C9325763DF3DBCEB2F5CA34E75CD8FE"
                   },
                   {
                       "src":  "tools/module-layout-tests.ps1",
@@ -285,6 +295,16 @@
                       "src":  "tools/parallel-throttle.ps1",
                       "dest":  "tools/parallel-throttle.ps1",
                       "sha256":  "51AF1BBB2BE403114948D3FB678AD39AEF293B43DABF900778E064E25B1F4BD7"
+                  },
+                  {
+                      "src":  "tools/pwsh-command-nesting-guard-tests.ps1",
+                      "dest":  "tools/pwsh-command-nesting-guard-tests.ps1",
+                      "sha256":  "A8BA514347305AFA0B3432D3BB811F80DF7EB6B46F0A06DB6338E36932E713EC"
+                  },
+                  {
+                      "src":  "tools/pwsh-command-nesting-guard.ps1",
+                      "dest":  "tools/pwsh-command-nesting-guard.ps1",
+                      "sha256":  "C57EBDDC344E1FB331BEFE235103885EE94655607F53A0E51B428EEC1E91A2F3"
                   },
                   {
                       "src":  "tools/pdg-build-tests.ps1",
