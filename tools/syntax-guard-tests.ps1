@@ -14,7 +14,8 @@
           non-recursive root; custom -Exclude
       S4  Test-PsParse result shape and Assert-PsParseAfterWrite reads back and
           throws on parse error / missing file
-      S5  single-file check completes in <2 seconds (CLI and in-process)
+      S5  single-file check stays fast: CLI bounded relative to host launch
+          plus in-process sub-quadratic scaling proof (T1170)
       S6  cross-edition PS5.1/PS7 parse+CLI agreement (same exit code and same
           error line:col for good, bad and [switch], fixtures)
       S7  exact [switch], interpolation defect regression (plus the fixed and
@@ -215,21 +216,71 @@ try {
     Assert 'S4k missing-file throw says not found' ($missingMsg -match 'not found') "msg=$missingMsg"
 
     # ------------------------------------------------------------------------
-    Write-Host 'S5. single-file check completes in <2 seconds'
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-Host 'S5. single-file check stays fast (load-tolerant)'
+    # T1170: the old fixed 2s CLI wall-clock ceiling flaked under CI load
+    # (run 52946140640: elapsed=2.854s, dominated by PowerShell process cold
+    # start). S5b is now load-relative: the guard CLI (best of 2 runs, so one
+    # preempted run cannot flake it) must stay within a small multiple of a
+    # cold host launch of an equivalent -File script measured in the same
+    # window (before and after; the larger baseline wins), plus a fixed
+    # computation allowance. Because load inflates both sides, a real slowdown
+    # or hang still fails. Measured ratios: idle ~1.3-2.1x; with 14 spinner
+    # processes host launch ~1.7-2.1s and guard CLI ~2.5-3.5s (ratio ~1.2-1.8x,
+    # where the old 2s ceiling failed every sample); with 42 spinners ~4s launch
+    # vs ~7-12s guard (ratio ~1.5-3.0x).
+    $noop = Join-Path $work 'noop.ps1'
+    Write-Fixture $noop "exit 0`n"
+    function Measure-HostLaunchSeconds {
+        $b = [System.Diagnostics.Stopwatch]::StartNew()
+        & $hostExe -NoProfile -ExecutionPolicy Bypass -File $noop | Out-Null
+        $b.Stop()
+        return $b.Elapsed.TotalSeconds
+    }
+    $launchBefore = Measure-HostLaunchSeconds
+    $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-GuardCli $hostExe @('-File', $good)
-    $sw.Stop()
-    Assert 'S5a exits 0' ($r.Code -eq 0) "exit=$($r.Code)"
-    Assert 'S5b CLI completes under 2 seconds' ($sw.Elapsed.TotalSeconds -lt 2.0) ("elapsed={0:n3}s" -f $sw.Elapsed.TotalSeconds)
+    $sw1.Stop()
+    $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
+    $r2 = Invoke-GuardCli $hostExe @('-File', $good)
+    $sw2.Stop()
+    $launchAfter = Measure-HostLaunchSeconds
+    $cliSec = [Math]::Min($sw1.Elapsed.TotalSeconds, $sw2.Elapsed.TotalSeconds)
+    $launchBaselineSec = [Math]::Max($launchBefore, $launchAfter)
+    $cliAllowanceSec = ($launchBaselineSec * 4.0) + 2.0
+    Assert 'S5a exits 0' (($r.Code -eq 0) -and ($r2.Code -eq 0)) "exit=$($r.Code)/$($r2.Code)"
+    Assert 'S5b CLI stays within 4x host launch + 2s' ($cliSec -le $cliAllowanceSec) ("minElapsed={0:n3}s run1={1:n3}s run2={2:n3}s launchBefore={3:n3}s launchAfter={4:n3}s allowance={5:n3}s" -f $cliSec, $sw1.Elapsed.TotalSeconds, $sw2.Elapsed.TotalSeconds, $launchBefore, $launchAfter, $cliAllowanceSec)
 
+    # S5c: structural proof of non-quadratic scaling instead of a wall-clock
+    # bound. Parsing a 4800-line fixture (8x the 600-line fixture) must cost at
+    # most 24x the best-of-5 in-process parse time of the 600-line fixture
+    # (plus a 5ms floor): linear scaling measures ~5-10x, quadratic ~64x.
     $bigLines = @()
     for ($i = 0; $i -lt 600; $i++) { $bigLines += "function Get-Fixture$i { return $i }" }
     $big = Join-Path $work 'big.ps1'
     Write-Fixture $big (($bigLines -join "`n") + "`n")
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $bigRes = Test-PsParse -File $big
-    $sw.Stop()
-    Assert 'S5c in-process parse of a 600-line file under 2 seconds' (($bigRes.Ok -eq $true) -and ($sw.Elapsed.TotalSeconds -lt 2.0)) ("ok=$($bigRes.Ok) elapsed={0:n3}s" -f $sw.Elapsed.TotalSeconds)
+    $biggerLines = @()
+    for ($i = 0; $i -lt 4800; $i++) { $biggerLines += "function Get-Fixture$i { return $i }" }
+    $bigger = Join-Path $work 'bigger.ps1'
+    Write-Fixture $bigger (($biggerLines -join "`n") + "`n")
+    [void](Test-PsParse -File $big)  # first-call/JIT warmup, not timed
+    function Get-BestParseSeconds {
+        param([string]$Path, [int]$Reps)
+        $best = [double]::MaxValue
+        $allOk = $true
+        for ($rep = 0; $rep -lt $Reps; $rep++) {
+            $t = [System.Diagnostics.Stopwatch]::StartNew()
+            $res = Test-PsParse -File $Path
+            $t.Stop()
+            if (-not $res.Ok) { $allOk = $false }
+            if ($t.Elapsed.TotalSeconds -lt $best) { $best = $t.Elapsed.TotalSeconds }
+        }
+        return [pscustomobject]@{ Ok = $allOk; Best = $best }
+    }
+    $smallParse = Get-BestParseSeconds -Path $big -Reps 5
+    $scaledParse = Get-BestParseSeconds -Path $bigger -Reps 5
+    $parseDenomSec = [Math]::Max($smallParse.Best, 0.005)
+    $parseRatio = $scaledParse.Best / $parseDenomSec
+    Assert 'S5c in-process parse scales sub-quadratically (4800 lines <= 24x 600 lines)' (($smallParse.Ok -eq $true) -and ($scaledParse.Ok -eq $true) -and ($parseRatio -le 24.0)) ("ok=$($smallParse.Ok)/$($scaledParse.Ok) t600={0:n4}s t4800={1:n4}s ratio={2:n1}" -f $smallParse.Best, $scaledParse.Best, $parseRatio)
 
     # ------------------------------------------------------------------------
     Write-Host 'S6. cross-edition PS5.1/PS7 agreement'
