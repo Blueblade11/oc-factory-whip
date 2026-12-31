@@ -222,6 +222,16 @@
                       "sha256":  "0A13A2C6D4BC4910B786792F41869FA269988B6F035ADC105B03E226C13526B2"
                   },
                   {
+                      "src":  "tools/merge-train-tests.ps1",
+                      "dest":  "tools/merge-train-tests.ps1",
+                      "sha256":  "E33F846E34A30BF8920011B3C43C73688839A24F869C247A3377BF09809E4851"
+                  },
+                  {
+                      "src":  "tools/merge-train.ps1",
+                      "dest":  "tools/merge-train.ps1",
+                      "sha256":  "B36AE4E6FF68E41605D8750B7C918601633FBC2DB1167E0ED3EB6098CDA6F21C"
+                  },
+                  {
                       "src":  "tools/model-drift-guard-tests.ps1",
                       "dest":  "tools/model-drift-guard-tests.ps1",
                       "sha256":  "1859D0570887C5F5CA2E4ADA1C0DE4027FCB36AC79D4AF99E5E2B8F1A22F6392"
