@@ -39,7 +39,14 @@ source label `command`; `-CommandFile` reports the resolved file path.
 Rules are read from the project `opencode.json` (`action = shell`,
 `effect = deny`): `rm -rf *`, `Remove-Item -Recurse -Force *`,
 `git reset --hard *`, `git clean -f*`, `git push --force*`, `gh pr merge*`,
-`*deploy*`, `*publish*`. Edit/read denies are ignored for shell commands.
+`deploy *`, `deploy-*`, `publish *`, `publish-*`, `npm publish *`, `npm publish`.
+Edit/read denies are ignored for shell commands.
+
+The deploy/publish denies are command-position globs (T1141 AC2): they only
+match a sub-command that STARTS with `deploy `/`deploy-`/`publish `/`publish-`
+(or is the exact command `npm publish`, or starts with `npm publish `). The
+words `deploy`/`publish` as data are no longer denied, e.g.
+`Select-String -Pattern 'Deploy'` and `Write-Output 'deployed'` pass.
 
 ## Exact scanner limits
 
@@ -78,7 +85,7 @@ Scanner notes:
 |---|---|
 | `gh pr merge <n> ...` (`gh pr merge*`) | `gh api repos/<owner>/<repo>/pulls/<n>/merge -X PUT` (add `-f merge_method=squash` etc. as JSON fields) |
 | `Remove-Item -Recurse -Force <path>` or `rm -rf <path>` | `[System.IO.Directory]::Delete('<path>', $true)` (or `[System.IO.Directory]::Delete('<path>')` for one empty dir) |
-| Any sub-command containing `deploy` or `publish` as text (`*deploy*`, `*publish*`) | keep the literal substring out of command text: write files with the `write`/`edit` tools, pass data via a body file, or split the token in data only; the glob matches anywhere in a sub-command, case-insensitively |
+| `deploy <args>`, `deploy-*`, `publish <args>`, `publish-*`, `npm publish [<args>]` | not sanctioned: deploy/publish/release runs need the owner-approved path and explicit owner authorization; the globs are command-position only, so `deploy`/`publish` as data (e.g. `Select-String -Pattern 'Deploy'`, `Write-Output 'deployed'`) now passes |
 | Em/en dash or curly quotes in a command | ASCII-only rewrite: `-` for dashes, `'` / `"` for quotes |
 | BOM / NEL / NUL in a command string | strip the character; save command files as UTF-8 without BOM |
 | Trailing `\|`, `\|\|` or `&&` | remove the trailing operator or complete the pipeline/chain |
@@ -107,10 +114,13 @@ the fast `preflight` job and fails closed on a non-zero exit. The CI step runs
 the hermetic test suite only; it does not scan the workflow's own commands.
 `tools/check.ps1` auto-discovers the same suite (`*-tests.ps1`).
 
-## G7 follow-up
+## G7 follow-up (AC2)
 
-Narrowing the broad `*deploy*` / `*publish*` globs in `opencode.json` (for
-example to command-position globs) requires a separate G7 owner-approved PR:
-`opencode.json` is edit-denied and its exact tuples are locked by
-`tests/permissions/deny-rules-tests.ps1`. That narrowing is tracked in issue
-#1161 acceptance criterion AC2 and is intentionally NOT part of this guard.
+The broad `*deploy*` / `*publish*` substring globs in `opencode.json` were
+narrowed (G7 owner-approved PR; AC2) to command-position globs: `deploy *`,
+`deploy-*`, `publish *`, `publish-*`, `npm publish *`, `npm publish`, keeping
+`gh pr merge*` and the other destructive denies. The exact tuples are locked by
+`tests/permissions/deny-rules-tests.ps1`, which asserts the narrowed globs and
+the removal of the broad substring globs. `config/opencode.json.template` (and
+its identical module copy) carries the same shell deny section for fresh
+projects.
