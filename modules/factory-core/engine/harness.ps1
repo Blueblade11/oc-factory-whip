@@ -148,7 +148,8 @@ param(
     [string]$SessionID,       # caller session identity (owner lease + claim records)
     [string]$OwnerHost,       # host override (default: local machine name)
     [int]$OwnerTtlMinutes = 15, # stale-owner TTL (heartbeat age or dead PID)
-    [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover
+    [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover|handoff
+    [string]$ToSessionID,     # owner handoff: target session id (consented lease transfer, T1006)
     # T449 (#558): issue-first enforcement (tracker config + auto-issue + sync --issues)
     [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
     [int]$IssueNumber = 0,    # add: alias for -Issue (explicit issue number)
@@ -345,6 +346,40 @@ function Get-OwnerStaleness {
         return @{ stale = $true; reason = "owner heartbeat is stale (${age}m > ${TtlMinutes}m TTL)" }
     }
     return @{ stale = $false; reason = 'owner is live' }
+}
+
+function Get-LeaseQuiescence {
+    # T1006: shared quiescence predicate for lease passing (handoff / future sweeper).
+    # Quiescent = NO worker claim is in flight on the board: no task in
+    # Assigned/InProgress (a paused marker still holds a claim - fail closed).
+    # Read-only: never writes tasks/journal/owner, safe inside the owner verb
+    # (which already runs under state.lock) and preflight probes. A missing or
+    # empty tasks.json has no claims => quiescent. Corrupt tasks.json => throw
+    # (the caller refuses the lease transition rather than guessing).
+    # Returns @{ quiescent=[bool]; inFlight=[string[]]; reason=[string] }.
+    param([string]$HarnessDir)
+    $statePath = Get-StatePath $HarnessDir
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) {
+        return @{ quiescent = $true; inFlight = @(); reason = 'no tasks.json (no claims)' }
+    }
+    $raw = Get-Content -LiteralPath $statePath -Raw -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return @{ quiescent = $true; inFlight = @(); reason = 'empty tasks.json (no claims)' }
+    }
+    try { $state = $raw | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw "HANDOFF-REFUSED: cannot evaluate lease quiescence - tasks.json is unreadable/corrupt ($statePath): $($_.Exception.Message) (fail closed)." }
+    $inFlight = @()
+    foreach ($t in @($state.tasks)) {
+        if ($null -eq $t) { continue }
+        $st = [string]$t.status
+        if ($st -in @('Assigned', 'InProgress')) {
+            $inFlight += "$([string]$t.id):$st"
+        }
+    }
+    if ($inFlight.Count -gt 0) {
+        return @{ quiescent = $false; inFlight = @($inFlight); reason = "in-flight claims: $($inFlight -join ', ')" }
+    }
+    return @{ quiescent = $true; inFlight = @(); reason = 'no Assigned/InProgress claims' }
 }
 
 function Format-OwnerLabel {
@@ -4314,6 +4349,9 @@ function Invoke-OwnerCommand {
             Write-Output "owner.live=$live"
             Write-Output "owner.reason=$reason"
             Write-Output "owner.ttlMinutes=$ttl"
+            $q = Get-LeaseQuiescence -HarnessDir $harnessDir
+            Write-Output "owner.quiescent=$([bool]$q.quiescent)"
+            if (-not $q.quiescent) { Write-Output "owner.inFlight=$((@($q.inFlight)) -join ',')" }
             if ($null -ne $owner) {
                 Write-Output "owner.sessionID=$([string](Get-OwnerField $owner 'sessionID'))"
                 Write-Output "owner.host=$([string](Get-OwnerField $owner 'host'))"
@@ -4435,8 +4473,51 @@ function Invoke-OwnerCommand {
             Write-Output "OWNER-TAKEOVER: sessionID='$sid' host='$hostName' pid=$PID previous=[$prev] reason='$Reason'"
             return
         }
+        'handoff' {
+            # T1006: consented atomic lease handoff (lease passing without the
+            # 15-min TTL gap and without ever taking over a live lease).
+            # Only the current LIVE holder may hand off (holder consent); the
+            # board must be quiescent (Get-LeaseQuiescence: no in-flight claims);
+            # the target becomes owner in ONE serialized write (the dispatcher
+            # already holds state.lock for the whole command) + a single
+            # owner-handoff journal event. Stale/absent lease => refuse: the
+            # explicit acquire/takeover path stays the only stale-lease route
+            # (D-248 no-takeover invariant unchanged).
+            if (-not $sid) { throw "owner handoff requires -SessionID (current live holder)." }
+            $to = if ([string]::IsNullOrWhiteSpace($ToSessionID)) { '' } else { $ToSessionID.Trim() }
+            if (-not $to) { throw "owner handoff requires -ToSessionID (the session that will pick up the lease)." }
+            if ($to -eq $sid) { throw "owner handoff refused: -ToSessionID '$to' is the current holder (no-op); use -Action heartbeat to refresh." }
+            if (-not $Reason) { throw "owner handoff requires -Reason (lease transition audit trail is mandatory)." }
+            if ($null -eq $owner) { throw "OWNER-CONFLICT: cannot handoff: no owner lease exists. Acquire first with -Action acquire -SessionID '$sid'." }
+            if ($staleness.stale) { throw "OWNER-CONFLICT: cannot handoff: owner lease is stale ($($staleness.reason)); only a live holder can consent to a handoff. Re-acquire or -Action takeover explicitly." }
+            $ownerSid = [string](Get-OwnerField $owner 'sessionID')
+            if ($ownerSid.Trim() -ne $sid) {
+                throw "OWNER-CONFLICT: cannot handoff: project board is owned by a different live session ($label). Caller sessionID='$sid'."
+            }
+            $ownerHost = [string](Get-OwnerField $owner 'host')
+            if (-not [string]::IsNullOrWhiteSpace($ownerHost) -and $ownerHost.Trim() -ne $hostName) {
+                throw "OWNER-CONFLICT: cannot handoff: owner host '$ownerHost' differs from caller host '$hostName'. Refusing ambiguous ownership."
+            }
+            $q = Get-LeaseQuiescence -HarnessDir $harnessDir
+            if (-not $q.quiescent) {
+                throw "HANDOFF-REFUSED: cannot handoff lease from '$sid' to '$to': board is not quiescent ($($q.reason)). Finish or release in-flight claims first (no mid-task lease passing)."
+            }
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $prev = $label
+            $obj = [ordered]@{
+                sessionID   = $to
+                host        = $hostName
+                pid         = 0
+                acquiredAt  = $now
+                heartbeatAt = $now
+            }
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $obj
+            Write-Journal $harnessDir 'owner-handoff' '' "from='$sid' to='$to' host='$hostName' pid=$PID previous=[$prev] reason='$Reason'"
+            Write-Output "OWNER-HANDOFF: from='$sid' to='$to' host='$hostName' at=$now reason='$Reason'"
+            return
+        }
         default {
-            throw "Unknown owner -Action '$Action'. Supported: status, acquire, heartbeat, release, takeover."
+            throw "Unknown owner -Action '$Action'. Supported: status, acquire, heartbeat, release, takeover, handoff."
         }
     }
 }

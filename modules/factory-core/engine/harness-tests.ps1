@@ -6373,6 +6373,130 @@ if (-not (Test-Path -LiteralPath $owner569)) {
 Assert-Ok 'T569f5 mutation after release re-acquires automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
 
 # ============================== end T569 =====================================
+
+# ============================== T1006: lease passing (quiescence predicate +
+# consented atomic handoff + pickup) ==========================================
+# Owner directive: idle/in-flight-safe lease passing. The holder consents to a
+# handoff (`owner -Action handoff -ToSessionID <id> -Reason <why>`) ONLY when
+# the board is quiescent (no Assigned/InProgress claims); the transfer is one
+# serialized owner.json write + owner-handoff journal event; the target picks
+# the lease up as live owner; D-248 no-takeover of a live lease is unchanged.
+Write-Host '--- T1006: lease passing (quiescence + consented handoff + pickup)'
+$p1006 = New-TestProject 't1006'
+Run-H $p1006 @('init')
+$owner1006 = Join-Path $p1006 '.harness\owner.json'
+
+# a: handoff with no lease present is refused (no implicit acquire)
+$r1006a = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'no lease yet')
+Assert-True 'T1006a handoff with no lease refused (OWNER-CONFLICT)' (
+    $r1006a.Exit -ne 0 -and $r1006a.Err -like '*OWNER-CONFLICT*' -and -not (Test-Path -LiteralPath $owner1006)) "exit=$($r1006a.Exit) err=$($r1006a.Err)"
+
+# auto-acquire the lease for the suite env session
+Run-H $p1006 @('add', '-Title', 'lease pass task', '-Files', 'src/lp.txt', '-NoIssueCheck')
+$own1006 = Get-Content $owner1006 -Raw | ConvertFrom-Json
+Assert-True 'T1006b suite session auto-acquired lease before handoff' ($own1006.sessionID -eq 'harness-tests-suite') "sid=$($own1006.sessionID)"
+
+# b: status reports quiescence (no in-flight claims)
+$r1006b = Invoke-HFile $p1006 @('owner', '-Action', 'status')
+Assert-True 'T1006b2 owner status reports quiescent=True on an idle board' (
+    $r1006b.Exit -eq 0 -and $r1006b.Out -match 'owner\.quiescent=True') "exit=$($r1006b.Exit) out=$($r1006b.Out) err=$($r1006b.Err)"
+
+# c: handoff input validation: missing ToSessionID / missing Reason / self target
+$r1006c1 = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-Reason', 'no target')
+Assert-True 'T1006c1 handoff without -ToSessionID refused' (
+    $r1006c1.Exit -ne 0 -and $r1006c1.Err -like '*requires -ToSessionID*') "exit=$($r1006c1.Exit) err=$($r1006c1.Err)"
+$r1006c2 = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target')
+Assert-True 'T1006c2 handoff without -Reason refused' (
+    $r1006c2.Exit -ne 0 -and $r1006c2.Err -like '*requires -Reason*') "exit=$($r1006c2.Exit) err=$($r1006c2.Err)"
+$r1006c3 = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-suite', '-Reason', 'self')
+Assert-True 'T1006c3 handoff to self refused (no-op)' (
+    $r1006c3.Exit -ne 0 -and $r1006c3.Err -like '*no-op*') "exit=$($r1006c3.Exit) err=$($r1006c3.Err)"
+
+# d: non-holder caller cannot hand off a live lease (consent required)
+$r1006d = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-SessionID', 'harness-tests-intruder', '-ToSessionID', 'harness-tests-target', '-Reason', 'steal')
+$own1006d = Get-Content $owner1006 -Raw | ConvertFrom-Json
+Assert-True 'T1006d non-holder handoff refused OWNER-CONFLICT; owner unchanged' (
+    $r1006d.Exit -ne 0 -and $r1006d.Err -like '*OWNER-CONFLICT*' -and $own1006d.sessionID -eq 'harness-tests-suite') "exit=$($r1006d.Exit) err=$($r1006d.Err) sid=$($own1006d.sessionID)"
+
+# e: live lease cannot be taken over (D-248 no-takeover invariant unchanged)
+$r1006e = Invoke-HFile $p1006 @('owner', '-Action', 'takeover', '-SessionID', 'harness-tests-target', '-Reason', 'grab live lease')
+Assert-True 'T1006e takeover of a live lease still refused OWNER-CONFLICT' (
+    $r1006e.Exit -ne 0 -and $r1006e.Err -like '*OWNER-CONFLICT*') "exit=$($r1006e.Exit) err=$($r1006e.Err)"
+
+# f: consented handoff on a quiescent board succeeds atomically
+$hb1006 = if ($own1006.heartbeatAt -is [DateTime] -or $own1006.heartbeatAt -is [DateTimeOffset]) { [DateTimeOffset]$own1006.heartbeatAt } else { [DateTimeOffset]::Parse([string]$own1006.heartbeatAt) }
+$r1006f = Invoke-HFile $p1006 @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'idle lease pass')
+$own1006f = $null
+try { $own1006f = Get-Content $owner1006 -Raw | ConvertFrom-Json } catch { }
+$j1006f = Get-Content (Join-Path $p1006 '.harness\journal.jsonl') -Raw
+$own1006fAcq = if ($own1006f -and ($own1006f.acquiredAt -is [DateTime] -or $own1006f.acquiredAt -is [DateTimeOffset])) { [DateTimeOffset]$own1006f.acquiredAt } elseif ($own1006f) { [DateTimeOffset]::Parse([string]$own1006f.acquiredAt) } else { [DateTimeOffset]::MinValue }
+Assert-True 'T1006f handoff succeeds: OWNER-HANDOFF output, owner.json retargeted fresh, pid=0' (
+    $r1006f.Exit -eq 0 -and $r1006f.Out -like '*OWNER-HANDOFF*' -and
+    $null -ne $own1006f -and $own1006f.sessionID -eq 'harness-tests-target' -and [int]$own1006f.pid -eq 0 -and
+    $own1006fAcq -gt $hb1006) "exit=$($r1006f.Exit) out=$($r1006f.Out) err=$($r1006f.Err) owner=$($own1006f | ConvertTo-Json -Compress)"
+Assert-True 'T1006f2 handoff journalled once as owner-handoff from->to with reason' (
+    ([regex]::Matches($j1006f, 'owner-handoff')).Count -eq 1 -and
+    $j1006f -match "from='harness-tests-suite'" -and $j1006f -match "to='harness-tests-target'" -and $j1006f -match "reason='idle lease pass'")
+
+# g: pickup - the target session is now the live owner (heartbeat + mutation OK)
+$r1006g1 = Invoke-HFile $p1006 @('owner', '-Action', 'heartbeat', '-SessionID', 'harness-tests-target')
+Assert-True 'T1006g1 target session picks up lease via heartbeat' (
+    $r1006g1.Exit -eq 0 -and $r1006g1.Out -like '*OWNER-HEARTBEAT*') "exit=$($r1006g1.Exit) err=$($r1006g1.Err)"
+$r1006g2 = Invoke-HFile $p1006 @('add', '-Title', 'target owns board', '-Files', 'src/lp2.txt', '-NoIssueCheck', '-SessionID', 'harness-tests-target')
+Assert-True 'T1006g2 target session mutation accepted (auto-lease heartbeat)' (
+    $r1006g2.Exit -eq 0) "exit=$($r1006g2.Exit) err=$($r1006g2.Err)"
+
+# h: the previous holder is now refused (no stale split-brain)
+$r1006h = Invoke-HFile $p1006 @('add', '-Title', 'old holder write', '-Files', 'src/lp3.txt', '-NoIssueCheck', '-SessionID', 'harness-tests-suite')
+$st1006h = Read-StateJson (Join-Path $p1006 '.harness\tasks.json')
+$n1006h = @($st1006h.tasks | Where-Object { $_.id -eq 'T003' }).Count
+Assert-True 'T1006h previous holder refused OWNER-CONFLICT before state change' (
+    $r1006h.Exit -ne 0 -and $r1006h.Err -like '*OWNER-CONFLICT*' -and $n1006h -eq 0) "exit=$($r1006h.Exit) err=$($r1006h.Err) t003=$n1006h"
+
+# i: quiescence predicate blocks mid-task handoff (Assigned + InProgress), then
+#    allows it once the claim leaves the in-flight set.
+$p1006i = New-TestProject 't1006-midtask'
+Run-H $p1006i @('init')
+$owner1006i = Join-Path $p1006i '.harness\owner.json'
+Run-H $p1006i @('add', '-Title', 'mid-task', '-Files', 'src/q.txt', '-NoIssueCheck')
+Run-H $p1006i @('claim', '-Id', 'T001', '-Agent', 'implementer')
+$r1006i1 = Invoke-HFile $p1006i @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'mid-assigned')
+$own1006i = Get-Content $owner1006i -Raw | ConvertFrom-Json
+Assert-True 'T1006i1 handoff refused while a claim is Assigned (HANDOFF-REFUSED)' (
+    $r1006i1.Exit -ne 0 -and $r1006i1.Err -like '*HANDOFF-REFUSED*' -and $r1006i1.Err -like '*T001:Assigned*' -and $own1006i.sessionID -eq 'harness-tests-suite') "exit=$($r1006i1.Exit) err=$($r1006i1.Err) sid=$($own1006i.sessionID)"
+Run-H $p1006i @('start', '-Id', 'T001')
+$r1006i2 = Invoke-HFile $p1006i @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'mid-inprogress')
+$r1006i2b = Invoke-HFile $p1006i @('owner', '-Action', 'status')
+Assert-True 'T1006i2 handoff refused while InProgress; status reports quiescent=False + inFlight' (
+    $r1006i2.Exit -ne 0 -and $r1006i2.Err -like '*HANDOFF-REFUSED*' -and $r1006i2.Err -like '*T001:InProgress*' -and
+    $r1006i2b.Out -match 'owner\.quiescent=False' -and $r1006i2b.Out -match 'owner\.inFlight=T001:InProgress') "exit=$($r1006i2.Exit) err=$($r1006i2.Err) status=$($r1006i2b.Out)"
+Run-H $p1006i @('impl-done', '-Id', 'T001', '-Files', 'src/q.txt', '-Tests', 'suite green')
+$r1006i3 = Invoke-HFile $p1006i @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'after impl-done')
+$own1006i3 = Get-Content $owner1006i -Raw | ConvertFrom-Json
+Assert-True 'T1006i3 handoff allowed once no claim is in flight (AwaitingVerification)' (
+    $r1006i3.Exit -eq 0 -and $r1006i3.Out -like '*OWNER-HANDOFF*' -and $own1006i3.sessionID -eq 'harness-tests-target') "exit=$($r1006i3.Exit) err=$($r1006i3.Err) sid=$($own1006i3.sessionID)"
+
+# j: stale holder cannot hand off (only a LIVE holder consents)
+$p1006j = New-TestProject 't1006-stale'
+Run-H $p1006j @('init')
+$owner1006j = Join-Path $p1006j '.harness\owner.json'
+Run-H $p1006j @('add', '-Title', 'stale holder', '-Files', 'src/s.txt', '-NoIssueCheck')
+$own1006j = Get-Content $owner1006j -Raw | ConvertFrom-Json
+$own1006j.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+$own1006j | ConvertTo-Json -Depth 6 | Set-Content $owner1006j -Encoding utf8
+$r1006j = Invoke-HFile $p1006j @('owner', '-Action', 'handoff', '-ToSessionID', 'harness-tests-target', '-Reason', 'stale consent')
+$own1006j2 = Get-Content $owner1006j -Raw | ConvertFrom-Json
+Assert-True 'T1006j stale holder handoff refused OWNER-CONFLICT; owner unchanged' (
+    $r1006j.Exit -ne 0 -and $r1006j.Err -like '*OWNER-CONFLICT*' -and $r1006j.Err -like '*stale*' -and $own1006j2.sessionID -eq 'harness-tests-suite') "exit=$($r1006j.Exit) err=$($r1006j.Err) sid=$($own1006j2.sessionID)"
+
+# k: headless/quiescent predicate is read-only (handoff refusal writes no journal/state)
+$j1006iBefore = (Get-Content (Join-Path $p1006i '.harness\journal.jsonl') -Raw)
+$taskBefore = (Get-Content (Join-Path $p1006i '.harness\tasks.json') -Raw)
+$r1006k = Invoke-HFile $p1006i @('owner', '-Action', 'status')
+Assert-True 'T1006k owner status read-only (no journal/state mutation)' (
+    $r1006k.Exit -eq 0 -and (Get-Content (Join-Path $p1006i '.harness\journal.jsonl') -Raw) -eq $j1006iBefore -and (Get-Content (Join-Path $p1006i '.harness\tasks.json') -Raw) -eq $taskBefore) "exit=$($r1006k.Exit)"
+
+# ============================== end T1006 ===================================
 # ---------------------------------------------------------------- T925 / #847 complete merge-proof gate
 # Completion of an issue-backed task requires merge proof (ACCEPT admission
 # record, 'merge'/'merge-admission' ACCEPT journal event) or an explicit no-PR
