@@ -207,6 +207,23 @@ if (-not $hostExe) {
     exit 1
 }
 
+# Preflight: deterministic AST forbidden-op guard (T1111 / #1087).
+# Fail closed before running suites when a script contains a forbidden
+# Defender stop/disable/reconfigure operation (D-239).
+$forbiddenGuard = Join-Path $PSScriptRoot 'defender-forbidden-op-guard.ps1'
+if (-not (Test-Path -LiteralPath $forbiddenGuard -PathType Leaf)) {
+    Write-Host "check: FAIL preflight guard missing: $forbiddenGuard"
+    exit 1
+}
+if (-not $Quiet) { Write-Host 'check: preflight defender-forbidden-op-guard' }
+$preflightOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $forbiddenGuard -RepoRoot $Root 2>&1
+$preflightCode = $LASTEXITCODE
+if ($preflightCode -ne 0) {
+    Write-Host "check: FAIL preflight defender-forbidden-op-guard (exit $preflightCode)"
+    @($preflightOut | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
+    exit 1
+}
+
 $passed = 0
 $failed = 0
 $skipped = 0
