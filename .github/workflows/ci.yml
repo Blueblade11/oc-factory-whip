@@ -128,6 +128,16 @@ jobs:
           $sw.Stop()
           Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: README drift check (T1137 / #1035)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/readme-drift-check.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("readme-drift-check completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
         shell: pwsh
         run: |
