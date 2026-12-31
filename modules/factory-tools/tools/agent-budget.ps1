@@ -92,6 +92,23 @@ if (-not $GateScriptPath) {
     $GateScriptPath = Join-Path $repoRoot 'tools\dispatch-gate.ps1'
 }
 
+function ConvertTo-QuotedArgumentString {
+    # Build a single command-line argument string from an array, quoting any
+    # argument that contains whitespace so Start-Process does not split it
+    # (Start-Process -ArgumentList does not quote array elements itself).
+    # Embedded double quotes are escaped with a backslash (standard
+    # CommandLineToArgvW rules used by native executables such as pwsh).
+    param([string[]]$Arguments)
+    $parts = foreach ($a in $Arguments) {
+        if ($a -match '\s') {
+            '"' + ($a -replace '"', '\"') + '"'
+        } else {
+            $a
+        }
+    }
+    return ($parts -join ' ')
+}
+
 function Invoke-DispatchGateCheck {
     param(
         [string]$Action
@@ -158,7 +175,7 @@ function Invoke-DispatchGateCheck {
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     try {
-        $proc = Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        $proc = Start-Process -FilePath $psExe -ArgumentList (ConvertTo-QuotedArgumentString -Arguments $gateArgs) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
         $outRaw = Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue
         $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
     } finally {
@@ -312,7 +329,7 @@ try {
                         $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
                         $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$rid, '-Json')
                         $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-                        try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+                        try { Start-Process -FilePath $psExe -ArgumentList (ConvertTo-QuotedArgumentString -Arguments $gateArgs) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
                     } catch { }
                 }
             }
@@ -333,7 +350,7 @@ try {
             $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
             $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$ReservationId, '-Json')
             $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-            try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+            try { Start-Process -FilePath $psExe -ArgumentList (ConvertTo-QuotedArgumentString -Arguments $gateArgs) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
         } catch { }
     }
 

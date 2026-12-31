@@ -31,7 +31,8 @@ function Invoke-Budget {
     $hasGate = $false
     foreach ($a in $A) { if ($a -eq '-GateScriptPath') { $hasGate = $true; break } }
     if (-not $hasGate -and $GateScript) { $argList += @('-GateScriptPath', $GateScript) }
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
     $err = (Get-Content $e -Raw)
     if ($err) { $out = $out + ($err -split "`r?`n") }
@@ -109,7 +110,8 @@ for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
-    $procs += Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $o
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
 }
 $procs | Wait-Process
 $ok = 0
@@ -172,7 +174,8 @@ function Invoke-DefaultStatus {
     $e = [System.IO.Path]::GetTempFileName()
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $statusPath = $null
     try { $statusPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
     Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
@@ -491,6 +494,25 @@ $logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
 Assert-True 'T948-corrective write-failure propagates error' ($rW.Code -ne 0)
 Assert-True 'T948-corrective write-failure releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
 Remove-Item -LiteralPath $log,$g,$sp -Force -ErrorAction SilentlyContinue
+
+# Regression #1126: gate script path containing spaces survives (Start-Process quoting).
+# Without quoting, -ArgumentList truncates at the space and every acquire fails
+# with exit code -196608.
+$spacedDir = Join-Path $env:TEMP "ab spaced dir $([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $spacedDir -Force | Out-Null
+$spacedGate = Join-Path $spacedDir 'mock gate.ps1'
+$spacedGateContent = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'spaced-ok' } | ConvertTo-Json -Compress } else { '[GO] spaced-ok' }
+exit 0
+'@
+Set-Content -LiteralPath $spacedGate -Value $spacedGateContent -Encoding UTF8
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','spaced','-TaskId','TS','-StatePath',$sp,'-GateScriptPath',$spacedGate)
+Assert-True 'regression #1126 acquire with spaced gate path exits 0' ($r.Code -eq 0)
+Assert-True 'regression #1126 acquire with spaced gate path grants slot' (($r.Out -join ' ') -match 'slot-')
+Remove-Item -LiteralPath $spacedDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $sp -Force -ErrorAction SilentlyContinue
 
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
