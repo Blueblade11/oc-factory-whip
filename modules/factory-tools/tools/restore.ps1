@@ -1,4 +1,4 @@
-﻿# restore.ps1 — restore an opencode state archive (created by tools/backup.ps1) into a target dir.
+﻿# restore.ps1  -  restore an opencode state archive (created by tools/backup.ps1) into a target dir.
 #
 # Behaviour:
 #   * Pre-backup: the CURRENT target state is zipped to %TEMP% before anything changes
@@ -57,7 +57,7 @@ if (Test-Path -LiteralPath $Target) {
     Write-Info "pre-restore backup of current target written: $preZip"
 }
 else {
-    Write-Info "target does not exist yet ($Target) — nothing to pre-backup."
+    Write-Info "target does not exist yet ($Target)  -  nothing to pre-backup."
 }
 
 # --- 2. Extract archive to a scratch dir -------------------------------------------
@@ -87,7 +87,7 @@ Get-ChildItem -LiteralPath $scratch -Recurse -File | ForEach-Object {
             return
         }
         if (-not $Force) {
-            Write-Warn2 "conflict (differs, left untouched — re-run with -Force): $rel"
+            Write-Warn2 "conflict (differs, left untouched  -  re-run with -Force): $rel"
             $skippedConflict++
             return
         }
@@ -110,7 +110,7 @@ Remove-Item -LiteralPath $scratch -Recurse -Force
 Write-Info ("restored: {0}, skipped identical: {1}, conflicts: {2}, secrets skipped: {3}" -f `
     $restored, $skippedIdentical, $skippedConflict, $skippedSecret)
 if ($skippedConflict -gt 0) {
-    Write-Warn2 "$skippedConflict file(s) differed and were NOT overwritten — re-run with -Force after review."
+    Write-Warn2 "$skippedConflict file(s) differed and were NOT overwritten  -  re-run with -Force after review."
     exit 1
 }
 Write-Info 'restore complete.'

@@ -1,4 +1,4 @@
-﻿# doctor.ps1 — health check for the opencode execution harness install.
+﻿# doctor.ps1  -  health check for the opencode execution harness install.
 #
 # Always runs:
 #   * tool presence/version: opencode (required), git (required), gh (optional, info only)
@@ -15,13 +15,13 @@
 #       - harness README assertion-count pin: presence + uniqueness always; the VALUE
 #         is mechanically verified under -SelfTest against the suite-reported count;
 #       - stale repo-name claims ('oc-harness-whip'): report-only WARN everywhere
-#         (design call — the repo-wide name sweep is PR #91's job, and per issue #85
+#         (design call  -  the repo-wide name sweep is PR #91's job, and per issue #85
 #         this check must not fail on pre-existing old-name lines outside its change
 #         areas); hits inside the compared trees (module agents/, factory-core engine/,
 #         config/AGENTS.md) are listed first as higher priority. Historical/audit
 #         artefacts (logs/, selftest-results/, orchestration/retired/,
 #         orchestration/state/, .git/) are excluded: an old name there is a record,
-#         not a claim. Local path refs (D:\opencode-harness) are never flagged — the
+#         not a claim. Local path refs (D:\opencode-harness) are never flagged  -  the
 #         checkout dir keeps its name; only the GitHub repo name (superseded by
 #         'oc-factory-whip') is a claim.
 #
@@ -151,7 +151,7 @@ $gitVer = Get-ToolVersion 'git'
 if ($gitVer) { Write-Ok "git $gitVer" } else { Write-Fail 'git not found on PATH.' }
 
 $ghVer = Get-ToolVersion 'gh'
-if ($ghVer) { Write-Ok "gh $ghVer (optional)" } else { Write-Warn2 'gh (GitHub CLI) not found — optional, not required by the harness.' }
+if ($ghVer) { Write-Ok "gh $ghVer (optional)" } else { Write-Warn2 'gh (GitHub CLI) not found  -  optional, not required by the harness.' }
 
 # --- 1b. Modules (source layout + manifests) -------------------------------------
 # T068 (epic #151): modules/** is the source of truth. Verify manifests with the
@@ -255,7 +255,7 @@ else {
 #   * the engine-version pin is compared against the engine source (FAIL on drift);
 #   * the assertion-count pin is presence-checked here, its VALUE is only
 #     mechanically verifiable by running the suite -> compared under -SelfTest;
-#   * stale repo-name claims are report-only (WARN) everywhere — detection stays
+#   * stale repo-name claims are report-only (WARN) everywhere  -  detection stays
 #     automated but the check never fails on pre-existing old-name lines outside
 #     this change's areas (the repo-wide sweep is PR #91's job; promotion to a hard
 #     FAIL after it lands is a documented one-line change);
@@ -272,7 +272,7 @@ else {
     #     equal the engine's $script:EngineVersion.
     $engV = Get-EngineVersionOf $enginePath
     $pinLine = Select-String -LiteralPath $readmePath -Pattern 'Engine version:.*?\((\d+\.\d+(?:\.\d+)?)' | Select-Object -First 1
-    if (-not $engV) { Write-Warn2 'engine source carries no $script:EngineVersion — version-pin check skipped' }
+    if (-not $engV) { Write-Warn2 'engine source carries no $script:EngineVersion  -  version-pin check skipped' }
     elseif (-not $pinLine) { Write-Fail "harness README engine-version pin not found (expected 'Engine version: ... (X.Y.Z ...)'): $readmePath" }
     else {
         $readmeV = $pinLine.Matches[0].Groups[1].Value
@@ -288,14 +288,14 @@ else {
     $countHits = @(Select-String -LiteralPath $readmePath -Pattern '(\d+) assertions' -AllMatches |
         ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value })
     if ($countHits.Count -eq 0) { Write-Fail "harness README assertion-count pin missing (expected exactly one 'N assertions' claim): $readmePath" }
-    elseif ($countHits.Count -gt 1) { Write-Fail "harness README assertion-count pin ambiguous ($($countHits.Count) matches: $($countHits -join ', ')) — keep exactly one 'N assertions' claim" }
+    elseif ($countHits.Count -gt 1) { Write-Fail "harness README assertion-count pin ambiguous ($($countHits.Count) matches: $($countHits -join ', '))  -  keep exactly one 'N assertions' claim" }
     else { Write-Info "assertion-count pin: $($countHits[0]) (value is mechanically verified by -SelfTest: run tools/doctor.ps1 -SelfTest)" }
 
     # (iii) stale repo-name claims ('oc-harness-whip'; current name 'oc-factory-whip').
     #      DESIGN CALL (I85F, documented): report-only WARN EVERYWHERE, never FAIL.
     #      The repo-wide name sweep is PR #91's job (unmerged), and per issue #85
     #      this check must not fail on pre-existing old-name lines outside the
-    #      change areas — e.g. orchestration\harness\SKILLS.md carries one from
+    #      change areas  -  e.g. orchestration\harness\SKILLS.md carries one from
     #      before the rename. Detection is still fully automated: every hit is
     #      listed with file:line on every doctor run. Hits inside the trees doctor
     #      COMPARES (module agents/, factory-core engine/, factory-config AGENTS.md) are listed
@@ -327,7 +327,7 @@ else {
     else {
         $comparedNameHits = @($allNameHits | Where-Object { $comparedSet.ContainsKey($_.Path) })
         $otherNameHits = @($allNameHits | Where-Object { -not $comparedSet.ContainsKey($_.Path) })
-        Write-Warn2 "stale repo-name claims (report-only; the repo-wide name sweep — PR #91 — owns these): $($allNameHits.Count) hit(s), $($comparedNameHits.Count) in compared docs"
+        Write-Warn2 "stale repo-name claims (report-only; the repo-wide name sweep  -  PR #91  -  owns these): $($allNameHits.Count) hit(s), $($comparedNameHits.Count) in compared docs"
         foreach ($h in @($comparedNameHits | Select-Object -First 5)) {
             $relC = $h.Path.Substring($repoFullD.Length).TrimStart('\', '/')
             Write-Warn2 "  [compared doc] ${relC}:$($h.LineNumber)"
@@ -371,7 +371,7 @@ if ($CheckService) {
         $key = if ($ServiceKey) { $ServiceKey } elseif ($cfg) { Resolve-BasaltKey $cfg.providers.basalt.settings.apiKey } else { $null }
 
         # Honour a fresh cached engine probe when requested (engine writes its own
-        # cache; here we only reuse via a probe we just made — MaxAgeSec>0 with a
+        # cache; here we only reuse via a probe we just made  -  MaxAgeSec>0 with a
         # cached state file is engine-internal, so we document and always probe).
         $modelsUrl = $baseUrl.TrimEnd('/') + '/models'
         $headers = @{}
@@ -384,10 +384,10 @@ if ($CheckService) {
         catch {
             $msg = $_.Exception.Message
             if ($msg -match 'Unable to connect|No such host|actively refused|timed out') {
-                Write-Fail "service UNREACHABLE at $baseUrl — $msg. Hint: check the Basalt-Ada process (do not kill it; use POST /v1/load for swaps) and the URL/port in opencode.json."
+                Write-Fail "service UNREACHABLE at $baseUrl  -  $msg. Hint: check the Basalt-Ada process (do not kill it; use POST /v1/load for swaps) and the URL/port in opencode.json."
             }
             elseif ($msg -match '401|Unauthorized|Forbidden') {
-                Write-Fail "service reachable but auth REJECTED (401/403) — API key invalid or missing. Hint: refresh $env:LOCALAPPDATA\Basalt-Ada\api-key.txt."
+                Write-Fail "service reachable but auth REJECTED (401/403)  -  API key invalid or missing. Hint: refresh $env:LOCALAPPDATA\Basalt-Ada\api-key.txt."
             }
             else { Write-Fail "service probe failed: $msg" }
         }
@@ -405,7 +405,7 @@ if ($CheckService) {
                     Write-Ok "expected model '$expected' is resident."
                 }
                 else {
-                    Write-Warn2 "expected model '$expected' NOT resident (router holds: $($ids -join ', ')). This is informational — the router swaps on request; doctor never triggers a swap."
+                    Write-Warn2 "expected model '$expected' NOT resident (router holds: $($ids -join ', ')). This is informational  -  the router swaps on request; doctor never triggers a swap."
                 }
             }
         }
@@ -484,7 +484,7 @@ if ($SelfTest) {
     else {
         $code = 0
         $out = ''
-        # I85F: merge the INFORMATION stream (6) as well as stderr — the suite's
+        # I85F: merge the INFORMATION stream (6) as well as stderr  -  the suite's
         # summary (and every PASS/FAIL line) goes to the console via Write-Host,
         # which is stream 6; plain 2>&1 does NOT capture it (verified on PS 5.1 +
         # 7.6), which would leave the count-pin check below nothing to parse.
@@ -499,12 +499,12 @@ if ($SelfTest) {
         # suite's reported count (passed + failed == every assertion that ran).
         # The always-on section checked pin presence/uniqueness; this checks the VALUE.
         $mRes = [regex]::Match($out, 'Results:\s*(\d+) passed,\s*(\d+) failed')
-        if (-not $mRes.Success) { Write-Warn2 'could not parse the suite result counts — README assertion-count pin left unverified' }
+        if (-not $mRes.Success) { Write-Warn2 'could not parse the suite result counts  -  README assertion-count pin left unverified' }
         else {
             $totalAssertions = [int]$mRes.Groups[1].Value + [int]$mRes.Groups[2].Value
             $pinHits = @(Select-String -LiteralPath (Join-Path $RepoRoot 'modules\factory-core\engine\README.md') -Pattern '(\d+) assertions' -AllMatches -ErrorAction SilentlyContinue |
                 ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value })
-            if ($pinHits.Count -ne 1) { Write-Warn2 "README assertion-count pin missing/ambiguous ($($pinHits.Count) match(es)) — cannot compare against suite count $totalAssertions" }
+            if ($pinHits.Count -ne 1) { Write-Warn2 "README assertion-count pin missing/ambiguous ($($pinHits.Count) match(es))  -  cannot compare against suite count $totalAssertions" }
             elseif ([int]$pinHits[0] -ne $totalAssertions) {
                 Write-Fail "README assertion-count pin drift: README claims $($pinHits[0]) assertions but the suite ran $totalAssertions (reconcile the README pin)"
             }
@@ -584,7 +584,7 @@ if ($EngineUpdate) {
         Write-Warn2 "live engine not deployed at $liveEng (run tools/bootstrap.ps1)."
     }
     elseif (-not $liveV) {
-        Write-Warn2 "live engine has no EngineVersion field ($liveEng) — pre-C001 engine; update required."
+        Write-Warn2 "live engine has no EngineVersion field ($liveEng)  -  pre-C001 engine; update required."
     }
     else {
         $rv = $null; $lv = $null
@@ -600,10 +600,10 @@ if ($EngineUpdate) {
             Write-Warn2 "engine update available: live v$liveV -> repo v$rv. Run tools/bootstrap.ps1 -Force to apply."
         }
         elseif ($okR -and $okL -and $lv -gt $rv) {
-            Write-Warn2 "live engine v$liveV is NEWER than repo v$rv — unexpected; reconcile (repo may be behind)."
+            Write-Warn2 "live engine v$liveV is NEWER than repo v$rv  -  unexpected; reconcile (repo may be behind)."
         }
         elseif ($filesIdentical) { Write-Ok "engine current: v$liveV (repo == live, hash-identical)." }
-        else { Write-Ok "engine version current (v$liveV) but files differ — run tools/bootstrap.ps1 -Force to sync." }
+        else { Write-Ok "engine version current (v$liveV) but files differ  -  run tools/bootstrap.ps1 -Force to sync." }
     }
 
     # C004 (issue #25, mission test 8): engine-pin violations across registered projects,
@@ -643,7 +643,7 @@ if ($EngineUpdate) {
                     elseif ($lvForPin -ne $req) { $why = "exact pin '$pin' != live engine v$liveV" }
                 }
                 else { $why = "malformed pin '$pin'" }
-                if ($why) { $pinViolations++; Write-Warn2 "engine-pin violation: $($pj.path) — $why (next/claim will refuse dispatch)" }
+                if ($why) { $pinViolations++; Write-Warn2 "engine-pin violation: $($pj.path)  -  $why (next/claim will refuse dispatch)" }
             }
         }
         if ($regReadable -and $pinViolations -eq 0) { Write-Ok 'engine-pin scan: no violations across registered projects.' }
