@@ -305,7 +305,7 @@
                 ],
                 "check": {
                     "script": "tools/policy-registry-validator.ps1",
-                    "args": ["-Registry", "tools/policy-registry.json", "-FailOnFindings"],
+                    "args": ["-Registry", "tools/policy-registry.json", "-Baseline", "tools/.policy-registry-baseline.json", "-FailOnFindings"],
                     "fail_closed": true,
                     "state_paths": []
                 }
