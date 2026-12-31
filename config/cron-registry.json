@@ -37,7 +37,8 @@
       "cron": "*/10 * * * *",
       "shell": "tools/worker-rate-limit-check.ps1",
       "legacyTaskName": "OpenCode Worker Rate-Limit Check",
-      "doc": "docs/workflow/worker-model-allocation.md:81"
+      "doc": "docs/workflow/worker-model-allocation.md:81",
+      "note": "T1119/#1118: legacyTaskName 'OpenCode Worker Rate-Limit Check' is retained deliberately so migrate-scheduled-tasks-to-crons -Audit keeps legacyTaskCount at 7 for the other-machine migration. Any registry reconciliation (T1099/#1075) must preserve this mapping; guarded by tools/cron-registry-legacy-mapping-tests.ps1."
     },
     {
       "name": "worker-model-availability-probe",
