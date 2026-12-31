@@ -879,7 +879,7 @@ Assert 'T953 lead cooling reason recorded' ((@($selLeadCooling.reasons) -join ' 
 $selLeadD2 = (& $selectScript -HostProfilePath $hostProfileBucket -RegistryDir $regCat -Now $nowCat -CooldownStatePath $noCooldown -RotationStatePath (Join-Path $work 'rot-lead-d2.json') -ProviderHealthFixturePath $fxGoodBoth -ProviderHealthStatePath (Join-Path $work 'state\lead-d2.json') -LocalModelsFixturePath $localHealthy -AllowLocalGpu -Depth 2 | ConvertFrom-Json)
 Assert 'T953 lead does not affect depth 2 selected' ($selLeadD2.selected_model -eq 'basalt/qwen4-local#low' -and $selLeadD2.selected_category -eq 'local') "got=$($selLeadD2.selected_model)/$($selLeadD2.selected_category)"
 Assert 'T953 no lead-category candidate in depth 2 chain' (@($selLeadD2.candidates | Where-Object { $_.category -eq 'lead' }).Count -eq 0)
-Assert 'T952/T953 depth 2 chain unchanged by lead (no glm)' ((@($selLeadD2.fallback_chain) -join ',') -eq 'basalt/qwen4-local#low,basalt/qwen4-workers#low,llama-local/qwen3.5-4b#low,llama-local/qwen3.5-9b#low,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none') "got=$((@($selLeadD2.fallback_chain) -join ','))" "got=$((@($selLeadD2.fallback_chain) -join ','))"
+Assert 'T952/T953 depth 2 chain unchanged by lead (no glm)' ((@($selLeadD2.fallback_chain) -join ',') -eq 'basalt/qwen4-local#low,basalt/qwen4-workers#low,llama-local/qwen3.5-4b#low,llama-local/qwen3.5-9b#low,vercel/deepseek/deepseek-v4.1-flash#none,vercel/deepseek/deepseek-v4.1-flash-1214#none,vercel/deepseek/deepseek-v4-flash#none') "got=$((@($selLeadD2.fallback_chain) -join ','))"
 
 # --- T584 (#775) / T952 (#888): Command Code free rotation; GLM CHEAP pin removed ---
 $regCC = Join-Path $work 'reg-commandcode'
@@ -1047,7 +1047,7 @@ foreach ($role in @('verifier', 'explorer')) {
     Assert "T1106 role pool $role has no hy4-flash in any rotation/fallback/forbidden list" (@($roleLists | Where-Object { ([string]$_) -match 'hy4-flash' }).Count -eq 0) "got=$($roleLists -join ',')"
 }
 
-# --- T1129 (#1132) driflt guard: vercel paid-guard lift (owner directive 2026-12-31) ---
+# --- T1129 (#1132) drift guard: vercel paid-guard lift (owner directive 2026-12-31) ---
 Write-Host 'T1129 (#1132): vercel paid-guard lift (temporary, owner directive 2026-12-31)'
 $paidPolicyPath = Join-Path $repoRoot 'docs\registries\worker-models\paid-routing-policy.json'
 $paidPolicyDoc = Get-Content -LiteralPath $paidPolicyPath -Raw | ConvertFrom-Json
