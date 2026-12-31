@@ -189,6 +189,31 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'tools/issue-create-dedup-tests.ps1') 2>&1 |
             Tee-Object -FilePath issue-create-dedup-tests.log
           if ($LASTEXITCODE -ne 0) { Write-Host 'issue-create-dedup-tests FAILED'; exit 1 }
+      # T1009 (#980): deterministic 0-token min_tests test-count floor guard.
+      # Fails closed when suites are deleted/quarantined or the declared floor is
+      # lowered without a recorded, issue-linked justification
+      # (docs/workflow/min-tests-floor.md).
+      - name: min_tests test-count floor guard (T1009/#980)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/min-tests-guard.ps1') -Root $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("min-tests-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: min_tests guard self-tests (T1009/#980)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/min-tests-guard-tests.ps1') 2>&1 |
+            Tee-Object -FilePath min-tests-guard-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'min-tests-guard-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("min-tests-guard tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: Shell command preflight guard tests (T1141 / #1161)
         shell: pwsh
         run: |
