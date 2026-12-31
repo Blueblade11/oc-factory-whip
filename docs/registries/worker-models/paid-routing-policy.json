@@ -5,8 +5,10 @@
   "enforce_restricted_models": true,
   "enforce_budgets": true,
   "restricted_paid_models": [
-    "vercel/deepseek/deepseek-v4.1-flash-1214",
     "commandcode/deepseek/deepseek-v4.1-flash-fast"
+  ],
+  "budget_exempt_models": [
+    "vercel/deepseek/deepseek-v4.1-flash-1214"
   ],
   "restricted_model_patterns": [],
   "per_task_paid_budget_usd": 1.00,
@@ -14,5 +16,5 @@
   "daily_paid_budget_usd": 5.00,
   "daily_cost_alert_usd": 5.0,
   "median_prompt_threshold": 150000,
-  "notes": "Restricted routes from T916 audit R4 (issue #833/#837): vercel-1214 median prompt 144k $8.94/48h, commandcode-flash-fast median prompt 242k $3.44/48h. Budgets are conservative defaults; tune with evidence."
+  "notes": "Restricted routes from T916 audit R4 (issue #833/#837): vercel-1214 median prompt 144k $8.94/48h, commandcode-flash-fast median prompt 242k $3.44/48h. Budgets are conservative defaults; tune with evidence. TEMPORARY (owner directive 2026-12-31, #1132): vercel/deepseek/deepseek-v4.1-flash-1214 is lifted from restricted_paid_models and listed in budget_exempt_models (service-protection eligibility only). Restore the restricted guard when the UTC-day spend (daily_usd) is below daily_paid_budget_usd again: move the model back into restricted_paid_models and remove budget_exempt_models."
 }
