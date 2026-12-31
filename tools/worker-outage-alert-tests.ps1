@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic tests for tools/worker-outage-alert.ps1 and the outage-alert stage
     in tools/worker-rate-limit-check.ps1 (T333, issue #402). PS 7 + PS 5.1.
