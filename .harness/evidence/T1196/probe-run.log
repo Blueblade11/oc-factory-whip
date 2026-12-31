@@ -1,0 +1,67 @@
+SANITY pristine vs pristine baseline: exit=0 findings=0
+PASS   AGENTS.hard_invariants   removed-entry          exit=1 findings=R6
+PASS   AGENTS.hard_invariants   mode-downgrade(block->record) exit=1 findings=R6
+PASS   AGENTS.hard_invariants   fail_closed-cleared    exit=1 findings=R6
+PASS   AGENTS.hard_invariants   consumer-dropped(tools/agents-invariant-lint.ps1) exit=1 findings=R6
+PASS   AGENTS.hard_invariants   decision_ref-dropped(D-220) exit=1 findings=R6
+PASS   AGENTS.hard_invariants   statement-weakened     exit=1 findings=R6
+PASS   AGENTS.hard_invariants   status-expired         exit=1 findings=R6
+PASS   D-220                    removed-entry          exit=1 findings=R6
+PASS   D-220                    consumer-dropped(modules/factory-tools/tools/merge-readiness.ps1) exit=1 findings=R6
+PASS   D-220                    decision_ref-dropped(D-220) exit=1 findings=R3,R6
+PASS   D-220                    statement-weakened     exit=1 findings=R6
+PASS   D-220                    status-expired         exit=1 findings=R6
+PASS   D-230                    removed-entry          exit=1 findings=R6
+PASS   D-230                    consumer-dropped(modules/factory-tools/tools/agent-budget.ps1) exit=1 findings=R6
+PASS   D-230                    decision_ref-dropped(D-230) exit=1 findings=R6
+PASS   D-230                    statement-weakened     exit=1 findings=R6
+PASS   D-230                    status-expired         exit=1 findings=R6
+PASS   D-231                    removed-entry          exit=1 findings=R6
+PASS   D-231                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-231                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-231                    consumer-dropped(modules/factory-core/engine/harness.ps1) exit=1 findings=R6
+PASS   D-231                    decision_ref-dropped(D-231) exit=1 findings=R3,R6
+PASS   D-231                    statement-weakened     exit=1 findings=R6
+PASS   D-231                    status-expired         exit=1 findings=R6
+PASS   D-232                    removed-entry          exit=1 findings=R6
+PASS   D-232                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-232                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-232                    consumer-dropped(tools/dispatch-gate.ps1) exit=1 findings=R6
+PASS   D-232                    decision_ref-dropped(D-232) exit=1 findings=R3,R6
+PASS   D-232                    statement-weakened     exit=1 findings=R6
+PASS   D-232                    status-expired         exit=1 findings=R6
+PASS   D-236                    removed-entry          exit=1 findings=R6
+PASS   D-236                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-236                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-236                    consumer-dropped(tools/dispatch-gate-fast.ps1) exit=1 findings=R6
+PASS   D-236                    decision_ref-dropped(D-236) exit=1 findings=R6
+PASS   D-236                    statement-weakened     exit=1 findings=R6
+PASS   D-236                    status-expired         exit=1 findings=R6
+PASS   D-238                    removed-entry          exit=1 findings=R6
+PASS   D-238                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-238                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-238                    consumer-dropped(tools/dispatch-gate-exempt.ps1) exit=1 findings=R6
+PASS   D-238                    decision_ref-dropped(D-238) exit=1 findings=R3,R6
+PASS   D-238                    statement-weakened     exit=1 findings=R6
+PASS   D-238                    status-expired         exit=1 findings=R6
+PASS   D-246                    removed-entry          exit=1 findings=R6
+PASS   D-246                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-246                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-246                    consumer-dropped(modules/factory-core/engine/harness.ps1) exit=1 findings=R6
+PASS   D-246                    decision_ref-dropped(D-246) exit=1 findings=R3,R6
+PASS   D-246                    statement-weakened     exit=1 findings=R6
+PASS   D-246                    status-expired         exit=1 findings=R6
+PASS   D-255                    removed-entry          exit=1 findings=R6
+PASS   D-255                    mode-downgrade(block->record) exit=1 findings=R6
+PASS   D-255                    fail_closed-cleared    exit=1 findings=R6
+PASS   D-255                    consumer-dropped(tools/policy-registry-validator.ps1) exit=1 findings=R6
+PASS   D-255                    decision_ref-dropped(D-255) exit=1 findings=R3,R6
+PASS   D-255                    statement-weakened     exit=1 findings=R6
+PASS   D-255                    status-expired         exit=1 findings=R6
+
+=== CI invocation form (no -Baseline on CLI; relies on committed baseline beside registry) ===
+committed tools/.policy-registry-baseline.json present: False
+real registry, CLI form as in ci.yml: exit=0 findings=0
+removal probe WITHOUT baseline (CI form today): exit=0 findings=0
+
+TOTAL probes=59 PASS=59 FAIL=0
