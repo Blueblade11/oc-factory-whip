@@ -44,9 +44,12 @@
     Budget state (gitignored):     orchestration/state/paid-routing-budget-state.json
     Spend ledger (gitignored):     orchestration/state/paid-spend-ledger.json
 
-    Restricted routes (T916 audit R4, #833/#837):
-      - vercel/deepseek/deepseek-v4.1-flash-1214
+    Restricted routes (T916 audit R4, #833/#837; policy file is authoritative):
       - commandcode/deepseek/deepseek-v4.1-flash-fast
+      - vercel/deepseek/deepseek-v4.1-flash-1214 (restored route; TEMPORARILY
+        listed in budget_exempt_models by owner directive 2026-12-31, #1132,
+        so the restricted-route check no longer blocks it until the policy is
+        restored by paid-routing-guard-lift-restore.ps1)
 
 .PARAMETER Mode
     guard or watchdog.
@@ -202,13 +205,18 @@ function Get-Prop {
 }
 
 function Get-DefaultPolicy {
+    # Built-in fallback mirrors the shipped policy shape
+    # (docs/registries/worker-models/paid-routing-policy.json), including the
+    # TEMPORARY vercel budget exemption (owner directive 2026-12-31, #1132).
     return [ordered]@{
         schema_version = '1.0'
         enforce_restricted_models = $true
         enforce_budgets = $true
         restricted_paid_models = @(
-            'vercel/deepseek/deepseek-v4.1-flash-1214',
             'commandcode/deepseek/deepseek-v4.1-flash-fast'
+        )
+        budget_exempt_models = @(
+            'vercel/deepseek/deepseek-v4.1-flash-1214'
         )
         restricted_model_patterns = @()
         per_task_paid_budget_usd = 1.0

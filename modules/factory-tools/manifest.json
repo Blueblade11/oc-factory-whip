@@ -257,14 +257,24 @@
                       "sha256":  "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
                   },
                   {
+                      "src":  "tools/paid-routing-guard-lift-restore-tests.ps1",
+                      "dest":  "tools/paid-routing-guard-lift-restore-tests.ps1",
+                      "sha256":  "3681C35AF23BAE73E8DD6811C9FF438FD8C2B7FBA6829A030A65AF0FC42A405C"
+                  },
+                  {
+                      "src":  "tools/paid-routing-guard-lift-restore.ps1",
+                      "dest":  "tools/paid-routing-guard-lift-restore.ps1",
+                      "sha256":  "DBA3C530937F45A3EE0366CBED92DCFBC214ED9296687A313811047C145D7AFC"
+                  },
+                  {
                       "src":  "tools/paid-routing-guard-tests.ps1",
                       "dest":  "tools/paid-routing-guard-tests.ps1",
-                      "sha256":  "93E14D0E8AE49FB2DB03EE8C316A941182314100C63092FEEBDE5930F5C06AD2"
+                      "sha256":  "4610D06F41872E4C9BA88E33E7EFB1F622D39E33E837A5472358EB658EC690FA"
                   },
                   {
                       "src":  "tools/paid-routing-guard.ps1",
                       "dest":  "tools/paid-routing-guard.ps1",
-                      "sha256":  "742608A1CA023E9793B0D895235BB80377F121E2469A287FD4F88EED1E0B14A8"
+                      "sha256":  "373DCC23885691B6AB97C36AA276E7FD3F0BEB65120E7FA84F11A4E63E69C9DF"
                   },
                   {
                       "src":  "tools/parallel-throttle-tests.ps1",
@@ -384,7 +394,7 @@
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "EED7F6EF93A5E0DECB1FA41E814AA310F00F13594F618F89490610F2685E6837"
+                      "sha256":  "67F7DD8DC0C6829DE7968156826EC6BB1BE59FDA75665E2A077CDE0B82D27283"
                   },
                   {
                       "src":  "tools/worker-model-audit.ps1",
