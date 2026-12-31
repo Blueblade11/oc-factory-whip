@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 33b375b..fe81f51 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -371,7 +371,7 @@ jobs:
+         run: |
+           $ErrorActionPreference = 'Continue'
+           $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet
++          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet -FailFast
+           if ($LASTEXITCODE -ne 0) { Write-Host 'targeted tool suites (PS 7) FAILED'; exit 1 }
+ 
+   # Required status check: branch protection and the autonomous-merge policy

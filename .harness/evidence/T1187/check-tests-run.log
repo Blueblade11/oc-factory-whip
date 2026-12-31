@@ -1,0 +1,21 @@
+PASS  T099-a List discovers engine + both tool suites
+PASS  T099-b green tree exits 0
+PASS  T099-c broken suite exits non-zero
+PASS  T099-d failing output names suite and includes its text
+PASS  T099-e missing engine suite tolerated
+PASS  T099-f empty tree fails closed
+PASS  T099-g missing root fails closed
+PASS  T099-h ChangedFiles maps source to suite
+PASS  T099-i unknown .ps1 falls back to all suites
+PASS  T099-j Suites filters to named suite
+PASS  T099-k docs-only changed set exits 0
+PASS  T099-l repo-relative path maps to suite (not 0)
+PASS  T099-m multiple repo-relative paths map (not full fallback)
+PASS  T1187-a default (no -FailFast) runs remaining suites after a failure
+PASS  T1187-b -FailFast exits non-zero after first failure
+PASS  T1187-c -FailFast skips remaining suite (marker not written)
+PASS  T1187-d -FailFast reports remainder not run and names failure
+PASS  T1187-e -FailFast green subset exits 0 without FAILFAST notice
+PASS  T1187-f -List unchanged with -FailFast
+PASS  T1187-g script under test has -FailFast and UTF-8 BOM
+check-tests: 20 passed, 0 failed
