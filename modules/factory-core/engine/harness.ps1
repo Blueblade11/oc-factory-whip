@@ -162,7 +162,8 @@ param(
     # T538 (#705): GitHub = source of truth for claim/status; local tasks.json = mirror.
     [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
     [switch]$SyncFromGitHub,   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
-    [string]$StateRoot = ''      # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
+    [string]$StateRoot = '',     # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
+    [string]$OpenCodeBin = 'opencode'  # T1081 (#1057): opencode CLI seam for stop-all child-session interrupt (fail closed when unavailable)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1951,6 +1952,24 @@ function Get-NextTasks {
         Write-Output 'GLOBAL PAUSE ACTIVE: factory execution is globally paused. No dispatch. Resume with global-play / /play.'
         return
     }
+    # T1081 (issue #1057): stop-all sentinel gate (fail closed on corrupt marker).
+    $saPath = Get-StopAllStatePath
+    $sa = Read-StopAllState -Path $saPath
+    if ($sa.active) {
+        $saDetail = "op=next reason='$($sa.reason)' setAt='$($sa.set_at)' fail_closed=$($sa.fail_closed)"
+        if (Test-Path -LiteralPath $harnessDir) { Write-Journal $harnessDir 'stop-all-block' '' $saDetail }
+        if ($sa.fail_closed) {
+            throw "STOP-ALL ACTIVE (fail closed): stop-all marker is unreadable/corrupt at '$($sa.path)': $($sa.error). No dispatch. Recovery: inspect/repair or remove the marker only after confirming no stop-all is intended, or clear with tools/global-pause.ps1 -ClearStopAll (refuses corrupt markers)."
+        }
+        $saReason = if ($sa.reason) { $sa.reason } else { '(none)' }
+        $saSetAt = if ($sa.set_at) { $sa.set_at } else { '(unknown)' }
+        if ($Json) {
+            [ordered]@{ inFlight = 0; maxParallel = 0; paused = $true; stop_all_active = $true; stop_all_reason = $saReason; stop_all_set_at = $saSetAt; note = 'STOP-ALL ACTIVE'; tasks = @() } | ConvertTo-Json -Depth 10
+            return
+        }
+        Write-Output "STOP-ALL ACTIVE: all factory execution is stopped (reason='$saReason', setAt='$saSetAt'). No dispatch. Clear with tools/global-pause.ps1 -ClearStopAll only after reconciling child sessions."
+        return
+    }
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -3213,6 +3232,289 @@ function Assert-NotGloballyPaused {
         throw "GLOBAL PAUSE ACTIVE: factory execution is globally paused (state: $($st.path)). Resume with global-play / /play before dispatching or claiming tasks."
     }
     return $st
+}
+
+# ---------------------------------------------------------------- T1081 (issue #1057): stop-all sentinel (engine-enforced)
+# Shared sentinel contract with tools/global-pause.ps1 -StopAll/-ClearStopAll
+# (T1085): orchestration/state/stop-all.json. Absent or active=false = clear;
+# active=true = blocked; any unreadable/empty/corrupt/non-boolean marker =
+# FAIL CLOSED (blocked). Never kills the inference backend or any process.
+
+function Get-StopAllStatePath {
+    param([string]$Override)
+    if ($Override) { return $Override }
+    if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+        return (Join-Path ([System.IO.Path]::GetFullPath($StateRoot)) 'stop-all.json')
+    }
+    # Default: beside the engine's orchestration dir -> orchestration/state/stop-all.json
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\stop-all.json')
+}
+
+function Get-StopAllRawStringProperty {
+    # Preserve ISO-8601 strings verbatim (ConvertFrom-Json may coerce dates).
+    param([string]$Json, [string]$Name)
+    if ([string]::IsNullOrEmpty($Json) -or [string]::IsNullOrEmpty($Name)) { return $null }
+    $pattern = '"' + [regex]::Escape($Name) + '"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    $m = [regex]::Match($Json, $pattern)
+    if (-not $m.Success) { return $null }
+    return $m.Groups[1].Value
+}
+
+function Read-StopAllState {
+    param([string]$Path)
+    $res = [ordered]@{
+        exists = $false; active = $false; reason = $null; set_at = $null
+        cleared_at = $null; cleared_reason = $null; fail_closed = $false; error = $null; path = $Path
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $res }
+    $res.exists = $true
+    try {
+        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'stop-all marker is empty' }
+        $o = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $o -or -not ($o.PSObject.Properties.Name -contains 'active')) { throw "stop-all marker malformed (missing 'active')" }
+        if ($o.active -isnot [bool]) { throw "stop-all marker 'active' is not boolean" }
+        $res.active = [bool]$o.active
+        if ($o.PSObject.Properties.Name -contains 'reason') { $res.reason = [string]$o.reason }
+        if ($o.PSObject.Properties.Name -contains 'setAt') {
+            $rawSetAt = Get-StopAllRawStringProperty -Json $raw -Name 'setAt'
+            if ($null -ne $rawSetAt) { $res.set_at = $rawSetAt } else { $res.set_at = [string]$o.setAt }
+        }
+        if ($o.PSObject.Properties.Name -contains 'clearedAt') {
+            $rawClearedAt = Get-StopAllRawStringProperty -Json $raw -Name 'clearedAt'
+            if ($null -ne $rawClearedAt) { $res.cleared_at = $rawClearedAt } else { $res.cleared_at = [string]$o.clearedAt }
+        }
+        if ($o.PSObject.Properties.Name -contains 'clearedReason') { $res.cleared_reason = [string]$o.clearedReason }
+        return $res
+    } catch {
+        $res.active = $true
+        $res.fail_closed = $true
+        $res.error = $_.Exception.Message
+        return $res
+    }
+}
+
+function Enter-StopAllLock {
+    param([string]$Path, [int]$TimeoutSec = 10)
+    $lockPath = Join-Path (Split-Path -Parent $Path) 'stop-all.lock'
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        try {
+            $script:StopAllLockStream = [System.IO.File]::Open($lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            return
+        }
+        catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) { throw "Stop-all state is locked by another command (waited ${TimeoutSec}s): $lockPath. Retry shortly." }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+function Release-StopAllLock {
+    if ($script:StopAllLockStream) {
+        try { $script:StopAllLockStream.Dispose() } catch { }
+        $script:StopAllLockStream = $null
+    }
+}
+
+function Assert-NotStopAll {
+    param([string]$Path, [string]$HarnessDir, [string]$Operation = '', [string]$TaskId = '')
+    $sa = Read-StopAllState -Path $Path
+    if (-not $sa.active) { return $sa }
+    if ($HarnessDir -and (Test-Path -LiteralPath $HarnessDir)) {
+        Write-Journal $HarnessDir 'stop-all-block' $TaskId "op=$Operation reason='$($sa.reason)' setAt='$($sa.set_at)' fail_closed=$($sa.fail_closed)"
+    }
+    if ($sa.fail_closed) {
+        throw "STOP-ALL ACTIVE (fail closed): stop-all marker is unreadable/corrupt at '$($sa.path)': $($sa.error). ${Operation} refused. Recovery: inspect/repair or remove the marker only after confirming no stop-all is intended, or clear with tools/global-pause.ps1 -ClearStopAll (refuses corrupt markers)."
+    }
+    $rsn = if ($sa.reason) { $sa.reason } else { '(none)' }
+    $setAt = if ($sa.set_at) { $sa.set_at } else { '(unknown)' }
+    throw "STOP-ALL ACTIVE: all factory execution is stopped (reason='$rsn', setAt='$setAt', state: $($sa.path)). ${Operation} refused. Clear with tools/global-pause.ps1 -ClearStopAll only after reconciling child sessions."
+}
+
+function Resolve-OpenCodeExecutable {
+    param([string]$Bin)
+    $candidate = if ($Bin) { $Bin } else { 'opencode' }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $candidate).Path
+    }
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) {
+        if ($cmd.PSObject.Properties['Source'] -and $cmd.Source) { return [string]$cmd.Source }
+        if ($cmd.PSObject.Properties['Path'] -and $cmd.Path) { return [string]$cmd.Path }
+    }
+    return $null
+}
+
+function Invoke-OpenCodeSessionInterrupt {
+    # CLI counterpart of tools.opencode.session.interrupt. Cooperative interrupt
+    # only; never kills the inference backend or any process.
+    param([string]$Bin, [string]$SessionId)
+    if (-not $Bin) {
+        return [ordered]@{ status = 'unavailable'; exitCode = $null; detail = 'opencode CLI not found' }
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 0
+    try {
+        try {
+            $out = (& $Bin api post "/api/session/$SessionId/interrupt" 2>&1 | Out-String).Trim()
+            $code = $LASTEXITCODE
+            if ($null -eq $code) { $code = 0 }
+            if ($code -eq 0) { return [ordered]@{ status = 'ok'; exitCode = 0; detail = $out } }
+            return [ordered]@{ status = 'failed'; exitCode = [int]$code; detail = $out }
+        }
+        catch {
+            return [ordered]@{ status = 'failed'; exitCode = 1; detail = $_.Exception.Message }
+        }
+    }
+    finally { $ErrorActionPreference = $prevEap }
+}
+
+function Get-StopAllChildSessions {
+    # Enumerate active child sessionIDs recorded on this board (Assigned,
+    # InProgress, AwaitingVerification). Read-only: never repairs/mutates state.
+    param([string]$HarnessDir)
+    $sessions = @()
+    $tasksPath = Join-Path $HarnessDir 'tasks.json'
+    if (-not (Test-Path -LiteralPath $tasksPath -PathType Leaf)) { return $sessions }
+    $state = Read-State $HarnessDir -ReadOnly
+    foreach ($t in @($state.tasks)) {
+        if ($null -eq $t) { continue }
+        $status = [string]$t.status
+        if ($status -notin @('Assigned', 'InProgress', 'AwaitingVerification')) { continue }
+        $sid = ''
+        if ($null -ne $t.sessionID) { $sid = ([string]$t.sessionID).Trim() }
+        if ([string]::IsNullOrWhiteSpace($sid)) { continue }
+        if ($sessions -notcontains $sid) { $sessions += $sid }
+    }
+    return $sessions
+}
+
+function Invoke-StopAll {
+    # T1081: set the stop-all sentinel (reason + setAt recorded in shared state
+    # and journal), then enumerate + cooperatively interrupt active child
+    # sessions through the OpenCode session API (opencode CLI). Fail closed when
+    # enumeration or interruption is unavailable/fails: the sentinel stays
+    # ACTIVE and remaining sessionIDs are reported for manual reconciliation.
+    param([string]$ProjectPath, [string]$ReasonText, [string]$OpenCodeBin, [switch]$Force, [switch]$DryRun)
+    $saPath = Get-StopAllStatePath
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $st = Read-StopAllState -Path $saPath
+    if ($st.fail_closed -and -not $Force) {
+        $msg = "STOP-ALL marker unreadable/corrupt at '$saPath' (fail closed): $($st.error). Recovery: inspect/repair/remove only if no stop-all intended, or re-run with -Force."
+        [Console]::Error.WriteLine($msg)
+        throw $msg
+    }
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $harnessDir)) {
+        New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
+    }
+    $now = (Get-Date).ToUniversalTime().ToString('o')
+    if ($DryRun) {
+        Write-Output "DRY-RUN stop-all: would set STOP-ALL at $saPath (reason='$ReasonText')"
+    }
+    elseif ($st.active -and -not $st.fail_closed -and -not $Force) {
+        $existingSetAt = if ($st.set_at) { $st.set_at } else { $now }
+        Write-Output "Already STOP-ALL active (since $existingSetAt; reason='$($st.reason)'). Idempotent: no state change."
+        Write-Journal $harnessDir 'stop-all' '' "already_active=true reason='$($st.reason)' setAt='$existingSetAt'"
+    }
+    else {
+        $obj = [ordered]@{ active = $true; reason = [string]$ReasonText; setAt = $now }
+        Enter-StopAllLock -Path $saPath
+        try { Write-GlobalPauseStateAtomic -Path $saPath -Obj $obj } finally { Release-StopAllLock }
+        Write-Journal $harnessDir 'stop-all' '' "reason='$ReasonText' setAt='$now' path=$saPath"
+        Write-Output "STOP-ALL ENABLED: $saPath (reason='$ReasonText', setAt='$now')"
+    }
+
+    # Enumerate active child sessions (fail closed if board unreadable).
+    # T1126 (#1125): -DryRun writes nothing, including on this corrupt-board
+    # fail-closed edge: no journal event, no state/backup write; still throws
+    # (fail closed) with a non-zero exit.
+    $sessions = @()
+    try { $sessions = @(Get-StopAllChildSessions -HarnessDir $harnessDir) }
+    catch {
+        if ($DryRun) {
+            $msg = "DRY-RUN stop-all: child-session enumeration failed (fail closed): $($_.Exception.Message). No state, journal, or interrupt writes were made. Interrupt active child sessions manually via tools.opencode.session.interrupt and re-run."
+        }
+        else {
+            $msg = "STOP-ALL remains ACTIVE; child-session enumeration failed (fail closed): $($_.Exception.Message). Interrupt active child sessions manually via tools.opencode.session.interrupt and re-run."
+            Write-Journal $harnessDir 'stop-all-interrupt-fail-closed' '' $msg
+        }
+        [Console]::Error.WriteLine($msg)
+        throw $msg
+    }
+    if ($sessions.Count -eq 0) {
+        if ($DryRun) { Write-Output 'DRY-RUN stop-all: no active child sessions recorded; nothing to interrupt.' }
+        else { Write-Output 'No active child sessions recorded on this board; nothing to interrupt. STOP-ALL remains ACTIVE until cleared.' }
+        return
+    }
+    if ($DryRun) {
+        foreach ($sid in $sessions) { Write-Output "DRY-RUN stop-all: would POST /api/session/$sid/interrupt" }
+        return
+    }
+    $bin = Resolve-OpenCodeExecutable -Bin $OpenCodeBin
+    if (-not $bin) {
+        $sidList = ($sessions -join ',')
+        $msg = "STOP-ALL remains ACTIVE; FAIL-CLOSED: OpenCode session API unreachable from script (opencode CLI not found: '$OpenCodeBin'). Interrupt remaining session(s) manually via tools.opencode.session.interrupt: $sidList"
+        Write-Journal $harnessDir 'stop-all-interrupt-fail-closed' '' "opencode_bin_missing=$OpenCodeBin sessions=$sidList"
+        [Console]::Error.WriteLine($msg)
+        throw $msg
+    }
+    $ok = @()
+    $failed = @()
+    foreach ($sid in $sessions) {
+        if ($DryRun) {
+            Write-Output "DRY-RUN stop-all: would POST /api/session/$sid/interrupt"
+            continue
+        }
+        $res = Invoke-OpenCodeSessionInterrupt -Bin $bin -SessionId $sid
+        if ($res.status -eq 'ok') {
+            $ok += $sid
+            Write-Journal $harnessDir 'stop-all-interrupt' '' "session=$sid status=ok exit=$($res.exitCode)"
+            Write-Output "STOP-ALL: interrupted child session $sid"
+        }
+        else {
+            $failed += $sid
+            Write-Journal $harnessDir 'stop-all-interrupt-fail-closed' '' "session=$sid status=$($res.status) exit=$($res.exitCode) detail=$($res.detail)"
+            Write-Output "STOP-ALL: FAILED to interrupt child session $sid (status=$($res.status), exit=$($res.exitCode)): $($res.detail)"
+        }
+    }
+    if ($failed.Count -gt 0) {
+        $msg = "STOP-ALL remains ACTIVE; FAIL-CLOSED: $($failed.Count) child session(s) not interrupted: $($failed -join ', '). Interrupt remaining manually via tools.opencode.session.interrupt. Never kill the inference backend."
+        [Console]::Error.WriteLine($msg)
+        throw $msg
+    }
+    Write-Output "STOP-ALL: interrupted $($ok.Count) child session(s); sentinel remains ACTIVE until cleared after reconciliation."
+}
+
+function Invoke-ClearStopAll {
+    param([string]$ProjectPath, [string]$ReasonText)
+    $saPath = Get-StopAllStatePath
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    $st = Read-StopAllState -Path $saPath
+    if ($st.fail_closed) {
+        $msg = "STOP-ALL marker unreadable/corrupt at '$saPath' (fail closed, not clearing): $($st.error). Recovery: inspect/repair state manually."
+        [Console]::Error.WriteLine($msg)
+        throw $msg
+    }
+    if (-not $st.active) {
+        Write-Output 'STOP-ALL is not active. No changes made.'
+        return
+    }
+    if (-not (Test-Path -LiteralPath $harnessDir)) {
+        New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
+    }
+    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $clearedReason = if ($st.reason) { $st.reason } elseif ($ReasonText) { $ReasonText } else { '' }
+    $obj = [ordered]@{ active = $false; clearedAt = $now; clearedReason = $clearedReason }
+    Enter-StopAllLock -Path $saPath
+    try { Write-GlobalPauseStateAtomic -Path $saPath -Obj $obj } finally { Release-StopAllLock }
+    Write-Journal $harnessDir 'stop-all-clear' '' "clearedReason='$clearedReason' clearedAt=$now setAt='$($st.set_at)' path=$saPath"
+    Write-Output "STOP-ALL CLEARED: $saPath (clearedAt=$now)"
 }
 
 # ---------------------------------------------------------------- I85B (issue #85 batch 1): operation policy
@@ -4584,6 +4886,9 @@ function Claim-Task {
     # T030 (issue #82): global pause gate.
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
+    # T1081 (issue #1057): stop-all sentinel gate (fail closed; journalled).
+    $saPath = Get-StopAllStatePath
+    Assert-NotStopAll -Path $saPath -HarnessDir $harnessDir -Operation 'claim' -TaskId $Id | Out-Null
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
@@ -4687,6 +4992,9 @@ function Start-Task {
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $gpPath = Get-GlobalPauseStatePath
     Assert-NotGloballyPaused -Path $gpPath | Out-Null
+    # T1081 (issue #1057): stop-all sentinel gate (fail closed; journalled).
+    $saPath = Get-StopAllStatePath
+    Assert-NotStopAll -Path $saPath -HarnessDir $harnessDir -Operation 'start' -TaskId $Id | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     if ($t.status -ne 'Assigned') { throw "Cannot start task '$Id' in status $($t.status); must be Assigned." }
@@ -7841,6 +8149,7 @@ try {
         }
         'global-play' { 
             $gpPath = Get-GlobalPauseStatePath
+            $saPath = Get-StopAllStatePath
             Enter-GlobalPauseLock -Path $gpPath
             try {
                 $st = Read-GlobalPauseState -Path $gpPath
@@ -7852,14 +8161,27 @@ try {
                 Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
                 Write-Output "Global pause CLEARED."
             } finally { Release-GlobalPauseLock }
+            $sa = Read-StopAllState -Path $saPath
+            if ($sa.active) {
+                Write-Output "NOTE: STOP-ALL is still ACTIVE at $saPath (reason='$($sa.reason)', setAt='$($sa.set_at)'); dispatch remains blocked until clear-stop-all / tools/global-pause.ps1 -ClearStopAll."
+            }
         }
         'global-status' { 
             $gpPath = Get-GlobalPauseStatePath
+            $saPath = Get-StopAllStatePath
             Enter-GlobalPauseLock -Path $gpPath
             try {
                 $st = Read-GlobalPauseState -Path $gpPath
+                $sa = Read-StopAllState -Path $saPath
                 Write-Output ("paused=$($st.paused) path=$gpPath")
+                Write-Output ("stop_all=$($sa.active) stop_all_fail_closed=$($sa.fail_closed) stop_all_path=$saPath stop_all_reason='$($sa.reason)' stop_all_set_at='$($sa.set_at)'")
             } finally { Release-GlobalPauseLock }
+        }
+        'stop-all' {
+            Invoke-StopAll -ProjectPath $Project -ReasonText $Reason -OpenCodeBin $OpenCodeBin -Force:$Force -DryRun:$DryRun
+        }
+        'clear-stop-all' {
+            Invoke-ClearStopAll -ProjectPath $Project -ReasonText $Reason
         }
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
@@ -8102,6 +8424,18 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                          promote Pending -> Ready where deps Completed (implicit in list/next/add);
                                                          -SyncIssues (T449/#558): reconcile board <-> tracker (create missing
                                                          issues, report closed/open status mismatches)
+  global-pause/global-play/global-status -Project <path>  global pause state (paused, path) + stop-all visibility
+  stop-all  -Project <path> [-Reason <why>] [-Force] [-DryRun] [-OpenCodeBin <path>]
+                                                         T1081/#1057: set the durable stop-all sentinel
+                                                         (reason/setAt recorded in state + journal), enumerate active
+                                                         child sessions and cooperatively interrupt each via the
+                                                         OpenCode session API (opencode CLI). Fail closed (sentinel
+                                                         stays ACTIVE, remaining sessions reported) when the API is
+                                                         unreachable or an interrupt fails. Never kills the inference
+                                                         backend or any process; dispatch/claim/start are blocked.
+  clear-stop-all -Project <path> [-Reason <why>]
+                                                         clear the stop-all sentinel only after reconciliation
+                                                         (refuses a corrupt marker, fail closed)
 
 All commands serialised through an exclusive state lock (.harness/state.lock, 10s wait).
 Verification stages: 1 implementation, 2 static, 3 tests, 4 build, 5 runtime, 6 independent review.
