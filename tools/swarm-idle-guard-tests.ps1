@@ -13,6 +13,7 @@
       - -QueueScript invocation seam (args, prefixes, non-GO exits)
       - deterministic canonical output with -Now
       - bounded -Loop (immediate actionable, transition, timeout, error)
+      - MaxParallel=40 queue JSON: effective_slots derives from input, not 20
 
     Run with either edition:
       pwsh -NoProfile -File tools/swarm-idle-guard-tests.ps1
@@ -346,6 +347,39 @@ exit $code
         $env:MOCK_QUEUE_ALT_FILE = $prevAlt
         $env:MOCK_QUEUE_ALT_AFTER = $prevAfter
     }
+
+    # ========================================================================
+    Write-Host 'F. MaxParallel=40 board config (slots derived from queue JSON, not hardcoded 20)'
+    $ready40 = @()
+    for ($i = 1; $i -le 40; $i++) {
+        $ready40 += (New-ItemFixture -Id ('T40{0:d2}' -f $i) -Title ("Ready task $i") -Agent 'implementer' -Priority 5 -Issue (600 + $i) -Files @("tools/t$i.ps1"))
+    }
+    $snap40 = [ordered]@{
+        status          = 'GO'
+        gate_verdict    = 'GO'
+        effective_slots = 40
+        board           = [ordered]@{ inFlight = 0; maxParallel = 40; slots = 40 }
+        budget          = [ordered]@{ active = 0; maxTotal = 50; slots = 50 }
+        items           = @($ready40)
+        dry_run         = $false
+    }
+    $r40 = Invoke-Guard @('-QueueJson', ($snap40 | ConvertTo-Json -Depth 20 -Compress), '-Now', $fixedNow)
+    Assert 'F1 40-slot board queue => IDLE_CAPACITY exit 1' ($r40.Exit -eq 1 -and $r40.Json.verdict -eq 'IDLE_CAPACITY' -and $r40.Json.actionable -eq $true) $r40.Out
+    Assert 'F2 effective_slots/idle_slots echo 40 from queue JSON' ($r40.Json.effective_slots -eq 40 -and $r40.Json.idle_slots -eq 40) $r40.Out
+    Assert 'F3 reason names 40 free slots' (([string]$r40.Json.reason).Contains('40 free slot(s)') -and -not ([string]$r40.Json.reason).Contains('20 free slot(s)')) ([string]$r40.Json.reason)
+    Assert 'F4 40-slot queue plans all 40 ready items' (@($r40.Json.task_ids).Count -eq 40 -and @($r40.Json.dispatch_plan).Count -eq 40 -and $r40.Json.ready_count -eq 40) ("ids=" + @($r40.Json.task_ids).Count)
+
+    $snap20 = [ordered]@{
+        status          = 'GO'
+        gate_verdict    = 'GO'
+        effective_slots = 20
+        board           = [ordered]@{ inFlight = 0; maxParallel = 20; slots = 20 }
+        budget          = [ordered]@{ active = 0; maxTotal = 50; slots = 50 }
+        items           = @($ready40)
+        dry_run         = $false
+    }
+    $r20 = Invoke-Guard @('-QueueJson', ($snap20 | ConvertTo-Json -Depth 20 -Compress), '-Now', $fixedNow)
+    Assert 'F5 same items, 20-slot queue => effective_slots 20 (input-driven)' ($r20.Exit -eq 1 -and $r20.Json.verdict -eq 'IDLE_CAPACITY' -and $r20.Json.effective_slots -eq 20 -and $r20.Json.idle_slots -eq 20) $r20.Out
 }
 finally {
     try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue } catch { }
