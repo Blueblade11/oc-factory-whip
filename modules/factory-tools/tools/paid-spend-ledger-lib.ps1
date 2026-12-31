@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Shared paid-spend ledger helper (T1105/#1080; deduped in T1114/#1097).
