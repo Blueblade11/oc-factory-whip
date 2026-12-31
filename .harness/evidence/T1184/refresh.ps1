@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     T1184 read-only snapshot refresh: re-capture open PRs, main SHA, protection

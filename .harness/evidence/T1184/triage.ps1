@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     T1184 deterministic open-PR triage queue (offline over a captured snapshot).
