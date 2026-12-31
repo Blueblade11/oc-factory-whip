@@ -3331,8 +3331,17 @@ Assert-IssueMapCases 'T-66c/T-90g duplicate task-ID mapping fails every issue ca
 
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause / play
-$gpStatePath = Join-Path $PSScriptRoot '..\state\global-pause.json'
-$gpStatePath = [System.IO.Path]::GetFullPath($gpStatePath)
+# T1125 (#1124): global-pause state/lock live in an isolated per-suite sandbox
+# (HARNESS_GLOBAL_PAUSE_PATH seam), never in module-tree state/. Two suites on
+# one tree can therefore run concurrently. The module-tree pause file is only
+# fingerprinted (read-only) to prove the suite never mutates it.
+$gpModuleStatePath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpModuleFingerprintBefore = Get-FileFingerprint $gpModuleStatePath
+$script:PrevGlobalPausePath = $env:HARNESS_GLOBAL_PAUSE_PATH
+$gpSandboxDir = Join-Path $script:TmpRoot 'global-pause-sandbox'
+New-Item -ItemType Directory -Force -Path $gpSandboxDir | Out-Null
+$gpStatePath = [System.IO.Path]::GetFullPath((Join-Path $gpSandboxDir 'global-pause.json'))
+$env:HARNESS_GLOBAL_PAUSE_PATH = $gpStatePath
 
 # clean
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
@@ -3375,7 +3384,7 @@ Remove-Item $gpStatePath -Force -ErrorAction SilentlyContinue
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
 
 # ---------------------------------------------------------------- T030g (issue #82): extended coverage
-$gpStatePath2 = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpStatePath2 = $gpStatePath
 
 # T030g: multi-project pause blocks dispatch on >=2 boards
 $p1 = New-TestProject 'gp-mp1'
@@ -3493,6 +3502,111 @@ if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:
 
 # cleanup global state
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+
+# T1125b (#1124): module-tree state/global-pause.json was never created/mutated
+if ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore) {
+    $script:Pass++; Write-Host 'PASS  T1125b global-pause tests leave module-tree state/ untouched'
+} else { $script:Fail++; $script:Failures += 'T1125b'; Write-Host "FAIL  T1125b module-tree state mutated: $gpModuleStatePath" }
+
+# T1125a (#1124): two concurrent global-pause flows on ONE tree both succeed.
+# Each child sandboxes its pause state via HARNESS_GLOBAL_PAUSE_PATH (per-suite
+# temp root in real runs) and uses its own project/budget, then both pause at a
+# barrier so the pause/lock writes overlap. Pre-fix both wrote module-tree
+# state/global-pause.json: one cleared the other's pause and the shared file was
+# mutated. Post-fix each owns its sandbox and the module tree stays untouched.
+$t1125Child = Join-Path $script:TmpRoot 't1125-child.ps1'
+$t1125ChildSrc = @'
+param([string]$Harness, [string]$Project, [string]$GpPath, [string]$BudgetPath, [string]$ReadyPath, [string]$GoPath, [string]$OutcomePath)
+$ErrorActionPreference = 'Stop'
+$env:HARNESS_GLOBAL_PAUSE_PATH = $GpPath
+$env:AGENT_BUDGET_STATE_PATH = $BudgetPath
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+$env:OPENCODE_SESSION_ID = 'harness-tests-suite'
+try {
+    & $Harness init -Project $Project | Out-Null
+    & $Harness add -Project $Project -Title 'gp concurrent' -Id 'G1' | Out-Null
+    # barrier: both children are live before the pause/lock race begins
+    [System.IO.File]::WriteAllText($ReadyPath, 'ready')
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $GoPath)) {
+        if ((Get-Date) -ge $deadline) { throw 'barrier timeout' }
+        Start-Sleep -Milliseconds 50
+    }
+    & $Harness global-pause -Project $Project | Out-Null
+    $n1 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n1 -notmatch 'GLOBAL PAUSE ACTIVE') { throw "next not paused: $n1" }
+    & $Harness global-play -Project $Project | Out-Null
+    $n2 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n2 -match 'GLOBAL PAUSE ACTIVE') { throw "next still paused: $n2" }
+    $st = Get-Content -LiteralPath $GpPath -Raw | ConvertFrom-Json
+    if ($st.paused -ne $false) { throw 'own sandbox pause state not cleared' }
+    [System.IO.File]::WriteAllText($OutcomePath, 'OK')
+    exit 0
+}
+catch {
+    [System.IO.File]::WriteAllText($ReadyPath, "FAIL: $($_.Exception.Message)")
+    try { [System.IO.File]::WriteAllText($OutcomePath, "FAIL: $($_.Exception.Message)") } catch { }
+    exit 1
+}
+'@
+Set-Content -LiteralPath $t1125Child -Value $t1125ChildSrc -Encoding UTF8
+$t1125Exe = (Get-Process -Id $PID).Path
+$t1125Run = @(
+    @{ Tag = 'a'; Gp = (Join-Path $script:TmpRoot 't1125-gp-a\global-pause.json') },
+    @{ Tag = 'b'; Gp = (Join-Path $script:TmpRoot 't1125-gp-b\global-pause.json') }
+)
+$t1125Procs = @()
+foreach ($r in $t1125Run) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $r.Gp) | Out-Null
+    $r.Project = New-TestProject "t1125-proj-$($r.Tag)"
+    $r.Budget = Join-Path $script:TmpRoot "t1125-budget-$($r.Tag).json"
+    @{ version = 1; maxTotal = 1000; maxChildrenPerParent = 2; slots = @() } | ConvertTo-Json | Set-Content -LiteralPath $r.Budget
+    $r.Ready = Join-Path $script:TmpRoot "t1125-ready-$($r.Tag)"
+    $r.Go = Join-Path $script:TmpRoot 't1125-go'
+    $r.Outcome = Join-Path $script:TmpRoot "t1125-outcome-$($r.Tag)"
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $t1125Child,
+        '-Harness', $script:Harness, '-Project', $r.Project, '-GpPath', $r.Gp,
+        '-BudgetPath', $r.Budget, '-ReadyPath', $r.Ready, '-GoPath', $r.Go,
+        '-OutcomePath', $r.Outcome)
+    $al = @($a | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+    $r.Proc = Start-Process -FilePath $t1125Exe -ArgumentList $al -NoNewWindow -PassThru
+    $t1125Procs += $r
+}
+# release both children once each reports ready (or died)
+$deadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $deadline) {
+    $readyAll = $true
+    foreach ($r in $t1125Procs) {
+        if (-not $r.Proc.HasExited -and -not (Test-Path -LiteralPath $r.Ready)) { $readyAll = $false }
+    }
+    if ($readyAll) { break }
+    Start-Sleep -Milliseconds 50
+}
+[System.IO.File]::WriteAllText((Join-Path $script:TmpRoot 't1125-go'), 'go')
+$t1125Ok = $true
+$t1125Detail = @()
+foreach ($r in $t1125Procs) {
+    if (-not $r.Proc.WaitForExit(60000)) { try { $r.Proc.Kill() } catch { } }
+    # Judge by the child's outcome marker, not Process.ExitCode: PS 5.1 -PassThru
+    # ExitCode reads are unreliable (same caveat as T-17a).
+    $outcome = if (Test-Path -LiteralPath $r.Outcome) { (Get-Content -LiteralPath $r.Outcome -Raw).Trim() } else { '<missing>' }
+    $sandboxOk = (Test-Path -LiteralPath $r.Gp)
+    if ($outcome -ne 'OK' -or -not $sandboxOk) { $t1125Ok = $false }
+    $t1125Detail += "$($r.Tag):outcome=$outcome sandbox=$sandboxOk"
+}
+$moduleUntouched = ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore)
+if ($t1125Ok -and $moduleUntouched -and -not (Test-Path -LiteralPath $gpStatePath)) {
+    $script:Pass++; Write-Host 'PASS  T1125a two concurrent global-pause runs on one tree succeed (module state untouched)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1125a'
+    Write-Host "FAIL  T1125a moduleUntouched=$moduleUntouched ($($t1125Detail -join '; '))"
+}
+
+# restore ambient pause-path seam
+if ($null -eq $script:PrevGlobalPausePath) { Remove-Item Env:\HARNESS_GLOBAL_PAUSE_PATH -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GLOBAL_PAUSE_PATH = $script:PrevGlobalPausePath }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 # ---------------------------------------------------------------- T076 round-2 budget integration tests
