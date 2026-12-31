@@ -78,7 +78,15 @@ $hadPause = Test-Path -LiteralPath $gpFile
 $pauseBackup = $null
 if ($hadPause) { $pauseBackup = Get-Content -LiteralPath $gpFile -Raw }
 
+$prevBudgetEnv = $env:AGENT_BUDGET_STATE_PATH
+
 try {
+    # T407 (#499): hermetic agent-budget fixture so the hung-worker preflight
+    # advisory never reads the live orchestration/state/agent-budget.json.
+    $budgetFixture = Join-Path $work 'agent-budget.json'
+    [System.IO.File]::WriteAllText($budgetFixture, '{"slots":[]}', (New-Object System.Text.UTF8Encoding($false)))
+    $env:AGENT_BUDGET_STATE_PATH = $budgetFixture
+
     # --- T1: prerequisite completion auto-promotes Pending -> Ready + emits entry
     $b1 = New-Board 't1'
     Add-Task $b1 'T001' 'prereq'
@@ -238,10 +246,87 @@ try {
     # Dispatch emits only GO tickets.
     $emit10 = @(@($plan10.tasks) | Where-Object { $_.gate_verdict -ne 'HOLD' })
     Assert 'T10 only light ticket dispatchable' ($emit10.Count -eq 1 -and $emit10[0].id -eq 'L1') "ids=$(@($emit10.id) -join ',')"
+
+    # --- T11 (T407/#499): advisory/report-only hung-worker preflight in the plan
+    $b11 = Join-Path $work 't11'
+    $h11 = Join-Path $b11 '.harness'
+    New-Item -ItemType Directory -Force -Path $h11 | Out-Null
+    $now11 = '2026-01-01T05:00:00Z'
+    $tasks11 = [ordered]@{
+        tasks = @(
+            [ordered]@{ id = 'T900'; title = 'stuck'; status = 'Assigned'; paused = $false; agent = 'implementer'; assignedAgent = 'implementer'; agentSlot = 'S1'; claimedAt = '2026-01-01T00:00:00Z'; updatedAt = '2026-01-01T00:00:00Z'; workerPid = $null; deps = @(); files = @(); priority = 1 },
+            [ordered]@{ id = 'T901'; title = 'ready'; status = 'Ready'; paused = $false; agent = 'implementer'; deps = @(); files = @(); priority = 2 }
+        )
+    }
+    $budget11 = [ordered]@{
+        slots = @(
+            [ordered]@{ slot_id = 'S1'; kind = 'top-level'; task_id = 'T900'; owner = 'implementer'; acquired_at = '2026-01-01T00:00:00Z'; lease_expires_at = '2026-01-01T01:00:00Z' }
+        )
+    }
+    $tasks11Path = Join-Path $h11 'tasks.json'
+    $journal11Path = Join-Path $h11 'journal.jsonl'
+    $budget11Path = Join-Path $b11 'agent-budget.json'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($tasks11Path, ($tasks11 | ConvertTo-Json -Depth 12), $utf8NoBom)
+    [System.IO.File]::WriteAllText($budget11Path, ($budget11 | ConvertTo-Json -Depth 12), $utf8NoBom)
+    [System.IO.File]::WriteAllText($journal11Path, ('{"at":"2026-01-01T04:55:00Z","cmd":"claim","task":"T900"}' + "`n"), $utf8NoBom)
+    $env:AGENT_BUDGET_STATE_PATH = $budget11Path
+    $hashBefore11 = @($tasks11Path, $journal11Path, $budget11Path) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
+    $raw11 = Invoke-AD $b11 -Json -NowArg $now11 -SkipGate
+    $hashAfter11 = @($tasks11Path, $journal11Path, $budget11Path) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
+    $plan11 = $raw11 | ConvertFrom-Json
+    $hp11 = $plan11.hung_worker_preflight
+    Assert 'T11 plan carries hung_worker_preflight advisory' ($null -ne $hp11)
+    Assert 'T11 advisory is report-only' ($hp11.mode -eq 'report-only')
+    Assert 'T11 advisory auto_action false' ($hp11.auto_action -eq $false)
+    Assert 'T11 advisory boundary: no mutation/kill/interrupt' (-not $hp11.boundary.board_mutation -and -not $hp11.boundary.budget_mutation -and -not $hp11.boundary.journal_mutation -and -not $hp11.boundary.session_interrupt -and -not $hp11.boundary.process_termination -and -not $hp11.boundary.cooldown_coupling)
+    Assert 'T11 deterministic stuck-risk detected' ($hp11.status -eq 'stuck-risk') "got=$($hp11.status)"
+    Assert 'T11 decision_required true on deterministic suspect' ($hp11.decision_required -eq $true)
+    $s11 = @($hp11.suspects | Where-Object { $_.task -eq 'T900' })
+    Assert 'T11 suspect T900 listed' ($s11.Count -eq 1 -and $s11[0].severity -eq 'critical') "count=$($s11.Count)"
+    Assert 'T11 suspect reasons include stale claim + expired lease' (@($s11[0].reasons) -contains 'task-stale-claim' -and @($s11[0].reasons) -contains 'budget-slot-lease-expired') "reasons=$(@($s11[0].reasons) -join ',')"
+    Assert 'T11 recommended actions are advisory reap/ask labels' (@($hp11.recommended_actions) -contains 'harness-reap-eligible' -and @($hp11.recommended_actions) -contains 'budget-reap-expired') "actions=$(@($hp11.recommended_actions) -join ',')"
+    Assert 'T11 findings are deterministic-only (no heuristic process signals)' (@($hp11.findings | Where-Object { $_.code -match 'task-worker-pid-dead|task-worker-pid-reused|task-worker-alive-stale' }).Count -eq 0)
+    Assert 'T11 advisory never blocks ready task' (@($plan11.tasks.id) -contains 'T901') "ids=$(@($plan11.tasks.id) -join ',')"
+    Assert 'T11 advisory never forces HOLD gate verdict' ($plan11.gate_verdict -ne 'HOLD') "got=$($plan11.gate_verdict)"
+    Assert 'T11 advisory scan mutates no input file' ((($hashBefore11 -join ',') -eq ($hashAfter11 -join ',')))
+    $raw11b = Invoke-AD $b11 -Json -NowArg $now11 -SkipGate
+    Assert 'T11 advisory output deterministic across runs' ($raw11 -eq $raw11b)
+
+    # healthy fixture: no active claims -> advisory ok + observe only
+    $b11b = Join-Path $work 't11b'
+    $h11b = Join-Path $b11b '.harness'
+    New-Item -ItemType Directory -Force -Path $h11b | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $h11b 'tasks.json'), (@{ tasks = @([ordered]@{ id = 'R1'; title = 'ready'; status = 'Ready'; paused = $false; agent = 'implementer'; deps = @(); files = @(); priority = 1 }) } | ConvertTo-Json -Depth 12), $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $h11b 'journal.jsonl'), ('{"at":"2026-01-01T04:55:00Z","cmd":"add","task":"R1"}' + "`n"), $utf8NoBom)
+    $env:AGENT_BUDGET_STATE_PATH = $budgetFixture
+    $plan11b = (Invoke-AD $b11b -Json -NowArg $now11 -SkipGate) | ConvertFrom-Json
+    Assert 'T11 healthy board: advisory status ok' ($plan11b.hung_worker_preflight.status -eq 'ok') "got=$($plan11b.hung_worker_preflight.status)"
+    Assert 'T11 healthy board: observe-only action' ((@($plan11b.hung_worker_preflight.recommended_actions) -join ',') -eq 'observe') "got=$(@($plan11b.hung_worker_preflight.recommended_actions) -join ',')"
+    Assert 'T11 healthy board: no decision required' ($plan11b.hung_worker_preflight.decision_required -eq $false)
+
+    # fail-soft: missing scanner -> unavailable advisory, never throws
+    $miss11 = Invoke-AdHungWorkerPreflight -RepoRoot (Join-Path $work 'no-repo') -HarnessDir $h11 -Now $now11
+    Assert 'T11 missing scanner fails soft (unavailable)' ($miss11.status -eq 'unavailable' -and $miss11.auto_action -eq $false) "got=$($miss11.status)"
+    # fail-soft: missing inputs -> input-error advisory, never throws
+    $bad11 = Invoke-AdHungWorkerPreflight -RepoRoot $repoRoot -HarnessDir (Join-Path $work 'no-harness') -BudgetPath $budgetFixture -Now $now11
+    Assert 'T11 missing inputs -> input-error advisory' ($bad11.status -eq 'input-error') "got=$($bad11.status)"
+    # explicit skip switch
+    $state11 = Read-AdState -HDir $h11
+    $skip11 = Get-AutoDispatchPlan -State $state11 -HarnessDir $h11 -Now $now11 -SkipGate -SkipHungPreflight
+    Assert 'T11 -SkipHungPreflight yields skipped advisory' ($skip11.hung_worker_preflight.status -eq 'skipped') "got=$($skip11.hung_worker_preflight.status)"
+
+    # static boundary checks: deterministic-only, no kill/reap/cooldown coupling
+    $adSource = Get-Content -LiteralPath $ad -Raw -Encoding UTF8
+    Assert 'T11 wiring never requests process snapshot' ($adSource -notmatch 'IncludeProcessSnapshot')
+    Assert 'T11 wiring contains no process kill' ($adSource -notmatch 'Stop-Process|taskkill|\.Kill\(')
+    Assert 'T11 wiring has no rate-limit cooldown coupling' ($adSource -notmatch 'worker-model-cooldown')
+    Assert 'T11 wiring never invokes harness/budget reap itself' ($adSource -notmatch "harness\.ps1[^\r\n]*-Id[^\r\n]*reap|agent-budget\.ps1[^\r\n]*-Reap")
 }
 finally {
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
+    $env:AGENT_BUDGET_STATE_PATH = $prevBudgetEnv
     if ($hadPause -and $pauseBackup -ne $null) { [System.IO.File]::WriteAllText($gpFile, $pauseBackup) }
     elseif (Test-Path -LiteralPath $gpFile) { Remove-Item -LiteralPath $gpFile -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
