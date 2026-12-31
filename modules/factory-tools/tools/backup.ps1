@@ -1,11 +1,11 @@
-﻿# backup.ps1 — zip a timestamped archive of persistent operational state.
+﻿# backup.ps1  -  zip a timestamped archive of persistent operational state.
 #
 # Included by default (all under ~/.config/opencode unless noted):
 #   opencode.json, agents/, orchestration/README.md,
 #   orchestration/state/ (if present), orchestration/harness/selftest-results/ (if present),
 #   plus anything passed via -ExtraPaths (e.g. project .harness dirs).
 #
-# Secrets: EXCLUDED by default — service.json, *api-key*/*apikey*, *.pem, *.key,
+# Secrets: EXCLUDED by default  -  service.json, *api-key*/*apikey*, *.pem, *.key,
 # *.pfx, *.p12, id_rsa*, id_ed25519*, *credentials* are never copied.
 # -IncludeSecrets may include service.json ONLY (prominently warned). API-key files
 # and key material are NEVER included. Secrets should travel out-of-band, not in this zip.
@@ -87,7 +87,7 @@ if (-not (Test-Path -LiteralPath $LiveDir)) {
 if (-not (Test-Path -LiteralPath $Destination)) { New-Item -ItemType Directory -Force -Path $Destination | Out-Null }
 
 if ($IncludeSecrets) {
-    Write-Warn2 'SECURITY: -IncludeSecrets is set — service.json (if present) WILL be in the archive.'
+    Write-Warn2 'SECURITY: -IncludeSecrets is set  -  service.json (if present) WILL be in the archive.'
     Write-Warn2 'Secrets should travel out-of-band (encrypted channel), not inside backup zips.'
 }
 
