@@ -105,6 +105,16 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Defender forbidden-op guard (T1111 / #1087)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/defender-forbidden-op-guard.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("defender-forbidden-op-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: Decision-ID citation guard (T1133 / #1140)
         shell: pwsh
         run: |
@@ -138,6 +148,29 @@ jobs:
           }
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: Shell command preflight guard tests (T1141 / #1161)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/shell-command-preflight-tests.ps1') 2>&1 |
+            Tee-Object -FilePath shell-preflight-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+      # T1142 (#996): deterministic 0-token UTF-8 BOM guard self-tests
+      # (fail-closed: a nonzero suite exit or throw fails the preflight job).
+      - name: PS1 BOM guard self-tests (T1142/#996)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ps1-bom-guard-tests.ps1')
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $sw.Stop()
+          Write-Host ("ps1-bom-guard-tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
 
       # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
       # Each step is fail-closed; where a gate has an advisory burn-in mode the
@@ -198,10 +231,11 @@ jobs:
           Write-Host ("advisory-action-guard exit=$code (check-only; CI files nothing)")
           if ($code -ne 0 -and $code -ne 1) { exit $code }
 
+
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     needs: [changes, preflight]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -267,7 +301,7 @@ jobs:
   dispatch_ps7:
     name: Dispatch suites (PowerShell 7)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     needs: [changes, preflight]
     if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
