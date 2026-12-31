@@ -6817,6 +6817,38 @@ Assert-True 'T1081j stop-all with no active child sessions sets state+journal wi
     $r1081j.Exit -eq 0 -and $r1081j.Out -match 'No active child sessions' -and $st1081j.active -eq $true -and
     $evt1081j.Count -ge 1 -and $r1081jClear.Exit -eq 0 -and $st1081j2.active -eq $false) "exit=$($r1081j.Exit) out=$($r1081j.Out.Trim()) err=$($r1081j.Err.Trim()) evt=$($evt1081j.Count) clear=$($r1081jClear.Exit)"
 
+# T1126 (issue #1125): -DryRun + corrupt tasks.json edge writes NOTHING (no journal
+# event) while still failing closed; the non-dry path keeps journalling fail-closed.
+$t1126p = New-TestProject 't1126-dry-corrupt'
+$t1126r = Join-Path $script:TmpRoot 't1126-state-dry-corrupt'
+New-Item -ItemType Directory -Force -Path $t1126r | Out-Null
+Run-H $t1126p @('init', '-StateRoot', $t1126r)
+Run-H $t1126p @('add', '-Title', 'dry corrupt task', '-Id', 'T001', '-StateRoot', $t1126r)
+$t1126Tasks = Join-Path $t1126r 'tasks.json'
+Set-Content -LiteralPath $t1126Tasks -Value 'not-valid-json{{{' -Encoding UTF8
+$t1126TasksBefore = Read-T1081Raw $t1126Tasks
+$t1126Journal = Join-Path $t1126r 'journal.jsonl'
+$t1126JournalBefore = Read-T1081Raw $t1126Journal
+$r1126Dry = Invoke-H1081 $t1126p @('stop-all', '-Reason', 'dry corrupt edge', '-DryRun', '-StateRoot', $t1126r)
+$t1126JournalAfterDry = Read-T1081Raw $t1126Journal
+$t1126CorruptBackups = @(Get-ChildItem -LiteralPath $t1126r -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+Assert-True 'T1126a DryRun + corrupt tasks.json fails closed without writing journal/state' (
+    $r1126Dry.Exit -ne 0 -and ($r1126Dry.Err -match 'fail closed') -and
+    $t1126JournalAfterDry -eq $t1126JournalBefore -and
+    ($t1126JournalAfterDry -notmatch 'stop-all-interrupt-fail-closed') -and
+    -not (Test-Path -LiteralPath (Join-Path $t1126r 'stop-all.json')) -and
+    (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore -and $t1126CorruptBackups -eq 0
+) "exit=$($r1126Dry.Exit) err=$($r1126Dry.Err.Trim()) journalChanged=$($t1126JournalAfterDry -ne $t1126JournalBefore)"
+
+$r1126Real = Invoke-H1081 $t1126p @('stop-all', '-Reason', 'real corrupt edge', '-StateRoot', $t1126r)
+$t1126Fc = @(Get-T1081Journal $t1126Journal | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'enumeration failed' })
+$t1126St = Read-T1081Json (Join-Path $t1126r 'stop-all.json')
+Assert-True 'T1126b non-DryRun corrupt tasks.json keeps fail-closed semantics and journals fail-closed' (
+    $r1126Real.Exit -ne 0 -and ($r1126Real.Err -match 'STOP-ALL remains ACTIVE') -and
+    $t1126Fc.Count -eq 1 -and $t1126St.active -eq $true -and $t1126St.reason -eq 'real corrupt edge' -and
+    (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore
+) "exit=$($r1126Real.Exit) err=$($r1126Real.Err.Trim()) fc=$($t1126Fc.Count) active=$($t1126St.active)"
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0

@@ -3431,11 +3431,19 @@ function Invoke-StopAll {
     }
 
     # Enumerate active child sessions (fail closed if board unreadable).
+    # T1126 (#1125): -DryRun writes nothing, including on this corrupt-board
+    # fail-closed edge: no journal event, no state/backup write; still throws
+    # (fail closed) with a non-zero exit.
     $sessions = @()
     try { $sessions = @(Get-StopAllChildSessions -HarnessDir $harnessDir) }
     catch {
-        $msg = "STOP-ALL remains ACTIVE; child-session enumeration failed (fail closed): $($_.Exception.Message). Interrupt active child sessions manually via tools.opencode.session.interrupt and re-run."
-        Write-Journal $harnessDir 'stop-all-interrupt-fail-closed' '' $msg
+        if ($DryRun) {
+            $msg = "DRY-RUN stop-all: child-session enumeration failed (fail closed): $($_.Exception.Message). No state, journal, or interrupt writes were made. Interrupt active child sessions manually via tools.opencode.session.interrupt and re-run."
+        }
+        else {
+            $msg = "STOP-ALL remains ACTIVE; child-session enumeration failed (fail closed): $($_.Exception.Message). Interrupt active child sessions manually via tools.opencode.session.interrupt and re-run."
+            Write-Journal $harnessDir 'stop-all-interrupt-fail-closed' '' $msg
+        }
         [Console]::Error.WriteLine($msg)
         throw $msg
     }

@@ -21,6 +21,7 @@ Stop-all is a separate, durable sentinel at `orchestration/state/stop-all.json` 
 - Read: absent or `active=false` = clear; `active=true` = blocked; any unreadable/empty/corrupt/missing-`active`/non-boolean marker = FAIL CLOSED (blocked).
 - Engine enforcement: `next`, `claim` and `start` refuse while stop-all is ACTIVE or corrupt (fail closed). `next -Json` reports `paused=true`, `stop_all_active=true`, `stop_all_reason`, `stop_all_set_at`, no tasks. `global-status` reports both pause and stop-all state.
 - Journal (in the project's `.harness/journal.jsonl`): `stop-all` records reason + setAt when set; `stop-all-block` records each refused `next`/`claim`/`start` with reason/setAt; `stop-all-interrupt` records each interrupted session; `stop-all-interrupt-fail-closed` records unreachable/failed interrupts; `stop-all-clear` records clearedReason/clearedAt.
+- Dry-run: `stop-all -DryRun` writes nothing (no sentinel, no journal event, no CLI call). If the board cannot be read (for example a corrupt `tasks.json`), the dry run still fails closed with a non-zero exit but does not write the `stop-all-interrupt-fail-closed` journal event (T1126, issue #1125).
 - Concurrency: `orchestration/state/stop-all.lock`, atomic temp+rename write. Clear refuses to overwrite a corrupt marker; set refuses unless `-Force`.
 
 ### Scripted child-session interrupt procedure
