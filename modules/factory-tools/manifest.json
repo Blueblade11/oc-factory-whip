@@ -39,7 +39,7 @@
                   {
                       "src":  "tools/bootstrap.ps1",
                       "dest":  "tools/bootstrap.ps1",
-                      "sha256":  "1489F83AC5047E74116D3E3C9797A17914D9CEE2ACFE6BD9313115EE02021D1C"
+                      "sha256":  "960F4A58ADABD296277BFB6C972E767CFFE28F6B7F78D3962E730C3496983F7A"
                   },
                   {
                       "src":  "tools/boundary-check-tests.ps1",
@@ -325,6 +325,16 @@
                       "src":  "tools/project-issue-intake.ps1",
                       "dest":  "tools/project-issue-intake.ps1",
                       "sha256":  "32DD92525BB2CBD989AB386733687559E4DB4912F865C663DAFB0E0CF07AAEEB"
+                  },
+                  {
+                      "src":  "tools/push-pii-scrub-scan-tests.ps1",
+                      "dest":  "tools/push-pii-scrub-scan-tests.ps1",
+                      "sha256":  "87F38C0C317283B187CAB42D162E1F3528E61C81BA3C5196B425C6DF915EEA59"
+                  },
+                  {
+                      "src":  "tools/push-pii-scrub-scan.ps1",
+                      "dest":  "tools/push-pii-scrub-scan.ps1",
+                      "sha256":  "03A53E12D3C37725CE44F940F8232300E3A976167D14D0489F1F4D154C80B3F2"
                   },
                   {
                       "src":  "tools/qwen35-worker/benchmark.ps1",

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "description": "Allowlist for tools/push-pii-scrub-scan.ps1 (T986 / #953). Every entry needs a reason and at least path or contains. See docs/workflow/push-pii-scrub-scan.md.",
+  "privateNames": [],
+  "allow": [
+    {
+      "rule": "*",
+      "path": "modules/factory-tools/tools/push-pii-scrub-scan.ps1",
+      "reason": "scanner source defines the secret/PII regex patterns"
+    },
+    {
+      "rule": "*",
+      "path": "modules/factory-tools/tools/push-pii-scrub-scan-tests.ps1",
+      "reason": "hermetic tests use synthetic secret/PII fixtures only"
+    },
+    {
+      "rule": "*",
+      "path": "tools/push-pii-scrub-allowlist.json",
+      "reason": "allowlist metadata contains documented fixture patterns"
+    },
+    {
+      "rule": "*",
+      "path": "docs/workflow/push-pii-scrub-scan.md",
+      "reason": "workflow doc shows example blocked shapes"
+    }
+  ]
+}
