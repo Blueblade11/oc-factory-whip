@@ -1,4 +1,5 @@
-﻿# bootstrap.ps1 - deploy the portable opencode-harness source onto a NEW machine.
+﻿#Requires -Version 7.0
+# bootstrap.ps1 - deploy the portable opencode-harness source onto a NEW machine.
 #
 # Shipped defaults are provider-neutral: NO provider, model, endpoint, port, key
 # path or user path is baked into this script or the portable config template
@@ -15,7 +16,7 @@
 # What it does (idempotent; safe to re-run):
 #   0. Host identity gate: resolve identity from -Profile, an existing live config,
 #      or explicit inference parameters; fail closed when none is available.
-#   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell), opencode.
+#   1. Checks dependencies on PATH: git, PowerShell 7 (pwsh), opencode.
 #      The inference server is EXTERNAL and is NOT installed by this script; it is
 #      probed only when an explicit -InferenceBaseUrl is provided.
 #   2. Deploys the Factory modules (modules/<name>/manifest.json) into
@@ -42,7 +43,9 @@
 #   4. -DryRun prints the planned file actions only (dependency checks still run - they
 #      are read-only).
 #
-# Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??, no pwsh-only cmdlets).
+# Compatibility: PowerShell 7+ (pwsh) required; Windows PowerShell 5.1 is not supported.
+# The script refuses to run on 5.1 (#Requires -Version 7.0) and the dependency check
+# requires pwsh on PATH (no fallback to powershell.exe).
 # No current-PC paths are hardcoded: everything derives from $PSScriptRoot / $env:USERPROFILE / parameters.
 
 [CmdletBinding()]
@@ -90,9 +93,9 @@ param(
     [string]$LiveDir = (Join-Path (Join-Path $env:USERPROFILE '.config') 'opencode')
 )
 
-# NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
-# 5.1, so the RepoRoot default is resolved here instead. The module layout puts this
-# script at <repo>/modules/factory-tools/tools, so walk up until modules/ is found.
+# Resolve the RepoRoot default in the body rather than in the param block. The module
+# layout puts this script at <repo>/modules/factory-tools/tools, so walk up until
+# modules/ is found.
 if (-not $RepoRoot) {
     $candidate = Split-Path -Parent $PSScriptRoot
     while ($candidate -and -not (Test-Path -LiteralPath (Join-Path $candidate 'modules'))) {
@@ -183,10 +186,7 @@ function Test-Dependency {
 
 Write-Info "=== dependency checks ==="
 $okGit = Test-Dependency 'git' 'Install Git for Windows (https://git-scm.com/download/win) and re-run.'
-$psHost = Get-Command pwsh -ErrorAction SilentlyContinue
-if (-not $psHost) { $psHost = Get-Command powershell -ErrorAction SilentlyContinue }
-if ($psHost) { Write-Info ("dep OK: PowerShell host -> {0}" -f $psHost.Source) }
-else { Write-Fail 'No PowerShell host (pwsh/powershell) found - this should be impossible; aborting.' }
+$okPwsh = Test-Dependency 'pwsh' 'Install PowerShell 7 (pwsh) (https://aka.ms/powershell) and re-run. Windows PowerShell 5.1 is not supported.'
 $okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
 
 # Inference server: external dependency - probed only when an endpoint was
@@ -211,7 +211,7 @@ else {
     Write-Info 'no explicit inference endpoint supplied; skipping reachability probe.'
 }
 
-if (-not ($okGit -and $okOc -and $psHost)) {
+if (-not ($okGit -and $okOc -and $okPwsh)) {
     Write-Host ''
     Write-Fail 'dependency check failed; aborting before any file changes.'
     exit 1
