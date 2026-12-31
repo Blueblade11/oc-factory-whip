@@ -31,7 +31,8 @@ function Invoke-Budget {
     $hasGate = $false
     foreach ($a in $A) { if ($a -eq '-GateScriptPath') { $hasGate = $true; break } }
     if (-not $hasGate -and $GateScript) { $argList += @('-GateScriptPath', $GateScript) }
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
     $err = (Get-Content $e -Raw)
     if ($err) { $out = $out + ($err -split "`r?`n") }
@@ -109,7 +110,8 @@ for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
-    $procs += Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $o
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
 }
 $procs | Wait-Process
 $ok = 0
@@ -172,7 +174,8 @@ function Invoke-DefaultStatus {
     $e = [System.IO.Path]::GetTempFileName()
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $statusPath = $null
     try { $statusPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
     Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
@@ -491,6 +494,82 @@ $logTxt = if (Test-Path $log) { Get-Content -LiteralPath $log -Raw } else { '' }
 Assert-True 'T948-corrective write-failure propagates error' ($rW.Code -ne 0)
 Assert-True 'T948-corrective write-failure releases reservation' ($logTxt -match 'ReleaseReservation=hr-test-res')
 Remove-Item -LiteralPath $log,$g,$sp -Force -ErrorAction SilentlyContinue
+
+# Regression #1126: gate script path containing spaces survives (Start-Process quoting).
+# Without quoting, -ArgumentList truncates at the space and every acquire fails
+# with exit code -196608.
+$spacedDir = Join-Path $env:TEMP "ab spaced dir $([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $spacedDir -Force | Out-Null
+$spacedGate = Join-Path $spacedDir 'mock gate.ps1'
+$spacedGateContent = @'
+param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
+if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'spaced-ok' } | ConvertTo-Json -Compress } else { '[GO] spaced-ok' }
+exit 0
+'@
+Set-Content -LiteralPath $spacedGate -Value $spacedGateContent -Encoding UTF8
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','spaced','-TaskId','TS','-StatePath',$sp,'-GateScriptPath',$spacedGate)
+Assert-True 'regression #1126 acquire with spaced gate path exits 0' ($r.Code -eq 0)
+Assert-True 'regression #1126 acquire with spaced gate path grants slot' (($r.Out -join ' ') -match 'slot-')
+Remove-Item -LiteralPath $spacedDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $sp -Force -ErrorAction SilentlyContinue
+
+# Regression #1126 (follow-up): TaskJson containing BOTH \" and \\ sequences must
+# survive the real Invoke-AgentBudget -> tools/agent-budget.ps1 shim -> module
+# agent-budget -> gate chain. Start-Process -ArgumentList (even quoted) routes
+# through the PowerShell 5.1 native-argument escaper, which mangles these bytes
+# and causes gate arg-binding failures / silent exit 2. Splatting + pwsh-preferred
+# invocation keeps them intact.
+$argGate = Join-Path $env:TEMP "ab-gate-argquote-$([guid]::NewGuid()).ps1"
+$argLog = Join-Path $env:TEMP "ab-log-argquote-$([guid]::NewGuid()).txt"
+$argGateContent = @"
+param([switch]`$Json,[switch]`$NoRecord,[switch]`$DispatchExempt,[string]`$TaskJson,[string]`$ModelLocalityJson,[string]`$Agent,[string]`$TaskKind,[string]`$Locality,[string]`$RequestedModel,[string]`$RequestedProvider)
+Set-Content -LiteralPath '$argLog' -Value `$TaskJson -Encoding UTF8 -NoNewline
+if (`$Json) { [ordered]@{ verdict='GO'; reason='argquote-ok'; reservationId='hr-argquote' } | ConvertTo-Json -Compress }
+exit 0
+"@
+Set-Content -LiteralPath $argGate -Value $argGateContent -Encoding UTF8
+# Drive the chain from a pwsh child via a config file so the test is hermetic on
+# a Windows PowerShell 5.1 test host too (5.1's own caller-side escaper would
+# otherwise mangle the quoted TaskJson before the child ever sees it).
+$argDriver = Join-Path $env:TEMP "ab-argquote-driver-$([guid]::NewGuid()).ps1"
+$argCfg = Join-Path $env:TEMP "ab-argquote-cfg-$([guid]::NewGuid()).json"
+$argRes = Join-Path $env:TEMP "ab-argquote-res-$([guid]::NewGuid()).json"
+$argDriverContent = @'
+param([string]$ConfigPath)
+$ErrorActionPreference = 'Stop'
+$cfg = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile([string]$cfg.HarnessSrc, [ref]$null, [ref]$parseErrors)
+$fn = @($ast.EndBlock.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-AgentBudget' }, $true)) | Select-Object -First 1
+if ($null -eq $fn) { exit 3 }
+$script:AgentBudgetScript = [string]$cfg.BudgetScript
+. ([scriptblock]::Create($fn.Extent.Text))
+$r = Invoke-AgentBudget -Arguments @('-Acquire','-Kind','top-level','-Owner','aq','-TaskId','T1126','-StatePath',[string]$cfg.StatePath,'-TaskJson',[string]$cfg.TaskJson,'-GateScriptPath',[string]$cfg.GatePath)
+[ordered]@{ ExitCode = $r.ExitCode; Output = @($r.Output | ForEach-Object { [string]$_ }) } | ConvertTo-Json -Compress | Set-Content -LiteralPath ([string]$cfg.ResultPath) -Encoding UTF8
+exit 0
+'@
+Set-Content -LiteralPath $argDriver -Value $argDriverContent -Encoding UTF8
+$argTaskJson = '{"id":"T1126","desc":"(1) \"no cron/Task Scheduler\" false","target":"C:\\Users\\path"}'
+$sp = New-TempState
+@{ HarnessSrc = (Join-Path $PSScriptRoot '..\..\factory-core\engine\harness.ps1')
+   BudgetScript = (Join-Path $PSScriptRoot '..\..\..\tools\agent-budget.ps1')
+   StatePath = $sp; TaskJson = $argTaskJson; GatePath = $argGate; ResultPath = $argRes } | ConvertTo-Json | Set-Content -LiteralPath $argCfg -Encoding UTF8
+$argExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+& $argExe -NoProfile -ExecutionPolicy Bypass -File $argDriver -ConfigPath $argCfg
+$argDriverExit = $LASTEXITCODE
+$argResult = $null
+if (Test-Path -LiteralPath $argRes) { try { $argResult = Get-Content -LiteralPath $argRes -Raw | ConvertFrom-Json } catch { } }
+$argGot = if (Test-Path -LiteralPath $argLog) { Get-Content -LiteralPath $argLog -Raw } else { '' }
+$argParsed = $null
+try { $argParsed = $argGot | ConvertFrom-Json } catch { }
+Assert-True 'regression #1126 chain driver exits 0' ($argDriverExit -eq 0)
+Assert-True 'regression #1126 chain acquire exits 0' ($null -ne $argResult -and $argResult.ExitCode -eq 0)
+Assert-True 'regression #1126 chain acquire grants slot' ($null -ne $argResult -and (@($argResult.Output) -join ' ') -match 'slot-')
+Assert-True 'regression #1126 TaskJson with \" and \\ survives chain byte-for-byte' ($argGot -eq $argTaskJson)
+Assert-True 'regression #1126 gate parsed quoted phrase intact' ($null -ne $argParsed -and $argParsed.desc -eq '(1) "no cron/Task Scheduler" false')
+Assert-True 'regression #1126 gate parsed backslash path intact' ($null -ne $argParsed -and $argParsed.target -eq 'C:\Users\path')
+Remove-Item -LiteralPath $argGate,$argLog,$argDriver,$argCfg,$argRes,$sp -Force -ErrorAction SilentlyContinue
 
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
