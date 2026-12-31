@@ -49,7 +49,7 @@ Rules are read from the project `opencode.json` (`action = shell`,
 | Curly quotes | `non-ascii` | `U+2018`-`U+201E` | ASCII apostrophe `'` or double quote `"` (0x22) |
 | Control characters | `non-ascii` | `U+0085` (NEL), NUL (0x00), `U+FEFF` (BOM) | remove; save commands as UTF-8 without BOM |
 | Trailing chain operator | `trailing-operator` | command ends with `\|`, `\|\|` or `&&` | remove it or add the next command |
-| Bare block pipeline | `bare-block-pipe` | `for`/`foreach`/`if`/`while (...) { ... } \| ...` (nested braces balanced; whitespace/newlines may separate `)` `{` `}` `\|`; trailing `else`/`elseif`/`catch`/`finally` clauses included; `ForEach-Object` and the `foreach` pipeline alias are commands and stay clean) | wrap in `& { ... } \| ...` |
+| Bare block pipeline/chain | `bare-block-pipe` | `for`/`foreach`/`if`/`while`/`switch (...) { ... }`, `try { ... }`, `do { ... } while (...)` followed by `\|`, `\|\|` or `&&` (nested braces balanced; whitespace/newlines may separate `)` `{` and block from operator; trailing `else`/`elseif`/`catch`/`finally` clauses included; `ForEach-Object` and the `foreach` pipeline alias are commands and stay clean) | wrap in `& { ... } \| ...` / `& { ... } && ...` |
 | Nesting depth | `nesting-depth` | `(`/`[`/`{` stack depth > 32 | simplify or move logic to a script file |
 | Command length | `length` | more than 65536 characters | split, use a script file, or `-CommandFile` |
 | Unterminated quote | `unterminated-quote` | unclosed single or double quoted string | close the quote with a plain ASCII quote |
@@ -60,6 +60,10 @@ Scanner notes:
 - PowerShell single-quote doubling (`''`), double-quote doubling (`""`) and
   backtick escapes inside double quotes are understood; quoted text and `#`
   comments at a token boundary do not trigger structural findings.
+- Here-strings (`@'...'@`, `@"..."@`) are masked as a whole: apostrophes,
+  quotes, braces and pipes in the body are literal and never produce
+  `unterminated-quote` or block findings. A here-string with no closing
+  `'@`/`"@` line reports `unterminated-quote` at its opener.
 - Sub-command splitting is on `;`, `&`, `|` and newlines. `&&` and `||`
   produce empty segments that are skipped. Matching is anchored
   (`^...$`), case-insensitive, and one matching sub-command denies the call.
@@ -78,7 +82,7 @@ Scanner notes:
 | Em/en dash or curly quotes in a command | ASCII-only rewrite: `-` for dashes, `'` / `"` for quotes |
 | BOM / NEL / NUL in a command string | strip the character; save command files as UTF-8 without BOM |
 | Trailing `\|`, `\|\|` or `&&` | remove the trailing operator or complete the pipeline/chain |
-| `for`/`if`/`while { ... } \| ...` | wrap the statement: `& { for (...) { ... } } \| <next>` |
+| Bare statement block (`for`/`if`/`while`/`switch`/`try`/`do`) followed by `\|`, `\|\|` or `&&` | wrap the statement: `& { for (...) { ... } } \| <next>` (or `&&` / `\|\|`) |
 | Nesting depth > 32 | flatten the expression or move it into a script file |
 | Command longer than 65536 characters | split into smaller commands or pass a file with `-CommandFile` |
 | Unbalanced quote/brace on a multi-line command | close the string/delimiter or move the text into a script file |
