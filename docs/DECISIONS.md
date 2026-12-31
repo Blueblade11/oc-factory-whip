@@ -346,3 +346,17 @@ is unchanged; this entry only records forward.
 **Evidence (T390, sampler run 2026-12-31T23:15:21Z; PRE 7 days vs POST 13.0 h):** bare `default`-variant `opencode-go/hy4-flash` POST **135 requests, 0 reasoning tokens** vs PRE 15,554 requests at **38.7%** reasoning share (2,254,055 of 3,563,827 output tokens); orchestrator compaction rate **0.821**/100 requests POST vs threshold 3.026 (PRE 1.351); brief over-guideline rate **10.6%** POST vs threshold 83.2% (PRE 66.6%); 0 empty outputs on the affected model POST. No threshold tripped; the earlier `INCONCLUSIVE_NO_POST_CHANGE_SAMPLE` run (commit `2583923`) is superseded.
 
 **Consequences:** The policy, evidence pointers and rollback are documented in `docs/workflow/reasoning-effort-policy.md` (linked from `README.md` and `docs/workflow/worker-model-allocation.md`); no live config or registry value changes with this record. Because of the D-252 quarantine the setting has no worker-dispatch selection effect until the owner re-enables the model; the orchestrator runs other models (`opencode/hy4-flash-free#none`, `vercel/deepseek/*#low`), so orchestrator-side metrics cannot exercise the setting (T390 advisory). `.harness/DECISIONS.md` is the production-only operational log; this tracked entry is the owner-facing record.
+
+## D-257 - 2026-12-31 - D-224 automatic in-session swap via vendored OpenCode plugin (T1090 / #1066, owner choice)
+
+**Context:** D-224 swaps a stuck child session onto the next selector-chain model by resuming the same `sessionID`, but that resume step was manual orchestrator work. Issue #1066 / T1090 asked for a decision: keep manual-with-directive or automate via an OpenCode plugin. The owner chose the local vendored plugin route (not a third-party package).
+
+**Decision:**
+1. Automatic in-session swap is implemented as a vendored OpenCode v2 server plugin at `orchestration/vendor/opencode-d224-autoswap/`, installed at `~/.config/opencode/orchestration/vendor/opencode-d224-autoswap/` and pinned in `config/opencode.json.template` via `file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap` with `maxSwapsPerSession: 3`, `onlyChildSessions: true`.
+2. The plugin owns only the mechanical swap: OpenCode `retry` hook (same-model retry refused) plus event fallback -> child-session filter -> selector (`tools/worker-model-select.ps1 -Depth 1 -SkipLocalProbe -ExcludeModel <failed>`) -> fail-closed paid guard (`tools/paid-routing-guard.ps1` must return `allowed: true`) -> `interrupt`/`switchModel`/`prompt` on the same session; every decision lands in the gitignored JSONL ledger `orchestration/state/d224-autoswap-ledger.jsonl`.
+3. Fail-closed boundaries stay explicit: selector/guard errors or missing scripts refuse the swap (`no-candidate` / `refused`), the per-session cap prevents swap loops, and primary sessions are refused unless explicitly enabled.
+4. Codification is deterministic (zero-token): `tools/opencode-d224-autoswap-apply.ps1 apply|verify`, `tools/opencode-d224-autoswap-plugin-drift-guard.ps1`, hermetic PowerShell tests and `node --test` unit tests.
+5. The config template edit is a G7 path: owner human review is required before merge.
+
+**Consequences:** Manual D-224 resume remains the fallback when the plugin is not loaded or refuses (the ledger records the reason); `worker-rate-limit-check.ps1` resume directives are unchanged. Live `~/.config/opencode/opencode.json` still needs the plugin entry plus `apply` after owner-approved merge and restart. Work landed on branch `t1090-d224-automation`.
+

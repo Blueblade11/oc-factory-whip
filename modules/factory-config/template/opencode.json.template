@@ -74,6 +74,13 @@
 			"options": {
 				"isolatedAgents": ["implementer", "general", "build"]
 			}
+		},
+		{
+			"package": "file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap",
+			"options": {
+				"maxSwapsPerSession": 3,
+				"onlyChildSessions": true
+			}
 		}
 	]
 }
