@@ -357,6 +357,16 @@
                       "sha256":  "040329E1C53ADF8916369852EEBBA12393DFC785617F3C69D71F1DD6260D443B"
                   },
                   {
+                      "src":  "tools/pdg-backfill-audit.ps1",
+                      "dest":  "tools/pdg-backfill-audit.ps1",
+                      "sha256":  "626104A046090E3ABD1CBC3621B55E22E51492E729B31DD335952C7D4053F918"
+                  },
+                  {
+                      "src":  "tools/pdg-backfill-audit-tests.ps1",
+                      "dest":  "tools/pdg-backfill-audit-tests.ps1",
+                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                  },
+                  {
                       "src":  "tools/perry-fallback-tests.ps1",
                       "dest":  "tools/perry-fallback-tests.ps1",
                       "sha256":  "CE02EAB547916E1102DFE25B9BA034D609B8CC8663685CC6800157F6F85EDAFB"
