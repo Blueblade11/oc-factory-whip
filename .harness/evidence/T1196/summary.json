@@ -1,0 +1,9 @@
+{
+  "sanity_pristine_exit": 0,
+  "committed_baseline_present": false,
+  "ci_form_real_registry_exit": 0,
+  "removal_without_baseline_exit": 0,
+  "total_probes": 59,
+  "pass": 59,
+  "fail": 0
+}
