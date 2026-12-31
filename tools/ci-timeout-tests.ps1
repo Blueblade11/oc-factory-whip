@@ -16,6 +16,12 @@
     timeout, a missing timeout, an unclassified job, and that step-level
     timeout-minutes lines are never mistaken for job-level ones.
 
+    Section D guards dispatch-cap scope (T1157): CI and the swarm idle-drain
+    doc must never hardcode 20 as a hard dispatch cap or ceiling, so an
+    owner-raised board MaxParallel (for example 40) stays compatible. D-249's
+    cap of 2 is scoped to host-local model/worker slots only and must not be
+    restated as a swarm dispatch ceiling.
+
     Run with either edition:
       pwsh -NoProfile -File tools/ci-timeout-tests.ps1
 
@@ -98,6 +104,33 @@ if (-not (Test-Path -LiteralPath $ciPath -PathType Leaf)) {
     exit 2
 }
 
+function Get-HardCap20Hits {
+    # Returns the trimmed lines that present 20 as a hard dispatch cap/ceiling.
+    # Historical mentions ("while MaxParallel=20 slots sat empty") carry no
+    # cap/ceiling word and are deliberately not flagged; an owner-raised value
+    # such as MaxParallel=40 is clean.
+    param([string]$Text)
+    $hits = @()
+    foreach ($raw in ($Text -split "`r?`n")) {
+        $line = [string]$raw
+        if ($line -match '(?i)^\s*max-?parallel\s*:\s*20\s*$') { $hits += $line.Trim(); continue }
+        if ($line -match '(?i)max-?parallel\s*[:=]\s*20\b[^\r\n]{0,80}\b(cap|ceiling|limit|hard|fixed|maximum)\b') { $hits += $line.Trim(); continue }
+        if ($line -match '(?i)\b(cap|ceiling|limit)\b[^\r\n.]{0,40}\b20\b') { $hits += $line.Trim(); continue }
+        if ($line -match '(?i)\b20\b[^\r\n.]{0,25}\b(cap|ceiling)\b') { $hits += $line.Trim(); continue }
+    }
+    return @($hits)
+}
+
+function Test-D249LocalScope {
+    # The drain doc must call out D-249 as host-local slot scope, never a swarm
+    # dispatch cap.
+    param([string]$Text)
+    return (($Text -match '(?i)D-249') -and ($Text -match '(?i)\blocal\b'))
+}
+
+$script:SwarmDrainDocPath = Join-Path $repoRoot 'docs\workflow\swarm-idle-drain.md'
+$script:CiDocPath = Join-Path $repoRoot 'docs\workflow\ci-timeout-policy.md'
+
 $content = [System.IO.File]::ReadAllText($ciPath)
 
 Write-Host 'A. real .github/workflows/ci.yml contract'
@@ -169,6 +202,43 @@ Assert 'C4 missing job timeout is caught' ($mv.Count -ge 1 -and (($mv -join '; '
 $unclassified = $fixture -replace '(?m)^  selftest:\r?\n', "  new_heavy_job:`n    timeout-minutes: 45`n  selftest:`n"
 $uv = @(Test-CiTimeoutContract -Timeouts (Get-CiJobTimeouts -Content $unclassified))
 Assert 'C5 unclassified job is caught' ($uv.Count -ge 1 -and (($uv -join '; ') -match 'unclassified job new_heavy_job')) ($uv -join '; ')
+
+Write-Host 'D. dispatch-cap scope (MaxParallel=40 compatible; D-249 local-slot only)'
+$ciHits = @(Get-HardCap20Hits -Text $content)
+Assert 'D1 ci.yml hardcodes no cap-20 dispatch ceiling' ($ciHits.Count -eq 0) ($ciHits -join ' | ')
+
+$ciDocHits = @()
+$ciDocExists = Test-Path -LiteralPath $script:CiDocPath -PathType Leaf
+if ($ciDocExists) {
+    $ciDocHits = @(Get-HardCap20Hits -Text ([System.IO.File]::ReadAllText($script:CiDocPath)))
+}
+Assert 'D2 ci-timeout-policy.md hardcodes no cap-20 dispatch ceiling' ($ciDocExists -and ($ciDocHits.Count -eq 0)) $(if ($ciDocExists) { $ciDocHits -join ' | ' } else { "missing doc: $($script:CiDocPath)" })
+
+if (Test-Path -LiteralPath $script:SwarmDrainDocPath -PathType Leaf) {
+    $drainText = [System.IO.File]::ReadAllText($script:SwarmDrainDocPath)
+    $drainHits = @(Get-HardCap20Hits -Text $drainText)
+    Assert 'D3 swarm-idle-drain.md hardcodes no cap-20 dispatch ceiling' ($drainHits.Count -eq 0) ($drainHits -join ' | ')
+    Assert 'D4 swarm-idle-drain.md scopes D-249 to host-local slots' (Test-D249LocalScope -Text $drainText)
+}
+else {
+    Assert 'D3 swarm-idle-drain.md absent on this branch (guard activates after the drain protocol merges)' $true
+    Assert 'D4 D-249 local-slot scope check deferred until the drain doc exists' $true
+}
+
+$capFixture = "Owner-approved ``MaxParallel=20`` is the dispatch slot ceiling used by the board.`n"
+$capHits = @(Get-HardCap20Hits -Text $capFixture)
+Assert 'D5 doc line presenting MaxParallel=20 as the dispatch ceiling is caught' ($capHits.Count -ge 1) ($capHits -join ' | ')
+
+$wfFixture = "jobs:`n  selftest:`n    strategy:`n      max-parallel: 20`n"
+$wfHits = @(Get-HardCap20Hits -Text $wfFixture)
+Assert 'D6 workflow max-parallel: 20 hard cap is caught' ($wfHits.Count -ge 1) ($wfHits -join ' | ')
+
+$historyFixture = "An orchestrator paused dispatch while ``MaxParallel=20`` dispatch slots sat empty.`n"
+$histHits = @(Get-HardCap20Hits -Text $historyFixture)
+Assert 'D7 historical MaxParallel=20 mention without cap wording is not flagged' ($histHits.Count -eq 0) ($histHits -join ' | ')
+
+$raisedFixture = "Owner-approved ``MaxParallel=40`` is the dispatch slot ceiling used by the board. D-249's cap of 2 is scoped to local model/worker slots.`n"
+Assert 'D8 raised MaxParallel=40 wording is compatible and clean' ((@(Get-HardCap20Hits -Text $raisedFixture).Count -eq 0) -and (Test-D249LocalScope -Text $raisedFixture))
 
 Write-Host ''
 Write-Host ("ci-timeout-tests: {0} passed, {1} failed" -f $script:Pass, $script:Fail)
