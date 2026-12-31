@@ -359,7 +359,7 @@
                   {
                       "src":  "tools/pdg-build-tests.ps1",
                       "dest":  "tools/pdg-build-tests.ps1",
-                      "sha256":  "F1731C73DC52FBDEA701651A5EE29CE3BB003B0A36B05801EF852A11AD71DDB1"
+                      "sha256":  "DD84D7C5EA083497008C6269C5EDFD16323CF87E79ED3501C710CDF84BA6E1A0"
                   },
                   {
                       "src":  "tools/pdg-build.ps1",
