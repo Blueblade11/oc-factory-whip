@@ -169,6 +169,22 @@
     T588 (#785): read-only resident server probe configuration. Defaults match
     the local Basalt-Ada endpoint and key file; the fixture path is for hermetic
     tests (no network).
+
+.PARAMETER RemoteWave / RemoteWaveMaxWaveProcs
+    T1176: deterministic admission for remote/vercel-routed lightweight waves.
+    -RemoteWave declares the wave is remote-routed lightweight work. It is
+    APPLIED only when no local/GPU/heavy signal is present (task weight not
+    heavy/local, no -LocalModel/-GpuLocal/-ResidentConflict, no heavy child
+    kind) and there is remote-routing evidence (light task weight, or a remote
+    provider/category/locality in the model locality metadata) - otherwise it
+    is INERT and the legacy host-load safety applies unchanged. When applied,
+    the fast-preset limits take effect for parameters the caller did not bind
+    (MaxLoadPercent 95, MaxWaveProcs RemoteWaveMaxWaveProcs=40, StaggerSec 2,
+    HoldDelaySec 8, RampWindowSec 45, RampCpuDelta 25, RampThreadsDelta 40) and
+    the wave is evaluated with the light-class path (wave-procs/ratio/sustained/
+    ramp/cooldown HOLDs ignored; memory-thrash, extreme-CPU >= 95% and free-RAM
+    floor backstops stay armed). JSON reports remoteWave / remoteWaveApplied /
+    remoteWaveReason and the effective thresholds.
 #>
 [CmdletBinding()]
 param(
@@ -281,7 +297,16 @@ param(
     [int]$LightSafetyFreeMB = 1024,
     [double]$LightSafetyFreePercent = 5,
     [int]$LightStaggerSec = 1,
-    [int]$LockTimeoutMs = 5000
+    [int]$LockTimeoutMs = 5000,
+    # ---- T1176: remote/vercel-routed lightweight wave (fast-preset eligible) ----
+    # Declares the wave being dispatched is remote/vercel-routed lightweight work:
+    # when the task metadata/locality agree (no heavy/local signal and either a
+    # light task weight or remote-routing evidence) the gate evaluates the wave
+    # with the tools/dispatch-gate-fast.ps1 preset values and the light-class
+    # path, so a 40-way fan-out is not capped below MaxParallel=40. Local-heavy
+    # work keeps the full legacy host-load safety (-RemoteWave stays inert).
+    [switch]$RemoteWave,
+    [int]$RemoteWaveMaxWaveProcs = 40
 )
 $ErrorActionPreference = 'Stop'
 # T947 / #874: reservation release mode runs first (before residency/owner/
@@ -794,6 +819,22 @@ function ConvertFrom-GateMetadataArg {
     if (Test-Path -LiteralPath $t -PathType Leaf) { return (Get-Content -LiteralPath $t -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) }
     return ($t | ConvertFrom-Json -ErrorAction Stop)
 }
+function Test-DispatchRemoteRoutingText {
+    # T1176: deterministic remote-routing evidence for -RemoteWave. True only when
+    # the text names a remote provider/category/locality and carries NO local/GPU
+    # model token (local tokens always win -> false, fail closed). Same provider
+    # vocabulary as the T947 task-weight classifier.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.Trim().ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)') { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident') -contains $s) { return $false }
+    if (@('remote', 'cloud', 'api', 'hosted', 'free', 'cheap', 'paid') -contains $s) { return $true }
+    foreach ($prov in @('opencode-go', 'commandcode', 'vercel', 'deepseek', 'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'groq', 'mistral', 'fireworks', 'together', 'xai')) {
+        if ($s -match ('(^|[\s/:#])' + [regex]::Escape($prov) + '([/\s:#]|$)')) { return $true }
+    }
+    return $false
+}
 $taskMetadataObj = $null
 if ($TaskJson) {
     try { $taskMetadataObj = ConvertFrom-GateMetadataArg $TaskJson }
@@ -974,6 +1015,96 @@ if (($dequeueMode -or $queueStatusMode) -and @($queueState.Tickets).Count -gt 0)
 }
 if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('standard') }
 
+# =========================================================================
+# T1176: deterministic -RemoteWave admission for remote/vercel-routed
+# lightweight waves. -RemoteWave declares the wave is remote-routed lightweight
+# work (remote/vercel inference, no local build/GUI/GPU work). Applied ONLY
+# when every signal agrees: no heavy child kind, no local/GPU flag or heavy/
+# local task weight, and remote-routing evidence (light task weight, or a
+# remote provider/category/locality in the locality inputs). When applied the
+# gate uses the fast-preset limits (same values as dispatch-gate-fast.ps1) and
+# the light-class path, so a 40-way fan-out (MaxParallel=40) is not capped at
+# MaxWaveProcs 6/12, ratio 3.5 threads/CPU, sustained or cooldown HOLDs. The
+# light-class emergency backstops stay armed (memory thrash, extreme CPU >=
+# LightExtremeCpuPercent, free-RAM floor). FAIL CLOSED: anything else leaves
+# -RemoteWave INERT and the legacy host-load safety applies unchanged.
+# =========================================================================
+$remoteWaveApplied = $false
+$remoteWaveReason = ''
+if ($RemoteWave) {
+    $rwBlock = ''
+    # 1) heavy child kind never gets the remote-wave path.
+    foreach ($k in @($gateChildKind)) {
+        $kk = ([string]$k).Trim().ToLowerInvariant()
+        if (-not $kk -or $kk -eq 'light' -or $kk -eq 'standard') { continue }
+        if ($kk -match '^\d+$') {
+            if ([int]$kk -ge 8) { $rwBlock = "heavy child kind '$kk' (>= 8 threads)"; break }
+            continue
+        }
+        if (@('godot', 'harness', 'serve', 'heavy', 'localmodel', 'local-model', 'gpu', 'gpu-local', 'local') -contains $kk) { $rwBlock = "heavy child kind '$kk'"; break }
+        $kp = Get-DispatchChildCostProfile -ChildKind @($k)
+        if ($kp.CostClass -eq 'heavy' -or [int]$kp.Threads -ge 8) { $rwBlock = "heavy child kind '$kk'"; break }
+    }
+    # 2) local/GPU model flags and heavy/local task weight keep legacy safety.
+    if (-not $rwBlock -and ($LocalModel -or $GpuLocal -or $ResidentConflict)) { $rwBlock = 'local/GPU model flag set' }
+    if (-not $rwBlock -and ($taskWeight.class -eq 'heavy' -or [bool]$taskWeight.gpuLocal -or [bool]$taskWeight.localModel)) {
+        $rwBlock = "task weight is $($taskWeight.class)$(if ([bool]$taskWeight.localModel) { '/local-model' } else { '' })"
+    }
+    # 3) remote-routing evidence: light weight, or remote provider/locality text.
+    $rwEvidence = ''
+    if (-not $rwBlock) {
+        if ($taskWeight.class -eq 'light') {
+            $rwEvidence = 'task weight light'
+        } else {
+            $rwTexts = @([string]$SelectedModel, [string]$ModelProvider, [string]$SelectedCategory, [string]$Locality, [string]$RequestedModel, [string]$RequestedProvider)
+            if ($null -ne $modelLocalityObj) {
+                foreach ($rn in @('selected_model', 'model', 'requested_model', 'requestedModel', 'provider', 'selected_provider', 'selected_category', 'category', 'locality', 'modelLocality', 'localityKind')) {
+                    $rv = Get-DispatchWeightField $modelLocalityObj @($rn)
+                    if ($null -ne $rv -and -not [string]::IsNullOrWhiteSpace([string]$rv)) { $rwTexts += [string]$rv }
+                }
+            }
+            foreach ($rt in $rwTexts) {
+                if (Test-DispatchRemoteRoutingText $rt) { $rwEvidence = "remote-routing '$($rt.Trim())'"; break }
+            }
+            if (-not $rwEvidence) { $rwBlock = 'no remote-routing evidence (standard/unknown locality)' }
+        }
+    }
+    if (-not $rwBlock) {
+        $remoteWaveApplied = $true
+        $remoteWaveReason = "remote/vercel-routed lightweight wave ($rwEvidence): fast-preset eligible"
+    } else {
+        $remoteWaveReason = "ineligible: $rwBlock; legacy host-load safety retained"
+    }
+}
+
+# Effective thresholds: explicit caller parameters always win; with an applied
+# -RemoteWave the fast-preset values (dispatch-gate-fast.ps1) fill the rest.
+$effectiveMaxLoadPercent = $MaxLoadPercent
+$effectiveMaxWaveProcs = $MaxWaveProcs
+$effectiveStaggerSec = $StaggerSec
+$effectiveHoldDelaySec = $HoldDelaySec
+$effectiveRampWindowSec = $RampWindowSec
+$effectiveRampCpuDelta = $RampCpuDelta
+$effectiveRampThreadsDelta = $RampThreadsDelta
+$effectiveTaskWeight = $taskWeight
+if ($remoteWaveApplied) {
+    if (-not $PSBoundParameters.ContainsKey('MaxLoadPercent')) { $effectiveMaxLoadPercent = 95 }
+    if (-not $PSBoundParameters.ContainsKey('MaxWaveProcs')) { $effectiveMaxWaveProcs = [Math]::Max(1, $RemoteWaveMaxWaveProcs) }
+    if (-not $PSBoundParameters.ContainsKey('StaggerSec')) { $effectiveStaggerSec = 2 }
+    if (-not $PSBoundParameters.ContainsKey('HoldDelaySec')) { $effectiveHoldDelaySec = 8 }
+    if (-not $PSBoundParameters.ContainsKey('RampWindowSec')) { $effectiveRampWindowSec = 45 }
+    if (-not $PSBoundParameters.ContainsKey('RampCpuDelta')) { $effectiveRampCpuDelta = 25 }
+    if (-not $PSBoundParameters.ContainsKey('RampThreadsDelta')) { $effectiveRampThreadsDelta = 40 }
+    $effectiveTaskWeight = [pscustomobject][ordered]@{
+        class               = 'light'
+        predictedCpuThreads = 2
+        predictedRamMB      = 128
+        gpuLocal            = $false
+        localModel          = $false
+        source              = "$($taskWeight.source); remoteWave=fast-preset(light)"
+    }
+}
+
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
 # Live probes are skipped only for the samples supplied as overrides / snapshot.
@@ -1109,15 +1240,15 @@ if ($RefreshBaseline) {
 
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
-    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
-    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
-    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
+    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $effectiveMaxLoadPercent -MaxWaveProcs $effectiveMaxWaveProcs `
+    -StaggerSec $effectiveStaggerSec -HoldDelaySec $effectiveHoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $effectiveRampWindowSec `
+    -RampCpuDelta $effectiveRampCpuDelta -RampThreadsDelta $effectiveRampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
     -PagesInputPerSec $pagesIn -AvailableMB $availMB -TotalMB $totalMB -MemoryCompressionMB $compMB `
     -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
     -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
     -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
     -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec `
-    -TaskWeight $taskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
+    -TaskWeight $effectiveTaskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
     -HeavyReserveRamMB $HeavyReserveRamMB -HeavyThreadFactor $HeavyThreadFactor -HeavyThreadHardFactor $HeavyThreadHardFactor `
     -LightExtremeCpuPercent $LightExtremeCpuPercent -LightSafetyFreeMB $LightSafetyFreeMB -LightSafetyFreePercent $LightSafetyFreePercent `
     -LightStaggerSec $LightStaggerSec -LockTimeoutMs $LockTimeoutMs
@@ -1151,6 +1282,18 @@ $result = [ordered]@{
     predictedRamMB        = $decision.PredictedRamMB
     gpuLocal              = [bool]$decision.GpuLocal
     taskWeightSource      = $decision.TaskWeightSource
+    remoteWave            = [bool]$RemoteWave
+    remoteWaveApplied     = [bool]$remoteWaveApplied
+    remoteWaveReason      = $remoteWaveReason
+    thresholds            = [ordered]@{
+        maxLoadPercent   = [int]$effectiveMaxLoadPercent
+        maxWaveProcs     = [int]$effectiveMaxWaveProcs
+        staggerSec       = [int]$effectiveStaggerSec
+        holdDelaySec     = [int]$effectiveHoldDelaySec
+        rampWindowSec    = [int]$effectiveRampWindowSec
+        rampCpuDelta     = [int]$effectiveRampCpuDelta
+        rampThreadsDelta = [int]$effectiveRampThreadsDelta
+    }
     reservationId         = $decision.ReservationId
     reservationExpiresAt  = $decision.ReservationExpiresAt
     activeHeavyReservations = $decision.ActiveHeavyReservations
