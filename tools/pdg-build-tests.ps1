@@ -177,6 +177,27 @@ try {
     Assert-Eq -Name 'baseline refuses overwrite without force' -Actual $rc2 -Expected 1
 } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 
+# 7) baseline command resolves <OutDir>/pdg.config.json (config-only package)
+$tmp = New-TempDir
+try {
+    $outDir = Join-Path $tmp '.harness'
+    $cfg = [ordered]@{
+        schema = 1
+        id = 'config-only'
+        layers = @([ordered]@{ id = 0; label = 'L0'; rationale = '' })
+        packages = @([ordered]@{ name = 'solo'; kind = 'package'; layer = 0; path = 'solo'; manifest = ''; version = '1.0.0' })
+        edges = @()
+    }
+    Write-JsonFile -Path (Join-Path $outDir 'pdg.config.json') -Content ($cfg | ConvertTo-Json -Depth 8)
+    $out = Join-Path $tmp 'baseline.json'
+    $rc = Invoke-PdgBuildCli -Command 'baseline' -RepoRoot $tmp -BaselineOut $out -Now '2026-01-01T00:00:00Z'
+    Assert-Eq -Name 'config-only baseline exits 0' -Actual $rc -Expected 0
+    $graph = (Get-Content -LiteralPath $out -Raw) | ConvertFrom-Json
+    $names = @($graph.packages | ForEach-Object { [string]$_.name })
+    Assert-Eq -Name 'config-only baseline package count' -Actual $names.Count -Expected 1
+    Assert-True -Name 'config-only package present' -Condition ($names -contains 'solo')
+} finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+
 Write-Host ""
 Write-Host ("Results: {0} passed, {1} failed" -f $script:pass, $script:fail)
 if ($script:fail -gt 0) { exit 1 }
