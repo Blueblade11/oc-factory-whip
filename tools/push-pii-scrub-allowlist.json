@@ -1,4 +1,4 @@
-{
+﻿{
   "schema": 1,
   "description": "Allowlist for tools/push-pii-scrub-scan.ps1 (T986 / #953). Every entry needs a reason and at least path or contains. See docs/workflow/push-pii-scrub-scan.md.",
   "privateNames": [],
@@ -22,6 +22,11 @@
       "rule": "*",
       "path": "docs/workflow/push-pii-scrub-scan.md",
       "reason": "workflow doc shows example blocked shapes"
+    },
+    {
+      "rule": "home-path-windows",
+      "path": "docs/investigation/decision-policy-enforcement-map.md",
+      "reason": "canonical T1097 investigation evidence cites historical local decision-log paths verbatim; no live credentials or private data"
     }
   ]
 }
