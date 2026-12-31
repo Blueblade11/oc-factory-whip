@@ -30,6 +30,16 @@ function Write-JsonFile {
 # the same canonical long prefix as the child scripts' $PSScriptRoot.
 $work = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP ('woa-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): the selector invoked by
+# the outage-alert shim preview validates every emitted candidate against
+# opencode.json providers/models and fails closed (tier=none) when the config
+# is missing/unusable. Keep this suite independent of the host config
+# (~/.config/opencode/opencode.json) and make the fixture host-profile chain +
+# registry model resolvable so 429 fixtures never look like an empty chain.
+$origModelConfigEnv = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"managed-provider":{"models":{"fallback-model":{}}},"opencode-go":{"models":{"free-a":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
 $statePath = Join-Path $work 'state\worker-outage-alert.json'
 $evidenceDir = Join-Path $work 'evidence'
 $fakeBin = Join-Path $work 'fakebin'
@@ -169,7 +179,7 @@ Write-JsonFile (Join-Path $msgDir 'ses_t1.json') '{"data":[{"id":"m1","type":"as
 Write-JsonFile (Join-Path $msgDir 'ses_t2.json') '{"data":[{"id":"m2","type":"assistant","model":{"id":"free-a","providerID":"opencode-go"},"time":{"created":1797945600000},"retry":{"at":1797945600000,"error":{"type":"provider.rate-limit","status":429,"message":"Rate limit exceeded","retryAfterMs":60000}}}]}'
 $shim429 = (& $checkShim -Now $now -CooldownStatePath (Join-Path $work 'state\cooldown3.json') -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir -RegistryDir $regDir -RotationStatePath (Join-Path $work 'state\rot3.json') -HostProfilePath $hostProfile -LookbackMinutes 60 -AlertStatePath $statePath -AlertEvidenceDir $evidenceDir -OutageAlertDryRun 2>&1 | Out-String).Trim() | ConvertFrom-Json
 Assert 'T08 shim 429 fixtures: rate_limits_detected > 0' ([int]$shim429.rate_limits_detected -eq 2)
-Assert 'T08 shim 429 fixtures: no outage alert' ($shim429.worker_outage_alert.triggered -eq $false -and $shim429.worker_outage_alert.status -eq 'idle')
+Assert 'T08 shim 429 fixtures: no outage alert' ($shim429.worker_outage_alert.triggered -eq $false -and $shim429.worker_outage_alert.status -eq 'idle') ("triggered=$($shim429.worker_outage_alert.triggered) status=$($shim429.worker_outage_alert.status) triggers=$(@($shim429.worker_outage_alert.triggers) -join ',') provider_health=$($shim429.worker_outage_alert.provider_health | ConvertTo-Json -Compress -Depth 3)")
 Assert 'T08 zero live gh calls' (-not (Test-Path -LiteralPath $sentinel))
 
 # --- T10: default -HealthStatePath is wired in both alert script and shim (no -HealthStatePath arg) ---
@@ -227,6 +237,7 @@ Assert 'T09 no credential reads in alert script' ($alertSource -notmatch 'api-ke
 Assert 'T09 Get-WorkerOutageAlert -AsJson clean when no state' ((Get-AlertSurface -Path (Join-Path $work 'missing.json') -AsJson | ConvertFrom-Json).active -eq $false)
 
 $env:PATH = $oldPath
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $origModelConfigEnv
 Write-Host "PASS: $pass assertion(s), FAIL: $fail"
 if ($fail -gt 0) { exit 1 }
 exit 0
