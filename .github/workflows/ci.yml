@@ -380,6 +380,18 @@ jobs:
           $ErrorActionPreference = 'Continue'
           pwsh -NoProfile -File tools/dispatch-gate-owner-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-owner-pwsh7.log
           if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate-owner (PS 7) FAILED'; exit 1 }
+      - name: Swarm queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/swarm-queue-tests.ps1 2>&1 | Tee-Object -FilePath swarm-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'swarm-queue (PS 7) FAILED'; exit 1 }
+      - name: Merge queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/merge-queue-tests.ps1 2>&1 | Tee-Object -FilePath merge-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'merge-queue (PS 7) FAILED'; exit 1 }
       - name: Archive dispatch logs (PS 7)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -390,6 +402,8 @@ jobs:
             dispatch-gate-pwsh7.log
             dispatch-turbo-pwsh7.log
             dispatch-gate-owner-pwsh7.log
+            swarm-queue-pwsh7.log
+            merge-queue-pwsh7.log
           if-no-files-found: warn
 
   targeted_tool_tests:
