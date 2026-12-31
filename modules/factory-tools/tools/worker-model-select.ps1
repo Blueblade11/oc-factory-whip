@@ -130,10 +130,11 @@
     reports unreachable is skipped with an explicit reason and the chain
     continues (graceful degradation, never a hard fail).
 
-    Hard environment fact (issue #756 policy correction, 2026-12-25): models
-    under the umbrella `opencode/` provider (e.g. opencode/*-free) are rejected
-    in this environment ("OpenCode Go is active..."). They are NEVER emitted in
-    any bucket and are defensively dropped at selection time.
+    Provider deny policy (T962/#914 data-driven; T1117/#1100 restores the
+    opencode deny): buckets.provider_policy.denied_providers is the single deny
+    list. The opencode umbrella provider is denied by default there
+    (`opencode/*` models are excluded), matching the earlier #756 policy
+    correction (2026-12-25). With no provider_policy no provider is denied.
 
     Owner provider rule (issue #756 correction 2026-12-25 + clarification
     2026-12-26): the ACTIVE DeepSeek path is the `vercel` provider ONLY - DeepSeek
@@ -201,6 +202,7 @@ param(
     [string]$PaidRoutingDbPath = '',                 # T920 (#837): opencode sqlite DB for budget checks (default: ~/.local/share/opencode/opencode.db)
     [string]$PaidRoutingSessionId = '',              # T920 (#837): session id for per-session paid budget
     [string]$PaidRoutingTaskId = '',                 # T920 (#837): task id for per-task paid budget
+    [string]$PaidSpendLedgerPath = '',               # T1105 (#1080): UTC-day paid spend ledger JSON (default: orchestration/state/paid-spend-ledger.json)
     [Nullable[long]]$PaidRoutingNowMs = $null,       # T920 (#837): test seam for budget window
     [switch]$NoPaidRoutingGuard                      # T920 (#837): disable paid routing guard (emergency/test only)
 )
@@ -290,7 +292,11 @@ if (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) {
     $profileExplicit = $true
 }
 if (-not $profilePath) {
-    $homeDir = $HOME
+    # T1104: prefer USERPROFILE so a test/CI harness that isolates the home via
+    # USERPROFILE is honoured on Windows PowerShell 5.1 too ($HOME is fixed at
+    # startup there and cannot be overridden from inside a process).
+    $homeDir = $env:USERPROFILE
+    if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = $HOME }
     if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
     $profileCandidates = @(
         (Join-Path $repoRoot 'docs\host-profiles\host-profile.json'),
@@ -531,8 +537,9 @@ $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRo
 # raise to high/xhigh only when the owner explicitly directs. Models exposing
 # no thinking variants are emitted as-is; explicit inline '#variant' overrides
 # are preserved.
-# Hard environment fact: umbrella `opencode/` provider models are rejected in
-# this environment and are NEVER selected, in any bucket.
+# Provider deny policy (T962/#914; T1117/#1100 restores the opencode deny):
+# data-driven via provider_policy.denied_providers; the default list denies the
+# opencode umbrella provider (opencode/* models excluded).
 $categoryBucketsEnabled = $false
 $categoryBucketsResolvedPath = $null
 $categoryBuckets = $null
@@ -590,25 +597,23 @@ function Get-VariantOfModel {
 }
 function Get-DeniedProvidersFromBuckets {
     # Data-driven provider policy (T962/#914): buckets.provider_policy.denied_providers.
-    # Default preserves the hard environment fact: deny umbrella 'opencode'.
+    # No provider_policy present -> empty deny list (deny is data-driven only;
+    # the default bucket data denies the opencode umbrella provider).
     $denied = New-Object System.Collections.Generic.List[string]
-    $hasPolicy = $false
     if ($categoryBuckets) {
         $pp = Get-JsonPropertyValue $categoryBuckets 'provider_policy'
         if ($pp) {
-            $hasPolicy = $true
             foreach ($p in @(Get-JsonPropertyValue $pp 'denied_providers')) {
                 $pv = ([string]$p).Trim()
                 if ($pv -and -not $denied.Contains($pv)) { $denied.Add($pv) }
             }
         }
     }
-    if (-not $hasPolicy) { $denied.Add('opencode') } # backward-compat default
     return @($denied.ToArray())
 }
 function Test-DeniedProviderModel {
-    # Data-driven provider deny policy (T962/#914) with backward-compat default
-    # denying umbrella 'opencode/*' (hard environment fact #756).
+    # Data-driven provider deny policy (T962/#914): denied providers come only
+    # from buckets.provider_policy.denied_providers (data-driven; default denies opencode).
     param([string]$ModelId)
     if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
     $base = Get-BaseModelId $ModelId
@@ -1123,6 +1128,7 @@ if ($circuitsDirty) {
 # --- rate-limit cooldown state (advisory; corrupt/unreadable is ignored without blocking dispatch) ---
 if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
 $cooling = @{}
+$softCooling = @{}
 try {
     if (Test-Path -LiteralPath $CooldownStatePath) {
         $cdRaw = [System.IO.File]::ReadAllText($CooldownStatePath)
@@ -1134,10 +1140,24 @@ try {
                     if ($until -and $until -gt $utc) { $cooling[[string]$p.Name] = $until }
                 }
             }
+            # T1104: soft/one-shot backoff records from non-corroborated 429s.
+            # Honoured for selection only when blocks_selection is true (the
+            # last-routable guard writes blocks_selection=false so that model
+            # stays selectable).
+            if ($cdObj.soft_backoffs) {
+                foreach ($p in $cdObj.soft_backoffs.PSObject.Properties) {
+                    $blocks = $true
+                    if ($p.Value -and $p.Value.PSObject.Properties['blocks_selection']) { $blocks = [bool]$p.Value.blocks_selection }
+                    if (-not $blocks) { continue }
+                    $sUntil = ConvertTo-UtcOrNull $p.Value.soft_backoff_until
+                    if ($sUntil -and $sUntil -gt $utc) { $softCooling[[string]$p.Name] = $sUntil }
+                }
+            }
         }
     }
 } catch {
     $cooling = @{}
+    $softCooling = @{}
     $reasons.Add("cooldown state unreadable; ignored ($CooldownStatePath)")
 }
 
@@ -1237,7 +1257,7 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $mid) { continue }
         $id = if ($entryProvider) { "$entryProvider/$mid" } else { $mid }
         if (Test-UmbrellaOpencodeModel $id) {
-            $reasons.Add("$id omitted from rotation: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+            $reasons.Add("$id omitted from rotation: provider '$entryProvider' is denied by provider_policy.denied_providers")
             continue
         }
         # owner provider rule (#756 correction + clarification): the active
@@ -1259,7 +1279,11 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
         if ($cooling.ContainsKey($id)) { $reasons.Add("$id cooling off until $(Iso $cooling[$id]) (rate limited); omitted from rotation"); continue }
-        if (-not $deepseekAllowed -and (Test-DeepSeekModelId $id)) {
+        # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
+        # models are not peak-price gated by this selector (the gate can be
+        # bypassed for vercel only; non-vercel DeepSeek stays peak-blocked).
+        $gateOmitted = (-not $deepseekAllowed) -and (Test-DeepSeekModelId $id) -and -not ((Get-ProviderKeyFromModel $id) -eq 'vercel')
+        if ($gateOmitted) {
             $reasons.Add("$id omitted from rotation: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
             continue
         }
@@ -1401,7 +1425,7 @@ function Add-ChainCandidate {
     if ($chain -contains $ModelId) { return }
     $base = Get-BaseModelId $ModelId
     if (Test-UmbrellaOpencodeModel $ModelId) {
-        $reasons.Add("$ModelId excluded: umbrella provider 'opencode/' models are rejected in this environment (#756 policy correction)")
+        $reasons.Add("$ModelId excluded: provider is denied by provider_policy.denied_providers")
         return
     }
     # OWNER PROVIDER RULE STOP
@@ -1479,7 +1503,13 @@ function Add-ChainCandidate {
         $until = if ($cooling.ContainsKey($ModelId)) { $cooling[$ModelId] } else { $cooling[$base] }
         $reasons.Add("$ModelId cooling off until $(Iso $until) (rate limited); skipped"); return
     }
-    if (-not $deepseekAllowed -and (Test-DeepSeekModelId $base)) {
+    if ($softCooling.ContainsKey($ModelId) -or $softCooling.ContainsKey($base)) {
+        $sUntil = if ($softCooling.ContainsKey($ModelId)) { $softCooling[$ModelId] } else { $softCooling[$base] }
+        $reasons.Add("$ModelId soft backoff until $(Iso $sUntil) (single-session 429 not corroborated; T1104); skipped"); return
+    }
+    # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
+    # bypasses the peak-price gate; non-vercel DeepSeek stays peak-blocked.
+    if ((-not $deepseekAllowed) -and (Test-DeepSeekModelId $base) -and -not ((Get-ProviderKeyFromModel $base) -eq 'vercel')) {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
         return
     }
@@ -1688,8 +1718,18 @@ $paidRoutingGuard = [ordered]@{
     budget_blocked = $false
     budget_reason = $null
     daily_usd = $null
+    daily_window = 'utc_day'
+    utc_day = $null
+    ledger_path = $null
+    ledger_usd = $null
+    db_utc_day_usd = $null
     session_usd = $null
     task_usd = $null
+    routed_to_free = @()
+    routed_to_local = @()
+    drop_reason = $null
+    drop_recorded = $false
+    drop_record_error = $null
 }
 if (-not $NoPaidRoutingGuard) {
     $paidRoutingGuard.enabled = $true
@@ -1722,6 +1762,10 @@ if (-not $NoPaidRoutingGuard) {
     $prEnforceRestricted = $true
     $prEnforceBudgets = $true
     $prRestricted = @('vercel/deepseek/deepseek-v4.1-flash-1214', 'commandcode/deepseek/deepseek-v4.1-flash-fast')
+    # TEMPORARY (#1132, owner directive 2026-12-31): budget-exempt routes bypass
+    # the daily paid budget block (which falls back to the restricted guard set).
+    # Safe default: empty (no exemption) until the shipped policy lists one.
+    $prBudgetExempt = @()
     $prPatterns = @()
     $prDailyBudget = 5.0
     $prSessionBudget = 3.0
@@ -1729,12 +1773,32 @@ if (-not $NoPaidRoutingGuard) {
     $p = $prPolicy.PSObject.Properties['enforce_restricted_models']; if ($p) { $prEnforceRestricted = [bool]$p.Value }
     $p = $prPolicy.PSObject.Properties['enforce_budgets']; if ($p) { $prEnforceBudgets = [bool]$p.Value }
     $p = $prPolicy.PSObject.Properties['restricted_paid_models']; if ($p -and $null -ne $p.Value) { $prRestricted = @($p.Value) }
+    $p = $prPolicy.PSObject.Properties['budget_exempt_models']; if ($p -and $null -ne $p.Value) { $prBudgetExempt = @($p.Value) }
     $p = $prPolicy.PSObject.Properties['restricted_model_patterns']; if ($p -and $null -ne $p.Value) { $prPatterns = @($p.Value) }
     $p = $prPolicy.PSObject.Properties['daily_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prDailyBudget = [double]$p.Value }
     $p = $prPolicy.PSObject.Properties['per_session_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prSessionBudget = [double]$p.Value }
     $p = $prPolicy.PSObject.Properties['per_task_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prTaskBudget = [double]$p.Value }
     $paidRoutingGuard.restricted_models = @($prRestricted)
 
+    # T1105 (#1080): UTC-day paid spend ledger (deterministic spend events +
+    # DB UTC-day snapshot; effective daily = max(ledger, db)).
+    $prLedgerPath = $PaidSpendLedgerPath
+    if (-not $prLedgerPath) { $prLedgerPath = Join-Path $repoRoot 'orchestration\state\paid-spend-ledger.json' }
+    $paidRoutingGuard.ledger_path = $prLedgerPath
+
+    # Local provider set (host profile local.providers + gpu/resident providers).
+    $profileLocalProviders = @{}
+    foreach ($lp in @(Get-LocalProviderList)) { if ($lp) { $profileLocalProviders[[string]$lp] = $true } }
+    foreach ($lpKey in @('gpu_providers', 'resident_providers')) {
+        foreach ($lp in @(Get-LocalProfileProviders $lpKey)) { if ($lp) { $profileLocalProviders[[string]$lp] = $true } }
+    }
+
+    function Test-PrBudgetExempt([string]$ModelId) {
+        # TEMPORARY (#1132): base-model-id match against budget_exempt_models.
+        $base = Get-BaseModelId $ModelId
+        foreach ($m in @($prBudgetExempt)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
+        return $null
+    }
     function Test-PrModelRestricted([string]$ModelId) {
         $base = Get-BaseModelId $ModelId
         foreach ($m in @($prRestricted)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
@@ -1744,20 +1808,155 @@ if (-not $NoPaidRoutingGuard) {
         }
         return $null
     }
-    function Test-PrPaidModel([string]$ModelId) {
+    function Test-PrFreeModel([string]$ModelId) {
         $base = Get-BaseModelId $ModelId
-        if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return $false }
+        if ($freeCandidates -contains $ModelId -or ($freeBaseIds -contains $base)) { return $true }
+        return $false
+    }
+    function Test-PrLocalModel([string]$ModelId) {
+        $base = Get-BaseModelId $ModelId
         $prov = if ($base -match '^([^/]+)/') { $Matches[1] } else { '' }
-        if ($profileLocalProviders -and $profileLocalProviders.ContainsKey($prov)) { return $false }
+        if ($localProviders -contains $prov) { return $true }
+        if ($profileLocalProviders -and $profileLocalProviders.ContainsKey($prov)) { return $true }
+        return $false
+    }
+    function Test-PrPaidModel([string]$ModelId) {
+        if (Test-PrFreeModel $ModelId) { return $false }
+        if (Test-PrLocalModel $ModelId) { return $false }
         return $true
     }
+    function Save-PrLedgerDrop {
+        # Record the routing drop decision (paid -> free/local) on the UTC-day
+        # ledger entry. Cross-process lock ($Path.lock, FileShare.None) + atomic
+        # temp/move so concurrent guard recorders never lose data.
+        param([string]$Path, [long]$NowMsEpoch, [string]$DayKey, [string]$Reason, [string[]]$Dropped, [string[]]$Free, [string[]]$Local, [string]$Selected)
+        $dir = Split-Path -Parent $Path
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $lockPath = "$Path.lock"
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $fs = $null
+        while ($null -eq $fs) {
+            try { $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None) }
+            catch {
+                if ($sw.ElapsedMilliseconds -ge 20000) { throw "paid-spend ledger lock timeout: $lockPath" }
+                Start-Sleep -Milliseconds 15
+            }
+        }
+        try {
+            $ledger = [ordered]@{ schema_version = '1.0'; currency = 'USD'; updated_at = $null; days = [ordered]@{} }
+            $raw = $null
+            for ($a = 0; $a -lt 25; $a++) {
+                if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $raw = $null; break }
+                try { $raw = [System.IO.File]::ReadAllText($Path); break }
+                catch [System.IO.IOException] { Start-Sleep -Milliseconds 20 }
+                catch [System.UnauthorizedAccessException] { Start-Sleep -Milliseconds 20 }
+            }
+            if ($raw -and -not [string]::IsNullOrWhiteSpace($raw)) {
+                try {
+                    $obj = $raw | ConvertFrom-Json
+                    $daysNode = Get-JsonPropertyValue $obj 'days'
+                    if ($null -ne $daysNode) {
+                        foreach ($dp in $daysNode.PSObject.Properties) {
+                            $d = $dp.Value
+                            $provs = [ordered]@{}
+                            $pn = Get-JsonPropertyValue $d 'providers'
+                            if ($null -ne $pn) { foreach ($x in $pn.PSObject.Properties) { $provs[[string]$x.Name] = [double]$x.Value } }
+                            $evs = @()
+                            $en = Get-JsonPropertyValue $d 'events'
+                            if ($null -ne $en) { $evs = @($en) }
+                            $evTotal = 0.0
+                            $et = Get-JsonPropertyValue $d 'events_total_usd'
+                            if ($null -ne $et) { $evTotal = [double]$et }
+                            $ledger.days[[string]$dp.Name] = [ordered]@{
+                                date = [string]$dp.Name
+                                events_total_usd = $evTotal
+                                providers = $provs
+                                events = $evs
+                                measured = (Get-JsonPropertyValue $d 'measured')
+                                last_drop = (Get-JsonPropertyValue $d 'last_drop')
+                                updated_at = (Get-JsonPropertyValue $d 'updated_at')
+                            }
+                        }
+                    }
+                } catch { }
+            }
+            if (-not $ledger.days.Contains($DayKey)) {
+                $ledger.days[$DayKey] = [ordered]@{ date = $DayKey; events_total_usd = 0.0; providers = [ordered]@{}; events = @(); measured = $null; last_drop = $null; updated_at = $null }
+            }
+            $at = ([DateTimeOffset]::FromUnixTimeMilliseconds($NowMsEpoch)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            $ledger.days[$DayKey].last_drop = [ordered]@{
+                at = $at
+                day = $DayKey
+                reason = $Reason
+                on_exceed = $true
+                dropped_models = @($Dropped)
+                routed_to_free = @($Free)
+                routed_to_local = @($Local)
+                selected_model = $Selected
+            }
+            $ledger.days[$DayKey].updated_at = [DateTimeOffset]::UtcNow.ToString('o')
+            $ledger['updated_at'] = [DateTimeOffset]::UtcNow.ToString('o')
+            $tmp = "$Path.tmp-$PID-$([Guid]::NewGuid().ToString('n'))"
+            [System.IO.File]::WriteAllText($tmp, ($ledger | ConvertTo-Json -Depth 14), (New-Object System.Text.UTF8Encoding($false)))
+            Move-Item -LiteralPath $tmp -Destination $Path -Force
+        } finally {
+            if ($fs) { $fs.Dispose() }
+        }
+    }
 
-    # Budget check (daily/session/task). DB read is fail-soft.
+    # Budget check (UTC-day daily + session + task). DB read is fail-soft; the
+    # UTC-day ledger is evaluated even when the DB is unavailable.
     $prBudgetBlockPaid = $false
     if ($prEnforceBudgets) {
         $prDb = $PaidRoutingDbPath
         if (-not $prDb) { $prDb = Join-Path $env:USERPROFILE '.local\share\opencode\opencode.db' }
         $prNowMs = if ($null -ne $PaidRoutingNowMs) { [long]$PaidRoutingNowMs } else { [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
+        $prNowDto = [DateTimeOffset]::FromUnixTimeMilliseconds($prNowMs)
+        $prUtcDay = $prNowDto.UtcDateTime.ToString('yyyy-MM-dd')
+        $prDayMidnightUtc = [DateTime]::SpecifyKind($prNowDto.UtcDateTime.Date, [System.DateTimeKind]::Utc)
+        $prDayStartMs = [long]([DateTimeOffset]$prDayMidnightUtc).ToUnixTimeMilliseconds()
+        $prDayEndMs = $prDayStartMs + 86400000
+        $paidRoutingGuard.utc_day = $prUtcDay
+
+        # ledger spend for the UTC day (event total vs measured snapshot; max)
+        $prLedgerUsd = 0.0
+        $prLedgerFound = $false
+        $prDbSpendRead = $false
+        if (Test-Path -LiteralPath $prLedgerPath -PathType Leaf) {
+            for ($la = 0; $la -lt 25; $la++) {
+                try {
+                    $lr = [System.IO.File]::ReadAllText($prLedgerPath)
+                    if (-not [string]::IsNullOrWhiteSpace($lr)) {
+                        $lo = $lr | ConvertFrom-Json
+                        $daysP = $lo.PSObject.Properties['days']
+                        if ($daysP -and $daysP.Value) {
+                            $dayP = $daysP.Value.PSObject.Properties[$prUtcDay]
+                            if ($dayP -and $dayP.Value) {
+                                $prLedgerFound = $true
+                                $dd = $dayP.Value
+                                $evP = $dd.PSObject.Properties['events_total_usd']
+                                if ($evP -and $null -ne $evP.Value) { $prLedgerUsd = [double]$evP.Value }
+                                $mvP = $dd.PSObject.Properties['measured']
+                                if ($mvP -and $mvP.Value) {
+                                    $mcP = $mvP.Value.PSObject.Properties['cost_usd']
+                                    if ($mcP -and $null -ne $mcP.Value -and [double]$mcP.Value -gt $prLedgerUsd) { $prLedgerUsd = [double]$mcP.Value }
+                                }
+                            }
+                        }
+                    }
+                    break
+                } catch [System.IO.IOException] {
+                    Start-Sleep -Milliseconds 20
+                } catch [System.UnauthorizedAccessException] {
+                    Start-Sleep -Milliseconds 20
+                } catch {
+                    $reasons.Add("paid routing guard: ledger unreadable ($($_.Exception.Message))")
+                    break
+                }
+            }
+        }
+        $paidRoutingGuard.ledger_usd = [math]::Round($prLedgerUsd, 6)
+
         # task budget from state file
         $prStatePath = $PaidRoutingStatePath
         if (-not $prStatePath) { $prStatePath = Join-Path $repoRoot 'orchestration\state\paid-routing-budget-state.json' }
@@ -1777,39 +1976,67 @@ if (-not $NoPaidRoutingGuard) {
                 }
             } catch { }
         }
-        # daily/session from DB via python (fail-soft)
+        # daily/session from DB over the UTC day via python (fail-soft)
         if (Test-Path -LiteralPath $prDb -PathType Leaf) {
             $prPy = @'
-import json, math, sqlite3, sys
-db, hours, now_ms, session_id = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), (sys.argv[4] if len(sys.argv)>4 else '')
-cutoff = now_ms - int(hours * 3600 * 1000)
-uri = 'file:' + db.replace('\\','/') + '?mode=ro'
+import json, sqlite3, sys
+db = sys.argv[1].replace('\\','/')
+start_ms, end_ms, now_ms = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+session_id = sys.argv[5] if len(sys.argv) > 5 else ''
+cutoff = now_ms - 720 * 3600 * 1000
+def prov_of(data):
+    m = data.get('model')
+    if isinstance(m, dict):
+        p = m.get('providerID')
+        if p:
+            return str(p)
+        mid = m.get('id')
+        if isinstance(mid, str) and '/' in mid:
+            return mid.split('/')[0]
+    mid = data.get('modelID')
+    if isinstance(mid, str) and '/' in mid:
+        return mid.split('/')[0]
+    return 'unknown'
+uri = 'file:' + db + '?mode=ro'
 con = sqlite3.connect(uri, uri=True)
 try:
-    cost=0.0; sess=0.0
-    for raw, sid in con.execute("SELECT data, session_id FROM session_message WHERE type='assistant' AND time_created >= ?", (cutoff,)):
-        try: data=json.loads(raw)
-        except: continue
-        tok=data.get('tokens')
-        if not isinstance(tok, dict): continue
-        c=data.get('cost')
-        if isinstance(c,(int,float)) and c>0:
+    cost = 0.0
+    provs = {}
+    for (raw,) in con.execute("SELECT data FROM session_message WHERE type='assistant' AND time_created >= ? AND time_created < ?", (start_ms, end_ms)):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        c = data.get('cost')
+        if isinstance(c, (int, float)) and c > 0:
             cost += float(c)
-            if session_id and sid == session_id: sess += float(c)
-    print(json.dumps({'ok':True,'daily_usd':round(cost,6),'session_usd':round(sess,6)}))
+            p = prov_of(data)
+            provs[p] = round(provs.get(p, 0.0) + float(c), 6)
+    sess = 0.0
+    if session_id:
+        for (raw,) in con.execute("SELECT data FROM session_message WHERE type='assistant' AND time_created >= ? AND session_id = ?", (cutoff, session_id)):
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            c = data.get('cost')
+            if isinstance(c, (int, float)) and c > 0:
+                sess += float(c)
+    print(json.dumps({'ok': True, 'daily_usd': round(cost, 6), 'providers': provs, 'session_usd': round(sess, 6)}))
 finally:
     con.close()
 '@
             $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ("prg-sel-" + [Guid]::NewGuid().ToString('n') + '.py')
             try {
                 [System.IO.File]::WriteAllText($tmpPy, $prPy, (New-Object System.Text.UTF8Encoding($false)))
-                $pyOut = & python $tmpPy $prDb '24' ([string]$prNowMs) $PaidRoutingSessionId 2>&1
+                $pyOut = & python $tmpPy $prDb ([string]$prDayStartMs) ([string]$prDayEndMs) ([string]$prNowMs) $PaidRoutingSessionId 2>&1
                 if ($LASTEXITCODE -eq 0) {
                     $pyTxt = (($pyOut | ForEach-Object { [string]$_ }) -join "`n").Trim()
                     if ($pyTxt) {
                         $pyObj = $pyTxt | ConvertFrom-Json
                         if ($pyObj.ok) {
-                            $paidRoutingGuard.daily_usd = [double]$pyObj.daily_usd
+                            $paidRoutingGuard.db_utc_day_usd = [double]$pyObj.daily_usd
+                            $prDbSpendRead = $true
                             if ($PaidRoutingSessionId) { $paidRoutingGuard.session_usd = [double]$pyObj.session_usd }
                         }
                     }
@@ -1822,9 +2049,15 @@ finally:
                 Remove-Item -LiteralPath $tmpPy -ErrorAction SilentlyContinue
             }
         }
-        if ($null -ne $paidRoutingGuard.daily_usd -and [double]$paidRoutingGuard.daily_usd -ge $prDailyBudget) {
+        $prHasDailySpend = ($prLedgerFound -or $prDbSpendRead)
+        $prEffectiveDaily = $prLedgerUsd
+        if ($null -ne $paidRoutingGuard.db_utc_day_usd -and [double]$paidRoutingGuard.db_utc_day_usd -gt $prEffectiveDaily) {
+            $prEffectiveDaily = [double]$paidRoutingGuard.db_utc_day_usd
+        }
+        if ($prHasDailySpend) { $paidRoutingGuard.daily_usd = [math]::Round($prEffectiveDaily, 6) }
+        if ($prHasDailySpend -and $prEffectiveDaily -ge $prDailyBudget) {
             $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
-            $paidRoutingGuard.budget_reason = "daily paid budget exceeded: $($paidRoutingGuard.daily_usd) >= $prDailyBudget USD"
+            $paidRoutingGuard.budget_reason = "daily paid budget exceeded (UTC day $prUtcDay): $([math]::Round($prEffectiveDaily,4)) >= $prDailyBudget USD (ledger=$([math]::Round($prLedgerUsd,4)), db=$($paidRoutingGuard.db_utc_day_usd))"
         } elseif ($PaidRoutingSessionId -and $null -ne $paidRoutingGuard.session_usd -and [double]$paidRoutingGuard.session_usd -ge $prSessionBudget) {
             $prBudgetBlockPaid = $true; $paidRoutingGuard.budget_blocked = $true
             $paidRoutingGuard.budget_reason = "session paid budget exceeded: $($paidRoutingGuard.session_usd) >= $prSessionBudget USD"
@@ -1846,7 +2079,12 @@ finally:
             if ($hit) { $blockReason = "restricted_paid_route:$hit" }
         }
         if (-not $blockReason -and $prBudgetBlockPaid -and (Test-PrPaidModel $m)) {
-            $blockReason = "paid_budget_exceeded"
+            $exemptHit = Test-PrBudgetExempt $m
+            if ($exemptHit) {
+                $reasons.Add("paid routing guard: kept $m (budget_exempt_route:$exemptHit; TEMPORARY #1132 owner directive 2026-12-31: bypasses paid_budget_exceeded)")
+            } else {
+                $blockReason = "paid_budget_exceeded"
+            }
         }
         if ($blockReason) {
             $prBlocked.Add($m)
@@ -1862,6 +2100,30 @@ finally:
     } else {
         $reasons.Add('paid routing guard: no candidates blocked')
     }
+
+    # T1105 (#1080): on budget exceed, paid models were removed and free/local
+    # candidates lead the chain. Record the drop decision (reason + routed
+    # targets) on the UTC-day ledger for auditability.
+    if ($prBudgetBlockPaid) {
+        $prRouteFree = New-Object System.Collections.Generic.List[string]
+        $prRouteLocal = New-Object System.Collections.Generic.List[string]
+        foreach ($m in $ordered) {
+            if (Test-PrFreeModel $m) { $prRouteFree.Add($m) }
+            elseif (Test-PrLocalModel $m) { $prRouteLocal.Add($m) }
+        }
+        $paidRoutingGuard.routed_to_free = @($prRouteFree.ToArray())
+        $paidRoutingGuard.routed_to_local = @($prRouteLocal.ToArray())
+        $paidRoutingGuard.drop_reason = [string]$paidRoutingGuard.budget_reason
+        $prSelFirst = if ($ordered.Count -gt 0) { [string]$ordered[0] } else { '' }
+        try {
+            Save-PrLedgerDrop -Path $prLedgerPath -NowMsEpoch $prNowMs -DayKey $prUtcDay -Reason ([string]$paidRoutingGuard.budget_reason) -Dropped @($prBlocked.ToArray()) -Free @($prRouteFree.ToArray()) -Local @($prRouteLocal.ToArray()) -Selected $prSelFirst
+            $paidRoutingGuard.drop_recorded = $true
+            $reasons.Add("paid routing guard: drop recorded on ledger ($prUtcDay): reason=$($paidRoutingGuard.budget_reason); routed_to_free=$(@($prRouteFree.ToArray()) -join ','); routed_to_local=$(@($prRouteLocal.ToArray()) -join ','); selected=$prSelFirst")
+        } catch {
+            $paidRoutingGuard.drop_record_error = $_.Exception.Message
+            $reasons.Add("paid routing guard: drop not recorded on ledger: $($_.Exception.Message)")
+        }
+    }
 } else {
     $reasons.Add('paid routing guard disabled (-NoPaidRoutingGuard)')
 }
@@ -1869,7 +2131,7 @@ finally:
 $evidence = [ordered]@{ infinite_quota = $null; cheaper_audit = $null }
 if ($infReg) { $evidence.infinite_quota = if ($freeEvidence) { $freeEvidence } else { $infReg.retrieved_at } }
 if ($cheapReg) { $evidence.cheaper_audit = $cheapReg.audit_at }
-$cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object) }
+$cooldownState = [ordered]@{ path = $CooldownStatePath; active = @($cooling.Keys | Sort-Object); soft_active = @($softCooling.Keys | Sort-Object) }
 $residentConflictInfo = [ordered]@{
     checked        = [bool]$residencyChecked
     endpoint       = $effectiveLocalUrl
@@ -1878,6 +2140,160 @@ $residentConflictInfo = [ordered]@{
     excluded       = @($residentConflictExcluded.ToArray())
     reason         = $(if ($residentConflictReasons.Count -gt 0) { ($residentConflictReasons.ToArray() -join '; ') } else { $null })
 }
+
+# --- T1104 fail-open: a fully cooled/excluded chain must not return null while
+# a resident local or verified-ZDR model exists (0-token deterministic fallback).
+# Candidate derivation is data-driven (buckets + host profile local providers):
+# no host identity is hardcoded in this shipped tool.
+$failOpenInfo = [ordered]@{ used = $false; model = $null; category = $null; reason = $null }
+if ($ordered.Count -eq 0) {
+    $failOpenModel = $null
+    $failOpenCategory = $null
+    $failOpenReason = $null
+    $localCandidates = New-Object System.Collections.Generic.List[string]
+    if ($ExcludeLocalModels) {
+        $reasons.Add('fail-open skipped: local models excluded (-ExcludeLocalModels)')
+    } else {
+        $localBaseSet = @{}
+        foreach ($e in (Get-BucketEntries 'local')) {
+            if (-not $e.model) { continue }
+            if (-not $e.active -and -not $AllowStandaloneDeepseek) { continue }
+            $em = Format-BucketCandidate ([string]$e.model) ([string]$e.default_variant)
+            $eb = Get-BaseModelId $em
+            if ($eb) { $localBaseSet[$eb] = $true }
+            if (-not ($localCandidates -contains $em)) { $localCandidates.Add($em) }
+        }
+        $slotSets = @()
+        $slotSets += ,@(Get-ProfileChain 'depth1')
+        $slotSets += ,@(Get-ProfileChain 'depth2')
+        $slotSets += ,@(Get-ProfileChain 'escalation')
+        foreach ($slotSet in $slotSets) {
+            foreach ($slot in $slotSet) {
+                if (-not $slot) { continue }
+                $sb = Get-BaseModelId ([string]$slot)
+                if (-not $sb) { continue }
+                $sp = Get-ProviderKeyFromModel $sb
+                $isLocalSlot = ($localProviders.Count -gt 0 -and ($localProviders -contains $sp)) -or $localBaseSet.ContainsKey($sb) -or (Test-LocalModelId $sb)
+                if (-not $isLocalSlot) { continue }
+                $em = [string]$slot
+                if ($categoryBucketsEnabled -and -not (Get-VariantOfModel $em)) {
+                    $dv = Get-BucketDefaultVariantForBase $sb
+                    if ($dv) { $em = Format-BucketCandidate $em $dv }
+                }
+                if (-not ($localCandidates -contains $em)) { $localCandidates.Add($em) }
+            }
+        }
+        foreach ($localModel in $localCandidates) {
+            $baseLocal = Get-BaseModelId $localModel
+            if (($ExcludeModel -contains $localModel) -or ($ExcludeModel -contains $baseLocal)) {
+                $reasons.Add("fail-open skipped for ${localModel}: excluded by -ExcludeModel"); continue
+            }
+            if (Test-WorkerQuarantinedModel $localModel) {
+                $reasons.Add("fail-open skipped for ${localModel}: worker-quarantined"); continue
+            }
+            if (Test-UmbrellaOpencodeModel $localModel) {
+                $reasons.Add("fail-open skipped for ${localModel}: umbrella provider rejected"); continue
+            }
+            if ($localReachable -eq $false) {
+                $reasons.Add("fail-open skipped for ${localModel}: local endpoint unreachable per advisory probe"); continue
+            }
+            $localKind = Get-LocalCandidateKind $localModel
+            if ($localKind -eq 'gpu-local') {
+                if (-not $AllowLocalGpu -or -not $residencyChecked) {
+                    $reasons.Add("fail-open skipped for ${localModel}: GPU-local candidate requires -AllowLocalGpu and verified residency"); continue
+                }
+                if (@($loadedResidentIds).Count -gt 0) {
+                    $reasons.Add("fail-open skipped for ${localModel}: loaded resident '$([string](@($loadedResidentIds)[0]))' blocks GPU-local spawn"); continue
+                }
+            } elseif ($localKind -eq 'resident' -and $residencyChecked -and (@($loadedResidentIds).Count -gt 0)) {
+                $matchesResident = $false
+                foreach ($rid in @($loadedResidentIds)) {
+                    if ($rid -and (($baseLocal -ieq $rid) -or ($baseLocal -match ('/' + [regex]::Escape($rid) + '$')))) { $matchesResident = $true }
+                }
+                if (-not $matchesResident) {
+                    $reasons.Add("fail-open skipped for ${localModel}: loaded resident '$([string](@($loadedResidentIds)[0]))' would be replaced"); continue
+                }
+            }
+            if (-not $deepseekAllowed -and (Test-DeepSeekModelId $baseLocal)) {
+                $reasons.Add("fail-open skipped for ${localModel}: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))"); continue
+            }
+            $provLocal = Get-ProviderKeyFromModel $baseLocal
+            $cLocal = Get-CircuitRecord $provLocal
+            if ($cLocal.state -eq 'open') {
+                $reasons.Add("fail-open skipped for ${localModel}: $provLocal circuit OPEN"); continue
+            }
+            $gateBlocked = $false
+            foreach ($gateKey in $providerGateMap.Keys) {
+                $gatedProviders = @($providerGateMap[$gateKey])
+                if ($gatedProviders -notcontains $provLocal) { continue }
+                $h = if ($providerHealth.Contains($gateKey)) { $providerHealth[$gateKey] } else { $null }
+                if ($SkipLocalProbe -or $ExcludeLocalModels) { continue }
+                if ($null -eq $h -or $h.healthy -ne $true) {
+                    $reasons.Add("fail-open skipped for ${localModel}: health probe '$gateKey' unhealthy"); $gateBlocked = $true; break
+                }
+            }
+            if ($gateBlocked) { continue }
+            if ($paidRoutingGuard -and $paidRoutingGuard.Contains('blocked_models')) {
+                $prBlocked = @($paidRoutingGuard.blocked_models)
+                if (($prBlocked -contains $localModel) -or ($prBlocked -contains $baseLocal)) {
+                    $reasons.Add("fail-open skipped for ${localModel}: paid routing guard blocked"); continue
+                }
+            }
+            $failOpenModel = $localModel
+            $failOpenCategory = 'local'
+            $failOpenReason = "fail-open (T1104): all candidates cooled/excluded; falling back to resident local $localModel"
+            break
+        }
+    }
+    if (-not $failOpenModel -and $RegistryDir) {
+        # verified-ZDR registry entry (data-driven; never assumed)
+        $regPathZ = Join-Path $RegistryDir 'infinite-quota-registry.json'
+        if (Test-Path -LiteralPath $regPathZ) {
+            try {
+                $regObjZ = [System.IO.File]::ReadAllText($regPathZ) | ConvertFrom-Json
+                $maxAgeZ = 7
+                if ($regObjZ.max_age_days) { $maxAgeZ = [int]$regObjZ.max_age_days }
+                foreach ($e in @($regObjZ.entries)) {
+                    if (-not $e) { continue }
+                    if ([string]$e.eligibility_status -ne 'eligible') { continue }
+                    if ($e.type -and [string]$e.type -ne 'chat') { continue }
+                    $isZdr = $false
+                    if ($e.PSObject.Properties['zdr'] -and [bool]$e.zdr) { $isZdr = $true }
+                    if ($e.PSObject.Properties['zero_data_retention'] -and [bool]$e.zero_data_retention) { $isZdr = $true }
+                    if ([string]$e.reliability_notes -match 'zdr\s*=\s*true') { $isZdr = $true }
+                    if (-not $isZdr) { continue }
+                    $mid = [string]$e.model_id; $prov = [string]$e.provider
+                    if (-not $mid -or -not $prov) { continue }
+                    $zid = "$prov/$mid"
+                    $zbase = Get-BaseModelId $zid
+                    if (($ExcludeModel -contains $zid) -or ($ExcludeModel -contains $zbase)) { continue }
+                    if (Test-WorkerQuarantinedModel $zid) { continue }
+                    if ($ExcludeLocalModels -and (Test-LocalModelId $zid)) { continue }
+                    if ($paidRoutingGuard -and $paidRoutingGuard.Contains('blocked_models')) {
+                        $prBlocked = @($paidRoutingGuard.blocked_models)
+                        if (($prBlocked -contains $zid) -or ($prBlocked -contains $zbase)) { continue }
+                    }
+                    $ts = if ($e.last_verified_at) { $e.last_verified_at } else { $e.retrieved_at }
+                    if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAgeZ)) { continue }
+                    $failOpenModel = $zid
+                    $failOpenCategory = 'zdr'
+                    $failOpenReason = "fail-open (T1104): all candidates cooled/excluded; falling back to verified-ZDR $zid"
+                    break
+                }
+            } catch {
+                $reasons.Add("fail-open ZDR scan failed: $($_.Exception.Message)")
+            }
+        }
+    }
+    if ($failOpenModel) {
+        $ordered.Add($failOpenModel)
+        $foBase = Get-BaseModelId $failOpenModel
+        if (-not $modelCategory.ContainsKey($foBase)) { $modelCategory[$foBase] = $failOpenCategory }
+        $reasons.Add($failOpenReason)
+        $failOpenInfo = [ordered]@{ used = $true; model = $failOpenModel; category = $failOpenCategory; reason = $failOpenReason }
+    }
+}
+
 
 if ($ordered.Count -eq 0) {
     $reasons.Add('no eligible worker model - escalate to Oscar/owner')
@@ -1898,6 +2314,7 @@ if ($ordered.Count -eq 0) {
         tier = 'none'
         rotation_index = $null
         rotation_count = 0
+        fail_open = $failOpenInfo
         reasons = @($reasons)
         registry_evidence_timestamps = $evidence
         local_availability = $localSnapshot
@@ -1952,6 +2369,7 @@ $result = [ordered]@{
     tier = Get-Tier $selected
     rotation_index = $rotationIndex
     rotation_count = $freeCandidates.Count
+    fail_open = $failOpenInfo
     reasons = @($reasons)
     registry_evidence_timestamps = $evidence
     local_availability = $localSnapshot

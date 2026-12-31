@@ -54,6 +54,19 @@
     being emitted twice. The checker never modifies sessions: it only emits the
     directive and the orchestrator performs the resume.
 
+    Provider error classes and stuck children (D-224, issue #1064): besides
+    HTTP 429 / rate-limit signals, provider errors classified as swap-eligible
+    - provider.go-active ("OpenCode Go is active"), provider.rejected
+    ("Provider rejected this request"), provider.unavailable ("Upstream model
+    provider is temporarily unavailable") and provider.health-probe-skipped
+    ("provider health probe skipped") - cool the model and emit a directive on
+    the same path (error_class + reason). A session still listed running whose
+    LATEST message carries a swap-eligible error is STUCK (time_busy child
+    stuck after its 429) and emits its directive instead of being suppressed;
+    a running session with newer non-error activity stays suppressed as
+    session-running. Each emitted directive also yields a swap_audit entry
+    (model, reason, timestamp) for the D-224 swap log.
+
     -DispatchLedgerPath <file> optionally points at the orchestrator's
     dispatch/retry ledger (JSON, read-only; schema in
     docs/workflow/worker-model-allocation.md). Per sessionID it supplies the
@@ -72,6 +85,9 @@ param(
     [int]$CooldownMinutes = 60,
     [int]$LookbackMinutes = 15,
     [int]$TimeoutMinutes = 20,            # free-tier no-progress timeout (0 disables)
+    [int]$CorroborateSessions = 2,        # T1104: distinct sessions required for a hard 429 cooldown
+    [int]$MaxRetryAfterMinutes = 15,      # T1104: plausible provider retry_after ceiling (clamped + logged)
+    [int]$SoftBackoffMinutes = 5,         # T1104: soft/one-shot backoff window for non-corroborated 429s
     [string]$Now = $null,
     [string]$OpenCodeBin = $null,
     [string]$SessionsFixturePath = $null,
@@ -89,7 +105,15 @@ param(
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,
     [switch]$NoNextSelection,
-    [string]$RecordPath = $null
+    [string]$RecordPath = $null,
+    # T1089 (#1065): deterministic guard for explicit -CooldownStatePath
+    # overrides that point off the canonical cooldown root. The default emits a
+    # warning (never blocks dispatch); -StrictCooldownStatePath fails closed with
+    # exit 2 on an off-canonical override. -AllowOffCanonicalCooldownPath is the
+    # explicit opt-out for hermetic test fixtures that intentionally use a temp
+    # cooldown file.
+    [switch]$StrictCooldownStatePath,
+    [switch]$AllowOffCanonicalCooldownPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -131,9 +155,56 @@ if ($MarkTimeoutMinutes -lt 1) { $MarkTimeoutMinutes = 1 }
 if ($MarkTimeoutMinutes -gt $CooldownMinutes) { $MarkTimeoutMinutes = $CooldownMinutes }
 if ($LookbackMinutes -lt 1) { $LookbackMinutes = 1 }
 if ($TimeoutMinutes -lt 0) { $TimeoutMinutes = 0 }
+if ($CorroborateSessions -lt 1) { $CorroborateSessions = 1 }
+if ($MaxRetryAfterMinutes -lt 1) { $MaxRetryAfterMinutes = 1 }
+if ($MaxRetryAfterMinutes -gt $CooldownMinutes) { $MaxRetryAfterMinutes = $CooldownMinutes }
+if ($SoftBackoffMinutes -lt 1) { $SoftBackoffMinutes = 1 }
+$maxProviderRetryMs = [double]$MaxRetryAfterMinutes * 60.0 * 1000.0
 $lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
 $timeoutStart = $utc.AddMinutes(-1 * $TimeoutMinutes)
-if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
+# T1089 (#1065): canonical cooldown root = <repoRoot>/orchestration/state (the
+# same default the writer and selector derive). An EXPLICIT -CooldownStatePath
+# that resolves outside that root is a split-brain hazard (a stale worktree or
+# hard-coded override bypasses T991's single canonical state root). Detect the
+# explicit override by remembering the value BEFORE the default is applied.
+$explicitCooldownStatePath = $CooldownStatePath
+$canonicalStateRoot = Join-Path $repoRoot 'orchestration\state'
+if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $canonicalStateRoot 'worker-model-cooldown.json' }
+$cooldownPathGuard = [ordered]@{
+    status = 'canonical'
+    explicit_override = $false
+    cooldown_state_path = $CooldownStatePath
+    canonical_state_root = $canonicalStateRoot
+    reason = $null
+}
+if ($explicitCooldownStatePath) {
+    $cooldownPathGuard.explicit_override = $true
+    $resolvedPath = $null
+    try { $resolvedPath = [System.IO.Path]::GetFullPath($explicitCooldownStatePath) } catch { $resolvedPath = $explicitCooldownStatePath }
+    $resolvedRoot = [System.IO.Path]::GetFullPath($canonicalStateRoot).TrimEnd('\', '/')
+    $resolvedRootWithSep = $resolvedRoot + [System.IO.Path]::DirectorySeparatorChar
+    $onCanonicalRoot = $resolvedPath.StartsWith($resolvedRootWithSep, [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $onCanonicalRoot) {
+        $cooldownPathGuard.cooldown_state_path = $resolvedPath
+        if ($AllowOffCanonicalCooldownPath) {
+            $cooldownPathGuard.status = 'off-canonical-root-allowed'
+            $cooldownPathGuard.reason = 'off-canonical -CooldownStatePath allowed by -AllowOffCanonicalCooldownPath (T1089/#1065)'
+        } elseif ($StrictCooldownStatePath) {
+            $cooldownPathGuard.status = 'off-canonical-root-rejected'
+            $cooldownPathGuard.reason = "explicit -CooldownStatePath '$resolvedPath' is outside the canonical cooldown root '$resolvedRoot' (T1089/#1065, -StrictCooldownStatePath fails closed)"
+            $failJson = [ordered]@{
+                checked_at = $checkedAt
+                cooldown_state_path_guard = $cooldownPathGuard
+                error = 'cooldown_state_path_off_canonical_root'
+            } | ConvertTo-Json -Depth 10
+            Write-Output $failJson
+            exit 2
+        } else {
+            $cooldownPathGuard.status = 'off-canonical-root-warning'
+            $cooldownPathGuard.reason = "explicit -CooldownStatePath '$resolvedPath' is outside the canonical cooldown root '$resolvedRoot'; a split-brain cooldown may result (T1089/#1065). Pass -StrictCooldownStatePath to fail closed or -AllowOffCanonicalCooldownPath to silence."
+        }
+    }
+}
 if (-not $SelectScript) { $SelectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
 # Default registry path so the scheduled task (which passes no -RegistryDir)
 # still discovers the eligible+free tier for timeout monitoring. Tests pass an
@@ -145,6 +216,8 @@ if (-not $RegistryDir) {
 
 # --- load existing cooldown state (tolerant; corrupt resets to empty) ---
 $models = @{}
+$sessionEvents = @{}   # T1104: model -> @{ sessionID -> ISO at } within lookback (corroboration)
+$softBackoffs = @{}    # T1104: model -> soft/one-shot backoff record (never a hard cooldown)
 $loadWarnings = New-Object System.Collections.Generic.List[string]
 if (Test-Path -LiteralPath $CooldownStatePath) {
     try {
@@ -158,6 +231,14 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
                     $until = ConvertTo-UtcOrNull $p.Value.cool_off_until
                     $at = ConvertTo-UtcOrNull $p.Value.rate_limited_at
                     if ($until -and $at) {
+                        $sessArr = @()
+                        if ($p.Value.PSObject.Properties['sessions']) {
+                            $sessArr = @($p.Value.sessions | Where-Object { $_ } | ForEach-Object { [string]$_ })
+                        }
+                        $corr = $true   # legacy/manual/timeout entries are hard cooldowns
+                        if ($p.Value.PSObject.Properties['corroborated']) { $corr = [bool]$p.Value.corroborated }
+                        $clamped = $false
+                        if ($p.Value.PSObject.Properties['retry_after_clamped']) { $clamped = [bool]$p.Value.retry_after_clamped }
                         $models[$name] = [ordered]@{
                             model = $name
                             rate_limited_at = (Iso $at)
@@ -165,6 +246,44 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
                             source = $p.Value.source
                             retry_after_ms = $p.Value.retry_after_ms
                             last_status = $p.Value.last_status
+                            corroborated = $corr
+                            sessions = @($sessArr)
+                            retry_after_clamped = $clamped
+                        }
+                    }
+                }
+            }
+            if ($obj.session_events) {
+                foreach ($p in $obj.session_events.PSObject.Properties) {
+                    $mname = [string]$p.Name
+                    if (-not $mname -or -not $p.Value) { continue }
+                    $map = @{}
+                    foreach ($sp in $p.Value.PSObject.Properties) {
+                        $sid = [string]$sp.Name
+                        $t = ConvertTo-UtcOrNull $sp.Value
+                        if ($sid -and $t -and $t -ge $lookbackStart) { $map[$sid] = (Iso $t) }
+                    }
+                    if ($map.Count -gt 0) { $sessionEvents[$mname] = $map }
+                }
+            }
+            if ($obj.soft_backoffs) {
+                foreach ($p in $obj.soft_backoffs.PSObject.Properties) {
+                    $mname = [string]$p.Name
+                    if (-not $mname -or -not $p.Value) { continue }
+                    $su = ConvertTo-UtcOrNull $p.Value.soft_backoff_until
+                    if ($su -and $su -gt $utc) {
+                        $softBackoffs[$mname] = [ordered]@{
+                            model = $mname
+                            soft_backoff_until = (Iso $su)
+                            rate_limited_at = $p.Value.rate_limited_at
+                            sessions = @($p.Value.sessions | Where-Object { $_ } | ForEach-Object { [string]$_ })
+                            session_count = $p.Value.session_count
+                            retry_after_ms = $p.Value.retry_after_ms
+                            retry_after_clamped = [bool]$p.Value.retry_after_clamped
+                            last_status = $p.Value.last_status
+                            source = $p.Value.source
+                            blocks_selection = $(if ($p.Value.PSObject.Properties['blocks_selection']) { [bool]$p.Value.blocks_selection } else { $true })
+                            reason = $p.Value.reason
                         }
                     }
                 }
@@ -172,12 +291,20 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
         }
     } catch {
         $models = @{}
+        $sessionEvents = @{}
+        $softBackoffs = @{}
         $loadWarnings.Add("cooldown state unreadable; reset ($CooldownStatePath)")
     }
 }
 
 $newCooledKeys = New-Object System.Collections.Generic.List[string]
+$newSoftKeys = New-Object System.Collections.Generic.List[string]
 $notes = New-Object System.Collections.Generic.List[string]
+if ($cooldownPathGuard -and $cooldownPathGuard.status -eq 'off-canonical-root-warning') {
+    $notes.Add([string]$cooldownPathGuard.reason)
+} elseif ($cooldownPathGuard -and $cooldownPathGuard.status -eq 'off-canonical-root-allowed') {
+    $notes.Add([string]$cooldownPathGuard.reason)
+}
 
 # --- eligible+free models from the registry (tier-derived, never hard-coded) ---
 $freeTierModels = @{}
@@ -212,6 +339,89 @@ if ($RegistryDir) {
     }
 }
 
+# --- T1104: category candidates for the last-routable-model guard ---
+# Map routable model base ids to category memberships so a hard cooldown can
+# never empty a category (data-driven: model-category-buckets.json when present
+# under RegistryDir + eligible free registry entries).
+$categoryCandidates = @{}   # category -> List[string] base model ids
+$modelCategories = @{}      # base model id -> List[string] categories
+$quarantineModels = @{}
+$bucketsGuardPath = $null
+if ($RegistryDir) {
+    $candidateBuckets = Join-Path $RegistryDir 'model-category-buckets.json'
+    if (Test-Path -LiteralPath $candidateBuckets) { $bucketsGuardPath = $candidateBuckets }
+}
+if ($bucketsGuardPath) {
+    try {
+        $bObj = [System.IO.File]::ReadAllText($bucketsGuardPath) | ConvertFrom-Json
+        if ($bObj.worker_quarantine -and $bObj.worker_quarantine.models) {
+            foreach ($q in @($bObj.worker_quarantine.models)) {
+                $qid = [string]$q.model
+                if (-not $qid -and ($q -is [string])) { $qid = [string]$q }
+                if ($qid) { $quarantineModels[$qid] = $true }
+            }
+        }
+        foreach ($cat in @('free', 'local', 'cheap')) {
+            $bucket = $null
+            if ($bObj.buckets) { $bucket = $bObj.buckets.$cat }
+            if (-not $bucket -or -not $bucket.entries) { continue }
+            foreach ($e in @($bucket.entries)) {
+                $em = [string]$e.model
+                if (-not $em) { continue }
+                $base = ($em -split '#')[0]
+                if ($quarantineModels.ContainsKey($base)) { continue }
+                if (-not $categoryCandidates.ContainsKey($cat)) { $categoryCandidates[$cat] = New-Object System.Collections.Generic.List[string] }
+                if (-not ($categoryCandidates[$cat] -contains $base)) { $categoryCandidates[$cat].Add($base) }
+                if (-not $modelCategories.ContainsKey($base)) { $modelCategories[$base] = New-Object System.Collections.Generic.List[string] }
+                if (-not ($modelCategories[$base] -contains $cat)) { $modelCategories[$base].Add($cat) }
+            }
+        }
+    } catch {
+        $notes.Add("category buckets unreadable for last-routable guard; guard limited to registry free entries ($bucketsGuardPath)")
+    }
+}
+foreach ($fk in @($freeTierModels.Keys)) {
+    $base = ([string]$fk -split '#')[0]
+    if ($quarantineModels.ContainsKey($base)) { continue }
+    if (-not $categoryCandidates.ContainsKey('free')) { $categoryCandidates['free'] = New-Object System.Collections.Generic.List[string] }
+    if (-not ($categoryCandidates['free'] -contains $base)) { $categoryCandidates['free'].Add($base) }
+    if (-not $modelCategories.ContainsKey($base)) { $modelCategories[$base] = New-Object System.Collections.Generic.List[string] }
+    if (-not ($modelCategories[$base] -contains 'free')) { $modelCategories[$base].Add('free') }
+}
+
+function Test-LastRoutableBlocked {
+    # T1104: never hard-cool the last routable model of a category. Returns the
+    # category name when cooling $ModelId would empty it, otherwise $null.
+    param([string]$ModelId)
+    if (-not $ModelId) { return $null }
+    $base = ($ModelId -split '#')[0]
+    # already actively cooled: re-marking does not reduce routable candidates
+    foreach ($ck in @($ModelId, $base)) {
+        if ($models.ContainsKey($ck)) {
+            $cur = ConvertTo-UtcOrNull $models[$ck].cool_off_until
+            if ($cur -and $cur -gt $utc) { return $null }
+        }
+    }
+    if (-not $modelCategories.ContainsKey($base)) { return $null }
+    foreach ($cat in $modelCategories[$base]) {
+        $keys = $categoryCandidates[$cat]
+        if (-not $keys) { continue }
+        $othersAvailable = $false
+        foreach ($k in $keys) {
+            $kb = ([string]$k -split '#')[0]
+            if ($kb -eq $base) { continue }
+            $cooled = $false
+            if ($models.ContainsKey($kb)) {
+                $u = ConvertTo-UtcOrNull $models[$kb].cool_off_until
+                if ($u -and $u -gt $utc) { $cooled = $true }
+            }
+            if (-not $cooled) { $othersAvailable = $true; break }
+        }
+        if (-not $othersAvailable) { return $cat }
+    }
+    return $null
+}
+
 function Get-CoolSeconds {
     param([double]$RetryMs)
     $seconds = $maxCoolSeconds
@@ -222,18 +432,41 @@ function Get-CoolSeconds {
 }
 
 function Add-Cooldown {
-    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null, [int]$DurationSeconds = 0)
-    if (-not $ModelId) { return }
+    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null, [int]$DurationSeconds = 0,
+          [string[]]$Sessions = @(), [bool]$Corroborated = $true, [bool]$RetryClamped = $false)
+    if (-not $ModelId) { return $false }
+    $blockedCat = Test-LastRoutableBlocked $ModelId
+    if ($blockedCat) {
+        $notes.Add("last-routable guard: cooldown skipped for $ModelId (last routable model in category '$blockedCat'; T1104)")
+        $softBackoffs[$ModelId] = [ordered]@{
+            model = $ModelId
+            soft_backoff_until = (Iso ($utc.AddMinutes($SoftBackoffMinutes)))
+            rate_limited_at = (Iso $utc)
+            sessions = @($Sessions)
+            session_count = @($Sessions).Count
+            retry_after_ms = $(if ($RetryAfterMs -gt 0) { [long][Math]::Round($RetryAfterMs) } else { $null })
+            retry_after_clamped = [bool]$RetryClamped
+            last_status = $Status
+            source = $Source
+            blocks_selection = $false
+            reason = "last-routable guard ($blockedCat; T1104)"
+        }
+        if (-not ($newSoftKeys -contains $ModelId)) { $newSoftKeys.Add($ModelId) }
+        return $false
+    }
     $dur = Get-CoolSeconds $RetryAfterMs
     if ($DurationSeconds -gt 0) { $dur = [Math]::Min($DurationSeconds, $maxCoolSeconds) }
     $until = $utc.AddSeconds($dur)
     $rateAt = $utc
+    $prevSessions = New-Object System.Collections.Generic.List[string]
     if ($models.ContainsKey($ModelId)) {
         $existingUntil = ConvertTo-UtcOrNull $models[$ModelId].cool_off_until
         if ($existingUntil -and $existingUntil -gt $until) { $until = $existingUntil }
         $existingAt = ConvertTo-UtcOrNull $models[$ModelId].rate_limited_at
         if ($existingAt -and $existingAt -lt $rateAt) { $rateAt = $existingAt }
+        foreach ($s in @($models[$ModelId].sessions)) { if ($s -and -not ($prevSessions -contains [string]$s)) { $prevSessions.Add([string]$s) } }
     }
+    foreach ($s in @($Sessions)) { if ($s -and -not ($prevSessions -contains [string]$s)) { $prevSessions.Add([string]$s) } }
     $retryVal = $null
     if ($RetryAfterMs -gt 0) { $retryVal = [long][Math]::Round($RetryAfterMs) }
     $models[$ModelId] = [ordered]@{
@@ -243,22 +476,67 @@ function Add-Cooldown {
         source = $Source
         retry_after_ms = $retryVal
         last_status = $Status
+        corroborated = [bool]$Corroborated
+        sessions = @($prevSessions.ToArray())
+        retry_after_clamped = [bool]$RetryClamped
     }
     if (-not ($newCooledKeys -contains $ModelId)) { $newCooledKeys.Add($ModelId) }
+    # hard cooldown supersedes any soft backoff record for the same model
+    if ($softBackoffs.ContainsKey($ModelId)) { $softBackoffs.Remove($ModelId) | Out-Null }
+    while ($newSoftKeys -contains $ModelId) { $newSoftKeys.Remove($ModelId) | Out-Null }
+    return $true
+}
+
+function Add-SoftBackoff {
+    # T1104: single-session / non-corroborated 429 records a short soft backoff
+    # instead of a hard cooldown, so one bogus provider retry_after can never
+    # starve the rotation.
+    param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [string[]]$Sessions = @(), [bool]$RetryClamped = $false,
+          [string]$Reason = 'single-session 429 not corroborated; soft backoff only')
+    if (-not $ModelId) { return }
+    $prev = New-Object System.Collections.Generic.List[string]
+    if ($softBackoffs.ContainsKey($ModelId)) {
+        foreach ($s in @($softBackoffs[$ModelId].sessions)) { if ($s -and -not ($prev -contains [string]$s)) { $prev.Add([string]$s) } }
+    }
+    foreach ($s in @($Sessions)) { if ($s -and -not ($prev -contains [string]$s)) { $prev.Add([string]$s) } }
+    $until = $utc.AddMinutes($SoftBackoffMinutes)
+    $rateAt = $utc
+    if ($softBackoffs.ContainsKey($ModelId)) {
+        $existingUntil = ConvertTo-UtcOrNull $softBackoffs[$ModelId].soft_backoff_until
+        if ($existingUntil -and $existingUntil -gt $until) { $until = $existingUntil }
+        $existingAt = ConvertTo-UtcOrNull $softBackoffs[$ModelId].rate_limited_at
+        if ($existingAt -and $existingAt -lt $rateAt) { $rateAt = $existingAt }
+    }
+    $retryVal = $null
+    if ($RetryAfterMs -gt 0) { $retryVal = [long][Math]::Round($RetryAfterMs) }
+    $softBackoffs[$ModelId] = [ordered]@{
+        model = $ModelId
+        soft_backoff_until = (Iso $until)
+        rate_limited_at = (Iso $rateAt)
+        sessions = @($prev.ToArray())
+        session_count = $prev.Count
+        retry_after_ms = $retryVal
+        retry_after_clamped = [bool]$RetryClamped
+        last_status = 429
+        source = $Source
+        blocks_selection = $true
+        reason = $Reason
+    }
+    if (-not ($newSoftKeys -contains $ModelId)) { $newSoftKeys.Add($ModelId) }
 }
 
 # --- manual rate-limit marks (immediate dispatch-failure path) ---
 foreach ($m in $MarkRateLimited) {
     $mid = ([string]$m).Trim()
     if (-not $mid) { continue }
-    Add-Cooldown -ModelId $mid -RetryAfterMs $MarkRetryAfterMs -Source 'manual' -Status 429
+    Add-Cooldown -ModelId $mid -RetryAfterMs $MarkRetryAfterMs -Source 'manual' -Status 429 | Out-Null
 }
 
 # --- manual timeout marks (dispatch timeout: rotate, never retry the same model) ---
 foreach ($m in $MarkTimeout) {
     $mid = ([string]$m).Trim()
     if (-not $mid) { continue }
-    Add-Cooldown -ModelId $mid -RetryAfterMs 0 -Source 'timeout' -Status 'timeout' -DurationSeconds ($MarkTimeoutMinutes * 60)
+    Add-Cooldown -ModelId $mid -RetryAfterMs 0 -Source 'timeout' -Status 'timeout' -DurationSeconds ($MarkTimeoutMinutes * 60) | Out-Null
 }
 
 # --- OpenCode API access (or fixtures for hermetic tests) ---
@@ -338,6 +616,35 @@ $activeIds = @()
 $rateLimitEvents = New-Object System.Collections.Generic.List[object]
 $briefBySession = @{}
 $sessionById = @{}
+# D-224 (#1064): latest message still carrying a swap-eligible provider error
+# per session (stuck detection). Cleared when a newer non-error message exists.
+$stuckBySession = @{}
+
+# D-224 (#1064): swap-triggering provider errors, same path as HTTP 429.
+# Deterministic case-insensitive match on type/status/message; unknown errors
+# return $null and are ignored (existing non-429 behaviour unchanged).
+function Get-SwapErrorClass {
+    param([string]$ErrType, [string]$ErrStatus, [string]$ErrMessage)
+    $t = [string]$ErrType
+    $s = [string]$ErrStatus
+    $m = [string]$ErrMessage
+    if ($s -eq '429' -or $t -match '(?i)rate.?limit' -or $m -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') {
+        return [pscustomobject]@{ error_class = 'rate-limit'; reason = 'HTTP 429 / rate limit' }
+    }
+    if ($t -match '(?i)go-active' -or $m -match '(?i)opencode\s+go\s+is\s+active') {
+        return [pscustomobject]@{ error_class = 'provider.go-active'; reason = 'OpenCode Go is active (switch to an OpenCode Go model)' }
+    }
+    if ($m -match '(?i)provider\s+rejected\s+this\s+request') {
+        return [pscustomobject]@{ error_class = 'provider.rejected'; reason = 'Provider rejected this request' }
+    }
+    if ($m -match '(?i)upstream\s+model\s+provider\s+is\s+temporarily\s+unavailable') {
+        return [pscustomobject]@{ error_class = 'provider.unavailable'; reason = 'Upstream model provider is temporarily unavailable' }
+    }
+    if ($m -match '(?i)provider\s+health\s+probe\s+skipped') {
+        return [pscustomobject]@{ error_class = 'provider.health-probe-skipped'; reason = 'provider health probe skipped' }
+    }
+    return $null
+}
 
 if (-not $SkipDetection) {
     $fixtureMode = [bool]($SessionsFixturePath -or $ActiveFixturePath -or $MessagesFixtureDir)
@@ -434,7 +741,7 @@ if (-not $SkipDetection) {
                     if (-not $lastActivity -and $s.time -and $s.time.updated) { $lastActivity = ConvertFrom-EpochMs $s.time.updated }
                     if (-not $lastActivity) { $lastActivity = $utc }
                     if ($lastActivity -lt $timeoutStart) {
-                        Add-Cooldown -ModelId $tModelKey -RetryAfterMs 0 -Source "timeout:$sid" -Status $null
+                        Add-Cooldown -ModelId $tModelKey -RetryAfterMs 0 -Source "timeout:$sid" -Status $null | Out-Null
                         $timeoutsDetected++
                         $stalledSessions.Add([pscustomobject]@{
                             session = $sid
@@ -450,6 +757,7 @@ if (-not $SkipDetection) {
 
         if (-not $msgResp -or -not $msgResp.data) { continue }
 
+        $lastOrderTs = $null
         foreach ($msg in @($msgResp.data)) {
             if (-not $msg) { continue }
             # capture the brief once: first user message text (read-only)
@@ -470,16 +778,41 @@ if (-not $SkipDetection) {
                 $err = $msg.error
                 if ($msg.time -and $msg.time.updated) { $atMs = $msg.time.updated }
             }
-            if (-not $err) { continue }
+            $swapClass = $null
+            if ($err) {
+                $swapClass = Get-SwapErrorClass -ErrType ([string]$err.type) -ErrStatus ([string]$err.status) -ErrMessage ([string]$err.message)
+            }
 
-            $errType = [string]$err.type
-            $errStatus = [string]$err.status
-            $errMsg = [string]$err.message
-            $isRateLimit = $false
-            if ($errType -match 'rate.?limit') { $isRateLimit = $true }
-            elseif ($errStatus -eq '429') { $isRateLimit = $true }
-            elseif ($errMsg -match 'rate.?limit|too many requests|\b429\b') { $isRateLimit = $true }
-            if (-not $isRateLimit) { continue }
+            # D-224 (#1064): track the session's LATEST message (timestamp,
+            # ties -> later array position). A latest message that still
+            # carries a swap-eligible provider error marks the session STUCK.
+            $orderTs = $null
+            if ($msg.time) {
+                foreach ($tk in @('updated', 'completed', 'created')) {
+                    $tv = ConvertFrom-EpochMs $msg.time.$tk
+                    if ($tv) { $orderTs = $tv; break }
+                }
+            }
+            if (-not $orderTs -and $atMs) { $orderTs = ConvertFrom-EpochMs $atMs }
+            if (($null -eq $lastOrderTs) -or ($null -eq $orderTs) -or ($orderTs -ge $lastOrderTs)) {
+                $lastOrderTs = $orderTs
+                if ($swapClass) {
+                    $stuckTs = $utc
+                    if ($orderTs) { $stuckTs = $orderTs }
+                    $stuckBySession[$sid] = [ordered]@{
+                        error_class = $swapClass.error_class
+                        reason = $swapClass.reason
+                        message_id = (Get-MessageId $msg)
+                        at = (Iso $stuckTs)
+                        at_ms = $atMs
+                    }
+                } elseif ($stuckBySession.ContainsKey($sid)) {
+                    $stuckBySession.Remove($sid)
+                }
+            }
+
+            if (-not $err) { continue }
+            if (-not $swapClass) { continue }
 
             $evtUtc = ConvertFrom-EpochMs $atMs
             if (-not $evtUtc) {
@@ -492,20 +825,66 @@ if (-not $SkipDetection) {
             $mid = $null
             $pid2 = $null
             if ($msg.model) { $mid = [string]$msg.model.id; $pid2 = [string]$msg.model.providerID }
-            if (-not $mid -or -not $pid2) { $notes.Add("rate-limit message without model in $sid"); continue }
-
-            $retryMs = 0.0
-            if ($err.retryAfterMs) { $retryMs = [double]$err.retryAfterMs }
-            elseif ($msg.retry -and $msg.retry.retryAfterMs) { $retryMs = [double]$msg.retry.retryAfterMs }
+            if ((-not $mid -or -not $pid2) -and $s.model) { $mid = [string]$s.model.id; $pid2 = [string]$s.model.providerID }
+            if (-not $mid -or -not $pid2) { $notes.Add("swap-eligible error message without model in $sid"); continue }
 
             $modelKey = "$pid2/$mid"
-            Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status 429
+            $rawRetryMs = 0.0
+            if ($err.retryAfterMs) { $rawRetryMs = [double]$err.retryAfterMs }
+            elseif ($msg.retry -and $msg.retry.retryAfterMs) { $rawRetryMs = [double]$msg.retry.retryAfterMs }
+            $retryMs = $rawRetryMs
+            $retryClamped = $false
+            if ($retryMs -gt $maxProviderRetryMs) {
+                $retryClamped = $true
+                $notes.Add("retry_after clamped for ${modelKey}: $([long][Math]::Round($rawRetryMs))ms exceeds ceiling $([long]$maxProviderRetryMs)ms (T1104)")
+                $retryMs = $maxProviderRetryMs
+            }
+
+            # T1104: corroborate across distinct sessions within the lookback
+            # window (live events + active hard cooldown + active soft backoff).
+            # D-224 (#1064): swap-eligible provider error classes ride the same
+            # corroboration path with their classified status.
+            if (-not $sessionEvents.ContainsKey($modelKey)) { $sessionEvents[$modelKey] = @{} }
+            $sessionEvents[$modelKey][$sid] = (Iso $evtUtc)
+            $corrSessions = New-Object System.Collections.Generic.List[string]
+            foreach ($ks in @($sessionEvents[$modelKey].Keys)) {
+                if ($ks -and -not ($corrSessions -contains [string]$ks)) { $corrSessions.Add([string]$ks) }
+            }
+            if ($models.ContainsKey($modelKey)) {
+                $cu = ConvertTo-UtcOrNull $models[$modelKey].cool_off_until
+                if ($cu -and $cu -gt $utc) {
+                    foreach ($s in @($models[$modelKey].sessions)) {
+                        if ($s -and -not ($corrSessions -contains [string]$s)) { $corrSessions.Add([string]$s) }
+                    }
+                }
+            }
+            if ($softBackoffs.ContainsKey($modelKey)) {
+                $su = ConvertTo-UtcOrNull $softBackoffs[$modelKey].soft_backoff_until
+                if ($su -and $su -gt $utc) {
+                    foreach ($s in @($softBackoffs[$modelKey].sessions)) {
+                        if ($s -and -not ($corrSessions -contains [string]$s)) { $corrSessions.Add([string]$s) }
+                    }
+                }
+            }
+            $statusVal = 429
+            if ($swapClass.error_class -ne 'rate-limit') { $statusVal = $swapClass.error_class }
+            if ($corrSessions.Count -ge $CorroborateSessions) {
+                $cooled = Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status $statusVal -Sessions $corrSessions.ToArray() -Corroborated $true -RetryClamped $retryClamped
+                if ($cooled) { $notes.Add("$($swapClass.error_class) corroborated for $modelKey ($($corrSessions.Count) sessions >= $CorroborateSessions); hard cooldown recorded (T1104)") }
+            } else {
+                Add-SoftBackoff -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Sessions $corrSessions.ToArray() -RetryClamped $retryClamped -Reason "single-session $($swapClass.error_class) not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)" | Out-Null
+                $notes.Add("$($swapClass.error_class) for $modelKey not corroborated ($($corrSessions.Count)/$CorroborateSessions sessions); soft backoff only (T1104)")
+            }
             $rateLimitsDetected++
             $rateLimitEvents.Add([ordered]@{
                 session = $sid
                 model = $modelKey
                 message_id = (Get-MessageId $msg)
                 at = (Iso $evtUtc)
+                retry_after_ms = $(if ($rawRetryMs -gt 0) { [long][Math]::Round($rawRetryMs) } else { $null })
+                retry_after_clamped = $retryClamped
+                error_class = $swapClass.error_class
+                reason = $swapClass.reason
             })
         }
     }
@@ -534,6 +913,38 @@ foreach ($k in ($newCooledKeys | Select-Object -Unique | Sort-Object)) {
     }
 }
 
+$softOut = [ordered]@{}
+foreach ($k in ($softBackoffs.Keys | Sort-Object)) {
+    if ($modelsOut.Contains($k)) { continue }
+    $su = ConvertTo-UtcOrNull $softBackoffs[$k].soft_backoff_until
+    if ($su -and $su -gt $utc) { $softOut[$k] = $softBackoffs[$k] }
+}
+$sessionEventsOut = [ordered]@{}
+foreach ($k in ($sessionEvents.Keys | Sort-Object)) {
+    $map = [ordered]@{}
+    foreach ($sk in ($sessionEvents[$k].Keys | Sort-Object)) {
+        $tv = ConvertTo-UtcOrNull $sessionEvents[$k][$sk]
+        if ($sk -and $tv -and $tv -ge $lookbackStart) { $map[$sk] = (Iso $tv) }
+    }
+    if ($map.Count -gt 0) { $sessionEventsOut[$k] = $map }
+}
+
+$softThis = @()
+foreach ($k in ($newSoftKeys | Select-Object -Unique | Sort-Object)) {
+    if ($softOut.Contains($k)) {
+        $softThis += [ordered]@{
+            model = $k
+            soft_backoff_until = $softOut[$k].soft_backoff_until
+            source = $softOut[$k].source
+            reason = $softOut[$k].reason
+            session_count = $softOut[$k].session_count
+            retry_after_ms = $softOut[$k].retry_after_ms
+            retry_after_clamped = $softOut[$k].retry_after_clamped
+            blocks_selection = $(if ($softOut[$k].Contains('blocks_selection')) { [bool]$softOut[$k].blocks_selection } else { $true })
+        }
+    }
+}
+
 $stateObj = [ordered]@{
     schema_version = '1.0'
     updated_at = $checkedAt
@@ -541,13 +952,19 @@ $stateObj = [ordered]@{
         checked_at = $checkedAt
         lookback_minutes = $LookbackMinutes
         timeout_minutes = $TimeoutMinutes
+        corroborate_sessions = $CorroborateSessions
+        max_retry_after_minutes = $MaxRetryAfterMinutes
+        soft_backoff_minutes = $SoftBackoffMinutes
         sessions_scanned = $sessionsScanned
         rate_limits_detected = $rateLimitsDetected
         timeouts_detected = $timeoutsDetected
         stalled_sessions = $stalledSessions.ToArray()
         cooled_this_check = $cooledThis
+        soft_backoffs_this_check = $softThis
     }
     models = $modelsOut
+    soft_backoffs = $softOut
+    session_events = $sessionEventsOut
 }
 try {
     $stateDir = Split-Path -Parent $CooldownStatePath
@@ -596,6 +1013,18 @@ foreach ($k in ($activeNow.Keys | Sort-Object)) {
         source = $modelsOut[$k].source
     }
 }
+$softList = @()
+foreach ($k in ($softOut.Keys | Sort-Object)) {
+    $softList += [ordered]@{
+        model = $k
+        rate_limited_at = $softOut[$k].rate_limited_at
+        soft_backoff_until = $softOut[$k].soft_backoff_until
+        source = $softOut[$k].source
+        session_count = $softOut[$k].session_count
+        reason = $softOut[$k].reason
+        blocks_selection = $(if ($softOut[$k].Contains('blocks_selection')) { [bool]$softOut[$k].blocks_selection } else { $true })
+    }
+}
 
 # --- resume directives (D-224 / issue #342): read-only handoff, never a session write ---
 # One directive per session with a detected rate-limit event. The directive only
@@ -632,6 +1061,7 @@ function Get-TaskLabel {
 
 $resumeDirectives = New-Object System.Collections.Generic.List[object]
 $suppressedDirectives = New-Object System.Collections.Generic.List[object]
+$swapAudit = New-Object System.Collections.Generic.List[object]
 $eventsBySession = @{}
 foreach ($ev in $rateLimitEvents) {
     if (-not $eventsBySession.ContainsKey($ev.session)) { $eventsBySession[$ev.session] = New-Object System.Collections.Generic.List[object] }
@@ -707,6 +1137,13 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
     elseif (@('completed', 'done') -contains $ledgerStatus) { $suppress = 'session-completed' }
     elseif ($ledgerStatus -eq 'running') { $suppress = 'session-running' }
     elseif ($ledgerEntry -and $ledgerEntry.retry_keys -and (@($ledgerEntry.retry_keys) -contains $retryKey)) { $suppress = 'retry-recorded' }
+    # D-224 (#1064): running is only "progressing" when the child's latest
+    # message is NOT a swap-eligible provider error. A stuck time_busy child
+    # emits the directive so the orchestrator can resume it in-session.
+    $stuckEntry = $null
+    if ($stuckBySession.ContainsKey($sid)) { $stuckEntry = $stuckBySession[$sid] }
+    $isStuck = ($null -ne $stuckEntry)
+    if ($suppress -eq 'session-running' -and $isStuck) { $suppress = $null }
 
     # brief reference: ledger path/text wins; else the session's first user message
     $brief = [ordered]@{ source = 'unavailable'; message_id = $null; path = $null; text = $null }
@@ -729,6 +1166,11 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
     $parentId = $null
     if ($sessObj) { $agentName = [string]$sessObj.agent; $parentId = [string]$sessObj.parentID }
 
+    $errorClass = [string]$latest.error_class
+    $reasonText = [string]$latest.reason
+    if (-not $errorClass -and $stuckEntry) { $errorClass = [string]$stuckEntry.error_class }
+    if (-not $reasonText -and $stuckEntry) { $reasonText = [string]$stuckEntry.reason }
+
     $directive = [ordered]@{
         sessionID = $sid
         task = $task
@@ -737,6 +1179,9 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
         failed_model = [string]$latest.model
         failed_message_id = [string]$latest.message_id
         rate_limited_at = [string]$latest.at
+        error_class = $errorClass
+        reason = $reasonText
+        stuck = [bool]$isStuck
         mode = $mode
         next_model = $nextModel
         next_selection = [ordered]@{
@@ -760,11 +1205,23 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
         $suppressedDirectives.Add($directive)
     } else {
         $resumeDirectives.Add($directive)
+        # D-224 (#1064): audit-log each emitted swap (model, reason, timestamp).
+        $swapAudit.Add([ordered]@{
+            timestamp = $checkedAt
+            sessionID = $sid
+            task = $task
+            failed_model = [string]$latest.model
+            next_model = $nextModel
+            error_class = $errorClass
+            reason = $reasonText
+            retry_key = $retryKey
+        })
     }
 }
 
 $result = [ordered]@{
     checked_at = $checkedAt
+    cooldown_state_path_guard = $cooldownPathGuard
     cooldown_minutes = $CooldownMinutes
     lookback_minutes = $LookbackMinutes
     timeout_minutes = $TimeoutMinutes
@@ -774,10 +1231,16 @@ $result = [ordered]@{
     timeouts_detected = $timeoutsDetected
     stalled_sessions = $stalledSessions.ToArray()
     cooled_this_check = $cooledThis
+    soft_backoffs_this_check = $softThis
     active_cooldowns = $activeList
+    active_soft_backoffs = $softList
+    corroborate_sessions = $CorroborateSessions
+    max_retry_after_minutes = $MaxRetryAfterMinutes
+    soft_backoff_minutes = $SoftBackoffMinutes
     next_selection = $nextSelection
     resume_directives = $resumeDirectives.ToArray()
     suppressed_resume_directives = $suppressedDirectives.ToArray()
+    swap_audit = $swapAudit.ToArray()
     notes = @($loadWarnings) + @($notes)
 }
 $json = $result | ConvertTo-Json -Depth 20

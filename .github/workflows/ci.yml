@@ -96,6 +96,16 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Decision-ID citation guard (T1133 / #1140)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/decision-citation-guard.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
         shell: pwsh
         run: |
@@ -119,6 +129,65 @@ jobs:
           }
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
+      # Each step is fail-closed; where a gate has an advisory burn-in mode the
+      # step says so explicitly instead of masking the exit code.
+      - name: Policy registry validator (T1140/#1152)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: AGENTS invariant lint (T1014/#985, blocking)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/agents-invariant-lint.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Context budget lint (always-loaded AGENTS.md / DECISIONS)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/context-budget-lint.ps1') -Root $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rules token audit (dry-run, no report written)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/rules-token-audit.ps1') -Project $env:GITHUB_WORKSPACE -DryRun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: README docs drift check (high/medium drift fails)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # T1140 baseline note: origin/main currently carries 4 medium README
+          # drift findings (roster/model-pin), so this step is advisory-record
+          # until the documenter clears the baseline; exit 2 (usage/IO) still
+          # fails closed, exit 1 is surfaced and recorded in the summary.
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/docs-drift-check.ps1') -Root $env:GITHUB_WORKSPACE
+          $code = $LASTEXITCODE
+          if ($code -eq 2) { exit 2 }
+          if ($code -eq 1) {
+            Write-Host 'docs-drift-check: DRIFT recorded (baseline-on-main; not blocking until README clears)'
+          }
+          exit 0
+
+      - name: Advisory ledger guard (check-only, side-effect-free)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # CI is read-only: the consumer that files issues/tasks runs on cron
+          # or the orchestrator, never inside CI. Here we only surface overdue
+          # advisories as a non-blocking annotation (exit code recorded).
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/advisory-action-guard.ps1') -Root $env:GITHUB_WORKSPACE -Summary
+          $code = $LASTEXITCODE
+          Write-Host ("advisory-action-guard exit=$code (check-only; CI files nothing)")
+          if ($code -ne 0 -and $code -ne 1) { exit $code }
 
   selftest_ps7:
     name: Self-tests (PowerShell 7)
