@@ -31,6 +31,10 @@ function BudgetState([string]$p) {
 
 $tmp = Join-Path $env:TEMP "ddg-$(Get-Random)"
 New-Item -ItemType Directory -Path $tmp | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the engine CLI mutation below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'duplicate-dispatch-guard-tests-suite'
 $fixture = Join-Path $tmp 'gate-go.json'
 @{ verdict='GO'; reason='hermetic T548 fixture' } | ConvertTo-Json | Set-Content $fixture
 $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $fixture
@@ -143,6 +147,27 @@ try {
     Assert 'T1 immediately redispatchable after completion (no duplicate-refused)' ($u4.actions[0].action -ne 'duplicate-refused' -and $u4.actions[0].action -ne 'guard-error') ($u4.actions[0] | ConvertTo-Json -Compress)
     Assert 'redispatch after completion holds a fresh real budget slot' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots | Where-Object { $_.task_id -eq 'T1' }).Count -eq 1)
 
+    # (h2) T579 corrective: REAL CLI e2e through orchestration/harness/harness.ps1
+    # (shim -> modules/factory-core/engine/harness.ps1); catches dead helper path.
+    $cliProj = Join-Path $tmp 'cli-proj'; New-Item -ItemType Directory -Path $cliProj | Out-Null
+    $cliHarness = Join-Path $PSScriptRoot '..\orchestration\harness\harness.ps1'
+    $cliHDir = Join-Path $cliProj '.harness'
+    & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'init' | Out-Null
+    & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'add' '-Title' 'CLI release proof' '-Agent' 'implementer' | Out-Null
+    $cliBoardPath = Join-Path $cliHDir 'tasks.json'
+    $cliBoard = Get-Content $cliBoardPath -Raw | ConvertFrom-Json
+    $cliBoard.tasks[0].status = 'Ready'
+    [System.IO.File]::WriteAllText($cliBoardPath, ($cliBoard | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    $cliAcq = & $ps '-NoProfile' '-File' (Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1') '-HarnessDir' $cliHDir '-FailureText' 'T001: connect ECONNREFUSED 127.0.0.1:8090' '-Task' 'T001' '-EvidenceDir' (Join-Path $tmp 'ev-cli') '-SelectScript' (Join-Path $PSScriptRoot 'worker-model-select.ps1') 2>&1 | Out-String | ConvertFrom-Json
+    $cliGuardState = Join-Path $cliHDir 'dispatch-inflight.json'
+    $cliBudget = Join-Path $cliHDir 'agent-budget.json'
+    Assert 'CLI e2e: dispatch acquired in-flight + slot' ($cliAcq.actions[0].action -eq 'requeued' -and (Test-Path -LiteralPath $cliGuardState) -and @((Get-Content $cliBudget -Raw | ConvertFrom-Json).slots).Count -eq 1)
+    $cliOut = & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'block' '-Id' 'T001' '-Reason' 'T579 CLI e2e release proof' 2>&1
+    $cliExit = $LASTEXITCODE
+    Assert 'CLI e2e: harness.ps1 block succeeded' ($cliExit -eq 0) ($cliOut -join "`n")
+    Assert 'CLI e2e: real CLI clears in-flight entry' (@((Get-Content $cliGuardState -Raw | ConvertFrom-Json).inFlight).Count -eq 0)
+    Assert 'CLI e2e: real CLI frees agent-budget slot' (@((Get-Content $cliBudget -Raw | ConvertFrom-Json).slots).Count -eq 0)
+
     # (i) T579: budget-state-path consistency - recorded budgetStatePath honored
     $cState = Join-Path $tmp 'consistent\dispatch-inflight.json'
     $cBudget = Join-Path $tmp 'consistent\alt-budget.json'
@@ -158,6 +183,7 @@ try {
     Write-Host "RESULTS: $pass passed, $fail failed"
     if ($fail -gt 0) { exit 1 }
 } finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item Env:\AGENT_BUDGET_GATE_VERDICT_FIXTURE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

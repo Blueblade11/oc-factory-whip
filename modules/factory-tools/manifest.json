@@ -119,7 +119,7 @@
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
                       "dest":  "tools/duplicate-dispatch-guard-tests.ps1",
-                      "sha256":  "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
+                      "sha256":  "A3AF9373145C26AF861878312D9021C4264D952952263935A88E4E0C51093B42"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard.ps1",
