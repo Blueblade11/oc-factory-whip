@@ -31,8 +31,11 @@ $policy = @{
 [System.IO.File]::WriteAllText($policyPath, $policy)
 
 $statePath = Join-Path $work 'budget-state.json'
+$ledgerPath = Join-Path $work 'paid-spend-ledger.json'
 $dbPath = Join-Path $work 'opencode.db'
-$nowMs = 1776816000000 # fixed epoch ms (2026-04-22T00:00:00Z)
+# T1105: daily budget is a UTC-day window; place fixture messages at 00:59:59Z
+# (same UTC day as $nowMs) so the day query sees them while watchdog 24h still does.
+$nowMs = 1776819600000 # fixed epoch ms (2026-04-22T01:00:00Z)
 
 # --- fixture DB helper (python) ---
 $mkDb = Join-Path $work 'mkdb.py'
@@ -73,7 +76,7 @@ function New-TestDb {
 
 # --- T01: guard blocks restricted model (vercel 1214) ---
 New-TestDb -Cost 0.0 -MedianPrompt 1000 -Calls 1
-$r = & $guardScript -Mode guard -Model 'vercel/deepseek/deepseek-v4.1-flash-1214#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'vercel/deepseek/deepseek-v4.1-flash-1214#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T01 restricted vercel-1214 exits 1' ($exit -eq 1) "exit=$exit"
@@ -81,7 +84,7 @@ Assert 'T01 blocked' ($obj.allowed -eq $false)
 Assert 'T01 reason restricted_paid_route' ($obj.blocked_by -eq 'restricted_paid_route') "blocked_by=$($obj.blocked_by)"
 
 # --- T02: guard blocks restricted model (commandcode flash-fast) ---
-$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash-fast#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash-fast#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T02 restricted flash-fast exits 1' ($exit -eq 1) "exit=$exit"
@@ -89,7 +92,7 @@ Assert 'T02 blocked' ($obj.allowed -eq $false)
 Assert 'T02 reason restricted_paid_route' ($obj.blocked_by -eq 'restricted_paid_route') "blocked_by=$($obj.blocked_by)"
 
 # --- T03: guard allows non-restricted model ---
-$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T03 non-restricted exits 0' ($exit -eq 0) "exit=$exit out=$r"
@@ -97,7 +100,7 @@ Assert 'T03 allowed' ($obj.allowed -eq $true)
 
 # --- T04: guard blocks on daily budget exceeded ---
 New-TestDb -Cost 6.0 -MedianPrompt 1000 -Calls 2
-$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -PolicyPath $policyPath -StatePath $statePath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T04 daily budget exits 1' ($exit -eq 1) "exit=$exit"
@@ -120,7 +123,7 @@ $policySession = @{
 $policySessionPath = Join-Path $work 'policy-session.json'
 [System.IO.File]::WriteAllText($policySessionPath, $policySession)
 New-TestDb -Cost 2.0 -MedianPrompt 1000 -Calls 2 -SessionId 'ses_budget'
-$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -SessionId 'ses_budget' -PolicyPath $policySessionPath -StatePath (Join-Path $work 'state2.json') -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -SessionId 'ses_budget' -PolicyPath $policySessionPath -StatePath (Join-Path $work 'state2.json') -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T05 session budget exits 1' ($exit -eq 1) "exit=$exit out=$r"
@@ -131,7 +134,7 @@ $stateTaskPath = Join-Path $work 'state-task.json'
 $taskState = @{ schema_version = '1.0'; tasks = @{ 'T920' = @{ cost_usd = 2.0; updated_at = '2026-12-26T00:00:00Z' } }; sessions = @{} } | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText($stateTaskPath, $taskState)
 New-TestDb -Cost 0.0 -MedianPrompt 1000 -Calls 1
-$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -TaskId 'T920' -PolicyPath $policyPath -StatePath $stateTaskPath -DbPath $dbPath -NowMs $nowMs -Json 2>&1 | Out-String
+$r = & $guardScript -Mode guard -Model 'commandcode/deepseek/deepseek-v4.1-flash#low' -TaskId 'T920' -PolicyPath $policyPath -StatePath $stateTaskPath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T06 task budget exits 1' ($exit -eq 1) "exit=$exit out=$r"
@@ -139,7 +142,7 @@ Assert 'T06 blocked task_budget_exceeded' ($obj.blocked_by -eq 'task_budget_exce
 
 # --- T07: watchdog ALERT on cost ---
 New-TestDb -Cost 7.5 -MedianPrompt 1000 -Calls 3
-$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -Hours 24 -Json 2>&1 | Out-String
+$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Hours 24 -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T07 watchdog cost ALERT exit 1' ($exit -eq 1) "exit=$exit"
@@ -148,7 +151,7 @@ Assert 'T07 alerts mention cost' ((@($obj.alerts) -join ' ') -match 'cost') "ale
 
 # --- T08: watchdog ALERT on median prompt size ---
 New-TestDb -Cost 1.0 -MedianPrompt 200000 -Calls 3
-$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -Hours 24 -Json 2>&1 | Out-String
+$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Hours 24 -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T08 watchdog median ALERT exit 1' ($exit -eq 1) "exit=$exit"
@@ -157,7 +160,7 @@ Assert 'T08 alerts mention median' ((@($obj.alerts) -join ' ') -match 'median') 
 
 # --- T09: watchdog OK under thresholds ---
 New-TestDb -Cost 1.0 -MedianPrompt 10000 -Calls 3
-$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -Hours 24 -Json 2>&1 | Out-String
+$r = & $guardScript -Mode watchdog -PolicyPath $policyPath -DbPath $dbPath -NowMs $nowMs -LedgerPath $ledgerPath -Hours 24 -Json 2>&1 | Out-String
 $exit = $LASTEXITCODE
 $obj = $r | ConvertFrom-Json
 Assert 'T09 watchdog OK exit 0' ($exit -eq 0) "exit=$exit out=$r"
@@ -208,7 +211,7 @@ $selPolicy = @{
 } | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText($selPolicyPath, $selPolicy)
 
-$selOut = & $selectScript -Depth 1 -NoCategoryBuckets -RegistryDir $regDir -HostProfilePath $hpPath -Now '2026-12-26T12:00:00Z' -SkipLocalProbe -NoRotationAdvance -RotationStatePath (Join-Path $work 'rot.json') -CooldownStatePath (Join-Path $work 'cool.json') -ProviderHealthStatePath (Join-Path $work 'ph.json') -PaidRoutingPolicyPath $selPolicyPath -PaidRoutingStatePath $statePath -PaidRoutingDbPath $dbPath -PaidRoutingNowMs $nowMs 2>&1 | Out-String
+$selOut = & $selectScript -Depth 1 -NoCategoryBuckets -RegistryDir $regDir -HostProfilePath $hpPath -Now '2026-12-26T12:00:00Z' -SkipLocalProbe -NoRotationAdvance -RotationStatePath (Join-Path $work 'rot.json') -CooldownStatePath (Join-Path $work 'cool.json') -ProviderHealthStatePath (Join-Path $work 'ph.json') -PaidRoutingPolicyPath $selPolicyPath -PaidRoutingStatePath $statePath -PaidRoutingDbPath $dbPath -PaidRoutingNowMs $nowMs -PaidSpendLedgerPath $ledgerPath 2>&1 | Out-String
 $selExit = $LASTEXITCODE
 $sel = $null
 try { $sel = $selOut | ConvertFrom-Json } catch { }
