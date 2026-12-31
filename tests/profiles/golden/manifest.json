@@ -3,7 +3,7 @@
   "hashAlgorithm": "SHA-256 over UTF-8 (no BOM) text with LF line endings",
   "profile": {
     "file": "config/profiles/legacy-basalt.json",
-    "sha256": "2DFFF84DFBBA6BF647D45147D258DDAAE687147D211F165CEAC7AEE53C05892A"
+    "sha256": "0EF2EE1EB5EDDCE30E4A95416EDED1F24BCD7D364B9E0B6258173E58D2E25227"
   },
   "redactionRules": [
     {

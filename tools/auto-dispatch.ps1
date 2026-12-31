@@ -19,9 +19,16 @@
     Completed/Verified/Blocked/Failed are excluded), so a task is never
     double-dispatched.
 
+    T407 (#499): the plan also carries `hung_worker_preflight`, a report-only,
+    deterministic-only advisory from the hung-worker scanner (stuck-risk
+    suspects + recommended next actions for the orchestrator). It never blocks
+    a ticket, never mutates state, never kills/interrupts anything and is not
+    coupled to rate-limit cooldown state.
+
     Canonical manifest JSON is compact, LF-only, UTF-8 without BOM, so PS 5.1
     and PS 7 produce byte-identical output for identical input (-Now freezes the
-    timestamp, -SkipGate removes host-load variance).
+    timestamp, -SkipGate removes host-load variance, -SkipHungPreflight skips
+    the advisory scan).
 #>
 [CmdletBinding()]
 param(
@@ -31,7 +38,8 @@ param(
     [switch]$DryRun,
     [string]$HarnessDir = $null,
     [string]$Now = $null,
-    [switch]$SkipGate
+    [switch]$SkipGate,
+    [switch]$SkipHungPreflight
 )
 
 $ErrorActionPreference = 'Stop'
@@ -275,6 +283,199 @@ function Invoke-AdDispatchGateFast {
     return 'GO'
 }
 
+function Get-AdHungPreflightScannerPath {
+    # T407 (#499): locate the report-only hung-worker scanner. Live installs ship
+    # it at tools/hung-worker-scanner.ps1; checkouts keep the canonical source in
+    # the factory-tools module tree (installed to tools/ on deploy).
+    param([string]$RepoRoot)
+    foreach ($c in @(
+            (Join-Path $RepoRoot 'tools\hung-worker-scanner.ps1'),
+            (Join-Path $RepoRoot 'modules\factory-tools\tools\hung-worker-scanner.ps1'))) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+function New-AdHungPreflightAdvisory {
+    param([string]$Status = 'unavailable', [string]$ErrorText = $null)
+    return [ordered]@{
+        mode                = 'report-only'
+        status              = $Status
+        verdict             = $null
+        suspects            = @()
+        findings            = @()
+        recommended_actions = @('observe')
+        decision_required   = $false
+        auto_action         = $false
+        error               = $ErrorText
+        boundary            = [ordered]@{
+            report_only         = $true
+            board_mutation      = $false
+            budget_mutation     = $false
+            journal_mutation    = $false
+            session_interrupt   = $false
+            process_termination = $false
+            cooldown_coupling   = $false
+        }
+    }
+}
+
+function Get-AdHungPreflightActions {
+    # T407 (#499): deterministic advisory-only next-step labels (T396 safe action
+    # vocabulary). These are recommendations for the orchestrator, never an
+    # automatic action.
+    param([string[]]$FindingCodes = @(), [int]$SuspectCount = 0)
+    $actions = New-Object 'System.Collections.Generic.List[string]'
+    $codes = @($FindingCodes)
+    if ($SuspectCount -le 0 -and $codes.Count -eq 0) {
+        $actions.Add('observe') | Out-Null
+        return $actions.ToArray()
+    }
+    if (@($codes | Where-Object { $_ -in @('task-stale-claim', 'task-no-worker-pid') }).Count -gt 0) {
+        if (-not $actions.Contains('harness-reap-eligible')) { $actions.Add('harness-reap-eligible') | Out-Null }
+    }
+    if (@($codes | Where-Object { $_ -in @('budget-slot-lease-expired', 'budget-slot-orphan-task', 'budget-slot-no-task') }).Count -gt 0) {
+        if (-not $actions.Contains('budget-reap-expired')) { $actions.Add('budget-reap-expired') | Out-Null }
+    }
+    if (@($codes | Where-Object { $_ -in @('task-slot-mismatch', 'task-slot-missing', 'task-slot-unlinked', 'board-duplicate-task-id', 'budget-duplicate-top-level-slot', 'budget-slot-task-not-active') }).Count -gt 0) {
+        if (-not $actions.Contains('ask-orchestrator')) { $actions.Add('ask-orchestrator') | Out-Null }
+    }
+    if ($actions.Count -eq 0) { $actions.Add('manual-review') | Out-Null }
+    $actions.Sort([System.StringComparer]::Ordinal)
+    return $actions.ToArray()
+}
+
+function Invoke-AdHungWorkerPreflight {
+    # T407 (#499): advisory/report-only hung-worker preflight for the auto-dispatch
+    # plan. Runs the scanner's deterministic mode only (no process snapshot, no
+    # heuristic live signals), read-only, and fail-soft: missing inputs or a
+    # scanner error only change the advisory status - they never throw, never
+    # block a ticket and never touch the dispatch gate. The orchestrator decides
+    # the next step (existing harness reap, budget reap, or ask the owner);
+    # nothing here kills processes, interrupts sessions or reads or writes
+    # rate-limit cooldown state.
+    param(
+        [string]$RepoRoot = '',
+        [string]$HarnessDir = '',
+        [string]$TasksPath = '',
+        [string]$JournalPath = '',
+        [string]$BudgetPath = '',
+        [string]$Now = '',
+        [switch]$Skip
+    )
+    if ($Skip) {
+        $a = New-AdHungPreflightAdvisory -Status 'skipped' -ErrorText 'preflight skipped by caller'
+        return $a
+    }
+    if (-not $RepoRoot) { $RepoRoot = Get-AdRepoRoot }
+    $scannerPath = Get-AdHungPreflightScannerPath -RepoRoot $RepoRoot
+    if (-not $scannerPath) {
+        return (New-AdHungPreflightAdvisory -Status 'unavailable' -ErrorText 'hung-worker scanner not found')
+    }
+    if (-not $TasksPath) {
+        if (-not $HarnessDir) {
+            return (New-AdHungPreflightAdvisory -Status 'skipped' -ErrorText 'no harness directory supplied')
+        }
+        $TasksPath = Join-Path $HarnessDir 'tasks.json'
+    }
+    if (-not $JournalPath) {
+        if ($HarnessDir) { $JournalPath = Join-Path $HarnessDir 'journal.jsonl' }
+        else { $JournalPath = Join-Path (Split-Path -Parent $TasksPath) 'journal.jsonl' }
+    }
+    if (-not $BudgetPath) { $BudgetPath = Get-AdAgentBudgetStatePath }
+
+    $scan = $null
+    try {
+        # Child scriptblock scope: the scanner's param() block must not clobber
+        # auto-dispatch variables, and our own arguments must survive the
+        # dot-source (its param() defaults would otherwise shadow same-named
+        # locals), so bind them to private names before dot-sourcing. The
+        # scanner's main block is skipped because it is dot-sourced here.
+        $scan = & {
+            $__adScannerPath = $scannerPath
+            $__adHarnessDir = $HarnessDir
+            $__adTasksPath = $TasksPath
+            $__adJournalPath = $JournalPath
+            $__adBudgetPath = $BudgetPath
+            $__adNow = $Now
+            . $__adScannerPath
+            Get-HungWorkerScan -HarnessDir $__adHarnessDir -TasksPath $__adTasksPath -JournalPath $__adJournalPath -BudgetPath $__adBudgetPath -Now $__adNow
+        }
+    }
+    catch {
+        return (New-AdHungPreflightAdvisory -Status 'unavailable' -ErrorText ([string]$_.Exception.Message))
+    }
+    if ($null -eq $scan -or $null -eq $scan.summary) {
+        return (New-AdHungPreflightAdvisory -Status 'unavailable' -ErrorText 'scanner produced no report')
+    }
+
+    # Deterministic-only projection. Strings/ints/bools only, so PS 5.1 and PS 7
+    # emit byte-identical canonical JSON for the same inputs.
+    $suspects = @()
+    foreach ($s in @($scan.suspects)) {
+        if ($null -eq $s) { continue }
+        if ([string]$s.confidence -ne 'deterministic') { continue }
+        $suspects += [ordered]@{
+            task     = [string]$s.task
+            severity = [string]$s.severity
+            reasons  = @($s.reasons | ForEach-Object { [string]$_ })
+        }
+    }
+    $findings = @()
+    $codeList = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($f in @($scan.findings)) {
+        if ($null -eq $f) { continue }
+        if ([string]$f.confidence -ne 'deterministic') { continue }
+        if ([string]$f.severity -eq 'info') { continue }
+        $code = [string]$f.code
+        if (-not $codeList.Contains($code)) { $codeList.Add($code) }
+        $findings += [ordered]@{
+            code     = $code
+            severity = [string]$f.severity
+            task     = [string]$f.task
+            slot     = [string]$f.slot
+            message  = [string]$f.message
+        }
+    }
+    $actions = @(Get-AdHungPreflightActions -FindingCodes @($codeList.ToArray()) -SuspectCount $suspects.Count)
+
+    $scannerVerdict = [string]$scan.summary.verdict
+    $status = 'ok'
+    if ($suspects.Count -gt 0) { $status = 'stuck-risk' }
+    elseif ($scannerVerdict -eq 'input-error') { $status = 'input-error' }
+    elseif ($scannerVerdict -eq 'attention') { $status = 'attention' }
+
+    $inputErrors = @($scan.summary.input_errors | ForEach-Object { [string]$_ })
+    $advisory = [ordered]@{
+        mode                = 'report-only'
+        status              = $status
+        verdict             = $scannerVerdict
+        suspects            = $suspects
+        findings            = $findings
+        summary             = [ordered]@{
+            active_tasks         = [int]$scan.summary.active_tasks
+            budget_slots         = [int]$scan.summary.budget_slots
+            expired_budget_slots = [int]$scan.summary.expired_budget_slots
+            orphan_budget_slots  = [int]$scan.summary.orphan_budget_slots
+            suspects             = $suspects.Count
+        }
+        recommended_actions = $actions
+        decision_required   = ($suspects.Count -gt 0)
+        auto_action         = $false
+        error               = $(if ($inputErrors.Count -gt 0) { ($inputErrors -join '; ') } else { $null })
+        boundary            = [ordered]@{
+            report_only         = $true
+            board_mutation      = $false
+            budget_mutation     = $false
+            journal_mutation    = $false
+            session_interrupt   = $false
+            process_termination = $false
+            cooldown_coupling   = $false
+        }
+    }
+    return $advisory
+}
+
 function Get-AdTaskBrief {
     param($Task)
     $lines = @()
@@ -324,7 +525,8 @@ function Get-AutoDispatchPlan {
       generated_at / paused / pin_violation / health_refuse / health_note /
       in_flight / max_parallel / slots / gate_verdict / dispatch_gate /
       dispatch_gate_verdict / tasks[] (id, title, agent, priority, deps,
-      file_claims, model_hint, gate_verdict).
+      file_claims, model_hint, gate_verdict, weight_class, weight) /
+      hung_worker_preflight (report-only advisory, T407/#499).
     Never mutates State or writes files.
     #>
     [CmdletBinding()]
@@ -333,7 +535,8 @@ function Get-AutoDispatchPlan {
         [string]$HarnessDir = $null,
         [int]$Count = 0,
         [string]$Now = $null,
-        [switch]$SkipGate
+        [switch]$SkipGate,
+        [switch]$SkipHungPreflight
     )
     if ($null -eq $State -and $HarnessDir) { $State = Read-AdState -HDir $HarnessDir }
     if ($null -eq $State) { throw 'Get-AutoDispatchPlan requires -State or -HarnessDir' }
@@ -465,6 +668,18 @@ function Get-AutoDispatchPlan {
     else { $gateVerdict = 'GO' }
 
     if (-not $Now) { $Now = (Get-Date).ToUniversalTime().ToString('o') }
+
+    # T407 (#499): advisory/report-only hung-worker preflight. Recorded in the
+    # plan so the orchestrator can review deterministic stuck-risk evidence and
+    # decide (harness reap / budget reap / ask owner). It never blocks a ticket,
+    # never mutates state and is not coupled to rate-limit cooldown state.
+    $hungPreflight = Invoke-AdHungWorkerPreflight `
+        -RepoRoot $repoRoot `
+        -HarnessDir ([string]$HarnessDir) `
+        -BudgetPath (Get-AdAgentBudgetStatePath) `
+        -Now $Now `
+        -Skip:$SkipHungPreflight
+
     return [ordered]@{
         generated_at          = $Now
         paused                = [bool]$paused
@@ -478,6 +693,7 @@ function Get-AutoDispatchPlan {
         dispatch_gate         = $gateVerdict
         dispatch_gate_verdict = $gateVerdict
         tasks                 = @($entries)
+        hung_worker_preflight = $hungPreflight
     }
 }
 
@@ -502,7 +718,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $hd = $HarnessDir
     if (-not $hd) { $hd = Join-Path $Project '.harness' }
     $state = Read-AdState -HDir $hd
-    $plan = Get-AutoDispatchPlan -State $state -HarnessDir $hd -Now $Now -SkipGate:$SkipGate
+    $plan = Get-AutoDispatchPlan -State $state -HarnessDir $hd -Now $Now -SkipGate:$SkipGate -SkipHungPreflight:$SkipHungPreflight
 
     $emitDispatch = ($Dispatch -and -not $DryRun -and $plan.gate_verdict -ne 'HOLD')
     if ($emitDispatch) {
@@ -520,13 +736,16 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
         }
         $out = [ordered]@{
-            dispatch_directives = @($directives)
-            gate_verdict        = $plan.gate_verdict
-            count               = $directives.Count
+            dispatch_directives   = @($directives)
+            gate_verdict          = $plan.gate_verdict
+            count                 = $directives.Count
+            hung_worker_preflight = $plan.hung_worker_preflight
         }
         if ($Json) { Write-Output (ConvertTo-AdCanonicalJson -Obj $out) }
         else {
             Write-Output "Dispatch directives: $($directives.Count) (gate=$($plan.gate_verdict))"
+            Write-Output ("Hung-worker preflight (advisory): status={0} suspects={1} actions={2} auto_action=false" -f `
+                $plan.hung_worker_preflight.status, @($plan.hung_worker_preflight.suspects).Count, (@($plan.hung_worker_preflight.recommended_actions) -join ','))
             foreach ($d in $directives) {
                 Write-Output "=== $($d.id) agent=$($d.agent) model=$($d.model) ==="
                 Write-Output $d.brief
@@ -538,6 +757,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         else {
             Write-Output "Auto-dispatch plan: $(@($plan.tasks).Count) task(s) (gate=$($plan.gate_verdict), paused=$($plan.paused), slots=$($plan.slots))"
             foreach ($e in @($plan.tasks)) { Write-Output "  $($e.id) [$($e.agent)] p=$($e.priority) model=$($e.model_hint)" }
+            Write-Output ("Hung-worker preflight (advisory): status={0} suspects={1} actions={2} auto_action=false" -f `
+                $plan.hung_worker_preflight.status, @($plan.hung_worker_preflight.suspects).Count, (@($plan.hung_worker_preflight.recommended_actions) -join ','))
+            foreach ($s in @($plan.hung_worker_preflight.suspects)) {
+                Write-Output "  stuck-risk $($s.task) [$($s.severity)] reasons=$(@($s.reasons) -join ',')"
+            }
         }
         if ($Dispatch -and -not $DryRun -and $plan.gate_verdict -eq 'HOLD') { Write-Output 'Dispatch withheld: gate HOLD (paused/pin/health/host load).' }
     }

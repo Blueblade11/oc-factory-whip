@@ -199,18 +199,6 @@
           "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
         },
         {
-          "model": "basalt/qwen4-workers",
-          "provider": "basalt",
-          "variants": [
-            "low",
-            "medium",
-            "high"
-          ],
-          "default_variant": "low",
-          "source_url": "local basalt catalog",
-          "note": "low thinking default (T915/#832 owner directive 2026-12-26: low/none for all models; raise only when owner directs); single-model residency degrades per dispatch"
-        },
-        {
           "model": "llama-local/qwen3.5-4b",
           "provider": "llama-local",
           "variants": [
@@ -255,6 +243,10 @@
       {
         "model": "opencode-go/hy4-flash",
         "reason": "Owner directive 2026-12-30: remove hy4-flash (opencode-go) from subagent dispatch rotation. Repeated 429/rate-limit errors across verifier and implementer dispatches (T1084, T1087, T1091, T1092 verifiers errored 'Rate limit exceeded'); excluded from worker-model-select rotation/fallback until owner re-enables. Catalog entry and free-bucket eligibility unchanged."
+      },
+      {
+        "model": "basalt/qwen4-workers",
+        "reason": "D-247 OBSOLETE (owner directive 2026-12-30; T1110/#1086): basalt/qwen4-workers is obsolete - never dispatch to it; use the resident basalt/qwen4-local. Removed from the LOCAL bucket and quarantined from worker-model-select rotation/fallback."
       }
     ]
   }
