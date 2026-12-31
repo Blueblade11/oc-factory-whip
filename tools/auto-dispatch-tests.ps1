@@ -217,7 +217,7 @@ try {
     }
     $st10 | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $p10 -Encoding UTF8
     # Pin model hint to a remote model so classifier isn't forced heavy by local-model locality.
-    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'opencode-go/kimi-k2.5' }
+    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'demo-provider/remote-model' }
     # Mock gate: HOLD heavy, GO light (class-aware per-ticket).
     function Invoke-AdDispatchGateFast {
         param([string]$RepoRoot,[string]$RequestedModel='',[string]$RequestedProvider='',[string]$TaskJson='',[string]$ModelLocalityJson='',[string]$Agent='',[string]$TaskKind='',[string]$Locality='')

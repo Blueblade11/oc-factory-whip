@@ -9,7 +9,7 @@ $hDir = Join-Path $tmp '.harness'
 New-Item -ItemType Directory -Force -Path $hDir | Out-Null
 
 $accept = '1. Bounded rendering active + last 20 completed; 2. Issue #667 maps to board T511; stage implementation: PASS'
-$hardRule = 'Hard rule: never modify C:\Users\<user>\.config\opencode\** or touch Basalt-Ada; fail closed on OWNER-CONFLICT.'
+$hardRule = 'Hard rule: never modify protected user config files or touch the local inference service; fail closed on OWNER-CONFLICT.'
 $cmdLine = 'pwsh tools/context-compiler.ps1 -Id T511 -NoIssue'
 $gitId = 'Blueblade11/oc-factory-whip @ origin/main commit 28ebdc08 (OscarOcHarness issue #667)'
 $board = [ordered]@{

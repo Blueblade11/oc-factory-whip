@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Unit tests for tools/worker-dispatch-retry.ps1 (T332 / #400).
     Hermetic fixtures only; PS 7 + Windows PowerShell 5.1.
@@ -7,6 +7,17 @@
 param()
 $ErrorActionPreference = 'Stop'
 $retryScript = Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'
+# Host identity fixture values come from tests/fixtures/host-adapter.json (T360 / #441).
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$remoteProvider = [string]$hostAdapter.providers.remote
+$localProvider = [string]$hostAdapter.providers.localGpu
+$localModelFull = [string]$hostAdapter.models.localGpu
+$localModelId = ($localModelFull -split '/')[-1]
+$freeModel = [string]$hostAdapter.models.remoteFree
+$residentProvider = [string]$hostAdapter.providers.resident
+$residentModel = [string]$hostAdapter.models.resident
 $pass = 0; $fail = 0
 function Assert { param([string]$Name, [bool]$Cond, [string]$Detail = '')
     if ($Cond) { $script:pass++; Write-Host "  PASS  $Name" }
@@ -31,9 +42,9 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 $now0 = '2026-12-22T14:00:00Z'
 $regDir = Join-Path $work 'reg'
 New-Item -ItemType Directory -Force -Path $regDir | Out-Null
-$infReg = '{ "schema_version":"1.0","retrieved_at":"' + $now0 + '","max_age_days":7,"entries":[' +
-    '{ "model_id":"free-a","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now0 + '" },' +
-    '{ "model_id":"free-b","provider":"opencode-go","eligibility_status":"eligible","last_verified_at":"' + $now0 + '" } ] }'
+$infReg = ('{ "schema_version":"1.0","retrieved_at":"' + $now0 + '","max_age_days":7,"entries":[' +
+    '{ "model_id":"free-a","provider":"__REMOTE__","eligibility_status":"eligible","last_verified_at":"' + $now0 + '" },' +
+    '{ "model_id":"free-b","provider":"__REMOTE__","eligibility_status":"eligible","last_verified_at":"' + $now0 + '" } ] }').Replace('__REMOTE__', $remoteProvider)
 [System.IO.File]::WriteAllText((Join-Path $regDir 'infinite-quota-registry.json'), $infReg)
 [System.IO.File]::WriteAllText((Join-Path $regDir 'cheaper-models-audit.json'), '{ "schema_version":"1.0","audit_at":"' + $now0 + '","max_age_days":7,"top_three":[] }')
 # Hermetic dispatch-gate verdict fixture for the always-on D-224 guard's budget acquire (T503/T541 pattern)
@@ -79,7 +90,7 @@ Write-Host 'T332 tests:'
 # --- 1. Classification (structured + text) ---
 $h1 = New-HarnessFixture 'h1'
 $p1 = Base-Params $h1 $now0 'c'
-$errObj = '{ "status": 502, "type": "provider.transport", "message": "Bad Gateway from upstream", "providerID": "llama-local" }'
+$errObj = '{ "status": 502, "type": "provider.transport", "message": "Bad Gateway from upstream", "providerID": "__LOCAL__" }'.Replace('__LOCAL__', $localProvider)
 $r = & $retryScript @p1 -ErrorJson $errObj -Task 'T501' -DryRun 2>&1 | ConvertFrom-Json
 Assert 'structured 5xx classified provider.transport' ($r.classifications.'provider.transport' -eq 1) ($r | ConvertTo-Json -Depth 5)
 $cases = @(
@@ -115,7 +126,7 @@ for ($attempt = 1; $attempt -le 5; $attempt++) {
     $qObj = if (Test-Path -LiteralPath $qFile) { Read-Json $qFile } else { [ordered]@{ schema_version = '1.0'; entries = @() } }
     $entries = New-Object System.Collections.Generic.List[object]
     if ($qObj.entries) { foreach ($e in @($qObj.entries)) { if ($e.task -ne 'T501') { $entries.Add($e) } } }
-    $entries.Add([ordered]@{ task = 'T501'; retry_key = "T501|$attempt"; state = 'dispatched'; attempts = $attempt; failures = $attempt; next_retry_at = $nowIso; backoff_seconds = $expectedBackoff[$attempt-1]; failed_provider = 'llama-local'; classification = 'provider.transport' })
+    $entries.Add([ordered]@{ task = 'T501'; retry_key = "T501|$attempt"; state = 'dispatched'; attempts = $attempt; failures = $attempt; next_retry_at = $nowIso; backoff_seconds = $expectedBackoff[$attempt-1]; failed_provider = $localProvider; classification = 'provider.transport' })
     Write-Json $qFile ([ordered]@{ schema_version = '1.0'; updated_at = $nowIso; max_retries = 5; entries = @($entries.ToArray()) })
     $clock = $clock.AddMinutes(20)
 }
@@ -127,12 +138,12 @@ Assert '6th transport attempt exceeds max retries (exhausted)' ($r6.actions[0].a
 $h3 = New-HarnessFixture 'h3'
 $p3 = Base-Params $h3 $now0 'e'
 $econn = 'T501: connect ECONNREFUSED 127.0.0.1:8090'
-$r3 = & $retryScript @p3 -FailureText $econn -FailedModel 'llama-local/qwen3.5-4b' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r3 = & $retryScript @p3 -FailureText $econn -FailedModel $localModelFull -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 $a3 = @($r3.actions)[0]
 Assert 'ECONNREFUSED re-queues Ready task' ($a3.action -eq 'requeued' -and $a3.task -eq 'T501') ($a3 | ConvertTo-Json -Compress)
 Assert 'bounded backoff = 30s -> 14:00:30Z' ([int]$a3.backoff_seconds -eq 30 -and (IsoStr $a3.next_retry_at) -eq '2026-12-22T14:00:30Z') ("got=$($a3.backoff_seconds) $($a3.next_retry_at)")
-Assert 're-select excludes failed provider llama-local' ($a3.selected_model -notmatch '^llama-local/' -and (@($a3.fallback_chain) -join ',') -notmatch 'llama-local') ($a3 | ConvertTo-Json -Compress)
-Assert 're-select chose a healthy model' ($a3.selected_model -match '^opencode-go/|^basalt/') ("got=$($a3.selected_model)")
+Assert 're-select excludes failed local provider' ($a3.selected_model -notmatch ('^' + [regex]::Escape($localProvider) + '/') -and (@($a3.fallback_chain) -join ',') -notmatch [regex]::Escape($localProvider)) ($a3 | ConvertTo-Json -Compress)
+Assert 're-select chose a healthy model' ($a3.selected_model -match ('^' + [regex]::Escape($remoteProvider) + '/|^' + [regex]::Escape($residentProvider) + '/')) ("got=$($a3.selected_model)")
 Assert 'circuit state recorded transport failure' ($a3.circuit.consecutive_transport_failures -eq 1 -and $a3.circuit.circuit_open -eq $false) ($a3.circuit | ConvertTo-Json -Compress)
 $queue3 = Read-Json $p3['RetryStatePath']
 Assert 'queue holds exactly one entry' (@($queue3.entries).Count -eq 1)
@@ -144,7 +155,7 @@ $evObj = Read-Json $a3.evidence
 Assert 'evidence contains classification + selection' ($evObj.decision.classification -eq 'provider.transport' -and $evObj.decision.selected_model -eq $a3.selected_model)
 
 # idempotent repeat of the exact same failure (same in-flight dispatch -> guard refuses duplicate)
-$r3b = & $retryScript @p3 -FailureText $econn -FailedModel 'llama-local/qwen3.5-4b' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r3b = & $retryScript @p3 -FailureText $econn -FailedModel $localModelFull -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 $queue3b = Read-Json $p3['RetryStatePath']
 $journal3b = @(Get-Content -LiteralPath (Join-Path $h3 'journal.jsonl') -Encoding UTF8)
 Assert 'repeat failure is idempotent (guard duplicate-refused or already-queued)' (@($r3b.actions)[0].action -in @('duplicate-refused','already-queued'))
@@ -153,17 +164,17 @@ Assert 'no duplicate journal audit line' ($journal3b.Count -eq 2)
 
 # second distinct failure opens provider circuit (2 consecutive within 5 min)
 $p3b = Base-Params $h3 '2026-12-22T14:02:00Z' 'e2'
-$r3c = & $retryScript @p3b -FailureText 'T502: connect ECONNREFUSED 127.0.0.1:8090 second' -FailedModel 'llama-local/qwen3.5-4b' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r3c = & $retryScript @p3b -FailureText 'T502: connect ECONNREFUSED 127.0.0.1:8090 second' -FailedModel $localModelFull -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 Assert 'AwaitingVerification task re-queued on distinct failure' (@($r3c.actions | Where-Object { $_.task -eq 'T502' -and $_.action -eq 'requeued' }).Count -eq 1)
 Assert '2 consecutive transport failures open provider circuit' (@($r3c.actions | Where-Object { $_.circuit -and $_.circuit.circuit_open -eq $true }).Count -eq 1) ($r3c.actions | ConvertTo-Json -Depth 6)
 $health3 = Read-Json $p3b['HealthStatePath']
-Assert 'health state has llama-local circuit_open=true' ($health3.providers.'llama-local'.circuit_open -eq $true)
-Assert 'health state preserves additive source marker' ($health3.providers.'llama-local'.source -eq 'worker-dispatch-retry')
+Assert 'health state has local provider circuit_open=true' ($health3.providers.$localProvider.circuit_open -eq $true)
+Assert 'health state preserves additive source marker' ($health3.providers.$localProvider.source -eq 'worker-dispatch-retry')
 
 # --- 4. 429 does NOT trigger provider circuit or retry queue ---
 $h4 = New-HarnessFixture 'h4'
 $p4 = Base-Params $h4 $now0 'rl'
-$r4 = & $retryScript @p4 -FailureText 'T501: HTTP 429 rate limit exceeded' -FailedModel 'opencode-go/free-a' -FailedProvider 'opencode-go' 2>&1 | ConvertFrom-Json
+$r4 = & $retryScript @p4 -FailureText 'T501: HTTP 429 rate limit exceeded' -FailedModel ($remoteProvider + '/free-a') -FailedProvider $remoteProvider 2>&1 | ConvertFrom-Json
 Assert '429 classified provider.rate-limit' ($r4.classifications.'provider.rate-limit' -eq 1)
 Assert '429 creates no transport actions' (@($r4.actions).Count -eq 0)
 Assert '429 does NOT create health/circuit state' (-not (Test-Path -LiteralPath $p4['HealthStatePath']))
@@ -175,7 +186,7 @@ Assert '429 does not double-cool via this tool' (-not (Test-Path -LiteralPath $p
 # --- 5. No duplicate dispatch: InProgress / Completed / active session ---
 $h5 = New-HarnessFixture 'h5'
 $p5 = Base-Params $h5 $now0 'g'
-$r5 = & $retryScript @p5 -FailureText 'T503: ECONNREFUSED', 'T504: ENOTFOUND' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r5 = & $retryScript @p5 -FailureText 'T503: ECONNREFUSED', 'T504: ENOTFOUND' -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 Assert 'InProgress task not re-queued' (@($r5.actions | Where-Object { $_.task -eq 'T503' -and $_.reason -eq 'task-not-retryable:InProgress' }).Count -eq 1)
 Assert 'Completed task not re-queued' (@($r5.actions | Where-Object { $_.task -eq 'T504' -and $_.reason -eq 'task-not-retryable:Completed' }).Count -eq 1)
 Assert 'no queue written for non-retryable tasks' (-not (Test-Path -LiteralPath $p5['RetryStatePath']))
@@ -194,22 +205,22 @@ $activeFixture = Join-Path $work 'active.json'
     '{"id":"ses_429","parentID":"ses_root","agent":"verifier","title":"T501 verify","time":{"updated":' + $t0 + '}} ] }')
 [System.IO.File]::WriteAllText($activeFixture, '{ "data": { "ses_active": { "type": "running" } } }')
 [System.IO.File]::WriteAllText((Join-Path $msgDir 'ses_transport.json'),
-    '{ "data": [ { "id":"m1","role":"user","parts":[{"type":"text","text":"Implement T501"}] }, { "id":"m2","role":"assistant","model":{"id":"qwen3.5-4b","providerID":"llama-local"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.transport","message":"connect ECONNREFUSED 127.0.0.1:8090"}} } ] }')
+    ('{ "data": [ { "id":"m1","role":"user","parts":[{"type":"text","text":"Implement T501"}] }, { "id":"m2","role":"assistant","model":{"id":"__LOCALID__","providerID":"__LOCAL__"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.transport","message":"connect ECONNREFUSED 127.0.0.1:8090"}} } ] }').Replace('__LOCALID__', $localModelId).Replace('__LOCAL__', $localProvider))
 [System.IO.File]::WriteAllText((Join-Path $msgDir 'ses_active.json'),
-    '{ "data": [ { "id":"m3","role":"user","parts":[{"type":"text","text":"Verify T502"}] }, { "id":"m4","role":"assistant","model":{"id":"qwen3.5-4b","providerID":"llama-local"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.transport","message":"connect ECONNREFUSED 127.0.0.1:8090"}} } ] }')
+    ('{ "data": [ { "id":"m3","role":"user","parts":[{"type":"text","text":"Verify T502"}] }, { "id":"m4","role":"assistant","model":{"id":"__LOCALID__","providerID":"__LOCAL__"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.transport","message":"connect ECONNREFUSED 127.0.0.1:8090"}} } ] }').Replace('__LOCALID__', $localModelId).Replace('__LOCAL__', $localProvider))
 [System.IO.File]::WriteAllText((Join-Path $msgDir 'ses_429.json'),
-    '{ "data": [ { "id":"m5","role":"user","parts":[{"type":"text","text":"Verify T501"}] }, { "id":"m6","role":"assistant","model":{"id":"free-a","providerID":"opencode-go"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.rate-limit","status":429,"message":"Rate limit exceeded"}} } ] }')
+    ('{ "data": [ { "id":"m5","role":"user","parts":[{"type":"text","text":"Verify T501"}] }, { "id":"m6","role":"assistant","model":{"id":"free-a","providerID":"__REMOTE__"},"retry":{"at":' + $t0 + ',"error":{"type":"provider.rate-limit","status":429,"message":"Rate limit exceeded"}} } ] }').Replace('__REMOTE__', $remoteProvider))
 $r6 = & $retryScript @p6 -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir 2>&1 | ConvertFrom-Json
 Assert 'session_message ECONNREFUSED re-queues T501' (@($r6.actions | Where-Object { $_.task -eq 'T501' -and $_.action -eq 'requeued' }).Count -eq 1) ($r6.actions | ConvertTo-Json -Depth 6)
 Assert 'active session suppresses T502 duplicate dispatch' (@($r6.actions | Where-Object { $_.reason -eq 'session-running' }).Count -eq 1)
 Assert 'session 429 stays on existing cooldown path' ($r6.classifications.'provider.rate-limit' -eq 1 -and -not (Test-Path -LiteralPath $p6['CooldownStatePath']))
-Assert 'health circuit recorded only for transport provider' ((Read-Json $p6['HealthStatePath']).providers.'llama-local'.consecutive_transport_failures -eq 1)
+Assert 'health circuit recorded only for transport provider' ((Read-Json $p6['HealthStatePath']).providers.$localProvider.consecutive_transport_failures -eq 1)
 
 # --- 7. DryRun / Diagnose read-only (zero writes) ---
 $h7 = New-HarnessFixture 'h7'
 $p7 = Base-Params $h7 $now0 'd'
 $secrets = 'T501: connect ECONNREFUSED 127.0.0.1:8090 Authorization=Bearer super-secret-value'
-$dr = & $retryScript @p7 -FailureText $secrets -FailedProvider 'llama-local' -Diagnose 2>&1 | ConvertFrom-Json
+$dr = & $retryScript @p7 -FailureText $secrets -FailedProvider $localProvider -Diagnose 2>&1 | ConvertFrom-Json
 Assert 'Diagnose enables dry_run' ($dr.dry_run -eq $true -and $dr.diagnostics -eq $true)
 Assert 'Diagnose reports planned re-queue' (@($dr.actions)[0].action -eq 'requeued' -and @($dr.actions)[0].planned -eq $true)
 $journalBefore7 = HashOf (Join-Path $h7 'journal.jsonl')
@@ -223,7 +234,7 @@ Assert 'dry-run output redacts credentials' (($dr | ConvertTo-Json -Depth 10) -n
 # --- 8. Secrets never persisted in evidence / health state ---
 $h8 = New-HarnessFixture 'h8'
 $p8 = Base-Params $h8 $now0 'sec'
-$r8 = & $retryScript @p8 -FailureText $secrets -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r8 = & $retryScript @p8 -FailureText $secrets -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 $all8 = (Get-Content -LiteralPath $p8['RetryStatePath'] -Raw) + (Get-Content -LiteralPath $p8['HealthStatePath'] -Raw) + (Get-Content -LiteralPath $r8.actions[0].evidence -Raw)
 Assert 'no credentials in retry/health/evidence files' ($all8 -notmatch 'super-secret-value')
 
@@ -231,7 +242,7 @@ Assert 'no credentials in retry/health/evidence files' ($all8 -notmatch 'super-s
 $h9 = New-HarnessFixture 'h9'
 $p9 = Base-Params $h9 $now0 'n3'
 $urlSecret = 'T501: connect ECONNREFUSED https://alice:topsecret42@127.0.0.1:8090/v1'
-$r9 = & $retryScript @p9 -FailureText $urlSecret -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r9 = & $retryScript @p9 -FailureText $urlSecret -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 $persisted9 = (Get-Content -LiteralPath $p9['RetryStatePath'] -Raw) + (Get-Content -LiteralPath $p9['HealthStatePath'] -Raw) + (Get-Content -LiteralPath $r9.actions[0].evidence -Raw)
 Assert 'URL userinfo credentials redacted in persisted state/evidence' (($persisted9 -notmatch 'topsecret42') -and ($persisted9 -match '\[REDACTED\]@'))
 
@@ -252,11 +263,11 @@ $h11 = New-HarnessFixture 'h11'
 $p11 = Base-Params $h11 $now0 'n2'
 $p11['RegistryDir'] = $regEmpty
 $cd11 = Join-Path $work 'cooldown-all.json'
-[System.IO.File]::WriteAllText($cd11, '{ "schema_version":"1.0","models":{' +
-    '"opencode-go/hy4-flash":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"},' +
-    '"basalt/qwen4-local":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"} } }')
+[System.IO.File]::WriteAllText($cd11, ('{ "schema_version":"1.0","models":{' +
+    '"__FREE__":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"},' +
+    '"__RESIDENT__":{"rate_limited_at":"' + $now0 + '","cool_off_until":"2026-12-22T15:00:00Z","source":"test"} } }').Replace('__FREE__', $freeModel).Replace('__RESIDENT__', $residentModel))
 $p11['CooldownStatePath'] = $cd11
-$r11 = & $retryScript @p11 -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider 'llama-local' 2>&1 | ConvertFrom-Json
+$r11 = & $retryScript @p11 -FailureText 'T501: connect ECONNREFUSED 127.0.0.1:8090' -FailedProvider $localProvider 2>&1 | ConvertFrom-Json
 $q11 = Read-Json $p11['RetryStatePath']
 Assert 'empty selector chain flagged escalated in decision + queue' ($r11.actions[0].escalated -eq $true -and $r11.actions[0].escalation_reason -eq 'no-healthy-candidate' -and $q11.entries[0].escalated -eq $true) ($r11.actions[0] | ConvertTo-Json -Compress)
 Assert 'escalation recorded in journal audit line' ((Get-Content -LiteralPath (Join-Path $h11 'journal.jsonl') -Tail 1) -match 'escalated=True')
@@ -294,8 +305,8 @@ function Invoke-ConcurrentPair([string]$Round, [string]$TextA, [string]$TextB) {
     $pB['SelectScript'] = $pA['SelectScript']
     $pA['FailureText'] = @($TextA)
     $pB['FailureText'] = @($TextB)
-    $pA['FailedProvider'] = 'llama-local'
-    $pB['FailedProvider'] = 'llama-local'
+    $pA['FailedProvider'] = $localProvider
+    $pB['FailedProvider'] = $localProvider
     Write-Json (Join-Path $h 'a.json') $pA
     Write-Json (Join-Path $h 'b.json') $pB
     $go = Join-Path $h 'go.flag'
@@ -344,7 +355,7 @@ Assert 'D1: concurrent writers enqueue BOTH distinct tasks with consistent journ
 
 $same = Invoke-ConcurrentPair 'conc-same' 'T801: connect ECONNREFUSED 127.0.0.1:8090' 'T801: connect ECONNREFUSED 127.0.0.1:8090'
 Assert 'D1: concurrent duplicate failure enqueues exactly one entry' ($same.exitA -eq 0 -and $same.exitB -eq 0 -and $same.ids.Count -eq 1 -and $same.ids[0] -eq 'T801' -and $same.journal_lines -eq 1) ("queue_entries=$($same.ids.Count) journal_lines=$($same.journal_lines)")
-Assert 'D1: dry-run still writes nothing under concurrent state' (& $retryScript @p7 -FailureText $urlSecret -FailedProvider 'llama-local' -DryRun | ConvertFrom-Json | ForEach-Object { $_.dry_run -eq $true }) -and ((HashOf (Join-Path $h7 'journal.jsonl')) -eq $journalBefore7)
+Assert 'D1: dry-run still writes nothing under concurrent state' (& $retryScript @p7 -FailureText $urlSecret -FailedProvider $localProvider -DryRun | ConvertFrom-Json | ForEach-Object { $_.dry_run -eq $true }) -and ((HashOf (Join-Path $h7 'journal.jsonl')) -eq $journalBefore7)
 
 Write-Host ''
 Write-Host "PASS=$pass FAIL=$fail"

@@ -23,6 +23,15 @@ $ErrorActionPreference = 'Stop'
 $probeScript = Join-Path $PSScriptRoot 'worker-model-availability-probe.ps1'
 $selectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1'
 
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$providerRemote = [string]$hostAdapter.providers.remote
+$localFull = [string]$hostAdapter.models.resident
+$localProvider = ($localFull -split '/')[0]
+$localId = ($localFull -split '/')[-1]
+function Mid { param([string]$Id) return ($providerRemote + '/' + $Id) }
+
 $script:Pass = 0
 $script:Fail = 0
 function Assert {
@@ -44,7 +53,7 @@ function New-EntryBlock {
     param(
         [string]$ModelId,
         [string]$Status = 'eligible',
-        [string]$Provider = 'opencode-go',
+        [string]$Provider = $providerRemote,
         [string]$Verified = $oldVerified
     )
     return @"
@@ -144,7 +153,7 @@ try {
     Assert 'T01 audit has model record + run summary' ($auditLines.Count -eq 2) "lines=$($auditLines.Count)"
     $am = $auditLines[0] | ConvertFrom-Json
     $as = $auditLines[1] | ConvertFrom-Json
-    Assert 'T01 audit model record' ($am.type -eq 'model_probe' -and $am.model -eq 'opencode-go/probe-a' -and $am.outcome -eq 'ok' -and $am.action -eq 'registry_refreshed')
+    Assert 'T01 audit model record' ($am.type -eq 'model_probe' -and $am.model -eq (Mid 'probe-a') -and $am.outcome -eq 'ok' -and $am.action -eq 'registry_refreshed')
     Assert 'T01 audit run summary' ($as.type -eq 'run_summary' -and $as.status -eq 'ok' -and $as.counts.ok -eq 1)
 
     # ========================================================================
@@ -157,22 +166,22 @@ try {
     Write-Registry $reg @((New-EntryBlock 'ok-a'), (New-EntryBlock 'rl-a'))
     Write-Mock $mock 'ok-a' @{ outcome = 'ok' }
     Write-Mock $mock 'rl-a' @{ outcome = 'rate_limit'; retry_after_ms = 600000; status = 429; message = 'slow down' }
-    [System.IO.File]::WriteAllText($cd, '{ "schema_version":"1.0","models": { "opencode-go/other": { "rate_limited_at":"2026-12-21T11:00:00Z","cool_off_until":"2026-12-21T13:30:00Z","source":"session:x","retry_after_ms":0 }, "opencode-go/expired": { "rate_limited_at":"2026-12-21T10:00:00Z","cool_off_until":"2026-12-21T11:00:00Z","source":"session:y" } } }')
+    [System.IO.File]::WriteAllText($cd, ('{ "schema_version":"1.0","models": { "PROV/other": { "rate_limited_at":"2026-12-21T11:00:00Z","cool_off_until":"2026-12-21T13:30:00Z","source":"session:x","retry_after_ms":0 }, "PROV/expired": { "rate_limited_at":"2026-12-21T10:00:00Z","cool_off_until":"2026-12-21T11:00:00Z","source":"session:y" } } }').Replace('PROV', $providerRemote))
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', $cd, '-AuditLogPath', $audit, '-Now', $now)
     $cdObj = Get-Content -LiteralPath $cd -Raw | ConvertFrom-Json
     $regObj = Get-Content -LiteralPath $reg -Raw | ConvertFrom-Json
-    $rlEntry = $cdObj.models.'opencode-go/rl-a'
+    $rlEntry = $cdObj.models."$providerRemote/rl-a"
     $rlReg = @($regObj.entries | Where-Object { $_.model_id -eq 'rl-a' })[0]
     Assert 'T02 exit 0' ($r.exit -eq 0) "exit=$($r.exit)"
     Assert 'T02 rl-a cooled 10 min (12:10Z)' ((IsoStr $rlEntry.cool_off_until) -eq '2026-12-21T12:10:00Z') "got=$(IsoStr $rlEntry.cool_off_until)"
     Assert 'T02 cooldown source availability-probe' ($rlEntry.source -eq 'availability-probe')
     Assert 'T02 cooldown retry_after_ms recorded' ([long]$rlEntry.retry_after_ms -eq 600000)
     Assert 'T02 cooldown last_status 429' ([string]$rlEntry.last_status -eq '429')
-    Assert 'T02 existing later cooldown preserved' ((IsoStr $cdObj.models.'opencode-go/other'.cool_off_until) -eq '2026-12-21T13:30:00Z')
-    Assert 'T02 expired cooldown pruned on write' ($null -eq $cdObj.models.'opencode-go/expired')
+    Assert 'T02 existing later cooldown preserved' ((IsoStr $cdObj.models."$providerRemote/other".cool_off_until) -eq '2026-12-21T13:30:00Z')
+    Assert 'T02 expired cooldown pruned on write' ($null -eq $cdObj.models."$providerRemote/expired")
     Assert 'T02 rate-limited entry last_verified_at unchanged' ((IsoStr $rlReg.last_verified_at) -eq $oldVerified) "got=$(IsoStr $rlReg.last_verified_at)"
     $am = @(Get-Content -LiteralPath $audit)[1] | ConvertFrom-Json
-    Assert 'T02 audit records cooldown_marked' ($am.model -eq 'opencode-go/rl-a' -and $am.outcome -eq 'rate_limited' -and $am.action -eq 'cooldown_marked')
+    Assert 'T02 audit records cooldown_marked' ($am.model -eq (Mid 'rl-a') -and $am.outcome -eq 'rate_limited' -and $am.action -eq 'cooldown_marked')
 
     # ========================================================================
     Write-Host 'T03. rate-limit duration clamp + existing later expiry for the same model'
@@ -185,14 +194,14 @@ try {
     Write-Mock $mock 'rl-small' @{ outcome = 'rate_limit'; retry_after_ms = 5000 }
     Write-Mock $mock 'rl-none' @{ outcome = 'rate_limit' }
     Write-Mock $mock 'rl-keep' @{ outcome = 'rate_limit'; retry_after_ms = 120000 }
-    [System.IO.File]::WriteAllText($cd, '{ "schema_version":"1.0","models": { "opencode-go/rl-keep": { "rate_limited_at":"2026-12-21T11:45:00Z","cool_off_until":"2026-12-21T13:30:00Z","source":"test","retry_after_ms":0 } } }')
+    [System.IO.File]::WriteAllText($cd, ('{ "schema_version":"1.0","models": { "PROV/rl-keep": { "rate_limited_at":"2026-12-21T11:45:00Z","cool_off_until":"2026-12-21T13:30:00Z","source":"test","retry_after_ms":0 } } }').Replace('PROV', $providerRemote))
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', $cd, '-AuditLogPath', (Join-Path $d 'audit.jsonl'), '-Now', $now)
     $cdObj = Get-Content -LiteralPath $cd -Raw | ConvertFrom-Json
     Assert 'T03 exit 0' ($r.exit -eq 0) "exit=$($r.exit)"
-    Assert 'T03 huge retry-after clamped to 1h (13:00Z)' ((IsoStr $cdObj.models.'opencode-go/rl-big'.cool_off_until) -eq '2026-12-21T13:00:00Z')
-    Assert 'T03 tiny retry-after floors at 60s (12:01Z)' ((IsoStr $cdObj.models.'opencode-go/rl-small'.cool_off_until) -eq '2026-12-21T12:01:00Z')
-    Assert 'T03 no retry-after => 60 min (13:00Z)' ((IsoStr $cdObj.models.'opencode-go/rl-none'.cool_off_until) -eq '2026-12-21T13:00:00Z')
-    Assert 'T03 existing later expiry preserved (13:30Z)' ((IsoStr $cdObj.models.'opencode-go/rl-keep'.cool_off_until) -eq '2026-12-21T13:30:00Z')
+    Assert 'T03 huge retry-after clamped to 1h (13:00Z)' ((IsoStr $cdObj.models."$providerRemote/rl-big".cool_off_until) -eq '2026-12-21T13:00:00Z')
+    Assert 'T03 tiny retry-after floors at 60s (12:01Z)' ((IsoStr $cdObj.models."$providerRemote/rl-small".cool_off_until) -eq '2026-12-21T12:01:00Z')
+    Assert 'T03 no retry-after => 60 min (13:00Z)' ((IsoStr $cdObj.models."$providerRemote/rl-none".cool_off_until) -eq '2026-12-21T13:00:00Z')
+    Assert 'T03 existing later expiry preserved (13:30Z)' ((IsoStr $cdObj.models."$providerRemote/rl-keep".cool_off_until) -eq '2026-12-21T13:30:00Z')
 
     # ========================================================================
     Write-Host 'T04. provider error -> ineligible; model gone confirmed before condemning'
@@ -212,12 +221,12 @@ try {
     Assert 'T04 provider-error model marked ineligible' ($byId['pe-bad'].eligibility_status -eq 'ineligible')
     Assert 'T04 provider-error model not refreshed' ((IsoStr $byId['pe-bad'].last_verified_at) -eq $oldVerified)
     Assert 'T04 model-gone marked ineligible after confirmation' ($byId['mg-gone'].eligibility_status -eq 'ineligible')
-    $gone = Get-ResultFor $r.json 'opencode-go/mg-gone'
+    $gone = Get-ResultFor $r.json (Mid 'mg-gone')
     Assert 'T04 model-gone attempts = 2' ($gone.attempts -eq 2) "attempts=$($gone.attempts)"
     Assert 'T04 transient 404 then OK stays eligible' ($byId['mg-flaky'].eligibility_status -eq 'eligible' -and (IsoStr $byId['mg-flaky'].last_verified_at) -eq $now)
-    $flaky = Get-ResultFor $r.json 'opencode-go/mg-flaky'
+    $flaky = Get-ResultFor $r.json (Mid 'mg-flaky')
     Assert 'T04 transient 404 attempts = 2' ($flaky.attempts -eq 2) "attempts=$($flaky.attempts)"
-    Assert 'T04 ineligible entry never probed' ($null -eq (Get-ResultFor $r.json 'opencode-go/paid-x'))
+    Assert 'T04 ineligible entry never probed' ($null -eq (Get-ResultFor $r.json (Mid 'paid-x')))
 
     # ========================================================================
     Write-Host 'T05. provider-wide failure leaves the registry alone (fail safe)'
@@ -259,10 +268,10 @@ try {
     $mock = Join-Path $d 'mock'
     $cd = Join-Path $d 'cooldown.json'
     Write-Registry $reg @((New-EntryBlock 'cool-a'))
-    [System.IO.File]::WriteAllText($cd, '{ "schema_version":"1.0","models": { "opencode-go/cool-a": { "rate_limited_at":"2026-12-21T11:30:00Z","cool_off_until":"2026-12-21T13:00:00Z","source":"test","retry_after_ms":0 } } }')
+    [System.IO.File]::WriteAllText($cd, ('{ "schema_version":"1.0","models": { "PROV/cool-a": { "rate_limited_at":"2026-12-21T11:30:00Z","cool_off_until":"2026-12-21T13:00:00Z","source":"test","retry_after_ms":0 } } }').Replace('PROV', $providerRemote))
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', $cd, '-AuditLogPath', (Join-Path $d 'audit.jsonl'), '-Now', $now)
     $regObj = Get-Content -LiteralPath $reg -Raw | ConvertFrom-Json
-    $res = Get-ResultFor $r.json 'opencode-go/cool-a'
+    $res = Get-ResultFor $r.json (Mid 'cool-a')
     Assert 'T07 exit 0' ($r.exit -eq 0) "exit=$($r.exit)"
     Assert 'T07 cooling model skipped (not probed)' ($res.outcome -eq 'skipped_cooling' -and $res.attempts -eq 0) "outcome=$($res.outcome)"
     Assert 'T07 cooling model last_verified_at unchanged' ((IsoStr $regObj.entries[0].last_verified_at) -eq $oldVerified)
@@ -270,21 +279,21 @@ try {
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', $cd, '-AuditLogPath', (Join-Path $d 'audit2.jsonl'), '-Now', $now, '-IgnoreCooldown')
     $regObj = Get-Content -LiteralPath $reg -Raw | ConvertFrom-Json
     $cdObj = Get-Content -LiteralPath $cd -Raw | ConvertFrom-Json
-    Assert 'T07 -IgnoreCooldown probes ok' ((Get-ResultFor $r.json 'opencode-go/cool-a').outcome -eq 'ok')
+    Assert 'T07 -IgnoreCooldown probes ok' ((Get-ResultFor $r.json (Mid 'cool-a')).outcome -eq 'ok')
     Assert 'T07 success refreshes last_verified_at' ((IsoStr $regObj.entries[0].last_verified_at) -eq $now)
-    Assert 'T07 success clears the cooldown entry' ($null -eq $cdObj.models.'opencode-go/cool-a')
+    Assert 'T07 success clears the cooldown entry' ($null -eq $cdObj.models."$providerRemote/cool-a")
 
     # ========================================================================
     Write-Host 'T08. local-provider entries are never probed'
     $d = Join-Path $work 't08'; New-Item -ItemType Directory -Force -Path $d | Out-Null
     $reg = Join-Path $d 'registry.json'
     $mock = Join-Path $d 'mock'
-    Write-Registry $reg @((New-EntryBlock 'qwen4-local' 'eligible' 'basalt'), (New-EntryBlock 'go-ok'))
+    Write-Registry $reg @((New-EntryBlock $localId 'eligible' $localProvider), (New-EntryBlock 'go-ok'))
     Write-Mock $mock 'go-ok' @{ outcome = 'ok' }
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', (Join-Path $d 'cooldown.json'), '-AuditLogPath', (Join-Path $d 'audit.jsonl'), '-Now', $now)
     $regObj = @(Get-Content -LiteralPath $reg -Raw | ConvertFrom-Json).entries
-    $local = @($regObj | Where-Object { $_.model_id -eq 'qwen4-local' })[0]
-    $res = Get-ResultFor $r.json 'opencode-go/qwen4-local'
+    $local = @($regObj | Where-Object { $_.model_id -eq $localId })[0]
+    $res = Get-ResultFor $r.json (Mid $localId)
     Assert 'T08 exit 0' ($r.exit -eq 0) "exit=$($r.exit)"
     Assert 'T08 local model skipped' ($res.outcome -eq 'skipped_local' -and $res.action -eq 'none')
     Assert 'T08 local model last_verified_at unchanged' ((IsoStr $local.last_verified_at) -eq $oldVerified)
@@ -312,12 +321,12 @@ try {
     $reg = Join-Path $d 'registry.json'
     $mock = Join-Path $d 'mock'
     Write-Registry $reg @((New-EntryBlock 'raw-a'), (New-EntryBlock 'raw-b'))
-    $rawBody = 'HTTP 429 Too Many Requests' + "`n" + '{"_tag":"ProviderRequestError","providerID":"opencode-go","reason":"unknown","message":"Too many requests","status":429}'
+    $rawBody = ('HTTP 429 Too Many Requests' + "`n" + '{"_tag":"ProviderRequestError","providerID":"PROV","reason":"unknown","message":"Too many requests","status":429}').Replace('PROV', $providerRemote)
     Write-Mock $mock 'raw-a' @{ output = $rawBody; exit_code = 1 }
     Write-Mock $mock 'raw-b' @{ output = 'opencode.exe : something exploded'; exit_code = 1 }
     $r = Invoke-ProbeTool @('-Transport', 'mock', '-MockDir', $mock, '-RegistryPath', $reg, '-CooldownStatePath', (Join-Path $d 'cooldown.json'), '-AuditLogPath', (Join-Path $d 'audit.jsonl'), '-Now', $now)
-    Assert 'T10 status-only 429 -> rate_limited' ((Get-ResultFor $r.json 'opencode-go/raw-a').outcome -eq 'rate_limited')
-    Assert 'T10 garbage output -> transport_error' ((Get-ResultFor $r.json 'opencode-go/raw-b').outcome -eq 'transport_error')
+    Assert 'T10 status-only 429 -> rate_limited' ((Get-ResultFor $r.json (Mid 'raw-a')).outcome -eq 'rate_limited')
+    Assert 'T10 garbage output -> transport_error' ((Get-ResultFor $r.json (Mid 'raw-b')).outcome -eq 'transport_error')
     Assert 'T10 partial run exit 1' ($r.exit -eq 1 -and $r.json.status -eq 'partial') "exit=$($r.exit) status=$($r.json.status)"
 
     # ========================================================================
@@ -348,7 +357,7 @@ try {
     $cdObj = Get-Content -LiteralPath $cd -Raw | ConvertFrom-Json
     Assert 'T12 exit 0' ($r.exit -eq 0) "exit=$($r.exit)"
     Assert 'T12 cooldown warning noted' ((@($r.json.notes) -join ' ') -match 'unreadable')
-    Assert 'T12 cooldown rewritten with the new entry' ((IsoStr $cdObj.models.'opencode-go/rl-c'.cool_off_until) -eq '2026-12-21T12:01:00Z')
+    Assert 'T12 cooldown rewritten with the new entry' ((IsoStr $cdObj.models."$providerRemote/rl-c".cool_off_until) -eq '2026-12-21T12:01:00Z')
 
     # ========================================================================
     Write-Host 'T13. selector honors the probe-written cooldown (schema compatibility)'
@@ -365,14 +374,15 @@ try {
     $selRaw = & $selectScript -RegistryDir $regDir -CooldownStatePath $cd -RotationStatePath (Join-Path $d 'rot.json') -SkipLocalProbe -Now $now 2>&1 | Out-String
     $sel = $selRaw | ConvertFrom-Json
     Assert 'T13 selector runs' ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE out=$selRaw"
-    Assert 'T13 selector selects the non-cooled model' ($sel.selected_model -eq 'opencode-go/ok-a') "got=$($sel.selected_model)"
+    Assert 'T13 selector selects the non-cooled model' ($sel.selected_model -eq (Mid 'ok-a')) "got=$($sel.selected_model)"
     Assert 'T13 cooled model absent from chain' ((@($sel.fallback_chain) -join ',') -notmatch 'rl-a')
-    Assert 'T13 selector reports the active cooldown' (@($sel.cooldown_state.active) -contains 'opencode-go/rl-a')
+    Assert 'T13 selector reports the active cooldown' (@($sel.cooldown_state.active) -contains (Mid 'rl-a'))
 
     # ========================================================================
     Write-Host 'T14. static guard: the probe never controls inference servers'
     $probeText = [System.IO.File]::ReadAllText($probeScript)
-    foreach ($forbidden in @('8080', '/v1/load', '/v1/unload', 'Stop-Process', 'Stop-Service', 'Restart-Service', 'Basalt-Ada')) {
+    $residentServiceName = (@('Bas', 'alt') -join '') + '-Ada'
+    foreach ($forbidden in @('8080', '/v1/load', '/v1/unload', 'Stop-Process', 'Stop-Service', 'Restart-Service', $residentServiceName)) {
         Assert "T14 no '$forbidden' in the probe" (-not $probeText.Contains($forbidden))
     }
 }

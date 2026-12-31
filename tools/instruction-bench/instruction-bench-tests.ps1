@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic fixture tests for the T571/T572 diff-inspection benchmark scorer.
@@ -256,7 +256,7 @@ try {
         info = [pscustomobject]@{
             id = 'ses_benchfixture0001'
             title = 'T572 fixture'
-            model = [pscustomobject]@{ id = 'hy4-flash'; providerID = 'opencode-go' }
+            model = [pscustomobject]@{ id = 'demo-model'; providerID = 'demo-provider' }
             cost = 0.0012
         }
         messages = @(
@@ -267,7 +267,7 @@ try {
             },
             [pscustomobject]@{
                 type = 'assistant'
-                model = [pscustomobject]@{ id = 'hy4-flash'; providerID = 'opencode-go' }
+                model = [pscustomobject]@{ id = 'demo-model'; providerID = 'demo-provider' }
                 time = [pscustomobject]@{ created = 1798031820000L }
                 tokens = [pscustomobject]@{ input = 8000; output = 1200; reasoning = 300; cache_read = 1000; cache_write = 0 }
                 content = @(
@@ -295,7 +295,7 @@ try {
             },
             [pscustomobject]@{
                 type = 'assistant'
-                model = [pscustomobject]@{ id = 'hy4-flash'; providerID = 'opencode-go' }
+                model = [pscustomobject]@{ id = 'demo-model'; providerID = 'demo-provider' }
                 time = [pscustomobject]@{ created = 1798031822000L }
                 tokens = [pscustomobject]@{ input = 8100; output = 200; reasoning = 0; cache_read = 7000; cache_write = 0 }
                 content = @([pscustomobject]@{ type = 'text'; text = 'Fixed and reviewed the full diff.' })
@@ -307,7 +307,7 @@ try {
     [System.IO.File]::WriteAllText($exportPath, ($exportObj | ConvertTo-Json -Depth 16), (New-Object System.Text.UTF8Encoding($false)))
     $rc = Invoke-BenchScript -Script $exportScript -ScriptArgs @(
         '-ExportPath', $exportPath, '-OutPath', $runPath, '-RunId', 'SYN-01',
-        '-ModelId', 'opencode-go/hy4-flash', '-Tier', 'mid', '-Condition', 'treatment',
+        '-ModelId', 'demo-provider/demo-model', '-Tier', 'mid', '-Condition', 'treatment',
         '-Category', 'bugfix', '-TaskId', 'C1-A', '-ChangedFiles', 'src/calc.py,tests/test_calc.py'
     )
     $conv = Get-Content -LiteralPath $runPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -317,7 +317,7 @@ try {
     Assert 'converter marks final assistant text as completion_report' (
         $conv.events[2].kind -eq 'completion_report' -and $conv.events[0].kind -eq 'code_change') ''
     Assert 'converter preserves usage totals and resolved model' (
-        $conv.usage.input -eq 16100 -and $conv.usage.output -eq 1400 -and $conv.resolved_model_id -eq 'opencode-go/hy4-flash') `
+        $conv.usage.input -eq 16100 -and $conv.usage.output -eq 1400 -and $conv.resolved_model_id -eq 'demo-provider/demo-model') `
         "in=$($conv.usage.input) out=$($conv.usage.output) model=$($conv.resolved_model_id)"
     Assert 'converter cache tokens non-zero from nested tokens.cache {read,write}' (
         $conv.usage.cache_read -eq 8000 -and $conv.usage.cache_write -eq 0) `
@@ -332,14 +332,14 @@ try {
         info = [pscustomobject]@{
             id = 'ses_benchfixture0002'
             title = 'T572 nested cache fixture'
-            model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+            model = [pscustomobject]@{ id = 'alt-model'; providerID = 'alt-provider' }
             cost = 0.0021
         }
         messages = @(
             [pscustomobject]@{ type = 'user'; time = [pscustomobject]@{ created = 1798031816000L }; content = @([pscustomobject]@{ type = 'text'; text = 'Fix the bug.' }) },
             [pscustomobject]@{
                 type = 'assistant'
-                model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+                model = [pscustomobject]@{ id = 'alt-model'; providerID = 'alt-provider' }
                 time = [pscustomobject]@{ created = 1798031820000L }
                 tokens = [pscustomobject]@{ input = 500; output = 60; reasoning = 20; cache = [pscustomobject]@{ read = 50; write = 10 } }
                 content = @(
@@ -377,7 +377,7 @@ try {
             },
             [pscustomobject]@{
                 type = 'assistant'
-                model = [pscustomobject]@{ id = 'deepseek-v4.1-flash-1214'; providerID = 'vercel' }
+                model = [pscustomobject]@{ id = 'alt-model'; providerID = 'alt-provider' }
                 time = [pscustomobject]@{ created = 1798031822000L }
                 tokens = [pscustomobject]@{ input = 600; output = 40; reasoning = 0; cache = [pscustomobject]@{ read = 70; write = 0 } }
                 content = @([pscustomobject]@{ type = 'text'; text = 'Fixed and inspected the diff.' })
@@ -397,8 +397,8 @@ try {
         $rn.Exit -eq 0 -and $nestedConv.usage.cache_read -eq 120 -and $nestedConv.usage.cache_write -eq 10 -and
         $nestedConv.usage.input -eq 1100 -and $nestedConv.usage.output -eq 100) `
         "exit=$($rn.Exit) cache_read=$($nestedConv.usage.cache_read) cache_write=$($nestedConv.usage.cache_write) in=$($nestedConv.usage.input) out=$($nestedConv.usage.output)"
-    Assert 'nested export resolves vercel provider model id' (
-        $nestedConv.resolved_model_id -eq 'vercel/deepseek-v4.1-flash-1214' -and $nestedConv.model_id -eq 'vercel/deepseek-v4.1-flash-1214') `
+    Assert 'nested export resolves nested provider model id' (
+        $nestedConv.resolved_model_id -eq 'alt-provider/alt-model' -and $nestedConv.model_id -eq 'alt-provider/alt-model') `
         "resolved=$($nestedConv.resolved_model_id) model=$($nestedConv.model_id)"
     $nestedErr = @($nestedConv.events | Where-Object { $_.tool_status -eq 'error' })
     Assert 'error edit event keeps kind=tool (not code_change) with tool_status=error' (

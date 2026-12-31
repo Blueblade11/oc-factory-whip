@@ -8,11 +8,14 @@
     the suite and asserted unchanged (skipped gracefully if absent), so the
     suite itself proves it never touched the live user config.
 
+    Host identity (managed remote/local models, unmanaged-pin example) comes from
+    tests/fixtures/host-adapter.json (T360 / #441); fixtures below use tokens only.
+
     Coverage:
-      T01 Remote OK (both fields = commandcode/deepseek/deepseek-v4.1-flash) -> PASS / exit 0
-      T02 Local OK (both fields = basalt/qwen4-local) -> PASS / exit 0
+      T01 Remote OK (both fields = managed remote model) -> PASS / exit 0
+      T02 Local OK (both fields = managed local model) -> PASS / exit 0
       T03 Mixed (Remote + Local, and Local + Remote) -> FAIL / exit 1
-      T04 Unmanaged pin (llama-local/qwen3.5-9b in both, and in one field) -> FAIL
+      T04 Unmanaged pin (unmanaged local model in both, and in one field) -> FAIL
       T05 Missing keys (top-level model, agents, orchestrator, orch.model) -> FAIL
       T06 Duplicate/ambiguous keys (model, agents, orchestrator, orch.model) -> FAIL
       T07 Malformed JSON / non-object root / non-string value -> FAIL
@@ -39,9 +42,13 @@ if (-not (Test-Path -LiteralPath $guard -PathType Leaf)) { throw "guard not foun
 $hostExe = (Get-Process -Id $PID).Path
 if ([string]::IsNullOrWhiteSpace($hostExe)) { throw 'cannot determine current PowerShell host executable' }
 
-$remoteModel = 'commandcode/deepseek/deepseek-v4.1-flash'
-$localModel = 'basalt/qwen4-local'
-$pinModel = 'llama-local/qwen3.5-9b'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$remoteModel = [string]$hostAdapter.models.managedRemote
+$localModel = [string]$hostAdapter.models.resident
+$pinModel = [string]$hostAdapter.models.localGpuAlt
+$freeModel = [string]$hostAdapter.models.remoteFree
 
 $work = Join-Path $env:TEMP ('model-drift-guard-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -88,6 +95,7 @@ function New-Fixture {
     $p = Join-Path $work ("fixture-{0:D2}.json" -f $script:fixtureSeq)
     if (-not [string]::IsNullOrEmpty($Raw)) { $text = $Raw }
     else { $text = $fixtureTemplate.Replace('__TOP__', $Top).Replace('__ORCH__', $Orch) }
+    $text = $text.Replace('__FREE__', $freeModel).Replace('__LOCAL__', $localModel).Replace('__UNMANAGED__', $pinModel)
     $text = $text.Replace("`r`n", "`n")
     [System.IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding($false)))
     return $p
@@ -167,30 +175,30 @@ try {
     Check-Case 'T04c unmanaged pin orchestrator only' (New-Fixture $remoteModel $pinModel) 1 'FAIL'
 
     # ---- missing keys (T05) ----
-    Check-Case 'T05a missing top-level model' (New-Fixture -Raw '{"agents":{"orchestrator":{"model":"opencode-go/hy4-flash"}}}') 1 'FAIL'
-    Check-Case 'T05b missing agents' (New-Fixture -Raw '{"model":"opencode-go/hy4-flash"}') 1 'FAIL'
-    Check-Case 'T05c missing orchestrator' (New-Fixture -Raw '{"model":"opencode-go/hy4-flash","agents":{"build":{"model":"x"}}}') 1 'FAIL'
-    Check-Case 'T05d missing orchestrator.model' (New-Fixture -Raw '{"model":"opencode-go/hy4-flash","agents":{"orchestrator":{}}}') 1 'FAIL'
+    Check-Case 'T05a missing top-level model' (New-Fixture -Raw '{"agents":{"orchestrator":{"model":"__FREE__"}}}') 1 'FAIL'
+    Check-Case 'T05b missing agents' (New-Fixture -Raw '{"model":"__FREE__"}') 1 'FAIL'
+    Check-Case 'T05c missing orchestrator' (New-Fixture -Raw '{"model":"__FREE__","agents":{"build":{"model":"x"}}}') 1 'FAIL'
+    Check-Case 'T05d missing orchestrator.model' (New-Fixture -Raw '{"model":"__FREE__","agents":{"orchestrator":{}}}') 1 'FAIL'
 
     # ---- duplicate / ambiguous structure (T06) ----
     Check-Case 'T06a duplicate top-level model' (New-Fixture -Raw @'
-{"model":"opencode-go/hy4-flash","model":"basalt/qwen4-local","agents":{"orchestrator":{"model":"opencode-go/hy4-flash"}}}
+{"model":"__FREE__","model":"__LOCAL__","agents":{"orchestrator":{"model":"__FREE__"}}}
 '@) 1 'FAIL'
     Check-Case 'T06b duplicate agents' (New-Fixture -Raw @'
-{"model":"opencode-go/hy4-flash","agents":{"orchestrator":{"model":"opencode-go/hy4-flash"}},"agents":{"orchestrator":{"model":"opencode-go/hy4-flash"}}}
+{"model":"__FREE__","agents":{"orchestrator":{"model":"__FREE__"}},"agents":{"orchestrator":{"model":"__FREE__"}}}
 '@) 1 'FAIL'
     Check-Case 'T06c duplicate orchestrator' (New-Fixture -Raw @'
-{"model":"opencode-go/hy4-flash","agents":{"orchestrator":{"model":"opencode-go/hy4-flash"},"orchestrator":{"model":"opencode-go/hy4-flash"}}}
+{"model":"__FREE__","agents":{"orchestrator":{"model":"__FREE__"},"orchestrator":{"model":"__FREE__"}}}
 '@) 1 'FAIL'
     Check-Case 'T06d duplicate orchestrator.model' (New-Fixture -Raw @'
-{"model":"opencode-go/hy4-flash","agents":{"orchestrator":{"model":"opencode-go/hy4-flash","model":"basalt/qwen4-local"}}}
+{"model":"__FREE__","agents":{"orchestrator":{"model":"__FREE__","model":"__LOCAL__"}}}
 '@) 1 'FAIL'
 
     # ---- malformed JSON / wrong types (T07) ----
-    Check-Case 'T07a malformed JSON' (New-Fixture -Raw '{"model": "opencode-go/hy4-flash",') 1 'FAIL'
-    Check-Case 'T07b non-object root' (New-Fixture -Raw '["opencode-go/hy4-flash"]') 1 'FAIL'
-    Check-Case 'T07c non-string top-level model' (New-Fixture -Raw '{"model": 42, "agents": {"orchestrator": {"model": "opencode-go/hy4-flash"}}}') 1 'FAIL'
-    Check-Case 'T07d agents not an object' (New-Fixture -Raw '{"model": "opencode-go/hy4-flash", "agents": null}') 1 'FAIL'
+    Check-Case 'T07a malformed JSON' (New-Fixture -Raw '{"model": "__FREE__",') 1 'FAIL'
+    Check-Case 'T07b non-object root' (New-Fixture -Raw '["__FREE__"]') 1 'FAIL'
+    Check-Case 'T07c non-string top-level model' (New-Fixture -Raw '{"model": 42, "agents": {"orchestrator": {"model": "__FREE__"}}}') 1 'FAIL'
+    Check-Case 'T07d agents not an object' (New-Fixture -Raw '{"model": "__FREE__", "agents": null}') 1 'FAIL'
 
     # ---- optional -Mode expectation (T08, T09) ----
     Check-Case 'T08a -Mode Remote vs Local config FAIL' (New-Fixture $localModel $localModel) 1 'FAIL' 'Local' -Mode 'Remote'
