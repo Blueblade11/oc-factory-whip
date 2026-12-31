@@ -249,7 +249,7 @@
                   {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "70DC83893A0BB3A716C9D23BCE6B763E6DD9A9FB65C37AC4DAE584AE2B7A65E5"
+                      "sha256":  "390C0CD0B6E92226EB0A1BC1CF244E6EE7191C152697F9E04ED2B606998EED5D"
                   },
                   {
                       "src":  "tools/merge-train-tests.ps1",
