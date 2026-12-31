@@ -15,7 +15,14 @@
 #   -Suites <names>         run only the named suites (paths or bare names).
 #   -List                   print the selected suites and exit.
 #
-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-List] [-Quiet]
+# Preflight (deterministic, read-only, fails closed before any suite runs):
+#   defender-forbidden-op-guard (always), then deployed-tools-drift-check
+#   (T1112 / #1088, D-240) only when a deployed tools directory is configured:
+#   -DeployedToolsDir <dir> or DEPLOYED_TOOLS_DIR / OPENCODE_DEPLOYED_TOOLS_DIR.
+#   When no deployed directory is configured the drift preflight is skipped
+#   explicitly (no host path is assumed).
+#
+# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
 # Exit:   0 = all selected suites passed (or none selected in changed mode);
 #         1 = any failure, no suites found in full-discovery mode, or bad root.
 
@@ -25,6 +32,7 @@ param(
     [string[]]$ChangedFiles = @(),
     [string]$ChangedFilesPath = '',
     [string[]]$Suites = @(),
+    [string]$DeployedToolsDir = '',
     [switch]$List,
     [switch]$Quiet
 )
@@ -222,6 +230,43 @@ if ($preflightCode -ne 0) {
     Write-Host "check: FAIL preflight defender-forbidden-op-guard (exit $preflightCode)"
     @($preflightOut | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
     exit 1
+}
+
+# Preflight: deployed-tools drift guard (T1112 / #1088, D-240).
+# Deterministic, read-only. Runs only when a deployed tools directory is
+# configured via -DeployedToolsDir or the DEPLOYED_TOOLS_DIR /
+# OPENCODE_DEPLOYED_TOOLS_DIR environment variables; otherwise it is skipped
+# explicitly (no host path is assumed). When configured, any non-zero checker
+# exit fails closed: 1 = drift (missing-in-deployed / hash-drift), 2 = usage/IO.
+$driftDir = $DeployedToolsDir
+if ([string]::IsNullOrWhiteSpace($driftDir)) {
+    $driftDir = [Environment]::GetEnvironmentVariable('DEPLOYED_TOOLS_DIR')
+    if ([string]::IsNullOrWhiteSpace($driftDir)) {
+        $driftDir = [Environment]::GetEnvironmentVariable('OPENCODE_DEPLOYED_TOOLS_DIR')
+    }
+}
+if ([string]::IsNullOrWhiteSpace($driftDir)) {
+    if (-not $Quiet) { Write-Host 'check: preflight deployed-tools-drift skipped (DEPLOYED_TOOLS_DIR unset)' }
+}
+else {
+    $driftChecker = Join-Path $PSScriptRoot 'deployed-tools-drift-check.ps1'
+    if (-not (Test-Path -LiteralPath $driftChecker -PathType Leaf)) {
+        Write-Host "check: FAIL preflight deployed-tools-drift checker missing: $driftChecker"
+        exit 1
+    }
+    if (-not $Quiet) { Write-Host 'check: preflight deployed-tools-drift' }
+    $driftOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $driftChecker -RepoRoot $Root -DeployedToolsDir $driftDir -VerifyHashes 2>&1
+    $driftCode = $LASTEXITCODE
+    if ($driftCode -ne 0) {
+        Write-Host "check: FAIL preflight deployed-tools-drift (exit $driftCode)"
+        @($driftOut | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
+        exit 1
+    }
+    if (-not $Quiet) {
+        $driftSummary = @($driftOut | Where-Object { $_ -match '^SUMMARY ' } | Select-Object -Last 1)
+        if ($driftSummary.Count -gt 0) { Write-Host "  OK  $($driftSummary[0])" }
+        else { Write-Host '  OK  deployed-tools-drift clean' }
+    }
 }
 
 $passed = 0
