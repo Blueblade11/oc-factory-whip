@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Host test adapter loader for host-specific test fixtures (T360 / #441, T340 FU-19).
