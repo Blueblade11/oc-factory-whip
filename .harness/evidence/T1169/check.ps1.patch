@@ -1,0 +1,162 @@
+diff --git a/tools/check.ps1 b/tools/check.ps1
+index 0350df9..673039d 100644
+--- a/tools/check.ps1
++++ b/tools/check.ps1
+@@ -15,7 +15,13 @@
+ #   -Suites <names>         run only the named suites (paths or bare names).
+ #   -List                   print the selected suites and exit.
+ #
+-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-List] [-Quiet]
++# Parallelism (T1169): suites run in a bounded pool of child processes
++# (default min(4, logical CPUs); -Parallel 1 = legacy serial). Results are
++# emitted strictly in selection order, so stdout, the summary and the
++# failed-name list are identical to serial execution regardless of completion
++# timing. Every suite still runs to completion; nothing is skipped or reordered.
++#
++# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-Parallel <n>] [-List] [-Quiet]
+ # Exit:   0 = all selected suites passed (or none selected in changed mode);
+ #         1 = any failure, no suites found in full-discovery mode, or bad root.
+ 
+@@ -25,6 +31,7 @@ param(
+     [string[]]$ChangedFiles = @(),
+     [string]$ChangedFilesPath = '',
+     [string[]]$Suites = @(),
++    [int]$Parallel = 0,
+     [switch]$List,
+     [switch]$Quiet
+ )
+@@ -229,27 +236,117 @@ $failed = 0
+ $skipped = 0
+ $failedNames = @()
+ 
++# T1169: deterministic bounded-parallel execution.
++# -Parallel 0 selects the bounded default min(4, logical CPUs); -Parallel 1 is
++# the legacy serial path; values are clamped to 1..16. Child-process output is
++# captured asynchronously per suite and emitted strictly in selection order, so
++# output ordering, the summary counts and exit codes are identical to serial.
++if ($Parallel -le 0) {
++    $Parallel = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount))
++}
++if ($Parallel -gt 16) { $Parallel = 16 }
++
++function ConvertTo-CheckOutputLines {
++    param([string]$Text)
++    if ([string]::IsNullOrEmpty($Text)) { return @() }
++    return @(($Text -replace "`r`n", "`n").TrimEnd("`n") -split "`n")
++}
++
++$entries = @()
+ foreach ($suite in $selectedSuites) {
+     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
+-    if (Test-SuiteRequiresPs7 -Path $suite -and $PSVersionTable.PSEdition -ne 'Core') {
+-        $skipped++
+-        Write-Host "check: SKIP (PS7-only) $rel" 
+-        continue
++    $skipPs7 = (Test-SuiteRequiresPs7 -Path $suite) -and ($PSVersionTable.PSEdition -ne 'Core')
++    $entries += [pscustomobject]@{
++        Rel     = $rel
++        Suite   = $suite
++        Skip    = $skipPs7
++        Proc    = $null
++        OutTask = $null
++        ErrTask = $null
++        Started = $false
++        Code    = $null
++        StartError = ''
+     }
+-    if (-not $Quiet) { Write-Host "check: running $rel" }
+-    $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $suite 2>&1
+-    $code = $LASTEXITCODE
+-    if ($code -eq 0) {
+-        $passed++
+-        if (-not $Quiet) {
+-            $tail = @($output | Where-Object { $_ } | Select-Object -Last 2)
+-            if ($tail.Count -gt 0) { Write-Host "  OK  $($tail -join ' | ')" }
++}
++$entryCount = $entries.Count
++$started = @()
++
++try {
++    $next = 0
++    $emit = 0
++    $active = 0
++    while ($emit -lt $entryCount) {
++        # Launch in selection order until the bounded pool is full.
++        while ($next -lt $entryCount -and $active -lt $Parallel) {
++            $e = $entries[$next]
++            $next++
++            if ($e.Skip) { continue }
++            try {
++                $psi = New-Object System.Diagnostics.ProcessStartInfo
++                $psi.FileName = $hostExe
++                $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $e.Suite + '"'
++                $psi.UseShellExecute = $false
++                $psi.CreateNoWindow = $true
++                $psi.RedirectStandardOutput = $true
++                $psi.RedirectStandardError = $true
++                $proc = New-Object System.Diagnostics.Process
++                $proc.StartInfo = $psi
++                if (-not $proc.Start()) { throw 'process did not start' }
++                $e.Proc = $proc
++                $e.OutTask = $proc.StandardOutput.ReadToEndAsync()
++                $e.ErrTask = $proc.StandardError.ReadToEndAsync()
++                $e.Started = $true
++                $started += $proc
++                $active++
++            } catch {
++                $e.Started = $false
++                $e.Code = -1
++                $e.StartError = 'check: failed to start suite host: ' + $_.Exception.Message
++            }
+         }
+-    } else {
+-        $failed++
+-        $failedNames += $rel
+-        Write-Host "  FAIL $rel (exit $code)"
+-        @($output | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
++        # Emit strictly in selection order (deterministic output).
++        $cur = $entries[$emit]
++        $emit++
++        if ($cur.Skip) {
++            $skipped++
++            Write-Host "check: SKIP (PS7-only) $($cur.Rel)"
++            continue
++        }
++        $code = $cur.Code
++        $outText = ''
++        $errText = ''
++        if ($cur.Started) {
++            try { $cur.Proc.WaitForExit() } catch { }
++            try { $code = $cur.Proc.ExitCode } catch { $code = -1 }
++            try { if ($cur.OutTask) { $outText = $cur.OutTask.GetAwaiter().GetResult() } } catch { }
++            try { if ($cur.ErrTask) { $errText = $cur.ErrTask.GetAwaiter().GetResult() } } catch { }
++            $active--
++        } elseif ($cur.StartError) {
++            $outText = $cur.StartError
++        }
++        if ($null -eq $code) { $code = -1 }
++        $output = @()
++        $output += @(ConvertTo-CheckOutputLines -Text $outText)
++        $output += @(ConvertTo-CheckOutputLines -Text $errText)
++        if (-not $Quiet) { Write-Host "check: running $($cur.Rel)" }
++        if ($code -eq 0) {
++            $passed++
++            if (-not $Quiet) {
++                $tail = @($output | Where-Object { $_ } | Select-Object -Last 2)
++                if ($tail.Count -gt 0) { Write-Host "  OK  $($tail -join ' | ')" }
++            }
++        } else {
++            $failed++
++            $failedNames += $cur.Rel
++            Write-Host "  FAIL $($cur.Rel) (exit $code)"
++            @($output | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
++        }
++    }
++} finally {
++    foreach ($p in $started) {
++        try {
++            if ($p -and -not $p.HasExited) { $p.Kill() }
++        } catch { }
+     }
+ }
+ 

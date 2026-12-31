@@ -1,0 +1,30 @@
+[
+  {
+    "label": "serial-p1",
+    "extra": "-Parallel 1",
+    "wall_ms": 71025.0,
+    "exit": 1,
+    "output_sha": "A45D00F99AB6E622"
+  },
+  {
+    "label": "parallel-p4-a",
+    "extra": "-Parallel 4",
+    "wall_ms": 42781.0,
+    "exit": 1,
+    "output_sha": "A45D00F99AB6E622"
+  },
+  {
+    "label": "parallel-p4-b",
+    "extra": "-Parallel 4",
+    "wall_ms": 44915.0,
+    "exit": 1,
+    "output_sha": "A45D00F99AB6E622"
+  },
+  {
+    "label": "parallel-default",
+    "extra": "",
+    "wall_ms": 54415.0,
+    "exit": 1,
+    "output_sha": "A45D00F99AB6E622"
+  }
+]
