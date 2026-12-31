@@ -128,6 +128,16 @@ jobs:
           $sw.Stop()
           Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: README drift check (T1137 / #1035)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/readme-drift-check.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("readme-drift-check completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
         shell: pwsh
         run: |
@@ -154,6 +164,13 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Issue dedup guard tests (hermetic, no network)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/issue-create-dedup-tests.ps1') 2>&1 |
+            Tee-Object -FilePath issue-create-dedup-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'issue-create-dedup-tests FAILED'; exit 1 }
       - name: Shell command preflight guard tests (T1141 / #1161)
         shell: pwsh
         run: |
@@ -164,6 +181,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
           $sw.Stop()
           Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       # T1142 (#996): deterministic 0-token UTF-8 BOM guard self-tests
       # (fail-closed: a nonzero suite exit or throw fails the preflight job).
       - name: PS1 BOM guard self-tests (T1142/#996)
