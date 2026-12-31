@@ -96,6 +96,16 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Decision-ID citation guard (T1133 / #1140)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/decision-citation-guard.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: README drift check (T1137 / #1035)
         shell: pwsh
         run: |
