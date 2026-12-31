@@ -172,6 +172,26 @@
                       "sha256":  "FA8B53D572B3D089752C0AFCBD129AB7026F1E3F1B80DEB12A46E022C4BAFD9A"
                   },
                   {
+                      "src":  "tools/hung-worker-scan-report-tests.ps1",
+                      "dest":  "tools/hung-worker-scan-report-tests.ps1",
+                      "sha256":  "017AA45664F599A59633A2E2879DBF249CE3C4D1BADACA99CFDB2157037AB656"
+                  },
+                  {
+                      "src":  "tools/hung-worker-scan-report.ps1",
+                      "dest":  "tools/hung-worker-scan-report.ps1",
+                      "sha256":  "98FD76F36F8BF0BD28191AD9E223495003BAD739B58662E75F18ADF388BAA3F0"
+                  },
+                  {
+                      "src":  "tools/hung-worker-scan-scheduler-tests.ps1",
+                      "dest":  "tools/hung-worker-scan-scheduler-tests.ps1",
+                      "sha256":  "CEC79311F29BBB9F822BC263FDFAC8C3797329D3DF7C323DD059F31B11102F8B"
+                  },
+                  {
+                      "src":  "tools/hung-worker-scan-scheduler.ps1",
+                      "dest":  "tools/hung-worker-scan-scheduler.ps1",
+                      "sha256":  "0CB01070642595BBA07D57057F348F7DFCCC5A96797789D7737F0F831737437B"
+                  },
+                  {
                       "src":  "tools/hung-worker-scanner-tests.ps1",
                       "dest":  "tools/hung-worker-scanner-tests.ps1",
                       "sha256":  "73CA75DCEB2E17F9B4AA26886F05C35C67442081ACA48735BFD16AE5718C64E4"
