@@ -6,10 +6,10 @@
     admission-record gate (I85C, issue #85 work order 2 - a persisted
     `harness.ps1 merge-admission` record with verdict ACCEPT; fail closed when
     absent), then GitHub-side gates G3 (diff scope), G4 (review state),
-    G5 (base + mergeable/clean), G6-partial (status check rollup). G1/G2
-    (board + suite evidence), G7 (path whitelist) and G8 (audit) are process
-    gates - the operator/Oscar confirms them from the board, evidence archives,
-    and the policy doc.
+    G5 (base + mergeable/clean), G6-partial (status check rollup) and G7
+    (changed-path whitelist, T1084 / issue #1060). G1/G2 (board + suite
+    evidence) and G8 (audit) remain process gates - the operator/Oscar confirms
+    them from the board, evidence archives, and the policy doc.
 
 .DESCRIPTION
     The admission gate runs FIRST (local evidence fails fast, no network call):
@@ -18,9 +18,14 @@
     hygiene gate (T302, issue #346) then run the read-only linters against the
     repo: non-blocking when clean, they only FAIL readiness when a linter FAILs
     (over-budget context files, duplicate decision ids, or stale/oversized docs).
-    One GraphQL query then fetches everything for the GitHub-side gates. Exits
-    0 when all checked gates pass, 1 on any FAIL. Read-only: never merges, never
-    mutates.
+    One GraphQL query then fetches everything for the GitHub-side gates. G7
+    classifies every changed path against the machine-readable list beside this
+    script (g7-paths.json, mirrored by docs/workflow/autonomous-merge-policy.md)
+    and prints a per-path verdict; any human-approval-required path fails closed
+    unless -G7ApprovalRef names a recorded Approved human-auth ledger grant bound
+    to this PR (missing/unreadable list, missing/invalid grant, or a truncated
+    changed-file list all FAIL closed). Exits 0 when all checked gates pass, 1 on
+    any FAIL. Read-only: never merges, never mutates.
 
 .EXAMPLE
     pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
@@ -45,7 +50,10 @@ param(
     [switch]$SkipContextBudget, # tolerate an unavailable repo path / older install
     # T302 (issue #346): docs-size / historical-narration gate
     [string]$DocsRoot,          # repo root to lint (default: -ContextBudgetRoot, -Project, or discovered)
-    [switch]$SkipDocsLint       # tolerate an unavailable repo path / older install
+    [switch]$SkipDocsLint,      # tolerate an unavailable repo path / older install
+    # T1084 (issue #1060): mechanical G7 changed-path whitelist + recorded approval
+    [string]$G7ApprovalRef,     # human-auth authorization id approving G7 paths for this PR
+    [string]$HumanAuthStateDir  # human-auth ledger dir (default ~/.config/opencode/state/human-auth)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +61,105 @@ $fail = 0
 function Gate { param([string]$Name, [bool]$Ok, [string]$Detail)
     if ($Ok) { Write-Host "PASS  $Name - $Detail" }
     else { $script:fail++; Write-Host "FAIL  $Name - $Detail" -ForegroundColor Red }
+}
+
+# --- G7 changed-path whitelist helpers (T1084 / issue #1060) ---------------------------
+# Machine-readable list lives beside this script (g7-paths.json); missing/empty/unreadable
+# list = FAIL closed in the G7 section below.
+$script:G7ListPath = Join-Path $PSScriptRoot 'g7-paths.json'
+function Read-G7PathPatterns {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "G7 path list not found: $Path" }
+    $doc = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $patterns = @()
+    if ($doc -and $doc.PSObject.Properties['paths']) {
+        $patterns = @($doc.paths | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    }
+    if ($patterns.Count -eq 0) { throw "G7 path list is empty: $Path" }
+    return @($patterns)
+}
+function Test-G7ProtectedPath {
+    param([string]$Path, [string[]]$Patterns)
+    $norm = ([string]$Path).Trim() -replace '\\', '/'
+    while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+    foreach ($rawPat in @($Patterns)) {
+        $pat = ([string]$rawPat).Trim() -replace '\\', '/'
+        if (-not $pat) { continue }
+        if ($pat.EndsWith('/**')) {
+            $prefix = $pat.Substring(0, $pat.Length - 3)
+            if ($norm.StartsWith($prefix + '/', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        elseif ([string]::Equals($norm, $pat, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+function Get-G7Approval {
+    param([string]$Ref, [string]$StateDir, [string]$Owner, [string]$Repo, [int]$Pr)
+    $res = [pscustomobject]@{ Ok = $false; By = $null; Detail = '' }
+    if ([string]::IsNullOrWhiteSpace($Ref)) {
+        $res.Detail = 'no recorded owner approval: pass -G7ApprovalRef <human-auth id>'
+        return $res
+    }
+    if ([string]::IsNullOrWhiteSpace($StateDir)) {
+        $base = $env:USERPROFILE
+        if ([string]::IsNullOrWhiteSpace($base)) { $base = $HOME }
+        if ([string]::IsNullOrWhiteSpace($base)) {
+            $res.Detail = "approval ref '$Ref' unverifiable: human-auth state dir unresolved (fail closed)"
+            return $res
+        }
+        $StateDir = Join-Path $base '.config\opencode\state\human-auth'
+    }
+    $ledgerPath = Join-Path $StateDir 'ledger.json'
+    if (-not (Test-Path -LiteralPath $ledgerPath -PathType Leaf)) {
+        $res.Detail = "approval ref '$Ref' unverifiable: human-auth ledger not found at '$ledgerPath' (fail closed)"
+        return $res
+    }
+    try { $ledger = Get-Content -LiteralPath $ledgerPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { $res.Detail = "approval ref '$Ref' unverifiable: human-auth ledger unreadable (fail closed)"; return $res }
+    $rec = $null
+    if ($ledger -and $ledger.PSObject.Properties['authorizations'] -and $ledger.authorizations) {
+        foreach ($prop in $ledger.authorizations.PSObject.Properties) {
+            if ([string]::Equals($prop.Name, $Ref, [System.StringComparison]::OrdinalIgnoreCase)) { $rec = $prop.Value; break }
+        }
+    }
+    if ($null -eq $rec) { $res.Detail = "approval ref '$Ref' not found in human-auth ledger (fail closed)"; return $res }
+    $status = [string]$rec.status
+    if ($status -notin @('Approved', 'Consumed', 'Completed')) {
+        $res.Detail = "approval ref '$Ref' status=$status (must be Approved/Consumed/Completed; fail closed)"
+        return $res
+    }
+    $decision = $rec.decision
+    if ($null -eq $decision -or ([string]$decision.decision) -ne 'approved') {
+        $res.Detail = "approval ref '$Ref' has no recorded approved decision (fail closed)"
+        return $res
+    }
+    $by = [string]$decision.by
+    if ([string]::IsNullOrWhiteSpace($by) -or -not [string]::Equals($by.Trim(), $Owner, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $res.Detail = "approval ref '$Ref' approved by '$by' (expected owner '$Owner'; fail closed)"
+        return $res
+    }
+    $expectedTarget = "$Owner/$Repo#$Pr"
+    $actualTarget = ([string]$rec.target).Trim()
+    if (-not [string]::Equals($actualTarget, $expectedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $res.Detail = "approval ref '$Ref' target='$actualTarget' (expected '$expectedTarget'; fail closed)"
+        return $res
+    }
+    if ($status -eq 'Approved') {
+        $exp = $null
+        if ($rec.expiresAt -is [DateTime]) { $exp = $rec.expiresAt.ToUniversalTime() }
+        elseif ($rec.expiresAt) {
+            try { $exp = [DateTime]::Parse([string]$rec.expiresAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() }
+            catch { $exp = $null }
+        }
+        if ($null -eq $exp -or $exp -lt (Get-Date).ToUniversalTime()) {
+            $res.Detail = "approval ref '$Ref' has expired or has no valid expiry (fail closed)"
+            return $res
+        }
+    }
+    $res.Ok = $true
+    $res.By = $by
+    $res.Detail = "approved ref=$Ref by=$by"
+    return $res
 }
 
 # --- Admission record gate (I85C, issue #85 work order 2) - REQUIRED, fail closed.
@@ -219,7 +326,8 @@ if ($rollup.Count -eq 0 -or -not $rollup[0]) {
 
 # --- G3: diff-scope containment ---------------------------------------------------------
 $paths = @($prData.files.nodes | ForEach-Object { $_.path })
-if ($prData.files.nodes.Count -ge 100) { Write-Host 'WARN  G3 - file list truncated at 100; manifest comparison incomplete' }
+$filesTruncated = ($prData.files.nodes.Count -ge 100)
+if ($filesTruncated) { Write-Host 'WARN  G3 - file list truncated at 100; manifest comparison incomplete' }
 if ($ExpectedFiles) {
     $expected = @($ExpectedFiles -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $outside = @($paths | Where-Object { $expected -notcontains $_ })
@@ -230,7 +338,35 @@ if ($ExpectedFiles) {
     Write-Host "WARN  G3 - -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
 }
 
+# --- G7: changed-path whitelist + recorded approval (T1084 / issue #1060) ---------------
+$g7PatternsOk = $true
+try { $g7Patterns = @(Read-G7PathPatterns -Path $script:G7ListPath) }
+catch {
+    $g7PatternsOk = $false
+    Gate 'G7 path list' $false "$($_.Exception.Message) (fail closed)"
+}
+if ($g7PatternsOk) {
+    $g7Paths = @($paths | Where-Object { Test-G7ProtectedPath -Path $_ -Patterns $g7Patterns })
+    $approval = $null
+    if ($g7Paths.Count -gt 0) {
+        $approval = Get-G7Approval -Ref $G7ApprovalRef -StateDir $HumanAuthStateDir -Owner $Owner -Repo $Repo -Pr $Pr
+    }
+    foreach ($p in $paths) {
+        if (Test-G7ProtectedPath -Path $p -Patterns $g7Patterns) {
+            $approvedOk = ($null -ne $approval -and [bool]$approval.Ok)
+            $approvalDetail = $(if ($approval) { $approval.Detail } else { 'no recorded owner approval' })
+            Gate "G7 path $p" $approvedOk "human-approval-required; $approvalDetail"
+        }
+        else {
+            Gate "G7 path $p" $true 'autonomous scope'
+        }
+    }
+    if ($filesTruncated) {
+        Gate 'G7 path list' $false 'PR file list truncated at 100; cannot verify all changed paths against the G7 whitelist (fail closed)'
+    }
+}
+
 Write-Host ''
 if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
-Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)'
+Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G8 are process gates - confirm per policy)'
 exit 0

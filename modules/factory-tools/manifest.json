@@ -147,6 +147,11 @@
                       "sha256":  "4005C20A69710862303D2982661D6279DFBE57120ADD9DCA748519BBC2A9CBA9"
                   },
                   {
+                      "src":  "tools/g7-paths.json",
+                      "dest":  "tools/g7-paths.json",
+                      "sha256":  "78B4655FE15D99C23AF25F4811204073CF8FC2409794ED6735518B5B595E9825"
+                  },
+                  {
                       "src":  "tools/global-pause.ps1",
                       "dest":  "tools/global-pause.ps1",
                       "sha256":  "D26C22DA1ADDC14D7E4B3B966E91158B8C318D02CFEAB2F83F3EB6D806966F3D"
@@ -217,9 +222,14 @@
                       "sha256":  "F113ACBC43E386583170E4BB1201A304374CB5409794D864D1803F1DD960C182"
                   },
                   {
+                      "src":  "tools/merge-readiness-tests.ps1",
+                      "dest":  "tools/merge-readiness-tests.ps1",
+                      "sha256":  "24585E29195D2FD527F514BF627EADED15378F90692B7809B8F008AF9186866C"
+                  },
+                  {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "0A13A2C6D4BC4910B786792F41869FA269988B6F035ADC105B03E226C13526B2"
+                      "sha256":  "70DC83893A0BB3A716C9D23BCE6B763E6DD9A9FB65C37AC4DAE584AE2B7A65E5"
                   },
                   {
                       "src":  "tools/model-drift-guard-tests.ps1",
