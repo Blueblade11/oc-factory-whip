@@ -1,8 +1,11 @@
 #!/bin/sh
-# pre-push hook: deterministic secret + PII diff scan (T986 / #953).
+# pre-push hook: deterministic secret + PII diff scan (T986 / #953), then the
+# opt-in host-local CI fast profile (T1149 / #1276).
 # Install with: git config core.hooksPath .githooks (bootstrap wires this).
 # Blocks the push (exit non-zero) on any non-allowlisted finding.
 # Override (recorded): PUSH_PII_SCRUB_OVERRIDE="reason (8+ chars)" git push
+# Local CI is OPT-IN per repo: it runs only when .harness/local-ci.json exists
+# (zero token, no GitHub API). See docs/workflow/local-ci.md.
 set -u
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
@@ -33,4 +36,21 @@ fi
 "$ps_host" -NoProfile -ExecutionPolicy Bypass -File "$scanner" -RepoRoot "$repo_root" -RefsFile "$refs_file"
 code=$?
 rm -f "$refs_file"
-exit $code
+if [ "$code" -ne 0 ]; then
+  exit "$code"
+fi
+
+# Opt-in local CI fast profile (T1149 / #1276): additive to the scan above.
+local_ci="$repo_root/.harness/local-ci.json"
+if [ -f "$local_ci" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    py=python3
+  elif command -v python >/dev/null 2>&1; then
+    py=python
+  else
+    echo "pre-push: .harness/local-ci.json present but no python3/python on PATH" >&2
+    exit 2
+  fi
+  "$py" "$repo_root/tools/local-ci.py" --repo "$repo_root" --profile fast || exit $?
+fi
+exit 0

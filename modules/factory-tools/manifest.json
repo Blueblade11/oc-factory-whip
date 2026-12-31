@@ -232,6 +232,16 @@
                       "sha256":  "D67CB49D88812BC4CFF52F2715FFEC0F5B19066E0B4503F118C5EE24241BD206"
                   },
                   {
+                      "src":  "tools/local-ci-tests.py",
+                      "dest":  "tools/local-ci-tests.py",
+                      "sha256":  "13F623307FC910EE72736ADD51EDF54082B65EB6A0177ED95C3773C5B682A351"
+                  },
+                  {
+                      "src":  "tools/local-ci.py",
+                      "dest":  "tools/local-ci.py",
+                      "sha256":  "2070AADF6A96B7DC10411C903D97F61F323D5A3E1EE4B0E3C71231798C839A9D"
+                  },
+                  {
                       "src":  "tools/merge-proof-tests.ps1",
                       "dest":  "tools/merge-proof-tests.ps1",
                       "sha256":  "7FBD5144CC10B032A36EE861195EFCCB71E0A0778553CB7090821A10ED6D3D7D"

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "steps": [
+    {
+      "name": "drift-guard",
+      "run": "pwsh -NoProfile -File tools/root-module-drift-guard.ps1",
+      "timeoutSec": 300
+    },
+    {
+      "name": "module-verify",
+      "run": "pwsh -NoProfile -File modules/factory-tools/tools/factory-modules.ps1 verify",
+      "timeoutSec": 300
+    },
+    {
+      "name": "local-ci-selftest",
+      "run": "python modules/factory-tools/tools/local-ci-tests.py",
+      "timeoutSec": 600
+    },
+    {
+      "name": "check-all",
+      "run": "pwsh -NoProfile -File tools/check.ps1",
+      "timeoutSec": 3600
+    }
+  ],
+  "profiles": {
+    "fast": ["drift-guard", "module-verify"],
+    "full": ["drift-guard", "module-verify", "local-ci-selftest", "check-all"]
+  }
+}
