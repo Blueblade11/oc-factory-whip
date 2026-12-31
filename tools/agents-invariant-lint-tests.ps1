@@ -156,6 +156,18 @@ try {
     Assert 'B7b Defender disable cmdlet fails C7' ($r.Code -eq 1 -and (Get-Check $r 'C7').status -eq 'FAIL') $r.Output
     Remove-Item -LiteralPath (Join-Path $work 'tools/rogue2.ps1') -Force
 
+    # B11: narrow C7 exemption for the static forbidden-op detector (T1111/#1087).
+    # Copy the real detector into the fixture: it must pass C7; a real
+    # Stop-Process call in another shipped script must still fail C7.
+    Copy-Item -LiteralPath (Join-Path $scriptDir 'defender-forbidden-op-guard.ps1') -Destination (Join-Path $work 'tools/defender-forbidden-op-guard.ps1') -Force
+    $r = Invoke-Lint @{ Root = $work; Json = $true }
+    Assert 'B11a static forbidden-op detector passes C7' ($r.Code -eq 0 -and (Get-Check $r 'C7').status -eq 'PASS') $r.Output
+    Write-Text 'tools/rogue3.ps1' 'Stop-Process -Name Basalt-Ada -Force' | Out-Null
+    $r = Invoke-Lint @{ Root = $work; Json = $true }
+    Assert 'B11b real Stop-Process still fails C7' ($r.Code -eq 1 -and (Get-Check $r 'C7').status -eq 'FAIL') $r.Output
+    Remove-Item -LiteralPath (Join-Path $work 'tools/rogue3.ps1') -Force
+    Remove-Item -LiteralPath (Join-Path $work 'tools/defender-forbidden-op-guard.ps1') -Force
+
     # B8: usage error on missing root.
     $r = Invoke-Lint @{ Root = (Join-Path $work 'does-not-exist'); Json = $true }
     Assert 'B8 missing root exits 2' ($r.Code -eq 2) $r.Output
