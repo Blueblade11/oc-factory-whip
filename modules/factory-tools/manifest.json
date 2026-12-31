@@ -349,7 +349,7 @@
                   {
                       "src":  "tools/push-pii-scrub-scan-tests.ps1",
                       "dest":  "tools/push-pii-scrub-scan-tests.ps1",
-                      "sha256":  "87F38C0C317283B187CAB42D162E1F3528E61C81BA3C5196B425C6DF915EEA59"
+                      "sha256":  "D67827B2B921AA262C5AD63C863CA057D7C20F1E27DCB574DD9D9D8C98094EC2"
                   },
                   {
                       "src":  "tools/push-pii-scrub-scan.ps1",

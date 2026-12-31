@@ -308,6 +308,68 @@ try {
         $repoAllow = Read-PushScanAllowlist -Path $allowPath
         Assert 'F4 repo allowlist parses' ($repoAllow.Loaded)
     }
+
+    Write-Host '=== G. real allowlist regressions: historical public emails + static detector UNC literal ==='
+    $realAllow = Read-PushScanAllowlist -Path $allowPath
+    $publicNoreply = '1274933+Blueblade11@users.noreply.github.com'
+    $coauthorEmail = 'oscar.oc.harness@protonmail.com'
+    foreach ($addr in @($publicNoreply, $coauthorEmail)) {
+        $entries = @($realAllow.Allow | Where-Object { $_.Rule -eq 'email' -and $_.Contains -eq $addr -and -not [string]::IsNullOrWhiteSpace($_.Reason) })
+        Assert ("G1 reasoned email contains entry for " + $addr) ($entries.Count -ge 1) ("entries=" + $entries.Count)
+        $fixtureLine = ('Co-authored-by: Public Identity <' + $addr + '>')
+        $msgFindings = @(Test-PushScanText -Text $fixtureLine -SourcePath 'commit:0123456789ab' -Rules (Get-PushScanRules) | Where-Object { $_.Rule -eq 'email' })
+        $msgAllowed = ($msgFindings.Count -ge 1) -and (@($msgFindings | Where-Object { $null -eq (Test-PushFindingAllowed -Finding $_ -Allowlist $realAllow) }).Count -eq 0)
+        Assert ("G2 commit-message email allowlisted by contains: " + $addr) $msgAllowed
+    }
+
+    $ra = New-TestRepo 'real-allow-repo'
+    $allowText = [System.IO.File]::ReadAllText($allowPath)
+    Commit-RepoFile -Root $ra.Root -Rel 'tools/push-pii-scrub-allowlist.json' -Text $allowText -Message 'import repo allowlist'
+    $historyMsg = "public co-author identities`n`nCo-authored-by: Blueblade11 <$publicNoreply>`nCo-authored-by: Oscar <$coauthorEmail>"
+    Commit-RepoFile -Root $ra.Root -Rel 'docs-note.md' -Text "clean note`n" -Message $historyMsg
+    $push = Invoke-Git $ra.Root @('push', 'origin', 'main')
+    $passMatch = [regex]::Match($push.Out, 'PASS \((?<lines>\d+) added line\(s\), (?<msgs>\d+) commit message line\(s\) scanned, (?<find>\d+) finding\(s\), (?<allow>\d+) allowlisted\)')
+    $g3Ok = ($push.Code -eq 0) -and $passMatch.Success -and ([int]$passMatch.Groups['find'].Value -eq 0) -and ([int]$passMatch.Groups['allow'].Value -ge 2) -and ([int]$passMatch.Groups['msgs'].Value -gt 0)
+    Assert 'G3 push accepts historical public emails via reasoned contains entries' $g3Ok ("exit=$($push.Code) out=$($push.Out)")
+    $raMain = (Invoke-Git $ra.Root @('rev-parse', 'HEAD')).Out.Trim()
+
+    $defenderRel = 'tools/defender-forbidden-op-guard.ps1'
+    $uncEntry = @($realAllow.Allow | Where-Object {
+            ($_.Rule -eq '*' -or $_.Rule -eq 'unc-host-path') -and
+            (([string]$_.Path) -replace '\\', '/').Trim().ToLowerInvariant() -eq $defenderRel -and
+            -not [string]::IsNullOrWhiteSpace($_.Reason)
+        })
+    Assert 'G4 reasoned path rule exists for static detector' ($uncEntry.Count -ge 1) ("entries=" + $uncEntry.Count)
+    $defenderLines = [System.IO.File]::ReadAllLines((Join-Path $repoRoot $defenderRel))
+    $uncLine = ''
+    foreach ($ln in $defenderLines) {
+        $probe = @(Test-PushScanText -Text $ln -SourcePath 'probe.txt' -Rules (Get-PushScanRules) | Where-Object { $_.Rule -eq 'unc-host-path' })
+        if ($probe.Count -gt 0) { $uncLine = $ln; break }
+    }
+    Assert 'G4 static detector contains an UNC pattern literal' (-not [string]::IsNullOrWhiteSpace($uncLine))
+    $uncFindings = @()
+    if ($uncLine) { $uncFindings = @(Test-PushScanText -Text $uncLine -SourcePath $defenderRel -Rules (Get-PushScanRules) | Where-Object { $_.Rule -eq 'unc-host-path' }) }
+    $uncAllowed = ($uncFindings.Count -ge 1) -and (@($uncFindings | Where-Object { $null -eq (Test-PushFindingAllowed -Finding $_ -Allowlist $realAllow) }).Count -eq 0)
+    Assert 'G4 static detector UNC literal allowlisted by path rule' ($uncEntry.Count -ge 1 -and $uncAllowed)
+    $uncOther = @()
+    if ($uncLine) { $uncOther = @(Test-PushScanText -Text $uncLine -SourcePath 'src/other.ps1' -Rules (Get-PushScanRules) | Where-Object { $_.Rule -eq 'unc-host-path' }) }
+    Assert 'G4 UNC literal at unallowlisted path is still blocked' ($uncOther.Count -ge 1 -and $null -eq (Test-PushFindingAllowed -Finding $uncOther[0] -Allowlist $realAllow))
+
+    $null = Invoke-Git $ra.Root @('checkout', '-q', '-b', 'msg-email-unlisted', $raMain)
+    Commit-RepoFile -Root $ra.Root -Rel 'msg-email.md' -Text "clean text`n" -Message 'notify alice@example.com about release'
+    $push = Invoke-Git $ra.Root @('push', 'origin', 'msg-email-unlisted')
+    Assert 'G5 unallowlisted email in new commit message is blocked' ($push.Code -ne 0) ("exit=$($push.Code) out=$($push.Out)")
+    Assert 'G5 report pins commit-message email finding' ($push.Out -match 'commit:' -and $push.Out -match '\[email\]')
+    $remoteBranch = Invoke-Git $ra.Remote @('rev-parse', '--verify', '--quiet', 'refs/heads/msg-email-unlisted')
+    Assert 'G5 blocked branch not pushed to remote' ($remoteBranch.Code -ne 0)
+
+    $null = Invoke-Git $ra.Root @('checkout', '-q', '-b', 'msg-pii-unlisted', $raMain)
+    Commit-RepoFile -Root $ra.Root -Rel 'msg-pii.md' -Text "clean text`n" -Message 'local path fixture C:\Users\alice\project\file.txt'
+    $push = Invoke-Git $ra.Root @('push', 'origin', 'msg-pii-unlisted')
+    Assert 'G6 unallowlisted PII in new commit message is blocked' ($push.Code -ne 0) ("exit=$($push.Code) out=$($push.Out)")
+    Assert 'G6 report pins commit-message home-path finding' ($push.Out -match 'commit:' -and $push.Out -match '\[home-path-windows\]')
+    $remoteBranch = Invoke-Git $ra.Remote @('rev-parse', '--verify', '--quiet', 'refs/heads/msg-pii-unlisted')
+    Assert 'G6 blocked branch not pushed to remote' ($remoteBranch.Code -ne 0)
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
