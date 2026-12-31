@@ -19,6 +19,7 @@ name: harness-ci
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 
@@ -54,6 +55,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') {
@@ -125,6 +128,16 @@ jobs:
           $sw.Stop()
           Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: README drift check (T1137 / #1035)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/readme-drift-check.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("readme-drift-check completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
         shell: pwsh
         run: |
@@ -132,6 +145,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
@@ -368,6 +383,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
