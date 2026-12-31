@@ -40,5 +40,11 @@
       "contains": "1274933+Blueblade11@users.noreply.github.com",
       "reason": "public GitHub noreply author email in a historical commit message on origin/main ancestry, not introduced by #953"
     }
+    ,
+    {
+      "rule": "email",
+      "contains": "oscar.oc.harness@protonmail.com",
+      "reason": "public Oscar harness Co-authored-by identity in historical commit message on origin/main ancestry"
+    }
   ]
 }
