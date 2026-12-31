@@ -232,6 +232,16 @@
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
                   },
                   {
+                      "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
+                      "dest":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
+                      "sha256":  "F4CBC3694DDC1EA30A28B00EE95E6626AE10708076E6A08CAF2506763AD85587"
+                  },
+                  {
+                      "src":  "tools/model-schedule-peak-target-drift-check.ps1",
+                      "dest":  "tools/model-schedule-peak-target-drift-check.ps1",
+                      "sha256":  "4A0286EDABF99AE60339D179C54E657C55229204BF76B20C8915D73289D7C402"
+                  },
+                  {
                       "src":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
                       "dest":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
                       "sha256":  "6EFAABC5239EB97EDE20F17E6B4E032824C54896EA2674EAA553C6A1AFC67033"
@@ -244,12 +254,12 @@
                   {
                       "src":  "tools/model-schedule/set-time-routed-model-tests.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model-tests.ps1",
-                      "sha256":  "64B34871C214D380E923B532884247580AC8F0C75472D49834BFC61AF45871F8"
+                      "sha256":  "FE522B49A6492E5E6BE58A1ECF4FEBE868793C0DA9DCAA458BA193BA7266FB2D"
                   },
                   {
                       "src":  "tools/model-schedule/set-time-routed-model.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model.ps1",
-                      "sha256":  "BB3308AD833A93C1F5EAD85741410D4860E02F72F25E97AEED239C038E1B12E3"
+                      "sha256":  "116FF58C6E2796EEF91FF51DDE5CC881BF44513DD60F84E80D78518C91AD6281"
                   },
                   {
                       "src":  "tools/module-layout-tests.ps1",
@@ -285,6 +295,16 @@
                       "src":  "tools/parallel-throttle.ps1",
                       "dest":  "tools/parallel-throttle.ps1",
                       "sha256":  "51AF1BBB2BE403114948D3FB678AD39AEF293B43DABF900778E064E25B1F4BD7"
+                  },
+                  {
+                      "src":  "tools/pwsh-command-nesting-guard-tests.ps1",
+                      "dest":  "tools/pwsh-command-nesting-guard-tests.ps1",
+                      "sha256":  "A8BA514347305AFA0B3432D3BB811F80DF7EB6B46F0A06DB6338E36932E713EC"
+                  },
+                  {
+                      "src":  "tools/pwsh-command-nesting-guard.ps1",
+                      "dest":  "tools/pwsh-command-nesting-guard.ps1",
+                      "sha256":  "C57EBDDC344E1FB331BEFE235103885EE94655607F53A0E51B428EEC1E91A2F3"
                   },
                   {
                       "src":  "tools/pdg-build-tests.ps1",
@@ -404,7 +424,7 @@
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "67F7DD8DC0C6829DE7968156826EC6BB1BE59FDA75665E2A077CDE0B82D27283"
+                      "sha256":  "55FB95D11EE5E368BF98E78B232D987B018552AE17A7DC25089A3A242FDF3817"
                   },
                   {
                       "src":  "tools/worker-model-audit.ps1",
