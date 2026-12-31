@@ -159,6 +159,16 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Shell command preflight guard tests (T1141 / #1161)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/shell-command-preflight-tests.ps1') 2>&1 |
+            Tee-Object -FilePath shell-preflight-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
       # T1142 (#996): deterministic 0-token UTF-8 BOM guard self-tests
       # (fail-closed: a nonzero suite exit or throw fails the preflight job).
       - name: PS1 BOM guard self-tests (T1142/#996)
@@ -170,6 +180,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $sw.Stop()
           Write-Host ("ps1-bom-guard-tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
 
       # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
       # Each step is fail-closed; where a gate has an advisory burn-in mode the
@@ -229,6 +240,7 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host ("advisory-action-guard exit=$code (check-only; CI files nothing)")
           if ($code -ne 0 -and $code -ne 1) { exit $code }
+
 
   selftest_ps7:
     name: Self-tests (PowerShell 7)
