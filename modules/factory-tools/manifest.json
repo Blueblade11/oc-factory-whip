@@ -109,7 +109,7 @@
                   {
                       "src":  "tools/docs-linter.ps1",
                       "dest":  "tools/docs-linter.ps1",
-                      "sha256":  "CB6746400CA9011F5651FEC451AE85F6BA1803838FC7B1FC4BCD664F3BC22484"
+                      "sha256":  "AEA7CEF4EE010C9AB95C682E8A1D7EB5E94F36C91FB5AEC7F873B2F37FAAC6C8"
                   },
                   {
                       "src":  "tools/doctor.ps1",
