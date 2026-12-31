@@ -153,6 +153,9 @@ param(
     [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
     [int]$IssueNumber = 0,    # add: alias for -Issue (explicit issue number)
     [switch]$AutoIssue,       # add: auto-create a GitHub issue when -Issue is not supplied
+    # T1138 (#1148): issue-search-before-create dedup gate on add -AutoIssue.
+    [switch]$ConfirmNewIssue, # add: explicit override when issue-search candidates match (requires existing -Reason)
+    [int]$LinkExistingIssue = 0, # add: bind to a canonical existing issue instead of creating (no fail-closed refusal on match)
     [switch]$NoIssueCheck,    # add: explicit override - bypass the fail-closed "no tracker configured" refusal
     [switch]$SyncIssues,      # sync: reconcile board <-> issue tracker (create missing issues, report mismatches)
     [string]$GhExe = 'gh',    # gh CLI executable (test seam; override with a mock script in tests)
@@ -1592,25 +1595,55 @@ function Add-Task {
 
     # T449 (#558): issue-first enforcement. Determine tracker; auto-create when requested.
     $tracker = Resolve-IssueTracker -ProjectPath $ProjectPath -ExplicitRepo $IssueRepo
+    $dedupOverrideNote = ''
     if ($effectiveIssue -le 0 -and $AutoIssue) {
         if (-not $tracker) {
             throw "Cannot auto-create issue: no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo. (T449/#558)"
         }
+        # T1138 (#1148): issue-search-before-create dedup gate. New-HarnessIssue
+        # searches the repo's issue history (state=all) BEFORE creating and fails
+        # closed on candidates unless -ConfirmedNew -Reason <why> or -SkipDedup.
+        if ($LinkExistingIssue -gt 0 -and $ConfirmNewIssue) {
+            throw "T1138/#1148: -LinkExistingIssue <n> and -ConfirmNewIssue are mutually exclusive."
+        }
+        if ($ConfirmNewIssue -and [string]::IsNullOrWhiteSpace($Reason)) {
+            throw "T1138/#1148: -ConfirmNewIssue requires -Reason <why> (explicit override reason)."
+        }
         $issueTitle = "${taskId}: $Title"
-        $issueBody = @(
-            "Task: $taskId"
-            "Title: $Title"
-            $(if ($Desc) { "Description: $Desc" } else { "Description: (none)" })
-            $(if ($Outcome) { "Outcome: $Outcome" } else { "Outcome: (none)" })
-            $(if ($Accept) { "Acceptance: $Accept" } else { "Acceptance: (none)" })
-            ''
-            '_Created by harness.ps1 add -AutoIssue (T449/#558)._'
-        ) -join "`n"
-        $createdIssue = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
-        $effectiveIssue = [int]$createdIssue
-        # When auto-creating, bind the issue to the tracker repo unless caller specified -IssueRepo.
+        if ($LinkExistingIssue -gt 0) {
+            # Bind to the canonical existing issue instead of creating a new one.
+            $effectiveIssue = [int]$LinkExistingIssue
+            if (-not $IssueRepo) { $IssueRepo = $tracker.repo }
+            Write-Output "Linked existing issue #$effectiveIssue in $($tracker.repo) for $taskId (T1138/#1148: -LinkExistingIssue)"
+        }
+        else {
+            if ($ConfirmNewIssue) { $dedupOverrideNote = "Issue-dedup override: $Reason" }
+            $issueBody = @(
+                "Task: $taskId"
+                "Title: $Title"
+                $(if ($Desc) { "Description: $Desc" } else { "Description: (none)" })
+                $(if ($Outcome) { "Outcome: $Outcome" } else { "Outcome: (none)" })
+                $(if ($Accept) { "Acceptance: $Accept" } else { "Acceptance: (none)" })
+                ''
+                '_Created by harness.ps1 add -AutoIssue (T449/#558)._'
+            ) -join "`n"
+            # New-HarnessIssue owns the dedup gate (search -> fail closed on
+            # candidates unless -ConfirmedNew -Reason).
+            $createdIssue = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody -ConfirmedNew:$ConfirmNewIssue -Reason $Reason
+            $effectiveIssue = [int]$createdIssue
+            # When auto-creating, bind the issue to the tracker repo unless caller specified -IssueRepo.
+            if (-not $IssueRepo) { $IssueRepo = $tracker.repo }
+            Write-Output "Auto-created issue #$effectiveIssue in $($tracker.repo) for $taskId"
+        }
+    }
+    elseif ($effectiveIssue -le 0 -and $LinkExistingIssue -gt 0) {
+        # T1138/#1148: an explicit canonical-issue binding works without -AutoIssue too.
+        if (-not $tracker) {
+            throw "Cannot link existing issue: no issue tracker configured. Run 'harness.ps1 init -Project <path> -IssueRepo <owner/repo>' or pass -IssueRepo. (T1138/#1148)"
+        }
+        $effectiveIssue = [int]$LinkExistingIssue
         if (-not $IssueRepo) { $IssueRepo = $tracker.repo }
-        Write-Output "Auto-created issue #$effectiveIssue in $($tracker.repo) for $taskId"
+        Write-Output "Linked existing issue #$effectiveIssue in $($tracker.repo) for $taskId (T1138/#1148: -LinkExistingIssue)"
     }
 
     # Fail-closed / loud warning when no issue linkage (T449/#558).
@@ -1698,6 +1731,11 @@ function Add-Task {
         if (-not $descOut) { $descOut = $issueTag }
         elseif ($descOut -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $descOut = "$descOut`n$issueTag" }
     }
+    # T1138 (#1148): record an explicit -ConfirmNewIssue override reason on the task.
+    if ($dedupOverrideNote) {
+        if (-not $descOut) { $descOut = $dedupOverrideNote }
+        else { $descOut = "$descOut`n$dedupOverrideNote" }
+    }
 
     $task = [ordered]@{
         id           = $taskId
@@ -1740,6 +1778,7 @@ function Add-Task {
     if ($taskKindValue) { $addDetail += " taskKind=$taskKindValue" }
     if ($issueNum -gt 0) { $addDetail += " issue=#$issueNum" }
     if ($issueNum -gt 0 -and $IssueRepo) { $addDetail += " issueRepo=$IssueRepo" }
+    if ($dedupOverrideNote) { $addDetail += " dedupOverride='$Reason'" }
     Write-Journal $harnessDir 'add' $taskId $addDetail
     Write-State $State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
@@ -1801,7 +1840,12 @@ function Sync-Issues {
                 ''
                 '_Created by harness.ps1 sync -SyncIssues (T449/#558)._'
             ) -join "`n"
-            $newNum = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody
+            # T1138 (#1148): sync -SyncIssues is the backfill path for tasks that
+            # already exist without a link; it creates the missing issue for each
+            # task (T449/#558). The dedup gate targets user-initiated add -AutoIssue,
+            # so skip it here (otherwise sibling titles like 'T001: Legacy one' /
+            # 'T002: Legacy two' would cross-collide on shared tokens).
+            $newNum = New-HarnessIssue -Repo $tracker.repo -Title $issueTitle -Body $issueBody -SkipDedup
             $t.issue = [int]$newNum
             if ($t -is [System.Collections.IDictionary]) { $t['issueRepo'] = $tracker.repo }
             else { $t | Add-Member -NotePropertyName issueRepo -NotePropertyValue $tracker.repo -Force }
@@ -2174,7 +2218,30 @@ function Resolve-IssueTracker {
 
 function New-HarnessIssue {
     # Creates a GitHub issue and returns the issue number (int). Throws on failure.
-    param([string]$Repo, [string]$Title, [string]$Body)
+    # T1138 (#1148): issue-search-before-create dedup gate. Searches the repo's
+    # issue history (state=all) before creating and FAILS CLOSED when a
+    # candidate title matches, unless the caller passes -ConfirmedNew -Reason
+    # <why> (explicit override) or -SkipDedup (internal, already gated / sync).
+    param([string]$Repo, [string]$Title, [string]$Body, [switch]$ConfirmedNew, [string]$Reason = '', [switch]$SkipDedup)
+    if (-not $SkipDedup) {
+        if ($ConfirmedNew -and [string]::IsNullOrWhiteSpace($Reason)) {
+            throw "T1138/#1148: -ConfirmedNew requires -Reason <why> (explicit override reason)."
+        }
+        $dedup = Get-HarnessIssueDupCandidates -Repo $Repo -Title $Title
+        if ($dedup.Error) {
+            throw "T1138/#1148: issue-search-before-create FAIL-CLOSED - could not search '$Repo' before creating an issue: $($dedup.Error)"
+        }
+        $cands = @($dedup.Candidates)
+        if ($cands.Count -gt 0 -and -not $ConfirmedNew) {
+            $lines = @($cands | ForEach-Object { "  #$($_.Number) [$($_.State)] $($_.Title) (overlap=$($_.Overlap), ratio=$($_.Ratio))" })
+            throw ("T1138/#1148: issue-search-before-create REFUSED - $($cands.Count) existing issue candidate(s) already match '$Title' in ${Repo}:`n" + ($lines -join "`n") + "`nPass -ConfirmNewIssue -Reason <why> to file anyway, or -LinkExistingIssue <n> to bind a canonical issue.")
+        }
+        if ($cands.Count -gt 0 -and $ConfirmedNew) {
+            # Write-Host (not Write-Output): New-HarnessIssue returns the issue
+            # number, so the override note must not pollute the return value.
+            Write-Host "issue-dedup OVERRIDE - $($cands.Count) candidate(s) matched '$Title'; filing anyway with -ConfirmNewIssue -Reason: $Reason"
+        }
+    }
     $ghArgs = @('issue','create','--repo', $Repo, '--title', $Title, '--body', $Body)
     $r = Invoke-HarnessGh -GhArgs $ghArgs
     if ($r.Exit -ne 0) {
@@ -2188,6 +2255,67 @@ function New-HarnessIssue {
     if (-not $m.Success) { $m = [regex]::Match($text, '(?<!\d)(\d+)(?!\d)') }
     if (-not $m.Success) { throw "gh issue create returned no parseable issue number for '$Repo'. Output: $text" }
     return [int]$m.Groups[1].Value
+}
+
+function Get-HarnessIssueDupCandidates {
+    # T1138 (#1148): deterministic issue-search-before-create scoring. Scores
+    # every repo issue (state=all) against $Title by token overlap and
+    # substring. Returns @{ Candidates=@(...); Error='' } - Error non-empty
+    # means the search FAILED (callers fail closed, never fail open).
+    param([string]$Repo, [string]$Title, [int]$Max = 5)
+    $issues = $null
+    try {
+        # Get-HarnessIssueList returns a nested array; flatten one level.
+        $raw = Get-HarnessIssueList -Repo $Repo
+        $issues = @()
+        foreach ($x in @($raw)) {
+            if ($null -eq $x) { continue }
+            if ($x -is [System.Collections.IEnumerable] -and -not ($x -is [string]) -and -not ($x -is [System.Collections.IDictionary])) {
+                foreach ($y in $x) { if ($null -ne $y) { $issues += $y } }
+            }
+            else { $issues += $x }
+        }
+    }
+    catch {
+        return @{ Candidates = @(); Error = "$($_.Exception.Message)" }
+    }
+    $stop = @('the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was',
+              'were', 'has', 'have', 'had', 'not', 'but', 'all', 'any', 'can', 'will',
+              'would', 'should', 'could', 'about', 'after', 'before', 'when', 'then',
+              'than', 'them', 'they', 'there', 'here', 'also', 'only', 'just', 'more',
+              'most', 'some', 'such', 'each', 'other', 'own', 'same', 'too', 'very',
+              'via', 'per', 'use', 'using', 'add', 'fix', 'new', 'task', 'docs')
+    $titleText = [regex]::Replace([string]$Title, '(?i)\bT\d{2,5}\b', ' ')
+    $titleTokens = @($titleText.ToLowerInvariant() -split '[^a-z0-9.+#]+' | Where-Object { $_.Length -ge 3 -and ($stop -notcontains $_) } | Select-Object -Unique)
+    $hits = @()
+    foreach ($it in @($issues)) {
+        if (-not $it) { continue }
+        $candTitle = [string]$it.title
+        $candNum = [int]$it.number
+        if ($candNum -le 0) { continue }
+        $candText = [regex]::Replace($candTitle, '(?i)\bT\d{2,5}\b', ' ')
+        $candTokens = @($candText.ToLowerInvariant() -split '[^a-z0-9.+#]+' | Where-Object { $_.Length -ge 3 -and ($stop -notcontains $_) } | Select-Object -Unique)
+        $overlap = 0
+        foreach ($tt in $titleTokens) { if ($candTokens -contains $tt) { $overlap++ } }
+        $ratio = 0
+        if ($titleTokens.Count -gt 0) { $ratio = [double]$overlap / [double]$titleTokens.Count }
+        $normTitle = (($titleTokens | Sort-Object) -join ' ')
+        $normCand = (($candTokens | Sort-Object) -join ' ')
+        $substring = $false
+        if ($normTitle -and $normCand) {
+            if ($normTitle -eq $normCand) { $substring = $true }
+            elseif ($normTitle.Length -ge 8 -and $normCand.Contains($normTitle)) { $substring = $true }
+            elseif ($normCand.Length -ge 8 -and $normTitle.Contains($normCand)) { $substring = $true }
+        }
+        $match = $false
+        if ($titleTokens.Count -gt 0 -and ($ratio -ge 0.5 -or $overlap -ge 2 -or $substring)) { $match = $true }
+        if ($match) {
+            $hits += @{ Number = $candNum; State = [string]$it.state; Title = $candTitle; Overlap = $overlap; Ratio = [Math]::Round($ratio, 2); Substring = $substring }
+        }
+    }
+    $ordered = @($hits | Sort-Object @{ Expression = { $_.Overlap }; Descending = $true }, @{ Expression = { $_.Number }; Descending = $false })
+    if ($ordered.Count -gt $Max) { $ordered = @($ordered | Select-Object -First $Max) }
+    return @{ Candidates = $ordered; Error = '' }
 }
 
 function Get-HarnessIssueList {
@@ -7774,10 +7902,13 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
   add       -Project <path> -Title .. [-Desc ..] [-Outcome ..] [-Accept ..]
             [-Agent implementer] [-Deps T001,T002] [-Priority 1] [-Files a,b]
             [-Verify 1,2,3,4,5,6] [-Id T00x] [-Paused] [-Issue <int>|-IssueNumber <int>] [-IssueRepo <owner/repo>]
-            [-AutoIssue] [-NoIssueCheck]
+            [-AutoIssue] [-NoIssueCheck] [-ConfirmNewIssue -Reason <why>] [-LinkExistingIssue <n>]
                                                          register a task (T449/#558: issue-first enforcement -
                                                          when tracker configured, requires -AutoIssue or -Issue/-IssueNumber;
                                                          -AutoIssue files a 'Tnnn: <title>' issue and records the number;
+                                                         T1138/#1148: -AutoIssue searches repo issues first and FAILS CLOSED on
+                                                         candidates unless -ConfirmNewIssue -Reason <why> (override, reason
+                                                         recorded) or -LinkExistingIssue <n> (bind canonical issue, no create);
                                                          -NoIssueCheck = explicit legacy override when no tracker configured)
             [-ReceiptOps op1,op2:verify~art1|art2]      T032/#84: expected tool operations - the
             receipt-gate contract (see receipt verb; <name>[:verify][~artifact(|artifact)...])
