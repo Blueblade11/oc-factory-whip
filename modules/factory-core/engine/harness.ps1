@@ -4211,7 +4211,12 @@ function Get-AgentBudgetActiveCount {
 
 function Invoke-AgentBudget {
     param([string[]]$Arguments)
-    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script:AgentBudgetScript @Arguments 2>&1
+    # #1126: prefer pwsh. Windows PowerShell 5.1's native-argument escaper
+    # corrupts arguments containing \" or \\ sequences (task-JSON metadata with
+    # quoted phrases / Windows paths), breaking gate arg-binding. Fall back to
+    # Windows PowerShell 5.1 on pwsh-less hosts.
+    $budgetExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+    $out = & $budgetExe -NoProfile -ExecutionPolicy Bypass -File $script:AgentBudgetScript @Arguments 2>&1
     $code = $LASTEXITCODE
     return @{ Output = $out; ExitCode = $code }
 }
