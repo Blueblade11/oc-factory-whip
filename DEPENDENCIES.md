@@ -21,6 +21,9 @@ secrets and runtime **out-of-band**.
 | OpenCode | 2.5.1 (standalone binary) | Agent runtime; hosts config, agents, plugins, MCP; service on `127.0.0.1:28894` by default | **Required** | Upstream OpenCode install (standalone binary) |
 | git | 2.56.x | Repo clone/pull/commit; the worktree-isolation plugin shells out to git | **Required** | Package manager / upstream git installer |
 | PowerShell 7 (`pwsh`) | 7.0+ (any recent) | Runs the harness scripts (`bootstrap.ps1`, `doctor.ps1`, `backup.ps1`, `restore.ps1`, `harness.ps1`) and the engine self-tests (`pwsh harness-tests.ps1`) | **Required** | Upstream PowerShell installer |
+| Docker Desktop + WSL2 backend | current (Docker Desktop 4.x) | Container-isolation tier (Phase 4) and factory updates on the laptop; `bootstrap.ps1`/`doctor.ps1` FAIL when absent | **Required** | Docker Desktop installer with the WSL2 backend (https://docs.docker.com/desktop/install/windows-install/) |
+| WSL2 | distro installed (`wsl --install`) | Backend for Docker Desktop and container isolation; `bootstrap.ps1`/`doctor.ps1` FAIL when absent | **Required** | `wsl --install` (https://learn.microsoft.com/windows/wsl/install) |
+| Node.js | 20+ (any recent LTS) | Dashboard builder / JS smoke tests only | Optional | Upstream Node.js installer (https://nodejs.org/) |
 | opencode-worktrees plugin | **v0.2.2 (pinned)** | Worktree isolation for coding subagents (`implementer`, `general`, `build`); bundled `worktree-isolation` skill | **Required** for isolation | GitHub `github:KelpHect/opencode-worktrees#v0.2.2`, declared in the rendered config's `plugins` array; hot-reloads on config change |
 | Basalt-Ada | local inference server | Single inference path for **all** agents; one resident model enforced by its router | **Required only for the local inference role** (same-machine deployment; not needed when the endpoint is remote) | **Out-of-band** — NOT in this repo, NOT on GitHub (`C:\Users\<you>\Basalt-Ada`, `start-basalt.ps1`, `basalt_config.json` v2) |
 | — profile `qwen4-local` | `Qwen4-35B-A3B-IQ3_XXS-MTP-DFlash2.basalt` (~28 GiB) | Production default for every OpenCode agent except Perry (global default); IQ3_XXS experts + DFlash 2 drafter, spec 8, kv int8, 262144 context. OpenCode display name: `Qwen4 IQ3_XXS (bartowski)`. (Retired pack `Qwen4-35B-A3B-IQ3_XXS-MTP.basalt`, T156/#268.) | Required only for the local inference role | Out-of-band pack copy into `Basalt-Ada\models\` |
@@ -84,6 +87,20 @@ the harness core depends on it.
 All harness scripts and the engine self-tests require PowerShell 7 (`pwsh`),
 as documented in `orchestration/harness/README.md` (`pwsh harness-tests.ps1`).
 Windows PowerShell 5.1 is no longer supported or tested.
+
+### Docker Desktop + WSL2 backend (required)
+Owner directive 2026-12-29: Docker must be installed on a machine when updating
+the Factory there. WSL2 is the Docker Desktop backend on Windows. Both are
+checked by `bootstrap.ps1` and `doctor.ps1`; a missing `docker` or `wsl` on PATH
+is a FAIL with an install link. Consumers: the container-isolation tier
+(`docs/workflow/container-isolation.md`, Phase 4; admin-gated, owner-approved)
+and the Factory update path (`INSTALLATION.md` §3). Install Docker Desktop with
+the WSL2 backend and a WSL2 distro (`wsl --install`).
+
+### Node.js (optional)
+Only the dashboard builder and JS smoke tests shell out to `node`; the harness
+control plane never needs it. `bootstrap.ps1`/`doctor.ps1` WARN (not FAIL) when
+`node` is absent.
 
 ## 3. What is deliberately NOT a dependency
 

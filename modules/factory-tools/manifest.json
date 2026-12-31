@@ -39,7 +39,7 @@
                   {
                       "src":  "tools/bootstrap.ps1",
                       "dest":  "tools/bootstrap.ps1",
-                      "sha256":  "960F4A58ADABD296277BFB6C972E767CFFE28F6B7F78D3962E730C3496983F7A"
+                      "sha256":  "2AD24E1997D4EBB73A3F55EA5241AD0B0EB89F8CD7A3A20BA6D9343677930ACE"
                   },
                   {
                       "src":  "tools/boundary-check-tests.ps1",
@@ -114,7 +114,7 @@
                   {
                       "src":  "tools/doctor.ps1",
                       "dest":  "tools/doctor.ps1",
-                      "sha256":  "44898B1C729992330CFC8A77A6CB61AD79984E19370F7BDD29680C963402D055"
+                      "sha256":  "430F117F9071D4AFBFAE2BDB732C3FD703981B6A756030E3FE6D136655F50FD1"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
@@ -304,7 +304,7 @@
                   {
                       "src":  "tools/module-layout-tests.ps1",
                       "dest":  "tools/module-layout-tests.ps1",
-                      "sha256":  "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
+                      "sha256":  "A467857549D80D89BEA8E0DAA92E1C01249F7B10F763A790A02BB7268B16C051"
                   },
                   {
                       "src":  "tools/paid-routing-guard-lift-restore-tests.ps1",

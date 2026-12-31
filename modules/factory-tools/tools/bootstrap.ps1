@@ -15,9 +15,12 @@
 # What it does (idempotent; safe to re-run):
 #   0. Host identity gate: resolve identity from -Profile, an existing live config,
 #      or explicit inference parameters; fail closed when none is available.
-#   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell), opencode.
-#      The inference server is EXTERNAL and is NOT installed by this script; it is
-#      probed only when an explicit -InferenceBaseUrl is provided.
+#   1. Checks dependencies on PATH: git, a PowerShell host (pwsh/powershell),
+#      opencode, and the Docker Desktop + WSL2 backend (docker + wsl, required;
+#      FAIL when absent). Node.js is optional (dashboard builder / JS smoke
+#      tests) and only warned about. The inference server is EXTERNAL and is NOT
+#      installed by this script; it is probed only when an explicit
+#      -InferenceBaseUrl is provided.
 #   2. Deploys the Factory modules (modules/<name>/manifest.json) into
 #      ~/.config/opencode/ (default live dir): factory-core -> orchestration/harness,
 #      factory-agents -> agents/, factory-tools -> tools/, factory-config ->
@@ -189,6 +192,17 @@ if ($psHost) { Write-Info ("dep OK: PowerShell host -> {0}" -f $psHost.Source) }
 else { Write-Fail 'No PowerShell host (pwsh/powershell) found - this should be impossible; aborting.' }
 $okOc = Test-Dependency 'opencode' 'Install OpenCode (standalone; the service auto-starts and config hot-reloads), then re-run.'
 
+# Docker Desktop + WSL2 backend: required factory prerequisites (container-
+# isolation tier and factory updates on the laptop; see INSTALLATION.md 1.1).
+# FAIL with an install link when either is absent from PATH.
+$okDocker = Test-Dependency 'docker' 'Docker Desktop + WSL2 backend not found on PATH. Install Docker Desktop with the WSL2 backend (https://docs.docker.com/desktop/install/windows-install/), then re-run.'
+$okWsl = Test-Dependency 'wsl' 'WSL2 not found on PATH - required for the Docker Desktop backend. Install: wsl --install (https://learn.microsoft.com/windows/wsl/install), then re-run.'
+
+# Node.js: optional - only for the dashboard builder / JS smoke tests.
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($nodeCmd) { Write-Info ("dep OK: node (optional) -> {0}" -f $nodeCmd.Source) }
+else { Write-Warn2 'node (Node.js) not found - optional; needed only for the dashboard builder / JS smoke tests. Install: https://nodejs.org/' }
+
 # Inference server: external dependency - probed only when an endpoint was
 # explicitly supplied (no shipped endpoint/port is assumed). Warn only, never fatal.
 # Auth-aware probe: send the caller-supplied key when the key file exists.
@@ -211,7 +225,7 @@ else {
     Write-Info 'no explicit inference endpoint supplied; skipping reachability probe.'
 }
 
-if (-not ($okGit -and $okOc -and $psHost)) {
+if (-not ($okGit -and $okOc -and $psHost -and $okDocker -and $okWsl)) {
     Write-Host ''
     Write-Fail 'dependency check failed; aborting before any file changes.'
     exit 1
