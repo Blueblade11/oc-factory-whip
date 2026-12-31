@@ -35,6 +35,10 @@ param(
     [switch]$NoNextSelection,
     [string]$RecordPath = $null,
 
+    # T1089 (#1065): forwarded to the module source (off-canonical cooldown path guard)
+    [switch]$StrictCooldownStatePath,
+    [switch]$AllowOffCanonicalCooldownPath,
+
     # T333 outage-alert stage options (not forwarded to the module source)
     [string]$AlertStatePath = $null,
     [string]$AlertEvidenceDir = $null,

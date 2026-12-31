@@ -105,7 +105,15 @@ param(
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,
     [switch]$NoNextSelection,
-    [string]$RecordPath = $null
+    [string]$RecordPath = $null,
+    # T1089 (#1065): deterministic guard for explicit -CooldownStatePath
+    # overrides that point off the canonical cooldown root. The default emits a
+    # warning (never blocks dispatch); -StrictCooldownStatePath fails closed with
+    # exit 2 on an off-canonical override. -AllowOffCanonicalCooldownPath is the
+    # explicit opt-out for hermetic test fixtures that intentionally use a temp
+    # cooldown file.
+    [switch]$StrictCooldownStatePath,
+    [switch]$AllowOffCanonicalCooldownPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -154,7 +162,49 @@ if ($SoftBackoffMinutes -lt 1) { $SoftBackoffMinutes = 1 }
 $maxProviderRetryMs = [double]$MaxRetryAfterMinutes * 60.0 * 1000.0
 $lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
 $timeoutStart = $utc.AddMinutes(-1 * $TimeoutMinutes)
-if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
+# T1089 (#1065): canonical cooldown root = <repoRoot>/orchestration/state (the
+# same default the writer and selector derive). An EXPLICIT -CooldownStatePath
+# that resolves outside that root is a split-brain hazard (a stale worktree or
+# hard-coded override bypasses T991's single canonical state root). Detect the
+# explicit override by remembering the value BEFORE the default is applied.
+$explicitCooldownStatePath = $CooldownStatePath
+$canonicalStateRoot = Join-Path $repoRoot 'orchestration\state'
+if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $canonicalStateRoot 'worker-model-cooldown.json' }
+$cooldownPathGuard = [ordered]@{
+    status = 'canonical'
+    explicit_override = $false
+    cooldown_state_path = $CooldownStatePath
+    canonical_state_root = $canonicalStateRoot
+    reason = $null
+}
+if ($explicitCooldownStatePath) {
+    $cooldownPathGuard.explicit_override = $true
+    $resolvedPath = $null
+    try { $resolvedPath = [System.IO.Path]::GetFullPath($explicitCooldownStatePath) } catch { $resolvedPath = $explicitCooldownStatePath }
+    $resolvedRoot = [System.IO.Path]::GetFullPath($canonicalStateRoot).TrimEnd('\', '/')
+    $resolvedRootWithSep = $resolvedRoot + [System.IO.Path]::DirectorySeparatorChar
+    $onCanonicalRoot = $resolvedPath.StartsWith($resolvedRootWithSep, [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $onCanonicalRoot) {
+        $cooldownPathGuard.cooldown_state_path = $resolvedPath
+        if ($AllowOffCanonicalCooldownPath) {
+            $cooldownPathGuard.status = 'off-canonical-root-allowed'
+            $cooldownPathGuard.reason = 'off-canonical -CooldownStatePath allowed by -AllowOffCanonicalCooldownPath (T1089/#1065)'
+        } elseif ($StrictCooldownStatePath) {
+            $cooldownPathGuard.status = 'off-canonical-root-rejected'
+            $cooldownPathGuard.reason = "explicit -CooldownStatePath '$resolvedPath' is outside the canonical cooldown root '$resolvedRoot' (T1089/#1065, -StrictCooldownStatePath fails closed)"
+            $failJson = [ordered]@{
+                checked_at = $checkedAt
+                cooldown_state_path_guard = $cooldownPathGuard
+                error = 'cooldown_state_path_off_canonical_root'
+            } | ConvertTo-Json -Depth 10
+            Write-Output $failJson
+            exit 2
+        } else {
+            $cooldownPathGuard.status = 'off-canonical-root-warning'
+            $cooldownPathGuard.reason = "explicit -CooldownStatePath '$resolvedPath' is outside the canonical cooldown root '$resolvedRoot'; a split-brain cooldown may result (T1089/#1065). Pass -StrictCooldownStatePath to fail closed or -AllowOffCanonicalCooldownPath to silence."
+        }
+    }
+}
 if (-not $SelectScript) { $SelectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
 # Default registry path so the scheduled task (which passes no -RegistryDir)
 # still discovers the eligible+free tier for timeout monitoring. Tests pass an
@@ -250,6 +300,11 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
 $newCooledKeys = New-Object System.Collections.Generic.List[string]
 $newSoftKeys = New-Object System.Collections.Generic.List[string]
 $notes = New-Object System.Collections.Generic.List[string]
+if ($cooldownPathGuard -and $cooldownPathGuard.status -eq 'off-canonical-root-warning') {
+    $notes.Add([string]$cooldownPathGuard.reason)
+} elseif ($cooldownPathGuard -and $cooldownPathGuard.status -eq 'off-canonical-root-allowed') {
+    $notes.Add([string]$cooldownPathGuard.reason)
+}
 
 # --- eligible+free models from the registry (tier-derived, never hard-coded) ---
 $freeTierModels = @{}
@@ -1166,6 +1221,7 @@ foreach ($sid in ($eventsBySession.Keys | Sort-Object)) {
 
 $result = [ordered]@{
     checked_at = $checkedAt
+    cooldown_state_path_guard = $cooldownPathGuard
     cooldown_minutes = $CooldownMinutes
     lookback_minutes = $LookbackMinutes
     timeout_minutes = $TimeoutMinutes
