@@ -14,12 +14,12 @@
                   {
                       "src":  "tools/agent-budget-tests.ps1",
                       "dest":  "tools/agent-budget-tests.ps1",
-                      "sha256":  "35C5586F1B304641F4FFCCEA6718894AE2F4029D6875E7D1D449DA5037132584"
+                      "sha256":  "370A51132E76CEFFD1B8DCE7D36905754498F1259D5AD91A87103EDAF397AF33"
                   },
                   {
                       "src":  "tools/agent-budget.ps1",
                       "dest":  "tools/agent-budget.ps1",
-                      "sha256":  "5667002D9A96021F8473EB8980995C0CD896077D5C12E2D47B2EEA3BEE6DB12B"
+                      "sha256":  "3ED1770E3A402C5F5AC6620C1AA37F2E99E5E5EFC9AAD095E151DA4CFF125A4F"
                   },
                   {
                       "src":  "tools/agent-session-gc-tests.py",
@@ -34,7 +34,7 @@
                   {
                       "src":  "tools/backup.ps1",
                       "dest":  "tools/backup.ps1",
-                      "sha256":  "299D33FAC98AD27FFE52E4F8B06094AA0D024AFA9C9506EACBB9DFD07925AA70"
+                      "sha256":  "CDEFBEC2F10FDFD4C8F47286E80DC7049D76EB5A2FF2B5102E35B4F9E71541C9"
                   },
                   {
                       "src":  "tools/bootstrap.ps1",
@@ -114,7 +114,7 @@
                   {
                       "src":  "tools/doctor.ps1",
                       "dest":  "tools/doctor.ps1",
-                      "sha256":  "908C53CB5F22A765755C15C0AF188B31263D9FF7764567BD4FA9D2C10371586F"
+                      "sha256":  "44898B1C729992330CFC8A77A6CB61AD79984E19370F7BDD29680C963402D055"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
@@ -344,7 +344,7 @@
                   {
                       "src":  "tools/restore.ps1",
                       "dest":  "tools/restore.ps1",
-                      "sha256":  "4BD733DFEA4C789ED634EC1A4B9EDDEFC6C012CB662C13D2E88136A4492A2193"
+                      "sha256":  "2CE9B445732A48A4762554B578E3B294C5B3B8ACD03CAF2B7A17B18190075757"
                   },
                   {
                       "src":  "tools/scope-config-audit-tests.ps1",
