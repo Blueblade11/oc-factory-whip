@@ -443,6 +443,67 @@ $rTo0 = $out | ConvertFrom-Json
 $stTo0 = Get-Content -LiteralPath $cdTo0 -Raw | ConvertFrom-Json
 Assert 'T08b -TimeoutMinutes 0 disables timeout monitoring' ($rTo0.timeout_minutes -eq 0 -and $rTo0.timeouts_detected -eq 0 -and @($stTo0.models.PSObject.Properties).Count -eq 0) "timeout_minutes=$($rTo0.timeout_minutes) detected=$($rTo0.timeouts_detected)"
 
+# --- T1089 (#1065): explicit -CooldownStatePath off canonical cooldown root guard ---
+# Canonical cooldown root mirrors the module layout: <repo>/orchestration/state
+$repoRootTest = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+$canonicalRootTest = Join-Path $repoRootTest 'orchestration\state'
+$canonicalCooldownTest = Join-Path $canonicalRootTest 'worker-model-cooldown.json'
+
+# T1089a: off-canonical explicit override without strict/allow -> warning + structured guard, exit 0
+$cdOffWarn = Join-Path $work 'off-root-warn-cooldown.json'
+$gWarnOut = & $checkScript -Now $now -CooldownStatePath $cdOffWarn -SkipDetection -NoNextSelection 2>&1
+$gWarnExit = $LASTEXITCODE
+$gWarn = $gWarnOut | ConvertFrom-Json
+Assert 'T1089a off-canonical override exits 0 (warning only)' ($gWarnExit -eq 0) ("exit=$gWarnExit")
+Assert 'T1089a off-canonical override guard status warning' ($gWarn.cooldown_state_path_guard.status -eq 'off-canonical-root-warning' -and $gWarn.cooldown_state_path_guard.explicit_override -eq $true) ("got=$($gWarn.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+Assert 'T1089a off-canonical override guard reports canonical root' ($gWarn.cooldown_state_path_guard.canonical_state_root -eq $canonicalRootTest) ("got=$($gWarn.cooldown_state_path_guard.canonical_state_root)")
+Assert 'T1089a off-canonical override logged in notes' ((@($gWarn.notes) -join ' ') -match 'off-canonical|outside the canonical cooldown root') "notes=$(@($gWarn.notes) -join ' | ')"
+
+# T1089b: -StrictCooldownStatePath fails closed (exit 2) on off-canonical override
+$cdOffStrict = Join-Path $work 'off-root-strict-cooldown.json'
+$gStrictOut = & $checkScript -Now $now -CooldownStatePath $cdOffStrict -SkipDetection -NoNextSelection -StrictCooldownStatePath 2>&1
+$gStrictExit = $LASTEXITCODE
+$gStrict = $gStrictOut | ConvertFrom-Json
+Assert 'T1089b strict off-canonical override fails closed (exit 2)' ($gStrictExit -eq 2) ("exit=$gStrictExit")
+Assert 'T1089b strict off-canonical guard status rejected' ($gStrict.cooldown_state_path_guard.status -eq 'off-canonical-root-rejected' -and $gStrict.error -eq 'cooldown_state_path_off_canonical_root') ("got=$($gStrict.cooldown_state_path_guard.status) error=$($gStrict.error)")
+Assert 'T1089b strict off-canonical override wrote no cooldown file' (-not (Test-Path -LiteralPath $cdOffStrict)) ("exists=$(Test-Path -LiteralPath $cdOffStrict)")
+
+# T1089c: -AllowOffCanonicalCooldownPath silences the warning and proceeds (exit 0)
+$cdOffAllow = Join-Path $work 'off-root-allow-cooldown.json'
+$gAllowOut = & $checkScript -Now $now -CooldownStatePath $cdOffAllow -SkipDetection -NoNextSelection -AllowOffCanonicalCooldownPath 2>&1
+$gAllowExit = $LASTEXITCODE
+$gAllow = $gAllowOut | ConvertFrom-Json
+Assert 'T1089c allow switch proceeds with exit 0' ($gAllowExit -eq 0) ("exit=$gAllowExit")
+Assert 'T1089c allow switch guard status allowed' ($gAllow.cooldown_state_path_guard.status -eq 'off-canonical-root-allowed') ("got=$($gAllow.cooldown_state_path_guard.status)")
+Assert 'T1089c allow switch writes the cooldown file' (Test-Path -LiteralPath $cdOffAllow) ("exists=$(Test-Path -LiteralPath $cdOffAllow)")
+
+# T1089d: canonical explicit path is NOT flagged (status canonical, explicit_override true)
+$canonicalStateDirExistedBefore = Test-Path -LiteralPath $canonicalRootTest
+$canonicalCooldownExistedBefore = Test-Path -LiteralPath $canonicalCooldownTest
+$cdOnCanonical = Join-Path $canonicalRootTest 'worker-model-cooldown-t1089-test.json'
+$gOnOut = & $checkScript -Now $now -CooldownStatePath $cdOnCanonical -SkipDetection -NoNextSelection 2>&1
+$gOnExit = $LASTEXITCODE
+$gOn = $gOnOut | ConvertFrom-Json
+Assert 'T1089d canonical explicit override exits 0' ($gOnExit -eq 0) ("exit=$gOnExit")
+Assert 'T1089d canonical explicit override guard status canonical' ($gOn.cooldown_state_path_guard.status -eq 'canonical' -and $gOn.cooldown_state_path_guard.explicit_override -eq $true) ("got=$($gOn.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+if (Test-Path -LiteralPath $cdOnCanonical) { Remove-Item -LiteralPath $cdOnCanonical -Force }
+
+# T1089e: default (no -CooldownStatePath) resolves to canonical root and guard reports canonical
+$gDefaultOut = & $checkScript -Now $now -SkipDetection -NoNextSelection -StrictCooldownStatePath 2>&1
+$gDefaultExit = $LASTEXITCODE
+$gDefault = $gDefaultOut | ConvertFrom-Json
+Assert 'T1089e default path passes strict guard (canonical, not explicit)' ($gDefaultExit -eq 0 -and $gDefault.cooldown_state_path_guard.status -eq 'canonical' -and $gDefault.cooldown_state_path_guard.explicit_override -eq $false) ("exit=$gDefaultExit guard=$($gDefault.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+Assert 'T1089e default cooldown path is the canonical root file' ($gDefault.cooldown_state_path_guard.cooldown_state_path -eq $canonicalCooldownTest) ("got=$($gDefault.cooldown_state_path_guard.cooldown_state_path)")
+# T1089e leaves no residue in the canonical state dir: remove only the file this
+# test created (a cooldown file that did NOT pre-exist). Never touch a live one.
+if (-not $canonicalCooldownExistedBefore -and (Test-Path -LiteralPath $canonicalCooldownTest)) {
+    Remove-Item -LiteralPath $canonicalCooldownTest -Force
+}
+if (-not $canonicalStateDirExistedBefore -and (Test-Path -LiteralPath $canonicalRootTest)) {
+    $remaining = @(Get-ChildItem -LiteralPath $canonicalRootTest -Force -ErrorAction SilentlyContinue)
+    if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $canonicalRootTest -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 $env:USERPROFILE = $origUserProfile
