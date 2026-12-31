@@ -77,7 +77,11 @@ function Invoke-Tool {
 $spec = Get-Content -LiteralPath $specPath -Raw -Encoding UTF8 | ConvertFrom-Json
 function Get-Canonical {
     param($Cron)
-    $switcher = Join-Path ([string]$spec.originMainRoot) ([string]$spec.switcherRelativePath)
+    # [IO.Path]::Combine, NOT Join-Path: originMainRoot is machine-local and its
+    # drive may not exist on this host (e.g. CI); the expected command is a pure
+    # string contract, never probed against the filesystem.
+    $rel = ([string]$spec.switcherRelativePath) -replace '/', '\'
+    $switcher = [System.IO.Path]::Combine([string]$spec.originMainRoot, $rel)
     $cmd = 'pwsh -NoProfile -File "' + $switcher + '" -AgentIds ''' + [string]$spec.agentIds + ''' -ScheduleOwnedOnly'
     if ([bool]$Cron.atBoundary) { $cmd += ' -AtBoundary' }
     if ([bool]$Cron.quiet) { $cmd += ' -Quiet' }
@@ -136,17 +140,20 @@ try {
     # ---- T03 canonical commands parse-safe (nesting guard) -----------------
     Write-Host 'T03 canonical commands pass pwsh-command-nesting-guard'
     $guard = Join-Path $repoRoot 'tools\pwsh-command-nesting-guard.ps1'
-    if (Test-Path -LiteralPath $guard -PathType Leaf) {
-        foreach ($cmd in @($t01.commands)) {
+    if ($null -eq $t01) {
+        Assert 'T03 canonical commands available' $false 'no T01 JSON verdict to read commands from'
+    }
+    elseif (-not (Test-Path -LiteralPath $guard -PathType Leaf)) {
+        Assert 'T03 nesting guard present' $false "missing $guard"
+    }
+    else {
+        foreach ($cmd in @($t01.commands | ForEach-Object { [string]$_ })) {
             $savedEap = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try { $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $guard -CommandText $cmd 2>&1 | Out-String }
             finally { $ErrorActionPreference = $savedEap }
             Assert ("T03 guard passes: {0}" -f ($cmd.Substring(0, [Math]::Min(40, $cmd.Length)))) ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE cmd=$cmd"
         }
-    }
-    else {
-        Assert 'T03 nesting guard present' $false "missing $guard"
     }
 
     # ---- T04 -PrintUpdatePayload -------------------------------------------

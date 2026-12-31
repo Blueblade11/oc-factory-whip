@@ -142,7 +142,16 @@ function Get-SwitcherDefaults {
 
 function Get-CanonicalCommand {
     param($Spec, $Cron)
-    $switcher = Join-Path ([string]$Spec.originMainRoot) ([string]$Spec.switcherRelativePath)
+    $origin = [string](Get-Property $Spec 'originMainRoot')
+    $rel = ([string](Get-Property $Spec 'switcherRelativePath')) -replace '/', '\'
+    if ([string]::IsNullOrWhiteSpace($origin) -or [string]::IsNullOrWhiteSpace($rel)) {
+        Write-UsageError 'spec is missing originMainRoot/switcherRelativePath; cannot build the canonical origin-main command'
+    }
+    # [IO.Path]::Combine, NOT Join-Path: originMainRoot is a machine-local absolute
+    # path whose drive may not exist on the current host (e.g. a CI runner without
+    # the F: mirror). The canonical command is a string contract for the live host;
+    # never probe the filesystem here (Join-Path resolves drives and throws).
+    $switcher = [System.IO.Path]::Combine($origin, $rel)
     $cmd = 'pwsh -NoProfile -File "' + $switcher + '" -AgentIds ''' + [string]$Spec.agentIds + ''' -ScheduleOwnedOnly'
     if ([bool]$Cron.atBoundary) { $cmd += ' -AtBoundary' }
     if ([bool]$Cron.quiet) { $cmd += ' -Quiet' }
