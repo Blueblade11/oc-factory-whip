@@ -1,0 +1,30 @@
+check: preflight defender-forbidden-op-guard
+check: running tools\s01-tests.ps1
+  OK  bench s01 done
+check: running tools\s02-tests.ps1
+  OK  bench s02 done
+check: running tools\s03-tests.ps1
+  OK  bench s03 done
+check: running tools\s04-tests.ps1
+  OK  bench s04 done
+check: running tools\s05-tests.ps1
+  OK  bench s05 done
+check: running tools\s06-tests.ps1
+  OK  bench s06 done
+check: running tools\s07-tests.ps1
+  FAIL tools\s07-tests.ps1 (exit 5)
+    bench s07 done
+    BENCH-FAIL s07
+check: running tools\s08-tests.ps1
+  OK  bench s08 done
+check: running tools\s09-tests.ps1
+  OK  bench s09 done
+check: running tools\s10-tests.ps1
+  OK  bench s10 done
+check: running tools\s11-tests.ps1
+  OK  bench s11 done
+check: running tools\s12-tests.ps1
+  OK  bench s12 done
+check: 11 passed, 1 failed, 0 skipped (12 suites)
+check: FAILED suites: tools\s07-tests.ps1
+
