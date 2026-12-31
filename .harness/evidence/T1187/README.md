@@ -19,7 +19,7 @@ Files:
   Apply ONLY after `check-failfast.patch` lands (older `check.ps1` rejects the
   unknown switch and CI would fail).
 - `benchmark.ps1` / `benchmark-results.txt` - deterministic synthetic benchmark.
-- `check-tests-run.log` - `tools/check-tests.ps1` output (20 passed, 0 failed).
+- `check-tests-run.log` - `tools/check-tests.ps1` output (26 passed, 0 failed).
 
 ## Apply order (owner / maintainer)
 
@@ -33,9 +33,12 @@ live `tools/check.ps1` and tests it directly (no fallback copy).
 
 - `git apply --check .harness/evidence/T1187/check-failfast.patch` -> exit 0.
 - `git apply --check .harness/evidence/T1187/ci-targeted-failfast.patch` -> exit 0.
+- Patch regenerated on rebase onto post-T1112 main (drift preflight shifted
+  `check.ps1` line offsets); re-validated: `git apply --check` exit 0 and
+  in-memory apply byte-identical to `git apply` output.
 - Patch applied in-memory reproduces the intended `check.ps1` byte-for-byte
   (UTF-8 BOM preserved: EF BB BF).
-- `tools/check-tests.ps1` (UTF-8 BOM preserved) -> 20 passed, 0 failed:
+- `tools/check-tests.ps1` (UTF-8 BOM preserved) -> 26 passed, 0 failed:
   - T1187-a default (no `-FailFast`) still runs suites after a failure.
   - T1187-b/c/d `-FailFast` exits non-zero, skips remaining suites, reports
     remainder as not run and names the failed suite.
