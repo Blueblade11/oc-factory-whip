@@ -7288,14 +7288,24 @@ function Invoke-T511BoundedReport {
                 $milestoneIdx += $i
             }
         }
-        $keepStart = 0
-        if ($KeepMilestones -ge 0 -and $milestones.Count -gt $KeepMilestones) {
-            $keepStart = $milestones.Count - $KeepMilestones
+        # T580 (#764): the omission pointer is derived from the same kept window as
+        # $keepStart (omitted = milestone universe - kept live milestone lines).
+        # Universe = max(board completed, live lines + omitted already recorded by
+        # a previous bounded pass), so live-file/board count drift cannot over- or
+        # under-report and a repeat standalone pass stays byte-stable.
+        $keptCount = if ($KeepMilestones -ge 0) { [Math]::Min($milestones.Count, $KeepMilestones) } else { $milestones.Count }
+        $keepStart = $milestones.Count - $keptCount
+        $prevOmitted = 0; $prevTotal = 0
+        foreach ($ml in $lines) {
+            $pm = [regex]::Match($ml, '^> (\d+) older completed milestones omitted \(of (\d+)\)')
+            if ($pm.Success) { $prevOmitted = [int]$pm.Groups[1].Value; $prevTotal = [int]$pm.Groups[2].Value; break }
         }
-        $dropped = if ($KeepMilestones -ge 0) { [Math]::Max(0, $doneIds.Count - $KeepMilestones) } else { 0 }
-        $ptrLine = "> $dropped older completed milestones omitted (of $($doneIds.Count)); full history: harness.ps1 list/next/report; older milestones in .harness/archive/milestones-<year>.md and .harness/archive/PROJECT_STATE-*.md."
+        $milestoneUniverse = [Math]::Max($doneIds.Count, [Math]::Max($milestones.Count + $prevOmitted, $prevTotal))
+        $dropped = if ($KeepMilestones -ge 0) { [Math]::Max(0, $milestoneUniverse - $keptCount) } else { 0 }
+        $ptrLine = "> $dropped older completed milestones omitted (of $milestoneUniverse); full history: harness.ps1 list/next/report; older milestones in .harness/archive/milestones-<year>.md and .harness/archive/PROJECT_STATE-*.md."
         $inMilestones = $false
         $droppedBlocks = @()
+        $skipPointerBlank = $false
         for ($i = 0; $i -lt $lines.Count; $i++) {
             $line = $lines[$i]
             if ($line -match '^## Completed milestones') {
@@ -7307,7 +7317,13 @@ function Invoke-T511BoundedReport {
                 }
                 continue
             }
-            if ($line -match '^> \d+ older completed milestones omitted') { continue }
+            if ($line -match '^> \d+ older completed milestones omitted') { $skipPointerBlank = $true; continue }
+            # T580 (#764): drop the blank line that followed a stripped pointer so a
+            # repeat standalone pass re-inserts the identical block (byte-stable).
+            if ($skipPointerBlank) {
+                $skipPointerBlank = $false
+                if ($line -eq '') { continue }
+            }
             if ($inMilestones -and $line -match '^## ') { $inMilestones = $false }
             if ($inMilestones -and $milestoneIdx -contains $i) {
                 $mi = [Array]::IndexOf($milestoneIdx, $i)
@@ -7316,6 +7332,9 @@ function Invoke-T511BoundedReport {
                     continue
                 }
             }
+            # T580 (#764): the split sentinel after the final newline must not be
+            # re-appended as a blank line (trailing newlines otherwise grow per pass).
+            if ($i -eq ($lines.Count - 1) -and $line -eq '') { continue }
             [void]$out.AppendLine($line)
         }
         if ($droppedBlocks.Count -gt 0) {
