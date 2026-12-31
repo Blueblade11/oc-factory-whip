@@ -49,7 +49,7 @@ Rules are read from the project `opencode.json` (`action = shell`,
 | Curly quotes | `non-ascii` | `U+2018`-`U+201E` | ASCII apostrophe `'` or double quote `"` (0x22) |
 | Control characters | `non-ascii` | `U+0085` (NEL), NUL (0x00), `U+FEFF` (BOM) | remove; save commands as UTF-8 without BOM |
 | Trailing chain operator | `trailing-operator` | command ends with `\|`, `\|\|` or `&&` | remove it or add the next command |
-| Bare block pipeline | `bare-block-pipe` | `for`/`foreach`/`if`/`while (...) { ... } \| ...` (nested braces balanced) | wrap in `& { ... } \| ...` |
+| Bare block pipeline | `bare-block-pipe` | `for`/`foreach`/`if`/`while (...) { ... } \| ...` (nested braces balanced; whitespace/newlines may separate `)` `{` `}` `\|`; trailing `else`/`elseif`/`catch`/`finally` clauses included; `ForEach-Object` and the `foreach` pipeline alias are commands and stay clean) | wrap in `& { ... } \| ...` |
 | Nesting depth | `nesting-depth` | `(`/`[`/`{` stack depth > 32 | simplify or move logic to a script file |
 | Command length | `length` | more than 65536 characters | split, use a script file, or `-CommandFile` |
 | Unterminated quote | `unterminated-quote` | unclosed single or double quoted string | close the quote with a plain ASCII quote |
