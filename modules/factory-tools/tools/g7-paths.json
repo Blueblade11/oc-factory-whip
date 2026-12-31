@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "description": "G7 human-approval-required changed-path whitelist (T1084 / issue #1060). Mirrored by docs/workflow/autonomous-merge-policy.md. Patterns are repo-relative exact paths or directory prefixes ending in /**; matched case-insensitively by merge-readiness.ps1.",
+  "paths": [
+    ".github/**",
+    "tools/bootstrap.ps1",
+    "tools/backup.ps1",
+    "tools/restore.ps1",
+    "tools/doctor.ps1",
+    "config/opencode.json.template",
+    "agents/**",
+    "modules/factory-tools/tools/bootstrap.ps1",
+    "modules/factory-tools/tools/backup.ps1",
+    "modules/factory-tools/tools/restore.ps1",
+    "modules/factory-tools/tools/doctor.ps1",
+    "modules/factory-config/template/opencode.json.template",
+    "modules/factory-agents/agents/**"
+  ]
+}
