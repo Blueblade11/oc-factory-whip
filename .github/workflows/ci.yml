@@ -120,6 +120,14 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Issue dedup guard tests (hermetic, no network)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/issue-create-dedup-tests.ps1') 2>&1 |
+            Tee-Object -FilePath issue-create-dedup-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'issue-create-dedup-tests FAILED'; exit 1 }
+
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
