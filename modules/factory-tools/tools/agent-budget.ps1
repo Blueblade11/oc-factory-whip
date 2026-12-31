@@ -158,7 +158,12 @@ function Invoke-DispatchGateCheck {
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     try {
-        $proc = Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        # #1126: splat args directly onto the native command line. Start-Process
+        # -ArgumentList (even with manual quoting) passes through the PowerShell
+        # 5.1 native-argument escaper, which corrupts arguments containing \"
+        # or \\ sequences (quoted phrases / Windows paths in task metadata).
+        & $psExe @gateArgs 1> $o 2> $e
+        $proc = [PSCustomObject]@{ ExitCode = $LASTEXITCODE }
         $outRaw = Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue
         $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
     } finally {
@@ -312,7 +317,7 @@ try {
                         $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
                         $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$rid, '-Json')
                         $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-                        try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+                        try { & $psExe @gateArgs > $null 2> $null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
                     } catch { }
                 }
             }
@@ -333,7 +338,7 @@ try {
             $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
             $gateArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $GateScriptPath, '-ReleaseReservation', [string]$ReservationId, '-Json')
             $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-            try { Start-Process -FilePath $psExe -ArgumentList $gateArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+            try { & $psExe @gateArgs > $null 2> $null } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
         } catch { }
     }
 
