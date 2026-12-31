@@ -1,0 +1,14 @@
+T390 (#480) reasoning-setting impact sample - 2026-12-31T10:26:58Z
+applied_utc=2026-12-30T15:48:07Z  effective_restart=2026-12-31T10:15:11.118Z (run c47132ec; previous run last 2026-12-31T10:14:50.131Z)
+config: opencode-go.models.hy4-flash.settings={"reasoningEffort": "none"} sha256=ca84f40dbef3809eaf8d14f7a108984e2d0e016f7cd36f4d5a19ab6d1f020517
+
+window PRE  2026-12-24T10:15:11Z .. 2026-12-31T10:15:11Z
+  orchestrator: requests=11358 (affected-model=6) output=5368415 reasoning=3953665 share=42.4% budget_p50=463.0 p90=1799.3 max=16384 empty_out=38 zero_reason=4141 compactions=117 {"completed": 115, "failed": 2}
+  briefs: n=940 chars_p50=2000.0 p90=3833.3 max=8728 over_1500=661 task_id=888 issue=868 scope=518 report=927
+  hy4-flash (opencode-go) by variant: {"default": {"empty_output": 10, "max_output": 14665, "n": 15676, "output": 3597617, "reasoning": 2277061, "reasoning_share_pct": 38.8, "zero_reasoning": 3239}, "none": {"empty_output": 8, "max_output": 9997, "n": 9403, "output": 2503254, "reasoning": 0, "reasoning_share_pct": 0.0, "zero_reasoning": 9403}}
+window POST 2026-12-31T10:15:11Z .. 2026-12-31T10:26:58Z
+  orchestrator: requests=20 (affected-model=0) output=7262 reasoning=0 compactions=0
+  briefs: n=4
+  hy4-flash (opencode-go) by variant: {} (total=0, default-variant=0)
+
+VERDICT: INCONCLUSIVE_NO_POST_CHANGE_SAMPLE  rollback_recommended=False  (post-change window has 0 opencode-go/hy4-flash request(s) (< 10 bounded-sample floor) and 0 orchestrator request(s) on the affected model)
