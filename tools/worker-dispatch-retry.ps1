@@ -163,7 +163,11 @@ $actionLog = New-Object System.Collections.Generic.List[object]
 # ------------------------------------------------------------------ serialization
 $script:LockStream = $null
 function Enter-StateLock {
-    param([string]$LockPath, [int]$TimeoutSec = 10)
+    # Timeout must comfortably exceed the slowest lock holder's critical section:
+    # the holder runs selector + duplicate-guard + agent-budget child processes
+    # while holding state.lock (seconds on a loaded CI runner). A short timeout
+    # made a concurrent contender give up and drop its enqueue (T1171).
+    param([string]$LockPath, [int]$TimeoutSec = 120)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
         try {
