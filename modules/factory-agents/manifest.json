@@ -13,12 +13,12 @@
     {
       "src": "agents/documenter.md",
       "dest": "agents/documenter.md",
-      "sha256": "55B5FEFBF4D8E2E9BAE0A23912C85F41B1E8685FA5D9FA6DE6311584D6F6DEB9"
+      "sha256": "F8D4DF3D962F08B4DF731F96CA939D5ED1C2D2418685B739B6263F16E79E50DB"
     },
     {
       "src": "agents/implementer.md",
       "dest": "agents/implementer.md",
-      "sha256": "F5099D305677CEB0C07D4B8007B2AA16C0FF6FC5B34F04F3E7E2A6043184A3AC"
+      "sha256": "C0E57C39CE5FEDF20850B0679472A3E4C161FDF11BC7C157D48FED25D7976397"
     },
     {
       "src": "agents/orchestrator.md",
@@ -28,7 +28,7 @@
     {
       "src": "agents/verifier.md",
       "dest": "agents/verifier.md",
-      "sha256": "E93730E298FDF287D7ECD2D17A3BF3B45170F809CDEF28D778005E6BD09F50BA"
+      "sha256": "9E4227FB2F4DD441EDC7CD7B649FBA19C076B84296E5CC8F5C27DC476864FDCB"
     }
   ]
 }
