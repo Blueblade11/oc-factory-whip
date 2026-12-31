@@ -16,6 +16,12 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 $origUserProfile = $env:USERPROFILE
 $env:USERPROFILE = Join-Path $work 'fake-home'
 New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): selector integration tests
+# validate emitted candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"free-a":{},"free-b":{},"free-c":{},"free-z":{},"ghost":{},"hy4-flash":{},"nope":{},"should-not-land":{}}},"commandcode":{"models":{"free-b":{}}},"basalt":{"models":{"qwen4-local":{}}},"opencode":{"models":{"hy4-flash-free":{}}},"vercel":{"models":{"deepseek/deepseek-v4.1-flash":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
 try {
     # fixtures
     $regDir = Join-Path $work 'reg'
@@ -319,6 +325,7 @@ try {
 
 } finally {
     $env:USERPROFILE = $origUserProfile
+    $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

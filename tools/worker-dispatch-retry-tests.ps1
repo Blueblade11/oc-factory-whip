@@ -28,6 +28,17 @@ function HashOf([string]$Path) {
 
 $work = Join-Path $env:TEMP ('wdr-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): dispatch-retry invokes
+# worker-model-select, which validates candidates against opencode.json.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"free-a":{},"free-b":{},"hy4-flash":{},"deepseek-v4.1-flash":{}}},"basalt":{"models":{"qwen4-local":{}}},"llama-local":{"models":{"qwen3.5-4b":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+# Hermetic home fixture: keep paid-routing guard budget lookups (opencode sqlite DB)
+# away from the real user profile.
+$prevUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 $now0 = '2026-12-22T14:00:00Z'
 $regDir = Join-Path $work 'reg'
 New-Item -ItemType Directory -Force -Path $regDir | Out-Null
@@ -346,6 +357,8 @@ $same = Invoke-ConcurrentPair 'conc-same' 'T801: connect ECONNREFUSED 127.0.0.1:
 Assert 'D1: concurrent duplicate failure enqueues exactly one entry' ($same.exitA -eq 0 -and $same.exitB -eq 0 -and $same.ids.Count -eq 1 -and $same.ids[0] -eq 'T801' -and $same.journal_lines -eq 1) ("queue_entries=$($same.ids.Count) journal_lines=$($same.journal_lines)")
 Assert 'D1: dry-run still writes nothing under concurrent state' (& $retryScript @p7 -FailureText $urlSecret -FailedProvider 'llama-local' -DryRun | ConvertFrom-Json | ForEach-Object { $_.dry_run -eq $true }) -and ((HashOf (Join-Path $h7 'journal.jsonl')) -eq $journalBefore7)
 
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
+$env:USERPROFILE = $prevUserProfile
 Write-Host ''
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

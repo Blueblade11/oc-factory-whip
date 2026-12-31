@@ -15,6 +15,12 @@ function IsoStr($V) {
 
 $work = Join-Path $env:TEMP ('wrl-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): selector integration tests
+# validate emitted candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"deepseek-v4.1-flash":{},"free-a":{},"free-b":{},"hy4-flash":{},"old-model":{},"paid-x":{}}},"basalt":{"models":{"qwen4-local":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
 
 # Hermetic home: isolate USERPROFILE for the run so the host's live OpenCode
 # spend DB cannot trip the paid-routing budget guard and alter selector chains
@@ -507,4 +513,5 @@ if (-not $canonicalStateDirExistedBefore -and (Test-Path -LiteralPath $canonical
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 $env:USERPROFILE = $origUserProfile
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
 if ($fail -gt 0) { exit 1 } else { exit 0 }

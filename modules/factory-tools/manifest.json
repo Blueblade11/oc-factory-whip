@@ -52,6 +52,11 @@
                       "sha256":  "232E5829EC78359B7B66DD8B9E57A07CA153856A089230F0142DDB1AB94386E0"
                   },
                   {
+                      "src":  "tools/check-model-ref.ps1",
+                      "dest":  "tools/check-model-ref.ps1",
+                      "sha256":  "D942F18987C1C3D1936A93DFDF8C9DD234FDB6BD165D51B2966934A92824ABE8"
+                  },
+                  {
                       "src":  "tools/config-edit-guard-tests.ps1",
                       "dest":  "tools/config-edit-guard-tests.ps1",
                       "sha256":  "82DB13CF1452F6C12114A6272AA463BF77002FD3303A076D3FEE28D1CFD6ACF0"
@@ -234,7 +239,7 @@
                   {
                       "src":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
                       "dest":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-                      "sha256":  "6EFAABC5239EB97EDE20F17E6B4E032824C54896EA2674EAA553C6A1AFC67033"
+                      "sha256":  "3576AA6DFE8980C50EFB99F7A3786C66EBB84917161635014AC80C753B397DD5"
                   },
                   {
                       "src":  "tools/model-schedule/deepseek-peak-gate.ps1",
@@ -254,7 +259,7 @@
                   {
                       "src":  "tools/module-layout-tests.ps1",
                       "dest":  "tools/module-layout-tests.ps1",
-                      "sha256":  "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
+                      "sha256":  "B0AE279E192CF2296C69288F32EAB710B50A479FD310CE2D22C934329EFBFC3A"
                   },
                   {
                       "src":  "tools/paid-routing-guard-lift-restore-tests.ps1",
@@ -269,7 +274,7 @@
                   {
                       "src":  "tools/paid-routing-guard-tests.ps1",
                       "dest":  "tools/paid-routing-guard-tests.ps1",
-                      "sha256":  "4610D06F41872E4C9BA88E33E7EFB1F622D39E33E837A5472358EB658EC690FA"
+                      "sha256":  "00D80C58244470FF6F507834C667DCD2EB5CB5EDC45D8D85C0A6D8154C745FFD"
                   },
                   {
                       "src":  "tools/paid-routing-guard.ps1",
@@ -394,7 +399,7 @@
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "67F7DD8DC0C6829DE7968156826EC6BB1BE59FDA75665E2A077CDE0B82D27283"
+                      "sha256":  "536A4414C38FCFAD1FA83AA89FA2F777456EDDD9FFA5DF53E3A9E3FA3C78D737"
                   },
                   {
                       "src":  "tools/worker-model-audit.ps1",
@@ -404,7 +409,7 @@
                   {
                       "src":  "tools/worker-model-config-tests.ps1",
                       "dest":  "tools/worker-model-config-tests.ps1",
-                      "sha256":  "16925B73FD72CC1DC10AD149F4819EAE95837FFD60F1C47B861BEB191AF0AD41"
+                      "sha256":  "D71FFEF64CC1B73036C2FDF694B709B0BF065D74858F5D2A84A9B8F771B81BC2"
                   },
                   {
                       "src":  "tools/worker-model-config.ps1",
@@ -414,12 +419,12 @@
                   {
                       "src":  "tools/worker-model-select.ps1",
                       "dest":  "tools/worker-model-select.ps1",
-                      "sha256":  "3028091D5C77AA517580F667EED54247326BB69806104D61E0416502F8661756"
+                      "sha256":  "B9F2391DCE6F27BB760EECE0631EB66EE9CB6D673F031AABAED95FF8A3327826"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check-tests.ps1",
                       "dest":  "tools/worker-rate-limit-check-tests.ps1",
-                      "sha256":  "D805A2D0B58E4BF68E66F5C95A3DBC1E36D0649AB0102F3232DD10026B5B4F25"
+                      "sha256":  "850B7C1C6114C0373D5BFC8EFC4BBFB8C81B7DD889CB29F4A275DD63A113815F"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check.ps1",

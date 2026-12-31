@@ -10,6 +10,12 @@ function Assert { param([string]$Name,[bool]$Cond,[string]$Detail='')
 
 $work = Join-Path $env:TEMP ('prg-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): selector integration tests
+# validate emitted candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"safe-free":{},"hy4-flash":{}}},"basalt":{"models":{"qwen4-local":{}}},"vercel":{"models":{"expensive-model-a":{},"deepseek/deepseek-v4.1-flash-1214":{},"deepseek/deepseek-v4.1-flash":{},"deepseek/deepseek-v4-flash":{}}},"commandcode":{"models":{"expensive-model-b":{},"safe-paid-model":{},"deepseek/deepseek-v4.1-flash":{},"deepseek/deepseek-v4.1-flash-fast":{}}},"llama-local":{"models":{"qwen3.5-4b":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
 
 # --- fixture policy ---
 $policyPath = Join-Path $work 'paid-routing-policy.json'
@@ -258,6 +264,7 @@ Assert 'T12 fallback budget_exempt_models mirrors shipped policy' ($null -ne $de
 Assert 'T12 fallback carries the temporary vercel exemption and keeps commandcode-flash-fast restricted' ($null -ne $defaultPolicy -and -not (@($defaultPolicy.restricted_paid_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214') -and (@($defaultPolicy.restricted_paid_models) -contains 'commandcode/deepseek/deepseek-v4.1-flash-fast') -and (@($defaultPolicy.budget_exempt_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214')) "fallback-restricted=$(@($defaultPolicy.restricted_paid_models) -join ',') fallback-exempt=$(@($defaultPolicy.budget_exempt_models) -join ',')"
 
 # cleanup
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ""

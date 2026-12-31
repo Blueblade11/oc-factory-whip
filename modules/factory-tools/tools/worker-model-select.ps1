@@ -204,7 +204,8 @@ param(
     [string]$PaidRoutingTaskId = '',                 # T920 (#837): task id for per-task paid budget
     [string]$PaidSpendLedgerPath = '',               # T1105 (#1080): UTC-day paid spend ledger JSON (default: orchestration/state/paid-spend-ledger.json)
     [Nullable[long]]$PaidRoutingNowMs = $null,       # T920 (#837): test seam for budget window
-    [switch]$NoPaidRoutingGuard                      # T920 (#837): disable paid routing guard (emergency/test only)
+    [switch]$NoPaidRoutingGuard,                     # T920 (#837): disable paid routing guard (emergency/test only)
+    [string]$ModelConfigPath = ''                    # T1116 (#1099): opencode.json providers source (default: env OPENCODE_FACTORY_MODEL_CONFIG or ~/.config/opencode/opencode.json)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -252,6 +253,21 @@ function Import-ModelPinValidation {
         }
     }
     return ($null -ne (Get-Command Test-ModelPin -ErrorAction SilentlyContinue))
+}
+
+function Import-ModelRefValidation {
+    # T1116 (#1099): load the configured-provider validator WITHOUT clobbering
+    # this script's parameters (same isolation pattern as pin validation above).
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    . $Path
+    foreach ($fn in @('Resolve-ModelRefConfigPath', 'Read-ModelRefConfig', 'Test-ModelRefAgainstConfig')) {
+        $cmd = Get-Command -Name $fn -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.CommandType -eq 'Function') {
+            Set-Item -LiteralPath "function:script:$fn" -Value $cmd.ScriptBlock
+        }
+    }
+    return ($null -ne (Get-Command Test-ModelRefAgainstConfig -ErrorAction SilentlyContinue))
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -526,6 +542,18 @@ elseif ($cheapReg -and $cheapReg.max_age_days) { $maxAge = [int]$cheapReg.max_ag
 
 $reasons = New-Object System.Collections.Generic.List[string]
 $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRoot 'pin-validate.ps1')
+
+# T1116 (#1099): configured-provider validation. Every emitted candidate must
+# resolve against opencode.json providers/models; unresolvable entries are
+# dropped with a reason and a missing/malformed config fails closed (no chain).
+$modelRefValidationAvailable = Import-ModelRefValidation -Path (Join-Path $PSScriptRoot 'check-model-ref.ps1')
+$resolvedModelConfigPath = if ($modelRefValidationAvailable) { Resolve-ModelRefConfigPath -Path $ModelConfigPath } else { $ModelConfigPath }
+$modelRefConfig = if ($modelRefValidationAvailable) { Read-ModelRefConfig -Path $resolvedModelConfigPath } else { [pscustomobject]@{ Ok = $false; Error = 'check-model-ref.ps1 unavailable'; Providers = $null; ConfigPath = [string]$resolvedModelConfigPath } }
+$modelRefConfigOk = [bool]$modelRefConfig.Ok
+$modelRefConfigReason = if ($modelRefConfigOk) { '' } else { "model config unusable (fail closed): $($modelRefConfig.Error)" }
+if (-not $modelRefValidationAvailable) {
+    $reasons.Add('model ref validation unavailable (check-model-ref.ps1 missing); fail closed')
+}
 
 # --- T576 (#756): model category buckets (FREE / CHEAP / LOCAL) ---------------
 # See the .DESCRIPTION header for the policy. Bucket definitions are DATA
@@ -1428,6 +1456,18 @@ function Add-ChainCandidate {
         $reasons.Add("$ModelId excluded: provider is denied by provider_policy.denied_providers")
         return
     }
+    # T1116 (#1099): configured providers only. A model ref that does not
+    # resolve in opencode.json providers/models is never emitted; a malformed
+    # or missing config fails closed (every candidate excluded with reason).
+    if (-not $modelRefConfigOk) {
+        if (-not ($reasons -contains $modelRefConfigReason)) { $reasons.Add($modelRefConfigReason) }
+        return
+    }
+    $refCheck = Test-ModelRefAgainstConfig -Model $ModelId -Config $modelRefConfig
+    if (-not $refCheck.valid) {
+        $reasons.Add("$ModelId excluded: unresolvable in configured opencode.json providers ($($refCheck.reason))")
+        return
+    }
     # OWNER PROVIDER RULE STOP
     # Owner provider rule (#756 correction 2026-12-25 + clarification 2026-12-26):
     # the active DeepSeek path is provider vercel; paid-provider DeepSeek names
@@ -2191,6 +2231,14 @@ if ($ordered.Count -eq 0) {
             if (Test-WorkerQuarantinedModel $localModel) {
                 $reasons.Add("fail-open skipped for ${localModel}: worker-quarantined"); continue
             }
+            if (-not $modelRefConfigOk) {
+                if (-not ($reasons -contains $modelRefConfigReason)) { $reasons.Add($modelRefConfigReason) }
+                $reasons.Add("fail-open skipped for ${localModel}: model config unusable (fail closed)"); continue
+            }
+            $foRefCheck = Test-ModelRefAgainstConfig -Model $localModel -Config $modelRefConfig
+            if (-not $foRefCheck.valid) {
+                $reasons.Add("fail-open skipped for ${localModel}: unresolvable in configured opencode.json providers ($($foRefCheck.reason))"); continue
+            }
             if (Test-UmbrellaOpencodeModel $localModel) {
                 $reasons.Add("fail-open skipped for ${localModel}: umbrella provider rejected"); continue
             }
@@ -2275,6 +2323,10 @@ if ($ordered.Count -eq 0) {
                     }
                     $ts = if ($e.last_verified_at) { $e.last_verified_at } else { $e.retrieved_at }
                     if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAgeZ)) { continue }
+                    $zRefCheck = Test-ModelRefAgainstConfig -Model $zid -Config $modelRefConfig
+                    if (-not $zRefCheck.valid) {
+                        $reasons.Add("fail-open skipped for ${zid}: unresolvable in configured opencode.json providers ($($zRefCheck.reason))"); continue
+                    }
                     $failOpenModel = $zid
                     $failOpenCategory = 'zdr'
                     $failOpenReason = "fail-open (T1104): all candidates cooled/excluded; falling back to verified-ZDR $zid"

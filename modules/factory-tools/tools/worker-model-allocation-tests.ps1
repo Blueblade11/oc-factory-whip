@@ -25,6 +25,35 @@ $env:USERPROFILE = Join-Path $work 'fake-home'
 Set-Variable -Name HOME -Value $env:USERPROFILE -Force
 New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 
+# Hermetic configured-provider fixture (T1116/#1099): worker-model-select now
+# validates every emitted candidate against opencode.json providers/models and
+# fails closed when the config is missing/malformed. Keep the suite independent
+# of the developer host config (~/.config/opencode/opencode.json).
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+$modelCfgRefs = @(
+    'basalt/qwen4-local', 'basalt/qwen4-workers',
+    'llama-local/qwen3.5-4b', 'llama-local/qwen3.5-9b',
+    'opencode-go/free-a', 'opencode-go/free-b', 'opencode-go/paid-cheap', 'opencode-go/paid-mid',
+    'opencode-go/beam-contributor', 'opencode-go/iceman-contributor-free', 'opencode-go/hy4-flash',
+    'opencode-go/deepseek-v4.1-flash', 'opencode/hy4-flash-free',
+    'commandcode/recursive/flint-v1.1:free', 'commandcode/reflection/beam-contributor:free',
+    'commandcode/stealth/crux-alpha:free', 'commandcode/stealth/glyph-cluster:free',
+    'commandcode/deepseek/deepseek-v4.1-flash-fast',
+    'deepseek/deepseek-flash',
+    'vercel/deepseek/deepseek-v4-flash', 'vercel/deepseek/deepseek-v4.1-flash',
+    'vercel/deepseek/deepseek-v4.1-flash-1214', 'vercel/qwen3.8-max',
+    'vercel/deepseek/medium-coerce', 'opencode-go/zdr-x', 'opencode-go/deepseek'
+)
+$modelCfgProviders = [ordered]@{}
+foreach ($mcRef in $modelCfgRefs) {
+    $mcProv = $mcRef.Split('/')[0]; $mcModel = $mcRef.Substring($mcProv.Length + 1)
+    if (-not $modelCfgProviders.Contains($mcProv)) { $modelCfgProviders[$mcProv] = [ordered]@{ models = [ordered]@{} } }
+    $modelCfgProviders[$mcProv].models[$mcModel] = [ordered]@{ name = $mcModel }
+}
+[System.IO.File]::WriteAllText($modelCfgFixture, (@{ providers = $modelCfgProviders } | ConvertTo-Json -Depth 10))
+$origModelConfigEnv = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+
 # fixture models JSON
 $modelsFixture = @'
 {
@@ -1123,6 +1152,7 @@ Assert 'T1129 off-peak: gate allows deepseek and vercel-1214 remains an unblocke
 # restore the host profile location before reporting (hermetic block above)
 $env:USERPROFILE = $origUserProfile
 Set-Variable -Name HOME -Value $origHome -Force
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $origModelConfigEnv
 
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"

@@ -38,6 +38,29 @@ function IsoStr($V) {
 $work = Join-Path $env:TEMP ('wmap-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $now = '2026-12-21T12:00:00Z'
+
+# Hermetic configured-provider fixture (T1116/#1099): worker-model-select
+# validates emitted candidates against opencode.json providers/models and fails
+# closed without a usable config. Keep this suite independent of the host config.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+$modelCfgObj = @{
+    providers = @{
+        'opencode-go' = @{ models = @{} }
+        'basalt' = @{ models = @{ 'qwen4-local' = @{} } }
+        'llama-local' = @{ models = @{ 'qwen3.5-4b' = @{} } }
+    }
+}
+foreach ($mm in @('ok-a','rl-a','cool-a','expired','mg-flaky','mg-gone','other','paid-x','probe-a','qwen4-local','raw-a','raw-b','rl-big','rl-c','rl-keep','rl-none','rl-small')) {
+    $modelCfgObj.providers.'opencode-go'.models[$mm] = @{}
+}
+[System.IO.File]::WriteAllText($modelCfgFixture, ($modelCfgObj | ConvertTo-Json -Depth 10))
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+# Hermetic home fixture: keep paid-routing guard budget lookups (opencode sqlite DB)
+# away from the real user profile.
+$prevUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 $oldVerified = '2026-12-18T00:02:10Z'
 
 function New-EntryBlock {
@@ -377,6 +400,8 @@ try {
     }
 }
 finally {
+    $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

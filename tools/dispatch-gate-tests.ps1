@@ -861,7 +861,11 @@ try {
     Assert 'Q15 second heavy dispatch held on reservation headroom (24 + 24 > 32)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -match 'headroom 32' -and $j.activeHeavyThreads -eq 24) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
     $fixture = Join-Path $work 't947-basalt-loaded.json'
     [System.IO.File]::WriteAllText($fixture, '{"data":[{"id":"basalt/qwen4-local","status":{"value":"loaded"}}]}', (New-Object System.Text.UTF8Encoding($false)))
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel 'llama-local/qwen3.5-4b' -RequestedProvider 'llama-local' -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
+    # T1116/#1099: hermetic configured-provider fixture so the model-ref BLOCK
+    # check passes and the residency BLOCK below remains the reason under test.
+    $modelRefCfg = Join-Path $work 't1116-opencode-model-config.json'
+    [System.IO.File]::WriteAllText($modelRefCfg, '{"providers":{"llama-local":{"models":{"qwen3.5-4b":{}}},"basalt":{"models":{"qwen4-local":{}}}}}', (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel 'llama-local/qwen3.5-4b' -RequestedProvider 'llama-local' -ModelRefConfigPath $modelRefCfg -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'Q16 GPU-local residency BLOCK preserved (exit 3) even for heavy task' ($code -eq 3 -and $j.verdict -eq 'BLOCK' -and $j.reason -match 'resident-model conflict') "exit=$code verdict=$($j.verdict)"
 

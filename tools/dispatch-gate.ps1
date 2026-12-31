@@ -249,6 +249,7 @@ param(
     # ---- T588 / #785: deterministic resident-model safeguard (hard BLOCK, exit 3) ----
     [string]$RequestedModel = '',
     [string]$RequestedProvider = '',
+    [string]$ModelRefConfigPath = '',      # T1116 (#1099): opencode.json providers source for model-ref validation
     [string]$BasaltUrl = '',
     [string]$BasaltKeyFile = '',
     [string]$BasaltModelsFixturePath = '',
@@ -395,6 +396,57 @@ if (-not [string]::IsNullOrWhiteSpace($residencyModel)) {
             exit 1
         }
         $residencyModel = [string]$dmsObj.normalized
+    }
+}
+
+# T1116 (#1099): configured-provider validation. A requested model ref that
+# does not resolve in opencode.json providers/models is a hard BLOCK (exit 3,
+# fail closed); a missing/malformed config also blocks. Exit contract unchanged.
+if (-not [string]::IsNullOrWhiteSpace($residencyModel)) {
+    $modelRefValue = $residencyModel
+    if (($residencyModel -notmatch '/') -and -not [string]::IsNullOrWhiteSpace($residencyProvider)) {
+        $modelRefValue = "$residencyProvider/$residencyModel"
+    }
+    $mrcScript = Join-Path $PSScriptRoot 'check-model-ref.ps1'
+    $mrcCode = 1
+    $mrcObj = $null
+    if (Test-Path -LiteralPath $mrcScript -PathType Leaf) {
+        $mrcCallArgs = @{ Model = $modelRefValue }
+        if (-not [string]::IsNullOrWhiteSpace($ModelRefConfigPath)) { $mrcCallArgs['ConfigPath'] = $ModelRefConfigPath }
+        try {
+            $mrcRaw = & $mrcScript @mrcCallArgs 2>&1 | Out-String
+            $mrcCode = $LASTEXITCODE
+        } catch {
+            $mrcCode = 1
+            $mrcRaw = ''
+        }
+        try { $mrcObj = $mrcRaw | ConvertFrom-Json -ErrorAction Stop } catch { $mrcObj = $null }
+    }
+    if ($mrcCode -ne 0 -or $null -eq $mrcObj -or -not [bool]$mrcObj.valid) {
+        $mrcReason = if ($null -ne $mrcObj -and $mrcObj.reason) { [string]$mrcObj.reason } else { 'model-ref validation unavailable or invalid (fail closed)' }
+        $modelRefBlockReason = "model-ref '$modelRefValue' unresolvable in configured opencode.json providers: $mrcReason"
+        if ($Json) {
+            [ordered]@{
+                verdict             = 'BLOCK'
+                recommendedDelaySec = 0
+                reason              = $modelRefBlockReason
+                requestedModel      = $modelRefValue
+                requestedProvider   = $residencyProvider
+                cpuPercent          = 0
+                waveThreads         = 0
+                waveProcessTrees    = 0
+                logicalCpus         = 0
+                baselinePids        = @()
+                waveProcesses       = @()
+                cooldownRemainingSec = 0
+                taskAgnostic        = $false
+                modelDriftWarn      = $script:modelDriftWarn
+            } | ConvertTo-Json -Depth 6
+        } else {
+            "[BLOCK] $modelRefBlockReason"
+        }
+        Write-ModelDriftWarn
+        exit 3
     }
 }
 

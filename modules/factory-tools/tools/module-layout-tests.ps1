@@ -47,6 +47,17 @@ function Assert {
 
 $work = Join-Path $env:TEMP ('factory-module-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): the P7-P9 worker-model-select
+# shim tests validate candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"layout-test":{"models":{"model-a":{},"model-b":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+# Hermetic home fixture: keep paid-routing guard budget lookups (opencode sqlite DB)
+# away from the real user profile.
+$prevUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 
 # Hermetic dependency stubs: bootstrap.ps1 -DryRun still runs its read-only
 # dependency checks (git, a PowerShell host, opencode), so a runner without the
@@ -389,6 +400,8 @@ try {
 }
 finally {
     $env:PATH = $savedPath
+    $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

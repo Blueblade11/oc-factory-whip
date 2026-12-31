@@ -31,6 +31,35 @@ function BudgetState([string]$p) {
 
 $tmp = Join-Path $env:TEMP "ddg-$(Get-Random)"
 New-Item -ItemType Directory -Path $tmp | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): the dispatch-retry path runs
+# worker-model-select, which validates candidates against opencode.json providers.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $tmp 'opencode-model-config.json'
+$modelCfgProviders = [ordered]@{}
+foreach ($mcRef in @(
+    'basalt/qwen4-local','basalt/qwen4-workers','llama-local/qwen3.5-4b','llama-local/qwen3.5-9b',
+    'deepseek/deepseek-flash',
+    'vercel/deepseek/deepseek-v4-flash','vercel/deepseek/deepseek-v4.1-flash','vercel/deepseek/deepseek-v4.1-flash-1214',
+    'commandcode/recursive/flint-v1.1:free','commandcode/reflection/beam-contributor:free','commandcode/stealth/crux-alpha:free','commandcode/stealth/glyph-cluster:free',
+    'opencode-go/beam-contributor','opencode-go/claude-haiku-5-5','opencode-go/deepseek-v4-pro','opencode-go/deepseek-v4.1-flash','opencode-go/deepseek-v4.1-flash-fast',
+    'opencode-go/gemini-4-argon','opencode-go/gemini-decision-1','opencode-go/gemini-decision-2','opencode-go/gemini-embedding-2','opencode-go/glm-5.4',
+    'opencode-go/gpt-5.6-luna','opencode-go/gpt-6-luna','opencode-go/gpt-6-luna-decision','opencode-go/grok-4.7','opencode-go/hy4','opencode-go/hy4-flash',
+    'opencode-go/iceman-contributor-free','opencode-go/jev-1.14','opencode-go/kimi-k3','opencode-go/kimi-k3.1-pro','opencode-go/longcat-2.5',
+    'opencode-go/mimo-v2.6-flash','opencode-go/mimo-v2.6-pro','opencode-go/minimax-m3','opencode-go/minimax-m3.1-flash','opencode-go/minimax-m4',
+    'opencode-go/muse-ember-1.1','opencode-go/qwen3-embedding-8b','opencode-go/qwen3.7-plus','opencode-go/qwen3.8-flash','opencode-go/qwen3.8-max',
+    'opencode-go/qwen4-max','opencode-go/step-5','opencode-go/text-embedding-3-small'
+)) {
+    $mcProv = $mcRef.Split('/')[0]; $mcModel = $mcRef.Substring($mcProv.Length + 1)
+    if (-not $modelCfgProviders.Contains($mcProv)) { $modelCfgProviders[$mcProv] = [ordered]@{ models = [ordered]@{} } }
+    $modelCfgProviders[$mcProv].models[$mcModel] = [ordered]@{ name = $mcModel }
+}
+[System.IO.File]::WriteAllText($modelCfgFixture, (@{ providers = $modelCfgProviders } | ConvertTo-Json -Depth 10))
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+# Hermetic home fixture: keep paid-routing guard budget lookups (opencode sqlite DB)
+# away from the real user profile.
+$prevUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $tmp 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 # T569 (#748): default-on owner lease - present a resolvable session identity for
 # the engine CLI mutation below (restored in the finally block).
 $prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
@@ -184,6 +213,8 @@ try {
     if ($fail -gt 0) { exit 1 }
 } finally {
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item Env:\AGENT_BUDGET_GATE_VERDICT_FIXTURE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

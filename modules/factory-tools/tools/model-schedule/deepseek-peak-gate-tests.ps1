@@ -53,6 +53,17 @@ $realGateConfig = Join-Path $repoRoot 'tools\deepseek-gate\gate-config.json'
 
 $work = Join-Path $env:TEMP ('deepseek-peak-gate-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): selector integration below
+# validates emitted candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"deepseek-v4.1-flash":{},"free-a":{},"hy4-flash":{}}},"basalt":{"models":{"qwen4-local":{}}},"deepseek":{"models":{"deepseek-chat":{},"deepseek-v4.1-flash":{},"deepseek-flash":{}}},"vercel":{"models":{"deepseek/deepseek-v4.1-flash":{},"deepseek/deepseek-v4.1-flash-1214":{}}},"commandcode":{"models":{"deepseek/deepseek-v4.1-flash":{}}},"llama-local":{"models":{"qwen3.5-4b":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
+# Hermetic home fixture: keep paid-routing guard budget lookups (opencode sqlite DB)
+# away from the real user profile.
+$prevUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 
 $script:pass = 0
 $script:fail = 0
@@ -372,6 +383,8 @@ try {
     Assert 'H dot-source exports the gate functions' ($dot.ModelFn -and $dot.ScheduleFn -and $dot.DecisionFn) ''
 }
 finally {
+    $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
+    $env:USERPROFILE = $prevUserProfile
     Write-Host ''
     Write-Host ("PASS={0} FAIL={1}" -f $script:pass, $script:fail)
 }

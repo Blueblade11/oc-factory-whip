@@ -14,6 +14,12 @@ function Assert { param([string]$Name,[bool]$Cond,[string]$Detail='')
 
 $work = Join-Path $env:TEMP ('psl-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic configured-provider fixture (T1116/#1099): selector integration tests
+# validate emitted candidates against opencode.json providers/models.
+$prevModelConfig = $env:OPENCODE_FACTORY_MODEL_CONFIG
+$modelCfgFixture = Join-Path $work 'opencode-model-config.json'
+[System.IO.File]::WriteAllText($modelCfgFixture, '{"providers":{"opencode-go":{"models":{"safe-free":{},"hy4-flash":{}}},"paidprov":{"models":{"paid-model":{}}},"localprov":{"models":{"local-model":{}}},"vercel":{"models":{"deepseek/deepseek-v4.1-flash-1214":{}}},"commandcode":{"models":{"deepseek/deepseek-v4.1-flash":{}}},"deepseek":{"models":{"deepseek-v4.1-flash":{},"deepseek-v4.1-flash-1214":{}}},"basalt":{"models":{"qwen4-local":{}}}}}')
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $modelCfgFixture
 
 # --- fixture policy ---
 $policyPath = Join-Path $work 'paid-routing-policy.json'
@@ -291,6 +297,7 @@ $g = $r.Text | ConvertFrom-Json
 Assert 'T11 restricted paid model blocked by policy' ($r.ExitCode -eq 1 -and $g.allowed -eq $false -and $g.blocked_by -eq 'restricted_paid_route') "exit=$($r.ExitCode) blocked_by=$($g.blocked_by)"
 
 # cleanup
+$env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
