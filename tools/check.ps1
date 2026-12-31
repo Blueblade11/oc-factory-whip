@@ -14,6 +14,11 @@
 #                           full discovered set (fail closed).
 #   -Suites <names>         run only the named suites (paths or bare names).
 #   -List                   print the selected suites and exit.
+#   -FailFast               stop after the first failing suite (default OFF for
+#                           full local runs; CI targeted_tool_tests enables it).
+#   -SuiteTimeoutSec <n>    per-suite wall-clock cap in seconds (0 = unlimited,
+#                           default). A timed-out suite fails closed (exit code
+#                           124) and counts as a failure.
 #
 # Preflight (deterministic, read-only, fails closed before any suite runs):
 #   defender-forbidden-op-guard (always), then deployed-tools-drift-check
@@ -22,7 +27,7 @@
 #   When no deployed directory is configured the drift preflight is skipped
 #   explicitly (no host path is assumed).
 #
-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
+# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet] [-FailFast] [-SuiteTimeoutSec <n>]
 # Exit:   0 = all selected suites passed (or none selected in changed mode);
 #         1 = any failure, no suites found in full-discovery mode, or bad root.
 
@@ -34,7 +39,9 @@ param(
     [string[]]$Suites = @(),
     [string]$DeployedToolsDir = '',
     [switch]$List,
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$FailFast,
+    [int]$SuiteTimeoutSec = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +115,51 @@ function Get-SuiteHost {
     $cmd = Get-Command 'powershell.exe' -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return ''
+}
+
+function ConvertTo-ProcessArg {
+    param([string]$Arg)
+    if ($null -eq $Arg -or $Arg.Length -eq 0) { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    $escaped = $Arg -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Invoke-SuiteTimed {
+    param([string]$Exe, [string]$SuitePath, [int]$TimeoutSec)
+    $outFile = [System.IO.Path]::GetTempFileName()
+    $errFile = [System.IO.Path]::GetTempFileName()
+    $argLine = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SuitePath) | ForEach-Object { ConvertTo-ProcessArg $_ }) -join ' '
+    $proc = $null
+    $timedOut = $false
+    $code = 1
+    $lines = @()
+    try {
+        $proc = Start-Process -FilePath $Exe -ArgumentList $argLine -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        if ($TimeoutSec -gt 0) {
+            if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+                $timedOut = $true
+                try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                try { [void]$proc.WaitForExit(5000) } catch { }
+            }
+        }
+        if (-not $timedOut) {
+            $proc.WaitForExit()
+            $code = [int]$proc.ExitCode
+        } else {
+            $code = 124
+        }
+        foreach ($f in @($outFile, $errFile)) {
+            if (Test-Path -LiteralPath $f) {
+                $raw = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue)
+                if ($raw.Count -gt 0) { $lines += $raw }
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+    return [pscustomobject]@{ ExitCode = $code; Output = @($lines); TimedOut = $timedOut }
 }
 
 function Get-ChangedPathList {
@@ -273,6 +325,7 @@ $passed = 0
 $failed = 0
 $skipped = 0
 $failedNames = @()
+$stoppedEarly = $false
 
 foreach ($suite in $selectedSuites) {
     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
@@ -282,9 +335,17 @@ foreach ($suite in $selectedSuites) {
         continue
     }
     if (-not $Quiet) { Write-Host "check: running $rel" }
-    $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $suite 2>&1
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
+    $timedOut = $false
+    if ($SuiteTimeoutSec -gt 0) {
+        $res = Invoke-SuiteTimed -Exe $hostExe -SuitePath $suite -TimeoutSec $SuiteTimeoutSec
+        $output = @($res.Output)
+        $code = [int]$res.ExitCode
+        $timedOut = [bool]$res.TimedOut
+    } else {
+        $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $suite 2>&1
+        $code = $LASTEXITCODE
+    }
+    if ($code -eq 0 -and -not $timedOut) {
         $passed++
         if (-not $Quiet) {
             $tail = @($output | Where-Object { $_ } | Select-Object -Last 2)
@@ -293,12 +354,15 @@ foreach ($suite in $selectedSuites) {
     } else {
         $failed++
         $failedNames += $rel
-        Write-Host "  FAIL $rel (exit $code)"
+        if ($timedOut) { Write-Host "  FAIL $rel (timeout after $SuiteTimeoutSec s)" }
+        else { Write-Host "  FAIL $rel (exit $code)" }
         @($output | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
+        if ($FailFast) { $stoppedEarly = $true; break }
     }
 }
 
 Write-Host "check: $passed passed, $failed failed, $skipped skipped ($($selectedSuites.Count) suites)"
+if ($stoppedEarly) { Write-Host 'check: FAILFAST stopped after first failing suite' }
 if ($failed -gt 0) {
     Write-Host "check: FAILED suites: $($failedNames -join ', ')"
     exit 1
