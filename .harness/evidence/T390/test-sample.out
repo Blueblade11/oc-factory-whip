@@ -1,0 +1,28 @@
+test_e2e_fixed_now_default_variant_floor_met_passes (__main__.TestFixedNowEndToEnd.test_e2e_fixed_now_default_variant_floor_met_passes) ... ok
+test_e2e_fixed_now_no_post_default_sample_is_inconclusive (__main__.TestFixedNowEndToEnd.test_e2e_fixed_now_no_post_default_sample_is_inconclusive) ... ok
+test_e2e_fixed_now_rate_threshold_trips_on_compaction_burst (__main__.TestFixedNowEndToEnd.test_e2e_fixed_now_rate_threshold_trips_on_compaction_burst) ... ok
+test_current_evidence_shape_remains_inconclusive_no_rollback (__main__.TestFloorAndVerdictSemantics.test_current_evidence_shape_remains_inconclusive_no_rollback) ... ok
+test_floor_met_without_regression_passes (__main__.TestFloorAndVerdictSemantics.test_floor_met_without_regression_passes) ... ok
+test_inconclusive_below_default_variant_floor (__main__.TestFloorAndVerdictSemantics.test_inconclusive_below_default_variant_floor) ... ok
+test_none_only_post_requests_do_not_satisfy_floor (__main__.TestFloorAndVerdictSemantics.test_none_only_post_requests_do_not_satisfy_floor) ... ok
+test_brief_guideline_short_brief_not_over (__main__.TestHelpers.test_brief_guideline_short_brief_not_over) ... ok
+test_brief_metrics_strips_harness_prologue (__main__.TestHelpers.test_brief_metrics_strips_harness_prologue) ... ok
+test_parse_and_format_timestamp_roundtrip (__main__.TestHelpers.test_parse_and_format_timestamp_roundtrip) ... ok
+test_pct_and_percentile (__main__.TestHelpers.test_pct_and_percentile) ... ok
+test_brief_over_rate_regression_trips_even_at_high_pre_rate (__main__.TestRateNormalization.test_brief_over_rate_regression_trips_even_at_high_pre_rate) ... ok
+test_brief_rate_not_evaluated_under_min_post_briefs (__main__.TestRateNormalization.test_brief_rate_not_evaluated_under_min_post_briefs) ... ok
+test_compaction_rate_below_threshold_passes (__main__.TestRateNormalization.test_compaction_rate_below_threshold_passes) ... ok
+test_compute_rates_derives_duration_from_timestamps (__main__.TestRateNormalization.test_compute_rates_derives_duration_from_timestamps) ... ok
+test_compute_rates_empty_window_none_safe (__main__.TestRateNormalization.test_compute_rates_empty_window_none_safe) ... ok
+test_compute_rates_normalizes_counts (__main__.TestRateNormalization.test_compute_rates_normalizes_counts) ... ok
+test_short_post_window_regression_detected_by_rate (__main__.TestRateNormalization.test_short_post_window_regression_detected_by_rate) ... ok
+test_single_compaction_does_not_trip_absolute_minimum (__main__.TestRateNormalization.test_single_compaction_does_not_trip_absolute_minimum) ... ok
+test_zero_post_orchestrator_requests_skips_compaction_rate (__main__.TestRateNormalization.test_zero_post_orchestrator_requests_skips_compaction_rate) ... ok
+test_module_has_no_global_args_dependency (__main__.TestWindowMetricsPure.test_module_has_no_global_args_dependency) ... ok
+test_window_metrics_project_filter_and_briefs (__main__.TestWindowMetricsPure.test_window_metrics_project_filter_and_briefs) ... ok
+test_window_metrics_usable_without_main (__main__.TestWindowMetricsPure.test_window_metrics_usable_without_main) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.104s
+
+OK
