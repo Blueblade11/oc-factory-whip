@@ -1,4 +1,4 @@
-# T1172 evidence: deterministic pre-merge gate for the required check `selftest`.
+﻿# T1172 evidence: deterministic pre-merge gate for the required check `selftest`.
 #
 # WHY THIS EXISTS
 #   Branch protection on `main` requires the status check `selftest` from app id
