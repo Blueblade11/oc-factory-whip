@@ -119,7 +119,7 @@
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
                       "dest":  "tools/duplicate-dispatch-guard-tests.ps1",
-                      "sha256":  "A3AF9373145C26AF861878312D9021C4264D952952263935A88E4E0C51093B42"
+                      "sha256":  "7FD71B09F64FFD2EC51244CA5FED42ADE2F45C8BA4E6FEEDAEF2B46005B2C6F4"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard.ps1",
@@ -264,7 +264,7 @@
                   {
                       "src":  "tools/model-drift-guard-tests.ps1",
                       "dest":  "tools/model-drift-guard-tests.ps1",
-                      "sha256":  "1859D0570887C5F5CA2E4ADA1C0DE4027FCB36AC79D4AF99E5E2B8F1A22F6392"
+                      "sha256":  "6D73102407AF94357EF35C60D73BD87EB842B97C0456C54B627BA77FD3D6108B"
                   },
                   {
                       "src":  "tools/model-drift-guard.ps1",
