@@ -175,11 +175,15 @@ jobs:
       # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
       # Each step is fail-closed; where a gate has an advisory burn-in mode the
       # step says so explicitly instead of masking the exit code.
-      - name: Policy registry validator (T1140/#1152)
+      # T1145 (#1244): the committed approved-registry baseline is passed
+      # explicitly so the R6 ratchet is active in CI (removing or weakening any
+      # policy fails closed; a missing baseline is itself a finding).
+      - name: Policy registry validator (T1140/#1152, ratchet T1145/#1244)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          $baseline = Join-Path $env:GITHUB_WORKSPACE 'tools/.policy-registry-baseline.json'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -Registry (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry.json') -Baseline $baseline -FailOnFindings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: AGENTS invariant lint (T1014/#985, blocking)
