@@ -654,8 +654,13 @@ Run-H $p @('init')
 Run-H $p @('add', '-Title', 'race target')   # T001 -> Ready
 $outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot 'raceA.err'
 $outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
-$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
-$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+# T1139 (#1151): -ArgumentList is joined without quoting, so a space-bearing
+# $script:Harness / $p (e.g. 'F:\Opencode Projects\...') splits and the child
+# never starts. Quote every space-bearing token (same rule as Invoke-HFile).
+$raceArgsA = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }
+$raceArgsB = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }
+$procA = Start-Process -FilePath $hostPath -ArgumentList $raceArgsA -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-Process -FilePath $hostPath -ArgumentList $raceArgsB -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
 $procA.WaitForExit(); $procB.WaitForExit()
 # Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
 # exactly one child may print the success line; the other must be refused.
