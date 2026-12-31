@@ -204,7 +204,14 @@ param(
     [string]$PaidRoutingTaskId = '',                 # T920 (#837): task id for per-task paid budget
     [string]$PaidSpendLedgerPath = '',               # T1105 (#1080): UTC-day paid spend ledger JSON (default: orchestration/state/paid-spend-ledger.json)
     [Nullable[long]]$PaidRoutingNowMs = $null,       # T920 (#837): test seam for budget window
-    [switch]$NoPaidRoutingGuard                      # T920 (#837): disable paid routing guard (emergency/test only)
+    [switch]$NoPaidRoutingGuard,                     # T920 (#837): disable paid routing guard (emergency/test only)
+    # T1108 (#1084): high-privacy (D-247) + role-pool enforcement (fail closed)
+    [switch]$HighPrivacy,                            # force high-privacy dispatch policy (on-prem local / verified-ZDR only)
+    [string]$Project = '',                           # project path or id; matched against the high-privacy project allowlist
+    [string]$HighPrivacyPolicyPath = '',             # default <repo>/docs/registries/high-privacy-dispatch.json
+    [string]$Role = '',                              # optional role ('verifier'|'explorer'); restrict chain to role-model-pool membership
+    [string]$RolePoolPath = '',                      # default <repo>/docs/registries/role-model-pool.json
+    [string]$RolePoolScriptPath = ''                 # default <repo>/tools/role-model-pool.ps1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -252,6 +259,22 @@ function Import-ModelPinValidation {
         }
     }
     return ($null -ne (Get-Command Test-ModelPin -ErrorAction SilentlyContinue))
+}
+
+function Import-HighPrivacyPolicyHelper {
+    # T1108 (#1084): load the high-privacy policy helpers WITHOUT clobbering
+    # this script's parameters (dot-source inside a function = local scope),
+    # then lift the helper functions into script scope.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    . $Path
+    foreach ($fn in @('Get-HighPrivacyPolicy', 'Get-HighPrivacyBaseModelId', 'ConvertTo-HighPrivacyUtc', 'Get-HighPrivacyProjectEntry', 'Test-HighPrivacyProject', 'Get-HighPrivacyModelVerdict')) {
+        $cmd = Get-Command -Name $fn -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.CommandType -eq 'Function') {
+            Set-Item -LiteralPath "function:script:$fn" -Value $cmd.ScriptBlock
+        }
+    }
+    return ($null -ne (Get-Command Get-HighPrivacyModelVerdict -ErrorAction SilentlyContinue))
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -526,6 +549,93 @@ elseif ($cheapReg -and $cheapReg.max_age_days) { $maxAge = [int]$cheapReg.max_ag
 
 $reasons = New-Object System.Collections.Generic.List[string]
 $pinValidationAvailable = Import-ModelPinValidation -Path (Join-Path $PSScriptRoot 'pin-validate.ps1')
+
+# --- T1108 (#1084): high-privacy (D-247) + role-pool enforcement -------------
+# Data lives in docs/registries/high-privacy-dispatch.json and
+# docs/registries/role-model-pool.json; this shipped tool names no model.
+# Fail closed: a missing/unreadable policy or role pool, an expired ZDR
+# verification, or a requested model outside the allowlist empties the chain.
+$highPrivacyInfo = [ordered]@{
+    active = $false; forced = [bool]$HighPrivacy; project = $Project; project_listed = $null
+    policy_path = $null; policy_loaded = $false; error = $null
+}
+$highPrivacyActive = $false
+$highPrivacyPolicy = $null
+$highPrivacyInstant = [DateTimeOffset]$utc
+$hpPolicyFile = $HighPrivacyPolicyPath
+if ([string]::IsNullOrWhiteSpace($hpPolicyFile)) { $hpPolicyFile = Join-Path $repoRoot 'docs\registries\high-privacy-dispatch.json' }
+$highPrivacyInfo.policy_path = $hpPolicyFile
+if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
+    try {
+        $hpHelperScript = Join-Path $repoRoot 'tools\high-privacy-policy.ps1'
+        if (-not (Test-Path -LiteralPath $hpHelperScript -PathType Leaf)) { throw "high-privacy policy helper not found: $hpHelperScript" }
+        if (-not (Import-HighPrivacyPolicyHelper -Path $hpHelperScript)) { throw "high-privacy policy helper could not be loaded: $hpHelperScript" }
+        $highPrivacyPolicy = Get-HighPrivacyPolicy -Path $hpPolicyFile
+        $highPrivacyInfo.policy_loaded = $true
+        if (-not [string]::IsNullOrWhiteSpace($Project)) {
+            $highPrivacyInfo.project_listed = [bool](Test-HighPrivacyProject -Policy $highPrivacyPolicy -ProjectInput $Project)
+        }
+        $highPrivacyActive = [bool]$HighPrivacy -or ($highPrivacyInfo.project_listed -eq $true)
+        $highPrivacyInfo.active = $highPrivacyActive
+        if ($highPrivacyActive) {
+            $reasons.Add("high-privacy policy active (D-247): on-prem local or verified-ZDR models only (project_listed=$($highPrivacyInfo.project_listed))")
+        }
+    } catch {
+        $highPrivacyInfo.error = "$($_.Exception.Message)"
+        $highPrivacyActive = $true
+        $highPrivacyInfo.active = $true
+        $reasons.Add("high-privacy policy unavailable (fail closed): $($highPrivacyInfo.error)")
+    }
+}
+
+$rolePoolInfo = [ordered]@{
+    active = $false; role = $Role; invoked = $false; script_path = $null; pool_path = $null
+    exit_code = $null; selected_model = $null; allowed_candidates = @(); chain_bases = @()
+    escalate = $null; error = $null
+}
+$rolePoolActive = $false
+$rolePoolError = ''
+$rolePoolChainBases = @()
+if (-not [string]::IsNullOrWhiteSpace($Role)) {
+    $rolePoolActive = $true
+    $rolePoolInfo.active = $true
+    $rpScript = $RolePoolScriptPath
+    if ([string]::IsNullOrWhiteSpace($rpScript)) { $rpScript = Join-Path $repoRoot 'tools\role-model-pool.ps1' }
+    $rpPool = $RolePoolPath
+    if ([string]::IsNullOrWhiteSpace($rpPool)) { $rpPool = Join-Path $repoRoot 'docs\registries\role-model-pool.json' }
+    $rolePoolInfo.script_path = $rpScript
+    $rolePoolInfo.pool_path = $rpPool
+    try {
+        if (-not ((@('verifier', 'explorer')) -contains $Role)) { throw "unknown role '$Role' (expected verifier|explorer)" }
+        if (-not (Test-Path -LiteralPath $rpScript -PathType Leaf)) { throw "role-model-pool script not found: $rpScript" }
+        $rolePoolInfo.invoked = $true
+        $rpOut = & $rpScript -Role $Role -PoolPath $rpPool -Now $checkedAt -Json 2>&1 | Out-String
+        $rpCode = $LASTEXITCODE
+        $rolePoolInfo.exit_code = $rpCode
+        $rpObj = $null
+        try { $rpObj = $rpOut | ConvertFrom-Json } catch { $rpObj = $null }
+        if ($null -eq $rpObj -or $rpObj -isnot [pscustomobject]) { throw "role-model-pool returned no parseable JSON (exit $rpCode)" }
+        $rolePoolInfo.selected_model = $rpObj.selected_model
+        $rolePoolInfo.allowed_candidates = @($rpObj.allowed_candidates)
+        $rolePoolInfo.escalate = [bool]$rpObj.escalate
+        $rpBases = New-Object System.Collections.Generic.List[string]
+        foreach ($c in @($rpObj.fallback_chain)) {
+            $cStr = [string]$c
+            $cb = if ($cStr -match '^(.*)#[^#]+$') { $Matches[1] } else { $cStr }
+            if ($cb -and -not $rpBases.Contains($cb)) { $rpBases.Add($cb) }
+        }
+        $rolePoolChainBases = @($rpBases.ToArray())
+        $rolePoolInfo.chain_bases = @($rolePoolChainBases)
+        if (-not ((@(0, 3)) -contains $rpCode)) { throw "role-model-pool failed (exit $rpCode)" }
+        if ($rpCode -eq 3 -or [bool]$rpObj.escalate) {
+            $reasons.Add("role pool '$Role' exhausted: escalate to owner (role-model-pool exit $rpCode)")
+        }
+    } catch {
+        $rolePoolError = "$($_.Exception.Message)"
+        $rolePoolInfo.error = $rolePoolError
+        $reasons.Add("role pool '$Role' failed closed: $rolePoolError")
+    }
+}
 
 # --- T576 (#756): model category buckets (FREE / CHEAP / LOCAL) ---------------
 # See the .DESCRIPTION header for the policy. Bucket definitions are DATA
@@ -1424,6 +1534,17 @@ function Add-ChainCandidate {
     if (-not $ModelId) { return }
     if ($chain -contains $ModelId) { return }
     $base = Get-BaseModelId $ModelId
+    # T1108 (#1084): role-pool membership + high-privacy (D-247) filters. Both
+    # fail closed: an unavailable pool/policy drops every candidate.
+    if ($rolePoolActive) {
+        if ($rolePoolError) { $reasons.Add("$ModelId excluded: role pool '$Role' unavailable (fail closed)"); return }
+        if (-not ($rolePoolChainBases -contains $base)) { $reasons.Add("$ModelId excluded: not in role '$Role' model pool"); return }
+    }
+    if ($highPrivacyActive) {
+        if ($highPrivacyInfo.error) { $reasons.Add("$ModelId excluded: high-privacy policy unavailable (fail closed)"); return }
+        $hpVerdict = Get-HighPrivacyModelVerdict -Policy $highPrivacyPolicy -ModelId $ModelId -Instant $highPrivacyInstant
+        if (-not $hpVerdict.allowed) { $reasons.Add("$ModelId excluded: high-privacy policy: $($hpVerdict.reason)"); return }
+    }
     if (Test-UmbrellaOpencodeModel $ModelId) {
         $reasons.Add("$ModelId excluded: provider is denied by provider_policy.denied_providers")
         return
@@ -2150,8 +2271,18 @@ if ($ordered.Count -eq 0) {
     $failOpenModel = $null
     $failOpenCategory = $null
     $failOpenReason = $null
+    $failOpenBlocked = $false
+    if ($highPrivacyActive -and $highPrivacyInfo.error) {
+        $reasons.Add('fail-open skipped: high-privacy policy unavailable (fail closed)')
+        $failOpenBlocked = $true
+    }
+    if ($rolePoolActive -and $rolePoolError) {
+        $reasons.Add('fail-open skipped: role pool unavailable (fail closed)')
+        $failOpenBlocked = $true
+    }
     $localCandidates = New-Object System.Collections.Generic.List[string]
-    if ($ExcludeLocalModels) {
+    if ($failOpenBlocked) {
+    } elseif ($ExcludeLocalModels) {
         $reasons.Add('fail-open skipped: local models excluded (-ExcludeLocalModels)')
     } else {
         $localBaseSet = @{}
@@ -2187,6 +2318,13 @@ if ($ordered.Count -eq 0) {
             $baseLocal = Get-BaseModelId $localModel
             if (($ExcludeModel -contains $localModel) -or ($ExcludeModel -contains $baseLocal)) {
                 $reasons.Add("fail-open skipped for ${localModel}: excluded by -ExcludeModel"); continue
+            }
+            if ($rolePoolActive -and -not ($rolePoolChainBases -contains $baseLocal)) {
+                $reasons.Add("fail-open skipped for ${localModel}: not in role '$Role' model pool"); continue
+            }
+            if ($highPrivacyActive) {
+                $hpLocalVerdict = Get-HighPrivacyModelVerdict -Policy $highPrivacyPolicy -ModelId $localModel -Instant $highPrivacyInstant
+                if (-not $hpLocalVerdict.allowed) { $reasons.Add("fail-open skipped for ${localModel}: high-privacy policy: $($hpLocalVerdict.reason)"); continue }
             }
             if (Test-WorkerQuarantinedModel $localModel) {
                 $reasons.Add("fail-open skipped for ${localModel}: worker-quarantined"); continue
@@ -2245,7 +2383,7 @@ if ($ordered.Count -eq 0) {
             break
         }
     }
-    if (-not $failOpenModel -and $RegistryDir) {
+    if (-not $failOpenModel -and -not $failOpenBlocked -and $RegistryDir) {
         # verified-ZDR registry entry (data-driven; never assumed)
         $regPathZ = Join-Path $RegistryDir 'infinite-quota-registry.json'
         if (Test-Path -LiteralPath $regPathZ) {
@@ -2267,6 +2405,11 @@ if ($ordered.Count -eq 0) {
                     $zid = "$prov/$mid"
                     $zbase = Get-BaseModelId $zid
                     if (($ExcludeModel -contains $zid) -or ($ExcludeModel -contains $zbase)) { continue }
+                    if ($rolePoolActive -and -not ($rolePoolChainBases -contains $zbase)) { continue }
+                    if ($highPrivacyActive) {
+                        $hpZdrVerdict = Get-HighPrivacyModelVerdict -Policy $highPrivacyPolicy -ModelId $zid -Instant $highPrivacyInstant
+                        if (-not $hpZdrVerdict.allowed) { $reasons.Add("fail-open ZDR candidate ${zid} skipped: $($hpZdrVerdict.reason)"); continue }
+                    }
                     if (Test-WorkerQuarantinedModel $zid) { continue }
                     if ($ExcludeLocalModels -and (Test-LocalModelId $zid)) { continue }
                     if ($paidRoutingGuard -and $paidRoutingGuard.Contains('blocked_models')) {
@@ -2323,6 +2466,8 @@ if ($ordered.Count -eq 0) {
         cooldown_state = $cooldownState
         deepseek_gate = $deepseekGateInfo
         paid_routing_guard = $paidRoutingGuard
+        high_privacy = $highPrivacyInfo
+        role_pool = $rolePoolInfo
         checked_at = $checkedAt
     }
     Emit-Result $result
@@ -2378,6 +2523,8 @@ $result = [ordered]@{
     cooldown_state = $cooldownState
     deepseek_gate = $deepseekGateInfo
     paid_routing_guard = $paidRoutingGuard
+    high_privacy = $highPrivacyInfo
+    role_pool = $rolePoolInfo
     checked_at = $checkedAt
 }
 Emit-Result $result

@@ -281,7 +281,14 @@ param(
     [int]$LightSafetyFreeMB = 1024,
     [double]$LightSafetyFreePercent = 5,
     [int]$LightStaggerSec = 1,
-    [int]$LockTimeoutMs = 5000
+    [int]$LockTimeoutMs = 5000,
+    # ---- T1108 / #1084: high-privacy (D-247) + role-pool admission (hard BLOCK, exit 3) ----
+    [switch]$HighPrivacy,
+    [string]$Project = '',
+    [string]$HighPrivacyPolicyPath = '',
+    [string]$Role = '',
+    [string]$RolePoolPath = '',
+    [string]$RolePoolScriptPath = ''
 )
 $ErrorActionPreference = 'Stop'
 # T947 / #874: reservation release mode runs first (before residency/owner/
@@ -358,6 +365,22 @@ function Write-ModelDriftWarn {
         if ($Json) { [Console]::Error.WriteLine("[WARN] $script:modelDriftWarn") }
         else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
     }
+}
+
+function Import-DispatchHighPrivacyHelper {
+    # T1108 (#1084): load the high-privacy policy helper WITHOUT clobbering this
+    # script's parameters (dot-source inside a function = local scope), then
+    # lift the helper functions into script scope.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    . $Path
+    foreach ($fn in @('Get-HighPrivacyPolicy', 'Get-HighPrivacyBaseModelId', 'ConvertTo-HighPrivacyUtc', 'Get-HighPrivacyProjectEntry', 'Test-HighPrivacyProject', 'Get-HighPrivacyModelVerdict')) {
+        $cmd = Get-Command -Name $fn -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.CommandType -eq 'Function') {
+            Set-Item -LiteralPath "function:script:$fn" -Value $cmd.ScriptBlock
+        }
+    }
+    return ($null -ne (Get-Command Get-HighPrivacyModelVerdict -ErrorAction SilentlyContinue))
 }
 # =========================================================================
 # T588 (#785): deterministic resident-model safeguard (hard BLOCK, exit 3).
@@ -564,6 +587,179 @@ if ($residencyTarget.Kind -ne 'none') {
             } | ConvertTo-Json -Depth 6
         } else {
             "[BLOCK] $residencyBlockReason"
+        }
+        Write-ModelDriftWarn
+        exit 3
+    }
+}
+
+# =========================================================================
+# T1108 (#1084): high-privacy (D-247) + role-pool admission (hard BLOCK, exit 3).
+# Runs BEFORE the D-238 exempt short-circuit and the owner-lease guard: policy
+# compliance is a safety invariant, never bypassed by exempt/turbo. Fail closed
+# on a missing/unreadable policy, a high-privacy request with no model, an
+# expired or non-ZDR model, or a role-pool error/exhaustion/non-member.
+# =========================================================================
+$hpGateNowRaw = $Clock
+if ([string]::IsNullOrWhiteSpace($hpGateNowRaw)) { $hpGateNowRaw = $Now }
+$hpGateInstant = [DateTimeOffset]::UtcNow
+$hpGateNowError = ''
+if (-not [string]::IsNullOrWhiteSpace($hpGateNowRaw)) {
+    try {
+        $hpGateInstant = [DateTimeOffset]::Parse([string]$hpGateNowRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal).ToUniversalTime()
+    } catch {
+        $hpGateNowError = "unparseable -Now/-Clock '$hpGateNowRaw' for high-privacy expiry check (fail closed)"
+    }
+}
+$hpGatePolicyPath = $HighPrivacyPolicyPath
+if ([string]::IsNullOrWhiteSpace($hpGatePolicyPath)) { $hpGatePolicyPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\high-privacy-dispatch.json' }
+$hpGatePolicy = $null
+$hpGateError = ''
+$hpGateProjectListed = $null
+$hpGateActive = $false
+$hpGateReport = [ordered]@{ active = $false; project = $Project; project_listed = $null; policy_path = $hpGatePolicyPath; checked_at = $hpGateInstant.ToUniversalTime().ToString('o'); error = $null; verdicts = @() }
+if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
+    try {
+        if ($hpGateNowError) { throw $hpGateNowError }
+        $hpGateHelper = Join-Path $PSScriptRoot 'high-privacy-policy.ps1'
+        if (-not (Import-DispatchHighPrivacyHelper -Path $hpGateHelper)) { throw "high-privacy policy helper not found or unloadable: $hpGateHelper" }
+        $hpGatePolicy = Get-HighPrivacyPolicy -Path $hpGatePolicyPath
+        if (-not [string]::IsNullOrWhiteSpace($Project)) {
+            $hpGateProjectListed = [bool](Test-HighPrivacyProject -Policy $hpGatePolicy -ProjectInput $Project)
+        }
+        $hpGateActive = [bool]$HighPrivacy -or ($hpGateProjectListed -eq $true)
+    } catch {
+        $hpGateError = "$($_.Exception.Message)"
+        $hpGateActive = $true
+    }
+    $hpGateReport.active = $hpGateActive
+    $hpGateReport.project_listed = $hpGateProjectListed
+    $hpGateReport.error = $(if ($hpGateError) { $hpGateError } else { $null })
+    if ($hpGateActive) {
+        $hpGateReason = ''
+        $hpGateVerdicts = @()
+        if ($hpGateError) {
+            $hpGateReason = "high-privacy policy unavailable (fail closed): $hpGateError"
+        } else {
+            $hpGateModels = @()
+            if (-not [string]::IsNullOrWhiteSpace($residencyModel)) { $hpGateModels += $residencyModel }
+            if (-not [string]::IsNullOrWhiteSpace($SelectedModel)) { $hpGateModels += $SelectedModel.Trim() }
+            if ($hpGateModels.Count -eq 0) {
+                $hpGateReason = 'high-privacy dispatch requires -RequestedModel or -SelectedModel; none supplied (fail closed)'
+            } else {
+                foreach ($hpModel in $hpGateModels) {
+                    $hpVerdict = Get-HighPrivacyModelVerdict -Policy $hpGatePolicy -ModelId $hpModel -Instant $hpGateInstant
+                    $hpGateVerdicts += $hpVerdict
+                    if (-not $hpVerdict.allowed -and -not $hpGateReason) {
+                        $hpGateReason = "high-privacy policy blocked '$hpModel': $($hpVerdict.reason)"
+                    }
+                }
+            }
+        }
+        $hpGateReport.verdicts = @($hpGateVerdicts)
+        if ($hpGateReason) {
+            if ($Json) {
+                [ordered]@{
+                    verdict              = 'BLOCK'
+                    recommendedDelaySec  = 0
+                    reason               = $hpGateReason
+                    requestedModel       = $residencyModel
+                    requestedProvider    = $residencyProvider
+                    high_privacy         = $hpGateReport
+                    cpuPercent           = 0
+                    waveThreads          = 0
+                    waveProcessTrees     = 0
+                    logicalCpus          = 0
+                    baselinePids         = @()
+                    waveProcesses        = @()
+                    cooldownRemainingSec = 0
+                    taskAgnostic         = $false
+                    modelDriftWarn       = $script:modelDriftWarn
+                } | ConvertTo-Json -Depth 6
+            } else {
+                "[BLOCK] $hpGateReason"
+            }
+            Write-ModelDriftWarn
+            exit 3
+        }
+    }
+}
+$gateRole = $Role
+if ([string]::IsNullOrWhiteSpace($gateRole) -and -not [string]::IsNullOrWhiteSpace($Agent)) {
+    $gateRoleAgent = $Agent.Trim().ToLowerInvariant()
+    if (@('verifier', 'explorer') -contains $gateRoleAgent) { $gateRole = $gateRoleAgent }
+}
+$gateRoleReport = $null
+if (-not [string]::IsNullOrWhiteSpace($gateRole)) {
+    $gateRole = $gateRole.Trim().ToLowerInvariant()
+    $rpGateScript = $RolePoolScriptPath
+    if ([string]::IsNullOrWhiteSpace($rpGateScript)) { $rpGateScript = Join-Path $PSScriptRoot 'role-model-pool.ps1' }
+    $rpGatePool = $RolePoolPath
+    if ([string]::IsNullOrWhiteSpace($rpGatePool)) { $rpGatePool = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\role-model-pool.json' }
+    $gateRoleReport = [ordered]@{ role = $gateRole; invoked = $false; script_path = $rpGateScript; pool_path = $rpGatePool; exit_code = $null; selected_model = $null; allowed_candidates = @(); escalate = $null; error = $null }
+    $rpGateReason = ''
+    if (-not ((@('verifier', 'explorer')) -contains $gateRole)) {
+        $rpGateReason = "role-pool admission failed closed: unknown role '$gateRole' (expected verifier|explorer)"
+        $gateRoleReport.error = $rpGateReason
+    } else {
+        try {
+            if (-not (Test-Path -LiteralPath $rpGateScript -PathType Leaf)) { throw "role-model-pool script not found: $rpGateScript" }
+            $gateRoleReport.invoked = $true
+            $rpGateOut = & $rpGateScript -Role $gateRole -PoolPath $rpGatePool -Now $hpGateInstant.ToUniversalTime().ToString('o') -Json 2>&1 | Out-String
+            $rpGateCode = $LASTEXITCODE
+            $gateRoleReport.exit_code = $rpGateCode
+            $rpGateObj = $null
+            try { $rpGateObj = $rpGateOut | ConvertFrom-Json } catch { $rpGateObj = $null }
+            if ($null -eq $rpGateObj -or $rpGateObj -isnot [pscustomobject]) { throw "role-model-pool returned no parseable JSON (exit $rpGateCode)" }
+            $gateRoleReport.selected_model = $rpGateObj.selected_model
+            $gateRoleReport.allowed_candidates = @($rpGateObj.allowed_candidates)
+            $gateRoleReport.escalate = [bool]$rpGateObj.escalate
+            if (-not ((@(0, 3)) -contains $rpGateCode)) { throw "role-model-pool failed (exit $rpGateCode)" }
+            $rpGateAllowedBases = @()
+            foreach ($rc in @($rpGateObj.allowed_candidates)) {
+                $rcStr = [string]$rc
+                $rcBase = if ($rcStr -match '^(.*)#[^#]+$') { $Matches[1] } else { $rcStr }
+                if ($rcBase -and -not ($rpGateAllowedBases -contains $rcBase)) { $rpGateAllowedBases += $rcBase }
+            }
+            if (@($rpGateObj.allowed_candidates).Count -eq 0 -or [bool]$rpGateObj.escalate) {
+                $rpGateReason = "role '$gateRole' pool exhausted: escalate to owner (role-model-pool exit $rpGateCode)"
+            } else {
+                $rpGateModels = @()
+                if (-not [string]::IsNullOrWhiteSpace($residencyModel)) { $rpGateModels += $residencyModel }
+                if (-not [string]::IsNullOrWhiteSpace($SelectedModel)) { $rpGateModels += $SelectedModel.Trim() }
+                foreach ($rpModel in $rpGateModels) {
+                    $rpModelBase = if ($rpModel -match '^(.*)#[^#]+$') { $Matches[1] } else { $rpModel }
+                    if (-not ($rpGateAllowedBases -contains $rpModelBase)) {
+                        if (-not $rpGateReason) { $rpGateReason = "model '$rpModel' is not an allowed candidate in role '$gateRole' model pool" }
+                    }
+                }
+            }
+        } catch {
+            $gateRoleReport.error = "$($_.Exception.Message)"
+            $rpGateReason = "role-pool admission failed closed: $($_.Exception.Message)"
+        }
+    }
+    if ($rpGateReason) {
+        if ($Json) {
+            [ordered]@{
+                verdict              = 'BLOCK'
+                recommendedDelaySec  = 0
+                reason               = $rpGateReason
+                requestedModel       = $residencyModel
+                requestedProvider    = $residencyProvider
+                role_pool            = $gateRoleReport
+                cpuPercent           = 0
+                waveThreads          = 0
+                waveProcessTrees     = 0
+                logicalCpus          = 0
+                baselinePids         = @()
+                waveProcesses        = @()
+                cooldownRemainingSec = 0
+                taskAgnostic         = $false
+                modelDriftWarn       = $script:modelDriftWarn
+            } | ConvertTo-Json -Depth 6
+        } else {
+            "[BLOCK] $rpGateReason"
         }
         Write-ModelDriftWarn
         exit 3
