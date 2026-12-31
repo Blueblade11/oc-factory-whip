@@ -1,7 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Fast dispatch-gate policy preset for high-capacity hosts (D-234).
+    Fast dispatch-gate policy preset for high-capacity hosts (D-236;
+    2026-12-27 policy: light/remote free in parallel, local-heavy queued).
 
 .DESCRIPTION
     Wraps tools/dispatch-gate.ps1 with owner-approved faster limits:

@@ -207,14 +207,14 @@
             },
             "drift_guard": {
                 "test": "tools/dispatch-queue-tests.ps1",
-                "assertion": "Queue preserves FIFO order and the fast preset constants remain the gating values; the label drift (D-236 vs D-234 attribution) is recorded, not invented.",
+                "assertion": "Queue preserves FIFO order and the fast preset constants remain the gating values; fast preset header is attributed to D-236 (not D-234) and admission labels encode the 2026-12-27 policy (light/remote free in parallel, local-heavy queued).",
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
                 {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: mechanical code path, drifted label/scope"}
             ],
             "owner_approved_at": "2026-12-30",
-            "notes": "Exemption labels still read 'dispatch-exempt: D-236 remote inference'; label correction queued."
+            "notes": "T1109 (#1085): exemption labels corrected to D-238 deterministic-test exemption (task-agnostic, cap 20 via agent-budget); stale D-236 remote-inference label removed; fast preset attributed to D-236."
         },
         {
             "schema_version": 1,
@@ -240,7 +240,7 @@
             },
             "drift_guard": {
                 "test": "tools/dispatch-exempt-tests.ps1",
-                "assertion": "Exempt path cap is 20, the policy file records only deterministic-test scope, and no task/child-kind allowlist exists.",
+                "assertion": "Exempt path cap is 20, the policy file records only deterministic-test scope, no task/child-kind allowlist exists, and the emitted label cites D-238 deterministic-test (task-agnostic, not D-236 remote inference).",
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [

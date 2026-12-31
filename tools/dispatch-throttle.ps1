@@ -1162,7 +1162,8 @@ function Invoke-DispatchThrottleDecision {
         [int]$LightStaggerSec = 1,
         [int]$LockTimeoutMs = 5000
     )
-    # D-238 / T394: deterministic, task-agnostic always-GO exception.
+    # D-238 / T394: deterministic, task-agnostic always-GO exception, scoped
+    # to deterministic-test dispatches (2026-12-27 owner decision, T949/#876).
     # Depends ONLY on -DispatchExempt / tools/dispatch-exempt.json policy;
     # never inspects task id, ticket, brief, priority, queue, agent role,
     # child kind, cost class, or file claims. No state/lease writes, no kills.
@@ -1179,7 +1180,7 @@ function Invoke-DispatchThrottleDecision {
             At                  = Format-DispatchTimestamp $nowT
             Verdict             = 'GO'
             RecommendedDelaySec = 0
-            Reason              = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+            Reason              = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap 20 via agent-budget; 2026-12-27 policy; host load ignored)'
             CpuPercent          = $CpuPercent
             WaveThreads         = $WaveThreads
             WaveProcs           = $WaveProcs
@@ -1355,7 +1356,7 @@ function Invoke-DispatchThrottleDecision {
         }
         else {
             $delay = $lightStagger
-            $reason = "light class: CPU/wave-procs/cooldown/ratio HOLDs ignored (host $CpuPercent%, $WaveProcs wave trees); emergency backstop armed (CPU >= ${LightExtremeCpuPercent}%, thrash, free RAM floor); bounded only by agent-budget caps -> stagger ${lightStagger}s"
+            $reason = "light/remote free in parallel (2026-12-27 policy): light class: CPU/wave-procs/cooldown/ratio HOLDs ignored (host $CpuPercent%, $WaveProcs wave trees); emergency backstop armed (CPU >= ${LightExtremeCpuPercent}%, thrash, free RAM floor); bounded only by agent-budget caps -> stagger ${lightStagger}s"
         }
     }
     elseif ($loadClass -eq 'heavy') {
@@ -1420,7 +1421,7 @@ function Invoke-DispatchThrottleDecision {
             $reason = "heavy admission ok ($activeResvThreads+$newThreads=$projectedThreads <= ${heavySoftCap} threads, $effectiveHeavyTrees heavy trees); moderate load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs) -> stagger ${scaledBase}s"
         }
         else {
-            $reason = "heavy admission ok ($activeResvThreads+$newThreads=$projectedThreads <= ${heavySoftCap} threads, $effectiveHeavyTrees heavy trees); low load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs) -> minimum stagger ${scaledBase}s"
+            $reason = "local-heavy queued by headroom (2026-12-27 policy): heavy admission ok ($activeResvThreads+$newThreads=$projectedThreads <= ${heavySoftCap} threads, $effectiveHeavyTrees heavy trees); low load ($CpuPercent%, $WaveThreads wave threads / $LogicalCpus logical CPUs) -> minimum stagger ${scaledBase}s"
         }
         if ($verdict -eq 'GO' -and $cooldownRemaining -gt 0) {
             $reason = "cooldown ${cooldownRemaining}s from a recent dispatch; $reason"
@@ -1472,7 +1473,8 @@ function Invoke-DispatchThrottleDecision {
         $reason = "cooldown ${cooldownRemaining}s from a recent dispatch; $reason"
     }
 
-    # Lightweight read-only verifier exemption (D-234): when -Lightweight is set and
+    # Lightweight read-only verifier exemption (D-234; qualified 2026-12-27:
+    # light/remote free in parallel): when -Lightweight is set and
     # the only blockers are wave-proc count or cooldown (NOT CPU saturation, ramp-up,
     # memory thrash or sustained/ratio saturation), allow GO with minimal delay and
     # record NO heavy-child lease.

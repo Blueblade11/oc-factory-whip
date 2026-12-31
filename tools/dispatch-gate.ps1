@@ -677,7 +677,8 @@ if ($null -ne $ownerNoOwner) {
     Write-ModelDriftWarn
     exit 2
 }
-# D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
+# D-238 / T394: deterministic, task-agnostic always-GO short-circuit, scoped
+# to deterministic-test dispatches (2026-12-27 owner decision, T949/#876).
 # Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
 # or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
 # tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
@@ -692,7 +693,7 @@ if (Test-Path -LiteralPath $exemptPolicyPath) {
     } catch { $exemptPolicyOn = $false }
 }
 if ($DispatchExempt -or $exemptPolicyOn) {
-    $exemptReason = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+    $exemptReason = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap 20 via agent-budget; 2026-12-27 policy; host load ignored)'
     if ($Json) {
         [ordered]@{
             verdict             = 'GO'

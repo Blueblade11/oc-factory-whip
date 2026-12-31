@@ -96,7 +96,7 @@ function Invoke-DispatchGateCheck {
     param(
         [string]$Action
     )
-    # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
+    # Explicit passthrough exemption (D-238 deterministic-test): task-agnostic.
     # Honored locally so missing gate script cannot block an exempt caller.
     # T588/T900 (#785): exemption does NOT skip the gate when a requested
     # model/provider is supplied - the gate runs with -DispatchExempt and its
@@ -388,7 +388,7 @@ try {
 
         # Fail-closed dispatch gate precondition (T446 / #540): refuse new
         # acquisition on HOLD. Exemptions: -DispatchExempt passthrough and the
-        # gate's own dispatch-exempt.json policy (D-236/D-238).
+        # gate's own dispatch-exempt.json policy (D-238 deterministic-test).
         # T948/#875: capture heavy reservation id (if any) so Release can free it.
         $gateReservationId = Invoke-DispatchGateCheck -Action 'acquire'
         $slotPersisted = $false
