@@ -130,6 +130,17 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Shell command preflight guard tests (T1141 / #1161)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/shell-command-preflight-tests.ps1') 2>&1 |
+            Tee-Object -FilePath shell-preflight-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
