@@ -1,0 +1,3262 @@
+{
+  "task": "T1101",
+  "mode": "dry-run",
+  "mutations_performed": 0,
+  "apply_supported": false,
+  "source_inventory": "F:\\Opencode Projects\\oc-factory-whip.worktrees\\general-a1psit\\.harness\\evidence\\T1101\\inventory.json",
+  "snapshot": {
+    "queried_at_utc": "2026-12-31T12:03:22Z",
+    "now_ms": 1798718602580,
+    "stale_threshold_hours": 24.0,
+    "residual_provider": "vercel",
+    "note": "Inventory reflects the live opencode.db at queried_at_utc; counts drift as new sessions are created or GC runs."
+  },
+  "stale_hours": 24.0,
+  "counts": {
+    "considered": 359,
+    "keep_live": 123,
+    "gc_delete_candidates": 236,
+    "review_nested": 0
+  },
+  "keep_live": [
+    {
+      "id": "ses_d3651e3adffe7RDlr5lMuq3WS5",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 10.167,
+      "last_activity_utc": "2026-12-31T01:53:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d361a27e9ffe5gEu631puQGfW3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 9.708,
+      "last_activity_utc": "2026-12-31T02:20:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d361a27eaffezzZRxKKuxxX0tB",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "interrupted",
+      "age_hours": 9.645,
+      "last_activity_utc": "2026-12-31T02:24:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3617fcbfffeF8tRfq6Q8Wt35M",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 9.588,
+      "last_activity_utc": "2026-12-31T02:28:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d36104b9fffeHTVCOMOrhOmkeN",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 9.526,
+      "last_activity_utc": "2026-12-31T02:31:49Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d360f3a05ffeUMeqs9hNBXAjON",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 9.388,
+      "last_activity_utc": "2026-12-31T02:40:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3606510bffem2S3pWescL4PuM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 9.333,
+      "last_activity_utc": "2026-12-31T02:43:23Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d36043157ffepqqy9lYKe1JAMW",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "documenter",
+      "idle_outcome": "succeeded",
+      "age_hours": 9.297,
+      "last_activity_utc": "2026-12-31T02:45:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d361053caffe4fEfXkLXCJt2d8",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.783,
+      "last_activity_utc": "2026-12-31T03:16:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35e9ce88ffez6c3DxQEkhFj29",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.737,
+      "last_activity_utc": "2026-12-31T03:19:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35ded818ffeynDcqxaYIT007P",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.616,
+      "last_activity_utc": "2026-12-31T03:26:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d36024371ffeMFFkCSY6xWHUjs",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.605,
+      "last_activity_utc": "2026-12-31T03:27:04Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d444c3ffeu9PkMtkPd8TV8i",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.372,
+      "last_activity_utc": "2026-12-31T03:41:03Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d44750ffebkbg28bMuKP4hl",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.365,
+      "last_activity_utc": "2026-12-31T03:41:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35ce02c7ffeQpBYxqyUVdQc4F",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.319,
+      "last_activity_utc": "2026-12-31T03:44:15Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d23334ffeNifEtMA4IAW1Mg",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.246,
+      "last_activity_utc": "2026-12-31T03:48:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35ce0523ffeWl5qpzwLwKwtNC",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.241,
+      "last_activity_utc": "2026-12-31T03:48:55Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d444c2ffeleBuQvdPJdjTZm",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 8.038,
+      "last_activity_utc": "2026-12-31T04:01:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35bcd013ffe7VgWywgk14s5XK",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.908,
+      "last_activity_utc": "2026-12-31T04:08:53Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35b00e98ffecCYCGRswHzCxlE",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.684,
+      "last_activity_utc": "2026-12-31T04:22:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35bccdd3ffe0NIUoRf07BlOFn",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.65,
+      "last_activity_utc": "2026-12-31T04:24:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35b5f4cfffe9r4ZsULBpMhirp",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.646,
+      "last_activity_utc": "2026-12-31T04:24:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a881eeffe8WPiy6zYynwtzT",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.567,
+      "last_activity_utc": "2026-12-31T04:29:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a881efffeoOh7T1kPJdeXE5",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.497,
+      "last_activity_utc": "2026-12-31T04:33:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d200a0ffeRccJYk8T3RVNll",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.496,
+      "last_activity_utc": "2026-12-31T04:33:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a94427ffenFz5eLcQcAXQUj",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.49,
+      "last_activity_utc": "2026-12-31T04:33:56Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35b02d7bffevGmmv9dlehQIua",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.453,
+      "last_activity_utc": "2026-12-31T04:36:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a881f0ffeXzJfWigjWf40qZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.451,
+      "last_activity_utc": "2026-12-31T04:36:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35ac96c7ffecglpxvxdGonqAO",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.437,
+      "last_activity_utc": "2026-12-31T04:37:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a881eeffd5n1l52aMaUeJRP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.404,
+      "last_activity_utc": "2026-12-31T04:39:07Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a6d9feffergTsnAppoGPjpH",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.383,
+      "last_activity_utc": "2026-12-31T04:40:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35959b58ffeLw7WGW8LOcj32W",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 7.302,
+      "last_activity_utc": "2026-12-31T04:45:14Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d359fd2caffe6RuhUGZV7TmGyg",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.281,
+      "last_activity_utc": "2026-12-31T04:46:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a2b36affeRjDK0QFzlmLfCL",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.27,
+      "last_activity_utc": "2026-12-31T04:47:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35a85458ffeyq5BLipwchMW9r",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.267,
+      "last_activity_utc": "2026-12-31T04:47:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358efc9dffek3Ow8AaGnJ0Kbn",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.127,
+      "last_activity_utc": "2026-12-31T04:55:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3591c590ffe4xiVcdcu9RXK0z",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.099,
+      "last_activity_utc": "2026-12-31T04:57:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3595a0fdffeihOrzRamly7xtM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.086,
+      "last_activity_utc": "2026-12-31T04:58:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358a6e29ffeYoWpYESOgTBsd8",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.049,
+      "last_activity_utc": "2026-12-31T05:00:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358a3e46ffeHvnnfim4jAcFUR",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.043,
+      "last_activity_utc": "2026-12-31T05:00:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358a3e48ffeBasiysxp3t2zjW",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 7.041,
+      "last_activity_utc": "2026-12-31T05:00:56Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35947e71ffeMXaYNpMcQrwIUL",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.998,
+      "last_activity_utc": "2026-12-31T05:03:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358f4f2affeKMxTTVOGv6ajvW",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.917,
+      "last_activity_utc": "2026-12-31T05:08:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35865c91ffeLYvBz30LWbUP6t",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.744,
+      "last_activity_utc": "2026-12-31T05:18:43Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d357eda6affexTQASwy5U5ihV8",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.707,
+      "last_activity_utc": "2026-12-31T05:20:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35882bfaffe6Vk02GsoDaNuoK",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.666,
+      "last_activity_utc": "2026-12-31T05:23:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d358d197bffead62Dv153KqS72",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.528,
+      "last_activity_utc": "2026-12-31T05:31:42Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35d2009effelDtNnK9oxJI2QU",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.254,
+      "last_activity_utc": "2026-12-31T05:48:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d355b01efffe8wBTK1DkIxRdQV",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.062,
+      "last_activity_utc": "2026-12-31T05:59:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d355999c4ffeoezsf9nfIxFiJn",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 6.004,
+      "last_activity_utc": "2026-12-31T06:03:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d354c34a7ffeB4tnI5BGDKp3dq",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 5.729,
+      "last_activity_utc": "2026-12-31T06:19:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d354c173cffeCcKo5wh4rFnnrB",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 5.339,
+      "last_activity_utc": "2026-12-31T06:43:00Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d352452dbffeDtcTfkqEqPHJdy",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 5.037,
+      "last_activity_utc": "2026-12-31T07:01:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35289191ffeTcw0lYrvljRKLH",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.972,
+      "last_activity_utc": "2026-12-31T07:05:04Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3515f899ffeO4gBakJZSQez5F",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.887,
+      "last_activity_utc": "2026-12-31T07:10:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d35135c1fffeKitHcOMtBmNoxm",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.799,
+      "last_activity_utc": "2026-12-31T07:15:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d350de38effeGPjonw2VMK8E1x",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.439,
+      "last_activity_utc": "2026-12-31T07:37:01Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d350b8595ffeR8o14usulZ07HU",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.395,
+      "last_activity_utc": "2026-12-31T07:39:41Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34f47fa1ffekCYzrPdxdF2ljR",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.186,
+      "last_activity_utc": "2026-12-31T07:52:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34f49e5affePbRnt2gG42tPxD",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 4.081,
+      "last_activity_utc": "2026-12-31T07:58:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34e410c8ffekq3eiLDGc5s9dU",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 3.745,
+      "last_activity_utc": "2026-12-31T08:18:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34e83b52ffeGbj8s8zDvsUTfi",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 3.63,
+      "last_activity_utc": "2026-12-31T08:25:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34c997e8ffeb155hGIIOsvEqJ",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 3.468,
+      "last_activity_utc": "2026-12-31T08:35:17Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34bcae0affeI0sshK4QZpZCz7",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "failed",
+      "age_hours": 3.191,
+      "last_activity_utc": "2026-12-31T08:51:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34b36366ffeD0KqD0ZK5iJeVO",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "failed",
+      "age_hours": 3.186,
+      "last_activity_utc": "2026-12-31T08:52:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34c9b5f0ffeK15NdzDOe1RJDZ",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "failed",
+      "age_hours": 3.157,
+      "last_activity_utc": "2026-12-31T08:53:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34c08c22ffeSGVl94eMcgNEeq",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 3.156,
+      "last_activity_utc": "2026-12-31T08:53:59Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34bdf66effeTw5yVPAta25FV5",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 3.089,
+      "last_activity_utc": "2026-12-31T08:58:01Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34aba519ffeD4qKUyX28G4Mga",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.686,
+      "last_activity_utc": "2026-12-31T09:22:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34b2d50bffe5smh7cE04KIP6x",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.6,
+      "last_activity_utc": "2026-12-31T09:27:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34973aa7ffekyTQAvqpzgbqCX",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.563,
+      "last_activity_utc": "2026-12-31T09:29:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348bea1dffe4jgnA5TaO7HI5I",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.403,
+      "last_activity_utc": "2026-12-31T09:39:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb06dffejK55lsdtYnZF0f",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.385,
+      "last_activity_utc": "2026-12-31T09:40:16Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb07bffek6UtV2Amwdy8yK",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.384,
+      "last_activity_utc": "2026-12-31T09:40:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb040ffe81pih2Qrvsujok",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.346,
+      "last_activity_utc": "2026-12-31T09:42:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d349211b0ffehOJ6j8i3F33ow6",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.334,
+      "last_activity_utc": "2026-12-31T09:43:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3489fc3affeVR2Vop9A1IbRRg",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.226,
+      "last_activity_utc": "2026-12-31T09:49:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb050ffecEDJkX2mXgKbG6",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.167,
+      "last_activity_utc": "2026-12-31T09:53:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d347ca722ffeC03hV9PeshzIXq",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.11,
+      "last_activity_utc": "2026-12-31T09:56:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb07cffemQHDvPylZOYkWr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 2.02,
+      "last_activity_utc": "2026-12-31T10:02:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb06bffevK2ONBqqKVqv8H",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.962,
+      "last_activity_utc": "2026-12-31T10:05:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348bdb51ffeCGXf8MaqIc0C9Y",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.954,
+      "last_activity_utc": "2026-12-31T10:06:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb06fffeQ2APJylR7sjGq5",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.938,
+      "last_activity_utc": "2026-12-31T10:07:05Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a090affehpX4bbMKBTDcy4",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 1.848,
+      "last_activity_utc": "2026-12-31T10:12:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a1350ffeTOXiF8pxnDceX0",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "interrupted",
+      "age_hours": 1.805,
+      "last_activity_utc": "2026-12-31T10:15:03Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34820a3effeZUmLoijuePAWoh",
+      "parent_id": "ses_d389dc159ffeaq2UUW9Ts9KNGx",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.793,
+      "last_activity_utc": "2026-12-31T10:15:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a134effeo7zcvN9uRQERsa",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "documenter",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.711,
+      "last_activity_utc": "2026-12-31T10:20:41Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a0827ffeeAzpNLRghuTmMZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.708,
+      "last_activity_utc": "2026-12-31T10:20:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3467c5a5ffeitX1w9SYc7pdmv",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.675,
+      "last_activity_utc": "2026-12-31T10:22:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a089effeqRJAYjv9F2H6zr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.653,
+      "last_activity_utc": "2026-12-31T10:24:12Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d345fcda7ffe603MV1CYHfsZlZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.6,
+      "last_activity_utc": "2026-12-31T10:27:23Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d345fcdafffezKlU6Tz7DFjjDM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.596,
+      "last_activity_utc": "2026-12-31T10:27:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3467c33cffdFPZ0mHtRdpEynF",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.588,
+      "last_activity_utc": "2026-12-31T10:28:05Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d348cb050ffdDkgDCZhyLhMtFX",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.559,
+      "last_activity_utc": "2026-12-31T10:29:49Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a090bffeH4l5svalwcdqz6",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.532,
+      "last_activity_utc": "2026-12-31T10:31:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a08f7ffeACtT57f3oRiqWw",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.528,
+      "last_activity_utc": "2026-12-31T10:31:40Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3467c3f7ffeHfb5RIWiCpdwAZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.514,
+      "last_activity_utc": "2026-12-31T10:32:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d345fcdb9ffelyR67PS1MCI2HC",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.509,
+      "last_activity_utc": "2026-12-31T10:32:50Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d346a090cffefLV7OX5hgaOFln",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.377,
+      "last_activity_utc": "2026-12-31T10:40:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d345fcd9dffe2RJluGiCE04MFP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.365,
+      "last_activity_utc": "2026-12-31T10:41:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34515e3affe8h6YwTDkePILf1",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.328,
+      "last_activity_utc": "2026-12-31T10:43:42Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3469240bffeYAEwlq0hKVL38t",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.219,
+      "last_activity_utc": "2026-12-31T10:50:12Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3453d4adffe8n62vm5HqVcBZ3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.195,
+      "last_activity_utc": "2026-12-31T10:51:41Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3467c33cffeImMRUJmLoKsHAN",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.193,
+      "last_activity_utc": "2026-12-31T10:51:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34421516ffekUr9Fr6umFUmeQ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.069,
+      "last_activity_utc": "2026-12-31T10:59:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34515e4bffeNBQlRQWuRQAbmP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 1.06,
+      "last_activity_utc": "2026-12-31T10:59:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d34515e52ffePIysc7WDj8h2fr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.798,
+      "last_activity_utc": "2026-12-31T11:15:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340e0a89ffev3EwEpuEQMUIbO",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.14,
+      "last_activity_utc": "2026-12-31T11:54:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340d24a9ffexlRpvuzk2N5tIR",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.127,
+      "last_activity_utc": "2026-12-31T11:55:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340d2499ffeIuUXZzQ8BDxjQ4",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.121,
+      "last_activity_utc": "2026-12-31T11:56:05Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340e130cffencUKCZNvqP6Oo9",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.091,
+      "last_activity_utc": "2026-12-31T11:57:56Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340e0a95ffe8Y2VPryE9HTlkV",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.068,
+      "last_activity_utc": "2026-12-31T11:59:17Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340e0a96ffeR2nLzr3R0oYrqJ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.049,
+      "last_activity_utc": "2026-12-31T12:00:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340d249affeapPotEU6633foF",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.027,
+      "last_activity_utc": "2026-12-31T12:01:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340ab775ffelmAAbncA1yMwhg",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.017,
+      "last_activity_utc": "2026-12-31T12:02:19Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340ab773ffea9n5EVcKT64xvj",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 0.008,
+      "last_activity_utc": "2026-12-31T12:02:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d340d24d1ffeCXnHDTKf2EbZZW",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.004,
+      "last_activity_utc": "2026-12-31T12:03:09Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340d9b64ffeKYOSWgozB7IpI4",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": null,
+      "age_hours": 0.004,
+      "last_activity_utc": "2026-12-31T12:03:08Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340ab768ffed6T5KtaMGT1I1u",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.003,
+      "last_activity_utc": "2026-12-31T12:03:12Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d3408c402ffegPKBWovfDQPbrk",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.002,
+      "last_activity_utc": "2026-12-31T12:03:14Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340ab8a7ffeHLvRERkll9Wenm",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.002,
+      "last_activity_utc": "2026-12-31T12:03:16Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340ab769ffeze80jVwz5pbwRt",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": null,
+      "age_hours": 0.001,
+      "last_activity_utc": "2026-12-31T12:03:20Z",
+      "active_now": true
+    },
+    {
+      "id": "ses_d340d24d0ffe1e10tk5Z2084Vz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": null,
+      "age_hours": 0.0,
+      "last_activity_utc": "2026-12-31T12:03:21Z",
+      "active_now": true
+    }
+  ],
+  "gc_delete_candidates": [
+    {
+      "id": "ses_d503d5a79ffeZHTq47416FjkLj",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 131.021,
+      "last_activity_utc": "2026-12-26T01:02:07Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4febd2ecffevnPSGB6u53nhRP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 129.936,
+      "last_activity_utc": "2026-12-26T02:07:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4fd543dfffenpben8zgN9oubo",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 129.568,
+      "last_activity_utc": "2026-12-26T02:29:17Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4fb274d1ffeKXvqNCJV4GNRBP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 128.814,
+      "last_activity_utc": "2026-12-26T03:14:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4faf2747ffeywSu2d6cx39iRD",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 128.501,
+      "last_activity_utc": "2026-12-26T03:33:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4f15bbd3ffec5lT3hhg1Vyppy",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 125.922,
+      "last_activity_utc": "2026-12-26T06:08:02Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4e16811fffeAiTMWdSAxXY2Ph",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "interrupted",
+      "age_hours": 121.477,
+      "last_activity_utc": "2026-12-26T10:34:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4e1408eaffevD2BCNmJAn00Az",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 121.364,
+      "last_activity_utc": "2026-12-26T10:41:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d515c9e4affe3rEiRLuhEayWav",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 121.091,
+      "last_activity_utc": "2026-12-26T10:57:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4dfb4249ffeRIVmRt8rm7uhRy",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 120.569,
+      "last_activity_utc": "2026-12-26T11:29:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4dfb424bffe5i9lkKIkYoSiYz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 120.523,
+      "last_activity_utc": "2026-12-26T11:31:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4d97be3fffeAwPLy8xkx8V3vw",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 119.072,
+      "last_activity_utc": "2026-12-26T12:59:02Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4d909d59ffe05PbwrA05x2NTP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 118.865,
+      "last_activity_utc": "2026-12-26T13:11:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4d5ccb1bffeolBRPfnV9fACaX",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 117.747,
+      "last_activity_utc": "2026-12-26T14:18:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4d0b54e4ffe1zfgm7xoWNeNe3",
+      "parent_id": "ses_d4d5ab5f4ffe9PSRFTob3Wme3M",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.636,
+      "last_activity_utc": "2026-12-26T15:25:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4d0bda50ffefQW9zccS2Jq2YO",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.627,
+      "last_activity_utc": "2026-12-26T15:25:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfe1e77ffeq1UvCz286j1NeX",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.327,
+      "last_activity_utc": "2026-12-26T15:43:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfe1e86ffeADRLYBSwCql8Pq",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.309,
+      "last_activity_utc": "2026-12-26T15:44:50Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfbf0e8ffe6D2uZZAOrHnFTo",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.246,
+      "last_activity_utc": "2026-12-26T15:48:35Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfbf119ffebnyY9bQ3ReZfHi",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.146,
+      "last_activity_utc": "2026-12-26T15:54:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfbf11bfferWGcmn8n4MJJS3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 116.084,
+      "last_activity_utc": "2026-12-26T15:58:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4be538d6ffeoGpEUsyHnOTaWM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 111.272,
+      "last_activity_utc": "2026-12-26T20:47:04Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4be538d7ffeHArBN9FzRDwT4K",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 111.264,
+      "last_activity_utc": "2026-12-26T20:47:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cfe1e93ffei91p186i7SeAFz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 111.116,
+      "last_activity_utc": "2026-12-26T20:56:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4cf990a5ffeIqxXUHpo8BUdfE",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 111.044,
+      "last_activity_utc": "2026-12-26T21:00:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4bdcb546ffeNjy2o7baE7tbKT",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 110.999,
+      "last_activity_utc": "2026-12-26T21:03:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4be538dfffe6SnIE5aM3YZp0L",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 110.985,
+      "last_activity_utc": "2026-12-26T21:04:16Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4bd79c48ffe6wylpXQA2KDYc2",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 110.944,
+      "last_activity_utc": "2026-12-26T21:06:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4be538e0ffegFME66xYSy58Xn",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 110.874,
+      "last_activity_utc": "2026-12-26T21:10:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4be28ddcffe97TgTWp7OGWPY1",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 110.684,
+      "last_activity_utc": "2026-12-26T21:22:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4b08df4bffeM8ThjHrOg8QV2p",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "general",
+      "idle_outcome": "failed",
+      "age_hours": 107.271,
+      "last_activity_utc": "2026-12-27T00:47:05Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f687e13ffeDISkQg6Kzo8KUW",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.566,
+      "last_activity_utc": "2026-12-29T07:29:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f687e23ffeDBMo2i7u02NXzh",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.566,
+      "last_activity_utc": "2026-12-29T07:29:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f7966e9ffehX7pJ6vw4oPhzu",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.566,
+      "last_activity_utc": "2026-12-29T07:29:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f9f86ebffewOszqUcHxiGcVz",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa71c6effe5cg8sgGUL6KeVV",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:26Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fca544effemA7mHwDeBDZxRg",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fdc2655ffeOKfrWHcAu4rhqL",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fdf1d76ffecgI7d9AhU9F8WL",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40055355ffet4Cm2tiMCG7SjU",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4006d514ffenyaGnRIiKsxIds",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4016878effezR3W7LO2JPuqPZ",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40169fe8ffe5PH2PDYoThv94Z",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40243536ffeu0gdUqz9CptkT9",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40265c91ffeSwSdM2CeCrfcK1",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40285a9cffeSFACacZVfJJiLw",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4036043effebC47pfPRtsCTiX",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4037cdb3ffe1pho7fqcfD3dGL",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b03f34ffeZtG5F51wchqz1t",
+      "parent_id": "ses_d44328907ffejoDOfRvQeJyHIM",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:27Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40d0fac7ffeYeR0MSE94h7P3d",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.565,
+      "last_activity_utc": "2026-12-29T07:29:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d403c3373ffe72rgJBlPvzAwio",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4044ed01ffeT91JYnN7WOudE0",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40bb075fffejbjosm72CofJLf",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40bb207effed03tqBhO38zdVN",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40c76b3effeOxyoHE7AU8lZfm",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40d54aa4ffeyvACfJ7qT3psgs",
+      "parent_id": "ses_d44328907ffejoDOfRvQeJyHIM",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40ddfe09ffevS9AtBGyQH0I2o",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40df984bffeOu3pWCgDpnRhC2",
+      "parent_id": "ses_d44328907ffejoDOfRvQeJyHIM",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40e51f22ffeTRBQdoBUToPfNY",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:31Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44e97d25ffezz46Fs4Wn700R4",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d452cb2c2ffeStAeR9zk8CHKdL",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d457e8ee0ffe7pKW2So4dbOp2I",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45a70240ffeQDqs9m6yTRxIOk",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45ced762ffehI9Tj2YidGQjIQ",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45e53096ffeGjHL5dukbbMtBv",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d467bc21fffe0XY485VAR2efYq",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d477d6e78ffeYxEKkxBCp0FkGZ",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d48fd738cffearOBco18ztT1v7",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.564,
+      "last_activity_utc": "2026-12-29T07:29:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d49367788ffe8nsDRXB783w9RF",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.563,
+      "last_activity_utc": "2026-12-29T07:29:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d494ebd5dffeK4piCVEVLR17bO",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "failed",
+      "age_hours": 52.563,
+      "last_activity_utc": "2026-12-29T07:29:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d498a8a77ffe1jbzaYbX6W24BB",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.563,
+      "last_activity_utc": "2026-12-29T07:29:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d49a07b55ffekCTwC7JKDyRke9",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.563,
+      "last_activity_utc": "2026-12-29T07:29:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f581ce4ffeKglIV0v3Fwg9wA",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.558,
+      "last_activity_utc": "2026-12-29T07:29:53Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f7a9a0effe1FPmJ23DJ3LNB3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.554,
+      "last_activity_utc": "2026-12-29T07:30:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f7f3b24ffeKvvswitrvjoLrQ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.554,
+      "last_activity_utc": "2026-12-29T07:30:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f7f3b37ffegfBMObWfiqywyV",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.554,
+      "last_activity_utc": "2026-12-29T07:30:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f7b24ceffeeZoOjY0YhaWZp5",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f80c366ffeql36GRcFPZgOGr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f91f4ccffechEhEHkF3dlUmk",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa0221effe4lONbx140EqBN1",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa0225cffeH8oZ8lI2P950DL",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa0225effesBI6LL84MlHdwT",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa0225fffeN2M8YjJO7OJ7Uz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:12Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa022c1ffedg649yUwEv5WKr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa022c2ffeegfDJNAA54VBAl",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa022d1ffeaCScPMmAnlF0Dt",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa022d5ffd8hfbgDOBdtoccP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa022d5ffeKRyMXZaog5zOuc",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:11Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fa46bd4ffeE77M3RiS3SqHgn",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fbfd46effe3BkUImRerDJvMX",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e788ffe7E3x8xnhl313BH",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.553,
+      "last_activity_utc": "2026-12-29T07:30:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fb5de7dffes7R4KMN4ZZ2rvB",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.552,
+      "last_activity_utc": "2026-12-29T07:30:14Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fca3579ffeVyR45BclRCXlr0",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.552,
+      "last_activity_utc": "2026-12-29T07:30:15Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fd2e3a9ffe8ixsYiXxSTGhdP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.552,
+      "last_activity_utc": "2026-12-29T07:30:14Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3fd961e1ffeSUanvl1VdXqCI7",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.552,
+      "last_activity_utc": "2026-12-29T07:30:16Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40c46f21ffeEO2OtZ6mulyy88",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.552,
+      "last_activity_utc": "2026-12-29T07:30:16Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40462efdffeViAxxHFQYDfuAm",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40569528ffeibfIV2AZw6UhRN",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4063ce96ffeHDGm3jjUV0QNHJ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:17Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e749ffelSHCJpeyfM6U8u",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e791ffeHlu96gZEqNOwnO",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:17Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e793ffeiTkV0wXYxgWi52",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:17Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e798ffe0gH0wEAsdikiIb",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e7b6ffe2OS3Syoqe1FrHy",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.551,
+      "last_activity_utc": "2026-12-29T07:30:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d407adaa5ffeabvoH0EgafHouV",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.55,
+      "last_activity_utc": "2026-12-29T07:30:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d407f11a6ffeivV3d1Z5XVEApU",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.55,
+      "last_activity_utc": "2026-12-29T07:30:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e7a7ffe9Rj78tVQ6UFWtr",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.55,
+      "last_activity_utc": "2026-12-29T07:30:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d40b6e7b7ffevakhuKXbQayCcU",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.55,
+      "last_activity_utc": "2026-12-29T07:30:23Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4360da1fffeG4sbnwC6pP5GFv",
+      "parent_id": "ses_d45776281ffexhlG9Ak0o9Fp4A",
+      "agent": "general",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.548,
+      "last_activity_utc": "2026-12-29T07:30:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d43e90b89ffe9mH1WzBf5q5GuH",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.547,
+      "last_activity_utc": "2026-12-29T07:30:32Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d43febbd7ffeeqmep5J8hQ3ofO",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.547,
+      "last_activity_utc": "2026-12-29T07:30:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44122ee2ffe1OTgeCEWddcsCp",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.547,
+      "last_activity_utc": "2026-12-29T07:30:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d442ad3cbffetPvNa3BuuusVGR",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.546,
+      "last_activity_utc": "2026-12-29T07:30:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4434dc8effel6Sc2F250T7EyC",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.546,
+      "last_activity_utc": "2026-12-29T07:30:35Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44359d47ffebvwjR5yVLs9Rff",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.546,
+      "last_activity_utc": "2026-12-29T07:30:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4446507affeDnAFGqd83U6XqG",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.546,
+      "last_activity_utc": "2026-12-29T07:30:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d447005ccffe23jGDnnOYDNKfy",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.545,
+      "last_activity_utc": "2026-12-29T07:30:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44e837d1ffe17tTADUJv2sYA3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.545,
+      "last_activity_utc": "2026-12-29T07:30:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112c61ffed415hxP0t1pBt6",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.545,
+      "last_activity_utc": "2026-12-29T07:30:41Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112ca3ffe8cMEYvHB3Phc6g",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.545,
+      "last_activity_utc": "2026-12-29T07:30:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44ced1f5ffeto4RtZGZZWZFOz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:43Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d44d98816ffeAT58TAEKr22Od0",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112c62ffe9Maquz8UeUlhOd",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112c67ffe2PxTdU2JwHC6cp",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112cc5ffeJzp30p1FuO5uVM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112cc9ffekKY3lkWGcmX2DM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.544,
+      "last_activity_utc": "2026-12-29T07:30:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112ca2ffeqex4P5dI1ZtHPS",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.543,
+      "last_activity_utc": "2026-12-29T07:30:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45112ca5ffe41ycGTrnZZ9MCG",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.543,
+      "last_activity_utc": "2026-12-29T07:30:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d452703afffeBzy7m5URkqWLcF",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.543,
+      "last_activity_utc": "2026-12-29T07:30:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4562d512ffeyWL5lp9Exuo29t",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.543,
+      "last_activity_utc": "2026-12-29T07:30:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d456f564fffelXgUN5ddKmTuvJ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.543,
+      "last_activity_utc": "2026-12-29T07:30:48Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d457ddfdfffekx1kBU75zrRurb",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:50Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4591d078ffeX7cwHIrErVhi20",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45924d3effeZ7Vqpoc0SiQf4S",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45d60001ffeS1wMdA1u0zSbJC",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45fa8d78ffeC9OkGFBv5ko1j8",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d45fc7bbfffep1UTfw1EGr2YX7",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d466fef15ffeTelh1yFa4qLJJD",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:53Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d472ee88effeK8Xd2mepz5Pkk7",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.542,
+      "last_activity_utc": "2026-12-29T07:30:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4671a319ffeBoHCvElBopXZ56",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.541,
+      "last_activity_utc": "2026-12-29T07:30:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d46791a0effe2ZFZb90tDBX6pF",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.541,
+      "last_activity_utc": "2026-12-29T07:30:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d467aff35ffeLIWZnZRiICyVc9",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.541,
+      "last_activity_utc": "2026-12-29T07:30:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4683d4aeffe3efYe8BhtzMjzL",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.541,
+      "last_activity_utc": "2026-12-29T07:30:55Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4731fc25ffedSvqJWhOG3nTav",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.541,
+      "last_activity_utc": "2026-12-29T07:30:55Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d48f1311effeK4Ftetd8t6cMBx",
+      "parent_id": "ses_d49333d49ffef7gVI9m9rY8zzh",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d48f3b9e6ffehgqobG7hNEKH0J",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d48f7bf36ffefeKRwxi3MqNEw7",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d491c6b8affe6NSEdG8gCLN2Ra",
+      "parent_id": "ses_d49333d49ffef7gVI9m9rY8zzh",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4926bc3effehYJRTlPZcCs5iQ",
+      "parent_id": "ses_d49333d49ffef7gVI9m9rY8zzh",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4a36a858ffeEwyRZIOWGZhQW4",
+      "parent_id": "ses_d4a4ce0f8ffeg0MxUebDO6Qbdl",
+      "agent": "implementer",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:30:59Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4a5d627affexdyyRoWZnvf2ON",
+      "parent_id": "ses_d4a945e94ffebqoeGftJKTwA8A",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.54,
+      "last_activity_utc": "2026-12-29T07:31:00Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4a5fa98cffe7rPK0OT947cgZE",
+      "parent_id": "ses_d4a945e94ffebqoeGftJKTwA8A",
+      "agent": "general",
+      "idle_outcome": "failed",
+      "age_hours": 52.539,
+      "last_activity_utc": "2026-12-29T07:31:01Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d4a5fa995ffed1KXunfnx4srlT",
+      "parent_id": "ses_d4a945e94ffebqoeGftJKTwA8A",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.539,
+      "last_activity_utc": "2026-12-29T07:31:00Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6a1f3b0effeDYzWo2zmAa6064",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.539,
+      "last_activity_utc": "2026-12-29T07:31:03Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6a207067ffeb67sro55dphFmF",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "verifier",
+      "idle_outcome": "interrupted",
+      "age_hours": 52.539,
+      "last_activity_utc": "2026-12-29T07:31:03Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6ad885c9fferek4kTHhSfzDmW",
+      "parent_id": "ses_d6c390b02ffePSaD0nnMHE2umJ",
+      "agent": "documenter",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6afe3630ffeHyEK1uF2hFQuJg",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6b0ce46cffeyoEqYEYqsFtP2K",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6b0dfb3dffebjpEsxBiZ3ueu6",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6b11788affenzmF2QAvWBz94y",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6b11788cffeK7td29ajAwA7LR",
+      "parent_id": "ses_d73d5cdceffe2pB4ox9Blzubt4",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d6b271d78ffeWKW69eRCCap3dN",
+      "parent_id": "ses_d6c390b02ffePSaD0nnMHE2umJ",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.537,
+      "last_activity_utc": "2026-12-29T07:31:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f49ee96ffe0XqAc065LtQYZa",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.524,
+      "last_activity_utc": "2026-12-29T07:31:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3f5352ddffeudGBVwJzCOQ0UW",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 52.493,
+      "last_activity_utc": "2026-12-29T07:33:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3b1ef4e1ffeJWJRXRb4x8sPxQ",
+      "parent_id": "ses_d3e95d9a7ffe1U3W6kqOEYsThN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 32.581,
+      "last_activity_utc": "2026-12-30T03:28:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a3864e2ffeO0XST03FBAVKTx",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.88,
+      "last_activity_utc": "2026-12-30T07:10:34Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cdd3ffeQ0cyOl3nS3t3nz",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.867,
+      "last_activity_utc": "2026-12-30T07:11:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cdd4ffe0gjbtClJmqX9Sx",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.855,
+      "last_activity_utc": "2026-12-30T07:12:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a35f0acffejhFmxUnANKhzfn",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.85,
+      "last_activity_utc": "2026-12-30T07:12:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cde8ffeuFZwbnDSx53Y6x",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.84,
+      "last_activity_utc": "2026-12-30T07:12:58Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cdebffeg26gIxN9eYvNky",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.822,
+      "last_activity_utc": "2026-12-30T07:14:03Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38657effeRzmJjXEc46LP15",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.817,
+      "last_activity_utc": "2026-12-30T07:14:19Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cd61ffeG405Bkfn0iqzSg",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.798,
+      "last_activity_utc": "2026-12-30T07:15:30Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cdb5ffeoiLxz8fnmq2DT9",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.796,
+      "last_activity_utc": "2026-12-30T07:15:37Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38cd62ffeY0k64Qc5OyZtIU",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.793,
+      "last_activity_utc": "2026-12-30T07:15:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a386581ffeFUV10Ik6gMskTn",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.771,
+      "last_activity_utc": "2026-12-30T07:17:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a386505ffeUnvah5shuc2B8A",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.728,
+      "last_activity_utc": "2026-12-30T07:19:40Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a386480ffe16SzUlWqVxtp41",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.694,
+      "last_activity_utc": "2026-12-30T07:21:43Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a386588ffeHZxTArGQlOybAn",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.601,
+      "last_activity_utc": "2026-12-30T07:27:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a38647fffe1Wj0i4DkxNP8y2",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.442,
+      "last_activity_utc": "2026-12-30T07:36:50Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d066dffeO834VN5MDlmO6p",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.377,
+      "last_activity_utc": "2026-12-30T07:40:45Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d067cffetAhhj7yLJ5HPMX",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.37,
+      "last_activity_utc": "2026-12-30T07:41:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d0683ffe9xN3KUlrnAt2qM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.345,
+      "last_activity_utc": "2026-12-30T07:42:40Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d0682ffegHhen1MfrEC85J",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.337,
+      "last_activity_utc": "2026-12-30T07:43:08Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d066effez1pJwQseBY0SQM",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.329,
+      "last_activity_utc": "2026-12-30T07:43:38Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1bf4c1ffe9flOHB8ZFogZod",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.307,
+      "last_activity_utc": "2026-12-30T07:44:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1d0680ffe4c6oX4Xsw4Ucd9",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.249,
+      "last_activity_utc": "2026-12-30T07:48:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1217c7ffei02haiUqQ2PuCx",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.183,
+      "last_activity_utc": "2026-12-30T07:52:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1217cdffewYmozyOWYm7sGR",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.175,
+      "last_activity_utc": "2026-12-30T07:52:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0e99cfffeu6sfajj1LOZB0g",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.091,
+      "last_activity_utc": "2026-12-30T07:57:54Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0cf099ffeU9PObKJp9FUdeu",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 28.05,
+      "last_activity_utc": "2026-12-30T08:00:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0908c3ffeUVH5SIJUlQcN32",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.969,
+      "last_activity_utc": "2026-12-30T08:05:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a04b6baffebDctkIXkgSBGf1",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.945,
+      "last_activity_utc": "2026-12-30T08:06:40Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a1217cbffetIQZAjNzfzyhiL",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.914,
+      "last_activity_utc": "2026-12-30T08:08:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a04b6b4ffe0kVvsmCwbEUsxU",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.892,
+      "last_activity_utc": "2026-12-30T08:09:51Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0908daffe6nmwFgXrXkrwUT",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.887,
+      "last_activity_utc": "2026-12-30T08:10:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0908d4ffezIOtzrqNpqoOZe",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.855,
+      "last_activity_utc": "2026-12-30T08:12:05Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a01fac6ffeyIy3V46Xn6O3bZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.825,
+      "last_activity_utc": "2026-12-30T08:13:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fd4ed9ffeIZCQ7UCwK7En0u",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.814,
+      "last_activity_utc": "2026-12-30T08:14:33Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fd583fffeJ7bdetW7WBu7YJ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.709,
+      "last_activity_utc": "2026-12-30T08:20:50Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fbcd9fffeqiT6XPMZJpt7Ur",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.708,
+      "last_activity_utc": "2026-12-30T08:20:52Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3aa7adbbffe6gv8pVTHEcBVkV",
+      "parent_id": "ses_d5784c12cffesk9X0anqIsxjAv",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.707,
+      "last_activity_utc": "2026-12-30T08:20:56Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f82495ffei3nPJmHM4Af1IU",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.7,
+      "last_activity_utc": "2026-12-30T08:21:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f824a0ffeaOE0WE9Zbl931j",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.699,
+      "last_activity_utc": "2026-12-30T08:21:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0908d6ffeslJqlDFrHU3kdo",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.666,
+      "last_activity_utc": "2026-12-30T08:23:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f97462ffeiM7lA6L7HGB8CT",
+      "parent_id": "ses_d3a145440ffeB16jr1FQNtvrGg",
+      "agent": "explore",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.657,
+      "last_activity_utc": "2026-12-30T08:23:57Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f8249bffeHMQ5P3NGUIBSND",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.654,
+      "last_activity_utc": "2026-12-30T08:24:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a0908cdffe8N2jmmx4PNDbdS",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.637,
+      "last_activity_utc": "2026-12-30T08:25:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a01facdffehE5RlDy19yU4VS",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.632,
+      "last_activity_utc": "2026-12-30T08:25:25Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d3a00de5fffeZqnhS7NiLjX3Fq",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "verifier",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.594,
+      "last_activity_utc": "2026-12-30T08:27:44Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fbc2a8ffe9Pqg1RQFwdq2i3",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.586,
+      "last_activity_utc": "2026-12-30T08:28:13Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f21c09ffeg0nfNyQp1iJ6ZP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.543,
+      "last_activity_utc": "2026-12-30T08:30:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39f21c28ffep84e4OPGh03po8",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.518,
+      "last_activity_utc": "2026-12-30T08:32:18Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39ec6622ffe3BrpQ7jwlPHDRC",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.492,
+      "last_activity_utc": "2026-12-30T08:33:49Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39ed0051ffe6HnHzN9xXkVKf3",
+      "parent_id": "ses_d3a145440ffeB16jr1FQNtvrGg",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.472,
+      "last_activity_utc": "2026-12-30T08:35:02Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39ec6561ffeBp7xXe9cNqtodt",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.454,
+      "last_activity_utc": "2026-12-30T08:36:09Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39e7bcecffe70bWz9kRlO1Sd9",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.432,
+      "last_activity_utc": "2026-12-30T08:37:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39ec6560ffej2JJj6nANUzQJ6",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.315,
+      "last_activity_utc": "2026-12-30T08:44:28Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39e93e5effeJmoR6843o2TsIh",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.296,
+      "last_activity_utc": "2026-12-30T08:45:37Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39ec6724ffe72In5qCeMlazef",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.148,
+      "last_activity_utc": "2026-12-30T08:54:29Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d91741ffesnnzbp7I4QYnqG",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.117,
+      "last_activity_utc": "2026-12-30T08:56:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d91744ffdu5EBz24DFZI6HW",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.095,
+      "last_activity_utc": "2026-12-30T08:57:39Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d91744ffe1bods8Kk75sDOZ",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.07,
+      "last_activity_utc": "2026-12-30T08:59:10Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d68ef7ffeGofMUr3cQzff44",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.068,
+      "last_activity_utc": "2026-12-30T08:59:16Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d9173effeej53tXOIGScbZ0",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.025,
+      "last_activity_utc": "2026-12-30T09:01:53Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d3cb26ffexlO325ljtZGm2Y",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 27.017,
+      "last_activity_utc": "2026-12-30T09:02:21Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39cf2f70ffevv1TPO5X3ZApHP",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.983,
+      "last_activity_utc": "2026-12-30T09:04:24Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d819bcffeFnnHB6Agu1w2we",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.892,
+      "last_activity_utc": "2026-12-30T09:09:53Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39d91745ffeY1ySpb7lmh6Etq",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.551,
+      "last_activity_utc": "2026-12-30T09:30:20Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39b46bd3ffeo5M5FpmwyoWCqt",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.343,
+      "last_activity_utc": "2026-12-30T09:42:46Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d399f7f04ffehSAteMD4KH8T0V",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.024,
+      "last_activity_utc": "2026-12-30T10:01:55Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d399f7f09ffehEA7F1XbsePA0A",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 26.013,
+      "last_activity_utc": "2026-12-30T10:02:36Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d399f7f07ffeB2ajKPIeapzsa5",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 25.993,
+      "last_activity_utc": "2026-12-30T10:03:47Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d399f7efcffeGBLcKng7qasOsd",
+      "parent_id": "ses_d52d99921ffeRTRyl9rpQ5SziN",
+      "agent": "implementer",
+      "idle_outcome": "succeeded",
+      "age_hours": 25.867,
+      "last_activity_utc": "2026-12-30T10:11:22Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fbf62cffefAAxgHJnVg4ZUn",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 25.638,
+      "last_activity_utc": "2026-12-30T10:25:06Z",
+      "active_now": false
+    },
+    {
+      "id": "ses_d39fbf675ffeNFn3FKei4FqYNe",
+      "parent_id": "ses_d49bef8f9ffeKqxvHPRbzny2rh",
+      "agent": "general",
+      "idle_outcome": "succeeded",
+      "age_hours": 25.536,
+      "last_activity_utc": "2026-12-30T10:31:12Z",
+      "active_now": false
+    }
+  ],
+  "review_nested": [],
+  "notes": [
+    "Dry-run only: no database writes, no API/CLI calls, no session termination.",
+    "Deletion, if ever approved, must go through the existing API-based tools/agent-session-gc.py with its own dry-run/apply safeguards, never direct SQLite writes.",
+    "Historical model relabelling is not a GC action and is not proposed by this plan."
+  ]
+}
