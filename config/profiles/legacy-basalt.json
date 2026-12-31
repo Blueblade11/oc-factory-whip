@@ -25,6 +25,10 @@
       "model": "opencode-go/kimi-k3.1-pro",
       "steps": 500
     },
+    "supervisor": {
+      "model": "opencode-go/iceman-contributor-free",
+      "steps": 500
+    },
     "time-routed": {
       "model": "commandcode/deepseek/deepseek-v4.1-flash"
     },

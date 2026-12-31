@@ -90,6 +90,7 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 
 ## Coordination
 
+- `supervisor` (persona Nathan): night-shift control-plane deputy at orchestrator level **except merges** - zero-token watchdog monitoring (`tools/factory-watchdog.ps1`), stuck-session/automation repair, owner-only items to `.harness/NEEDS-OWNER.md`, never G7 without the owner, never terminates the inference server; shift launcher `tools/night-supervisor.ps1` (`docs/workflow/night-supervisor.md`).
 - Oscar retains authority over task decomposition, GitHub issue state, integration, and verification scheduling.
 - Workers retain autonomy over implementation details within their assigned scope.
 - Child agents receive narrow, self-contained briefs.

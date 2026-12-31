@@ -114,7 +114,7 @@
                   {
                       "src":  "tools/doctor.ps1",
                       "dest":  "tools/doctor.ps1",
-                      "sha256":  "44898B1C729992330CFC8A77A6CB61AD79984E19370F7BDD29680C963402D055"
+                      "sha256":  "22CD2709892D8BADAED697F4F82DAFEFD539D871361DBC9DF939043E59A5C901"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
