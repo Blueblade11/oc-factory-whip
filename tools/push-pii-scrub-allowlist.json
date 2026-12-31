@@ -1,4 +1,4 @@
-﻿{
+{
   "schema": 1,
   "description": "Allowlist for tools/push-pii-scrub-scan.ps1 (T986 / #953). Every entry needs a reason and at least path or contains. See docs/workflow/push-pii-scrub-scan.md.",
   "privateNames": [],
@@ -27,6 +27,12 @@
       "rule": "home-path-windows",
       "path": "docs/investigation/decision-policy-enforcement-map.md",
       "reason": "canonical T1097 investigation evidence cites historical local decision-log paths verbatim; no live credentials or private data"
+    }
+    ,
+    {
+      "rule": "home-path-windows",
+      "path": "modules/factory-tools/tools/agent-budget-tests.ps1",
+      "reason": "pre-existing main baseline test fixture string (not introduced by #953); historical path literal in hermetic test"
     }
   ]
 }
