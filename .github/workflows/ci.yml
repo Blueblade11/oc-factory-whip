@@ -159,6 +159,15 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Shift-left idle-capacity guard: deterministic 0-token suite, fail-closed.
+      - name: Swarm idle-capacity guard tests (PS 7, fail-closed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/swarm-idle-guard-tests.ps1 2>&1 |
+            Tee-Object -FilePath swarm-idle-guard-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'swarm-idle-guard (PS 7) FAILED'; exit 1 }
+
       - name: AGENTS invariant lint (T1014/#985, blocking)
         shell: pwsh
         run: |
