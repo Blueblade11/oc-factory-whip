@@ -5502,6 +5502,100 @@ if (-not $r449h.Threw -and $t449h -and $null -eq $t449h.issue) {
     $script:Pass++; Write-Host 'PASS  T449h add without tracker warns but succeeds (backward compat)'
 } else { $script:Fail++; $script:Failures += 'T449h'; Write-Host "FAIL  T449h - threw=$($r449h.Threw) issue=$($t449h.issue) out=$($r449h.Out) err=$($r449h.Err)" }
 
+# ---------------------------------------------------------------- T449i-l issue-search-before-create dedup gate (T1138 / #1148)
+Write-Host '--- T449i-l issue-search-before-create dedup gate (T1138 / #1148) ---'
+function New-T1138MockGh {
+    # Dedicated mock: issue list returns $st.issues (filtering is NOT emulated;
+    # the engine scores candidates itself), issue create is REFUSED when
+    # $st.failList is set, and every call is logged into $st.calls.
+    param([string]$Dir, [object]$Issues = @(), [switch]$FailList)
+    $mock = Join-Path $Dir 'mock-gh-dedup.ps1'
+    $state = Join-Path $Dir 'gh-dedup-state.json'
+    @{ next = 500; issues = @($Issues); calls = @(); failList = [bool]$FailList } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  if ($st.failList) { Write-Error 'mock-gh: issue list failed (forced)'; exit 1 }
+  (@($st.issues) | ConvertTo-Json -Depth 10 -Compress)
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $num = [int]$st.next
+  $title = ''
+  for ($i=0; $i -lt $Args.Count; $i++) { if ($Args[$i] -eq '--title' -and ($i+1) -lt $Args.Count) { $title = $Args[$i+1] } }
+  $st.issues = @($st.issues) + ,@{ number = $num; state = 'open'; title = $title }
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/repo/issues/$num"
+  exit 0
+}
+$st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh-dedup: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ Mock = $mock; State = $state }
+}
+
+# T449i: duplicate title refused (no create call) when a candidate already matches.
+$p1138a = New-TestProject 't1138dup'
+$c1138a = New-T1138MockGh -Dir $p1138a -Issues @(@{ number = 900; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138a.State
+Run-H $p1138a @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138c = Invoke-HInProcess $p1138a @('add', '-Title', 'First tracked task', '-AutoIssue', '-GhExe', $c1138a.Mock)
+$st1138c = Get-Content $c1138a.State -Raw | ConvertFrom-Json
+$createCalls1138 = @($st1138c.calls | Where-Object { $_ -match 'issue create' })
+if ($r1138c.Threw -and (($r1138c.Out + $r1138c.Err) -match 'issue-search-before-create REFUSED') -and $createCalls1138.Count -eq 0 -and (@($st1138c.issues).Count -eq 1) -and (($r1138c.Out + $r1138c.Err) -match '#900')) {
+    $script:Pass++; Write-Host 'PASS  T449i duplicate title refused (no create call)'
+} else { $script:Fail++; $script:Failures += 'T449i'; Write-Host "FAIL  T449i - threw=$($r1138c.Threw) createCalls=$($createCalls1138.Count) issues=$(@($st1138c.issues).Count) out=$($r1138c.Out) err=$($r1138c.Err)" }
+
+# T449j: -ConfirmNewIssue -Reason allows creating and records the reason.
+$p1138b = New-TestProject 't1138confirm'
+$c1138b = New-T1138MockGh -Dir $p1138b -Issues @(@{ number = 901; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138b.State
+Run-H $p1138b @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138d = Invoke-HInProcess $p1138b @('add', '-Title', 'First tracked task', '-AutoIssue', '-ConfirmNewIssue', '-Reason', 'distinct scope verified', '-GhExe', $c1138b.Mock)
+$st1138d = Get-Content (Join-Path $p1138b '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t1138d = $st1138d.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mock1138d = Get-Content $c1138b.State -Raw | ConvertFrom-Json
+$createCalls1138d = @($mock1138d.calls | Where-Object { $_ -match 'issue create' })
+$journal1138d = Get-Content (Join-Path $p1138b '.harness/journal.jsonl') -Raw
+$reasonRecorded = $false
+if ($t1138d -and ([string]$t1138d.description -match 'distinct scope verified')) { $reasonRecorded = $true }
+if ($journal1138d -match 'distinct scope verified') { $reasonRecorded = $true }
+if (-not $r1138d.Threw -and $createCalls1138d.Count -eq 1 -and ([int]$t1138d.issue -eq 501) -and $reasonRecorded) {
+    $script:Pass++; Write-Host 'PASS  T449j -ConfirmNewIssue -Reason allows with reason recorded'
+} else { $script:Fail++; $script:Failures += 'T449j'; Write-Host "FAIL  T449j - threw=$($r1138d.Threw) createCalls=$($createCalls1138d.Count) issue=$($t1138d.issue) reasonRecorded=$reasonRecorded desc=$($t1138d.description) out=$($r1138d.Out) err=$($r1138d.Err)" }
+
+# T449k: -LinkExistingIssue <n> binds to the canonical issue WITHOUT creating.
+$p1138c = New-TestProject 't1138link'
+$c1138c = New-T1138MockGh -Dir $p1138c -Issues @(@{ number = 902; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138c.State
+Run-H $p1138c @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138e = Invoke-HInProcess $p1138c @('add', '-Title', 'First tracked task', '-AutoIssue', '-LinkExistingIssue', '902', '-GhExe', $c1138c.Mock)
+$st1138e = Get-Content (Join-Path $p1138c '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t1138e = $st1138e.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mock1138e = Get-Content $c1138c.State -Raw | ConvertFrom-Json
+$createCalls1138e = @($mock1138e.calls | Where-Object { $_ -match 'issue create' })
+if (-not $r1138e.Threw -and $createCalls1138e.Count -eq 0 -and $t1138e -and ([int]$t1138e.issue -eq 902) -and ((@($mock1138e.issues).Count -eq 1))) {
+    $script:Pass++; Write-Host 'PASS  T449k -LinkExistingIssue binds canonical issue without creating'
+} else { $script:Fail++; $script:Failures += 'T449k'; Write-Host "FAIL  T449k - threw=$($r1138e.Threw) createCalls=$($createCalls1138e.Count) issue=$($t1138e.issue) issues=$(@($mock1138e.issues).Count) out=$($r1138e.Out) err=$($r1138e.Err)" }
+
+# T449l: issue search error fails closed (no create, clear diagnostic).
+$p1138d = New-TestProject 't1138fail'
+$c1138d = New-T1138MockGh -Dir $p1138d -Issues @() -FailList
+$env:GH_MOCK_STATE = $c1138d.State
+Run-H $p1138d @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138f = Invoke-HInProcess $p1138d @('add', '-Title', 'Brand new topic', '-AutoIssue', '-GhExe', $c1138d.Mock)
+$mock1138f = Get-Content $c1138d.State -Raw | ConvertFrom-Json
+$createCalls1138f = @($mock1138f.calls | Where-Object { $_ -match 'issue create' })
+if ($r1138f.Threw -and (($r1138f.Out + $r1138f.Err) -match 'FAIL-CLOSED') -and $createCalls1138f.Count -eq 0 -and (@($mock1138f.issues).Count -eq 0)) {
+    $script:Pass++; Write-Host 'PASS  T449l issue search error fails closed (no create)'
+} else { $script:Fail++; $script:Failures += 'T449l'; Write-Host "FAIL  T449l - threw=$($r1138f.Threw) createCalls=$($createCalls1138f.Count) issues=$(@($mock1138f.issues).Count) out=$($r1138f.Out) err=$($r1138f.Err)" }
+
 
 # ---------------------------------------------------------------- T538 GitHub source-of-truth claim/status propagation (issue #705)
 Write-Host ''
