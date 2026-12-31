@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # T1169 hermetic benchmark: serial (-Parallel 1) vs bounded-parallel (-Parallel 4)
 # for a patched tools/check.ps1 copy. Builds a throwaway fixture tree of
 # synthetic suites (fixed sleep so results are deterministic), runs each mode,
