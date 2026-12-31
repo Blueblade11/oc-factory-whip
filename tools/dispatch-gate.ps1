@@ -610,12 +610,19 @@ $agentPinGuardResolved = $AgentPinGuardPath
 if ([string]::IsNullOrWhiteSpace($agentPinGuardResolved)) {
     $agentPinGuardResolved = Join-Path $PSScriptRoot 'check-agent-model-pins.ps1'
 }
+$agentPinConfigExplicit = -not [string]::IsNullOrWhiteSpace($AgentPinConfigPath)
 $agentPinConfigResolved = $AgentPinConfigPath
-if ([string]::IsNullOrWhiteSpace($agentPinConfigResolved)) {
+if (-not $agentPinConfigExplicit) {
     $pinHome = $HOME
     if ([string]::IsNullOrEmpty($pinHome)) { $pinHome = [Environment]::GetFolderPath('UserProfile') }
     $agentPinConfigResolved = Join-Path $pinHome '.config/opencode/opencode.json'
 }
+# The guard treats an explicitly supplied config path that does not exist as a
+# caller error (fail closed), but a missing DEFAULT config means "no agents =>
+# no pins => PASS". Pass -ConfigPath only when the caller supplied it, or when
+# the default config actually exists; otherwise let the guard resolve its own
+# default so a machine without opencode.json is not blocked.
+$agentPinConfigPassArg = $agentPinConfigExplicit -or (Test-Path -LiteralPath $agentPinConfigResolved -PathType Leaf)
 $agentPinRegistryResolved = $AgentPinRegistryPath
 if ([string]::IsNullOrWhiteSpace($agentPinRegistryResolved)) {
     $agentPinRegistryResolved = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs/registries/agent-model-pins-allowlist.json'
@@ -633,8 +640,10 @@ else {
         $pinGuardEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $pinGuardOut = & $pinGuardExe -NoProfile -ExecutionPolicy Bypass -File $agentPinGuardResolved `
-                -ConfigPath $agentPinConfigResolved -RegistryPath $agentPinRegistryResolved -Json 2>$null | Out-String
+            $pinGuardArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agentPinGuardResolved)
+            if ($agentPinConfigPassArg) { $pinGuardArgs += @('-ConfigPath', $agentPinConfigResolved) }
+            $pinGuardArgs += @('-RegistryPath', $agentPinRegistryResolved, '-Json')
+            $pinGuardOut = & $pinGuardExe @pinGuardArgs 2>$null | Out-String
             $pinGuardCode = $LASTEXITCODE
         }
         finally { $ErrorActionPreference = $pinGuardEap }
