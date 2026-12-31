@@ -374,6 +374,26 @@ try {
     Assert 'S9i Test-SyntaxGuardAscii returns S11 error for em dash' ($emdashRes.Count -ge 1 -and $emdashRes[0].Rule -eq 'S11') "count=$($emdashRes.Count)"
 
     # ------------------------------------------------------------------------
+    Write-Host 'S11. G7-exempt module sources still pass direct S11 ASCII check (T1136/#1146)'
+    # Whole-tree guard skips S10/S11/S12 for G7-exempt paths via
+    # Test-SyntaxGuardG7Exempt. The module side mirrors must still be ASCII-only
+    # (PS5.1-run), so assert the direct S11 probe returns zero findings.
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    foreach ($g7Rel in @(
+        'modules\factory-tools\tools\backup.ps1',
+        'modules\factory-tools\tools\doctor.ps1',
+        'modules\factory-tools\tools\restore.ps1'
+    )) {
+        $g7Path = Join-Path $repoRoot $g7Rel
+        $g7Name = [System.IO.Path]::GetFileName($g7Rel)
+        Assert "S11: $g7Name module source exists" (Test-Path -LiteralPath $g7Path) "path=$g7Path"
+        if (-not (Test-Path -LiteralPath $g7Path)) { continue }
+        Assert "S11: $g7Name is G7-exempt in the whole-tree guard" (Test-SyntaxGuardG7Exempt -File $g7Path -Root $repoRoot) "path=$g7Path"
+        $g7Ascii = @(Test-SyntaxGuardAscii -File $g7Path)
+        Assert "S11: $g7Name module source has zero S11 non-ASCII findings" ($g7Ascii.Count -eq 0) ("count=$($g7Ascii.Count) first=" + (@($g7Ascii | Select-Object -First 1 | ForEach-Object { "L$($_.Line):$($_.Text)" }) -join ''))
+    }
+
+    # ------------------------------------------------------------------------
     Write-Host 'S10. S12 mojibake regression rule (T544/#714)'
     $cleanMd = Join-Path $work 'clean.md'
     $cleanMdText = "# Clean doc`n`nThis is ASCII only.`n"
