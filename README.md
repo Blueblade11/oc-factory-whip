@@ -107,6 +107,7 @@ Source: `config/AGENTS.md` hard invariants and `modules/factory-core/engine/READ
 | [`docs/ISSUE_POLICY.md`](docs/ISSUE_POLICY.md) | Issue classification and backlog policy |
 | [`INSTALLATION.md`](INSTALLATION.md), [`MIGRATION.md`](MIGRATION.md), [`BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) | Install, migrate, back up, restore |
 | [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md) | Historical 2026-12-14 audit (not re-verified) |
+| [`docs/workflow/reasoning-effort-policy.md`](docs/workflow/reasoning-effort-policy.md) | Final reasoning-effort policy, measured token impact, rollback (T391 / T379) |
 
 ## Factory Monitor Dashboard
 
