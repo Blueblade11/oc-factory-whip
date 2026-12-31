@@ -95,6 +95,32 @@
       "uncertain": false
     },
     {
+      "declared": true,
+      "evidence": [
+        "modules/factory-monitor/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-monitor",
+      "layerExempt": false,
+      "layerLegal": true,
+      "to": "factory-core",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
+      "declared": true,
+      "evidence": [
+        "modules/factory-monitor/manifest.json#requires"
+      ],
+      "exemptReason": null,
+      "from": "factory-monitor",
+      "layerExempt": false,
+      "layerLegal": false,
+      "to": "factory-tools",
+      "type": "runtime",
+      "uncertain": false
+    },
+    {
       "declared": false,
       "evidence": [
         "modules/factory-skills/skills/project-intake-triage/SKILL.md:22"
@@ -288,12 +314,12 @@
     }
   ],
   "metadata": {
-    "bodySha256": "AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574",
-    "generatedAt": "2026-12-23T00:00:00Z",
+    "bodySha256": "25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D",
+    "generatedAt": "2026-12-30T00:00:00Z",
     "generator": "pdg-build.ps1",
     "generatorVersion": "1.0.0",
     "immutable": true,
-    "sourceRevision": "d75e0ae9"
+    "sourceRevision": "d4b7750c"
   },
   "metrics": {
     "blastRadius": {
@@ -305,6 +331,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -317,6 +344,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -329,6 +357,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -342,6 +371,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -354,18 +384,21 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
         "repo-tools",
         "tests"
       ],
+      "factory-monitor": [],
       "factory-skills": [
         "compat-shims",
         "docs",
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -378,6 +411,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -390,6 +424,7 @@
         "factory-agents",
         "factory-commands",
         "factory-core",
+        "factory-monitor",
         "factory-skills",
         "factory-tools",
         "orchestration-docs",
@@ -475,6 +510,16 @@
         "factory-themes",
         "factory-tools"
       ],
+      "factory-monitor": [
+        "factory-adapters",
+        "factory-agents",
+        "factory-commands",
+        "factory-config",
+        "factory-core",
+        "factory-skills",
+        "factory-themes",
+        "factory-tools"
+      ],
       "factory-skills": [
         "factory-adapters",
         "factory-agents",
@@ -534,10 +579,11 @@
       "factory-agents": 1,
       "factory-commands": 1,
       "factory-config": 2,
-      "factory-core": 5,
+      "factory-core": 6,
+      "factory-monitor": 0,
       "factory-skills": 1,
       "factory-themes": 1,
-      "factory-tools": 7,
+      "factory-tools": 8,
       "orchestration-docs": 0,
       "repo-tools": 0,
       "tests": 0
@@ -550,6 +596,7 @@
       "factory-commands": 1,
       "factory-config": 0,
       "factory-core": 1,
+      "factory-monitor": 2,
       "factory-skills": 1,
       "factory-themes": 0,
       "factory-tools": 7,
@@ -563,6 +610,7 @@
       "factory-agents",
       "factory-commands",
       "factory-core",
+      "factory-monitor",
       "factory-skills",
       "factory-tools",
       "orchestration-docs",
@@ -580,7 +628,13 @@
       "factory-skills",
       "factory-themes"
     ],
-    "violations": [],
+    "violations": [
+      {
+        "detail": "runtime edge points upward or same-layer: factory-monitor(3) -> factory-tools(3)",
+        "edge": "factory-monitor->factory-tools",
+        "kind": "layer-inversion"
+      }
+    ],
     "widestBlastRadius": [
       "factory-config",
       "factory-adapters",
@@ -662,6 +716,16 @@
       "path": "modules/factory-core",
       "sha256": "",
       "version": "2.2.5"
+    },
+    {
+      "kind": "module",
+      "layer": 3,
+      "layerOverride": false,
+      "manifest": "modules/factory-monitor/manifest.json",
+      "name": "factory-monitor",
+      "path": "modules/factory-monitor",
+      "sha256": "",
+      "version": "1.0.0"
     },
     {
       "kind": "module",
