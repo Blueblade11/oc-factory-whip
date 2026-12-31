@@ -19,13 +19,22 @@ name: harness-ci
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     name: Detect changed paths
     runs-on: windows-latest
+    timeout-minutes: 10
     outputs:
       harness: ${{ steps.scope.outputs.harness }}
       module_layout: ${{ steps.scope.outputs.module_layout }}
@@ -34,7 +43,7 @@ jobs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       full_fallback: ${{ steps.scope.outputs.full_fallback }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -46,6 +55,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') {
@@ -77,9 +88,10 @@ jobs:
   preflight:
     name: Fast preflight (manifest drift + syntax)
     runs-on: windows-latest
+    timeout-minutes: 10
     needs: changes
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history: the changed-.ps1 syntax guard below diffs against the
           # PR base (origin/<base>...HEAD); a shallow checkout has no merge base
@@ -95,6 +107,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: Defender forbidden-op guard (T1111 / #1087)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/defender-forbidden-op-guard.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("defender-forbidden-op-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
       - name: Decision-ID citation guard (T1133 / #1140)
         shell: pwsh
@@ -113,6 +135,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
@@ -130,12 +154,96 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Shell command preflight guard tests (T1141 / #1161)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/shell-command-preflight-tests.ps1') 2>&1 |
+            Tee-Object -FilePath shell-preflight-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+      # T1142 (#996): deterministic 0-token UTF-8 BOM guard self-tests
+      # (fail-closed: a nonzero suite exit or throw fails the preflight job).
+      - name: PS1 BOM guard self-tests (T1142/#996)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ps1-bom-guard-tests.ps1')
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $sw.Stop()
+          Write-Host ("ps1-bom-guard-tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+
+      # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
+      # Each step is fail-closed; where a gate has an advisory burn-in mode the
+      # step says so explicitly instead of masking the exit code.
+      - name: Policy registry validator (T1140/#1152)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: AGENTS invariant lint (T1014/#985, blocking)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/agents-invariant-lint.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Context budget lint (always-loaded AGENTS.md / DECISIONS)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/context-budget-lint.ps1') -Root $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rules token audit (dry-run, no report written)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/rules-token-audit.ps1') -Project $env:GITHUB_WORKSPACE -DryRun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: README docs drift check (high/medium drift fails)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # T1140 baseline note: origin/main currently carries 4 medium README
+          # drift findings (roster/model-pin), so this step is advisory-record
+          # until the documenter clears the baseline; exit 2 (usage/IO) still
+          # fails closed, exit 1 is surfaced and recorded in the summary.
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/docs-drift-check.ps1') -Root $env:GITHUB_WORKSPACE
+          $code = $LASTEXITCODE
+          if ($code -eq 2) { exit 2 }
+          if ($code -eq 1) {
+            Write-Host 'docs-drift-check: DRIFT recorded (baseline-on-main; not blocking until README clears)'
+          }
+          exit 0
+
+      - name: Advisory ledger guard (check-only, side-effect-free)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # CI is read-only: the consumer that files issues/tasks runs on cron
+          # or the orchestrator, never inside CI. Here we only surface overdue
+          # advisories as a non-blocking annotation (exit code recorded).
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/advisory-action-guard.ps1') -Root $env:GITHUB_WORKSPACE -Summary
+          $code = $LASTEXITCODE
+          Write-Host ("advisory-action-guard exit=$code (check-only; CI files nothing)")
+          if ($code -ne 0 -and $code -ne 1) { exit $code }
+
+
   selftest_ps7:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
+    timeout-minutes: 45
     needs: [changes, preflight]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Self-tests (PowerShell 7)
         if: ${{ needs.changes.outputs.full_fallback == 'true' || needs.changes.outputs.harness == 'true' }}
@@ -163,7 +271,7 @@ jobs:
 
       - name: Archive test logs (PowerShell 7)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: selftest-logs-pwsh7
           path: |
@@ -174,9 +282,10 @@ jobs:
   factory_modules_verify:
     name: Factory modules verify
     runs-on: windows-latest
+    timeout-minutes: 10
     needs: [preflight]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Factory modules verify
         shell: pwsh
@@ -188,7 +297,7 @@ jobs:
 
       - name: Archive test logs (Factory modules verify)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: factory-modules-verify-log
           path: factory-modules-verify.log
@@ -197,10 +306,11 @@ jobs:
   dispatch_ps7:
     name: Dispatch suites (PowerShell 7)
     runs-on: windows-latest
+    timeout-minutes: 45
     needs: [changes, preflight]
     if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Dispatch queue tests (PS 7)
         shell: pwsh
         run: |
@@ -227,7 +337,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate-owner (PS 7) FAILED'; exit 1 }
       - name: Archive dispatch logs (PS 7)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dispatch-logs-pwsh7
           path: |
@@ -240,10 +350,11 @@ jobs:
   targeted_tool_tests:
     name: Targeted tool suites
     runs-on: windows-latest
+    timeout-minutes: 45
     needs: [changes, preflight]
     if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Compute changed paths
@@ -254,6 +365,8 @@ jobs:
           if ('${{ github.event_name }}' -eq 'pull_request') {
             git fetch --no-tags origin ${{ github.base_ref }}
             $changed = @(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $changed = @(git diff --name-only '${{ github.event.merge_group.base_sha }}...HEAD')
           } else {
             $before = '${{ github.event.before }}'
             if ($before -match '^0+$') { $changed = @(git ls-tree -r --name-only HEAD) }
@@ -277,6 +390,7 @@ jobs:
     if: always()
     needs: [changes, preflight, selftest_ps7, factory_modules_verify, dispatch_ps7, targeted_tool_tests]
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Aggregate parallel job results
         shell: pwsh
