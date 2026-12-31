@@ -82,6 +82,7 @@ $gateFixture = @'
   "listenPort": 8791,
   "upstreamBaseUrl": "https://api.deepseek.com",
   "holidayExempt": true,
+  "exemptProviders": ["vercel"],
   "peakWindowsUtc": [
     { "days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "startUtc": "01:00", "endUtc": "04:00" },
     { "days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "startUtc": "06:00", "endUtc": "10:00" }
@@ -114,6 +115,7 @@ $gateNoHolidayExempt = New-GateFixture 'gate-no-holiday-exempt.json' ($gateFixtu
 $gateCustom = New-GateFixture 'gate-custom.json' @'
 {
   "holidayExempt": true,
+  "exemptProviders": ["vercel"],
   "peakWindowsUtc": [
     { "days": ["Mon"], "startUtc": "12:00", "endUtc": "13:00" }
   ],
@@ -265,6 +267,45 @@ try {
     Assert 'C mixed pin list containing DeepSeek at peak => blocked' (($r.Exit -eq 3) -and (@($r.Json.deepseek_models) -contains 'opencode-go/deepseek-v4.1-flash')) "exit=$($r.Exit)"
 
     # ========================================================================
+    Write-Host 'C2. provider exemption (#998): vercel DeepSeek exempt at peak; others blocked'
+    # vercel-routed DeepSeek is allowed at peak (billed via Vercel, not DeepSeek API peak pricing).
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'C2 vercel DeepSeek at peak => allowed (provider_exempt)' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true) -and ($r.Json.reason_code -eq 'provider_exempt')) "exit=$($r.Exit) allowed=$($r.Json.allowed) reason=$($r.Json.reason_code)"
+    Assert 'C2 vercel exemption surfaces exempt_providers' ((@($r.Json.exempt_providers) -contains 'vercel') -and (@($r.Json.exempt_deepseek_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214')) "exempt_providers=$($r.Json.exempt_providers)"
+    Assert 'C2 vercel exemption reason names exempt provider' ($r.Json.reason -match 'exempt provider') "reason=$($r.Json.reason)"
+
+    # commandcode/opencode-go DeepSeek still blocked at peak.
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('commandcode/deepseek/deepseek-v4.1-flash')
+    Assert 'C2 commandcode DeepSeek at peak => blocked' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false) -and ($r.Json.reason_code -eq 'peak_window')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('opencode-go/deepseek-v4.1-flash')
+    Assert 'C2 opencode-go DeepSeek at peak => blocked (unchanged)' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false) -and ($r.Json.reason_code -eq 'peak_window')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+
+    # Mixed model lists: exempt + non-exempt DeepSeek => blocked (non-exempt still subject to schedule).
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214', 'opencode-go/deepseek-v4.1-flash')
+    Assert 'C2 mixed vercel+opencode-go at peak => blocked (non-exempt governs)' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false)) "exit=$($r.Exit) allowed=$($r.Json.allowed) reason=$($r.Json.reason_code)"
+    Assert 'C2 mixed list classifies exempt vs non-exempt' ((@($r.Json.exempt_deepseek_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214') -and (@($r.Json.non_exempt_deepseek_models) -contains 'opencode-go/deepseek-v4.1-flash')) "exempt=$($r.Json.exempt_deepseek_models) nonexempt=$($r.Json.non_exempt_deepseek_models)"
+
+    # Mixed: exempt DeepSeek + non-DeepSeek => allowed (no non-exempt DeepSeek).
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214', 'opencode-go/hy4-flash')
+    Assert 'C2 mixed vercel+non-deepseek at peak => allowed' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true) -and ($r.Json.reason_code -eq 'provider_exempt')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+
+    # Off-peak: vercel DeepSeek still allowed (no regression).
+    $r = Invoke-Gate -When '2026-12-16T12:00:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'C2 vercel DeepSeek off-peak => allowed' (($r.Exit -eq 0) -and ($r.Json.allowed -eq $true)) "exit=$($r.Exit)"
+
+    # Config-driven: exempt list honored/ignored correctly.
+    $gateNoVercelExempt = New-GateFixture 'gate-no-vercel-exempt.json' ($gateFixture.Replace('"exemptProviders": ["vercel"],', '"exemptProviders": [],'))
+    $r = Invoke-Gate -ConfigPath $gateNoVercelExempt -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'C2 config exemptProviders empty => vercel blocked at peak' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false) -and ($r.Json.reason_code -eq 'peak_window')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $gateCommandcodeExempt = New-GateFixture 'gate-commandcode-exempt.json' ($gateFixture.Replace('"exemptProviders": ["vercel"],', '"exemptProviders": ["commandcode"],'))
+    $r = Invoke-Gate -ConfigPath $gateCommandcodeExempt -When '2026-12-16T02:30:00Z' -Models @('commandcode/deepseek/deepseek-v4.1-flash')
+    Assert 'C2 config-driven: commandcode exempt when configured => allowed at peak' (($r.Exit -eq 0) -and ($r.Json.reason_code -eq 'provider_exempt')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $r = Invoke-Gate -ConfigPath $gateCommandcodeExempt -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'C2 config-driven: vercel NOT exempt when not in list => blocked at peak' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'peak_window')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $r = Invoke-Gate -When '2026-12-16T02:30:00Z' -Models @('Vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'C2 provider matching is case-insensitive' (($r.Exit -eq 0) -and ($r.Json.reason_code -eq 'provider_exempt')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+
+    # ========================================================================
     Write-Host 'D. fail closed: never silently allow DeepSeek when the schedule is unusable'
     $r = Invoke-Gate -ConfigPath $gateCorrupt -When '2026-12-16T02:30:00Z'
     Assert 'D corrupt gate config => exit 3 gate_error' (($r.Exit -eq 3) -and ($r.Json.allowed -eq $false) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit)"
@@ -276,6 +317,19 @@ try {
     Assert 'D corrupt holiday calendar => exit 3 gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit)"
     $r = Invoke-Gate -ConfigPath $gateCrossMidnight -When '2026-12-16T02:30:00Z'
     Assert 'D midnight-crossing window => exit 3 gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit)"
+    # bad exemptProviders config (missing/malformed must NOT silently exempt) (#998)
+    $gateMissingExempt = New-GateFixture 'gate-missing-exempt.json' (($gateFixture -replace '(?m)^\s*"exemptProviders"\s*:\s*\[[^\]]*\]\s*,\s*\r?\n', ''))
+    $r = Invoke-Gate -ConfigPath $gateMissingExempt -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'D missing exemptProviders => exit 3 gate_error (no silent exempt)' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $gateBadExemptType = New-GateFixture 'gate-bad-exempt-type.json' ($gateFixture.Replace('"exemptProviders": ["vercel"],', '"exemptProviders": "vercel",'))
+    $r = Invoke-Gate -ConfigPath $gateBadExemptType -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'D malformed exemptProviders (string not array) => gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $gateBadExemptEntry = New-GateFixture 'gate-bad-exempt-entry.json' ($gateFixture.Replace('"exemptProviders": ["vercel"],', '"exemptProviders": [""],'))
+    $r = Invoke-Gate -ConfigPath $gateBadExemptEntry -When '2026-12-16T02:30:00Z' -Models @('vercel/deepseek/deepseek-v4.1-flash-1214')
+    Assert 'D malformed exemptProviders (empty entry) => gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
+    $gateDupExemptEntry = New-GateFixture 'gate-dup-exempt-entry.json' ($gateFixture.Replace('"exemptProviders": ["vercel"],', '"exemptProviders": ["vercel", "Vercel"],'))
+    $r = Invoke-Gate -ConfigPath $gateDupExemptEntry -When '2026-12-16T02:30:00Z'
+    Assert 'D duplicate exemptProviders entry => gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit) reason=$($r.Json.reason_code)"
     $r = Invoke-Gate -When 'not-a-datetime'
     Assert 'D unparseable instant => exit 3 gate_error' (($r.Exit -eq 3) -and ($r.Json.reason_code -eq 'gate_error')) "exit=$($r.Exit)"
     $r = Invoke-Gate -ConfigPath $gateCorrupt -When '2026-12-16T02:30:00Z' -Models @('opencode-go/deepseek-v4.1-flash')

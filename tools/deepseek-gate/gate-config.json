@@ -4,6 +4,7 @@
   "listenPort": 8791,
   "upstreamBaseUrl": "https://api.deepseek.com",
   "holidayExempt": true,
+  "exemptProviders": ["vercel"],
   "peakWindowsUtc": [
     {
       "days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
