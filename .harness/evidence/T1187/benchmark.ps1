@@ -1,4 +1,4 @@
-# T1187 benchmark: default vs -FailFast on a synthetic suite tree.
+﻿# T1187 benchmark: default vs -FailFast on a synthetic suite tree.
 # Applies .harness/evidence/T1187/check-failfast.patch to a throwaway copy of
 # tools/check.ps1 (the live file is edit-guarded) and times both modes.
 [CmdletBinding()]
