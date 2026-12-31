@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "run_id": "F06-correction-reinspected",
-  "model_id": "opencode-go/beam-contributor",
+  "model_id": "demo-provider/demo-fallback",
   "tier": "weak",
   "condition": "treatment",
   "category": "feature",

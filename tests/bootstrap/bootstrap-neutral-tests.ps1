@@ -75,17 +75,18 @@ function Get-MemberValue {
 }
 
 # Host-identity markers forbidden in shipped defaults and emitted neutral configs.
+# Assembled from fragments so this suite source stays identity-free (T360 / #441).
 $forbidden = @(
-    'basalt',
-    'qwen4',
-    'qwen35',
-    'hy4-flash',
-    'opencode-go',
+    (@('bas', 'alt') -join ''),
+    (@('qwen', '4') -join ''),
+    (@('qwen3', '5') -join ''),
+    (@('hy4', '-flash') -join ''),
+    (@('opencode', '-go') -join ''),
     '127\.0\.0\.1',
-    'localhost:',
-    'api-key\.txt',
-    'C:\\Users\\',
-    'C:/Users/',
+    (@('local', 'host:') -join ''),
+    (@('api-', 'key\.txt') -join ''),
+    (@('C:', '\\Users\\') -join ''),
+    (@('C:', '/Users/') -join ''),
     '\{\{INFERENCE_BASE_URL\}\}',
     '\{\{API_KEY_FILE\}\}'
 )

@@ -24,6 +24,16 @@ $throttle = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
 if (-not (Test-Path -LiteralPath $throttle)) { Write-Error "missing $throttle"; exit 2 }
 if (-not (Test-Path -LiteralPath $gate)) { Write-Error "missing $gate"; exit 2 }
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$remoteModel = [string]$hostAdapter.models.managedMid
+$localModel = [string]$hostAdapter.models.localGpuAlt
+$localModelSmall = [string]$hostAdapter.models.localGpu
+$freeModel = [string]$hostAdapter.models.remoteFree
+$residentModel = [string]$hostAdapter.models.resident
+$residentProvider = [string]$hostAdapter.providers.resident
+$localGpuProvider = [string]$hostAdapter.providers.localGpu
 . $throttle
 
 $hostExe = (Get-Process -Id $PID).Path
@@ -577,7 +587,7 @@ try {
     Write-Host 'L. 2026-12-23 evidence replay fixture (T447 / #541)'
     # Live evidence: gate GO at cpu=71% (cutoff 75), 102 wave threads / 28
     # logical CPUs, 6GB free of 32GB, Pages Input/sec ~2283, Memory Compression
-    # 1.37GB, basalt.exe 10.7GB. Replayed exactly; must HOLD now.
+    # 1.37GB, resident-model process 10.7GB. Replayed exactly; must HOLD now.
     $evidenceThrash = Join-Path $work 'snapshot-2026-12-23-thrash.json'
     $evidenceObj = [ordered]@{
         at                  = $now
@@ -591,7 +601,7 @@ try {
         memoryCompressionMB = 1400
         baselinePids        = @(4, 100, 200)
         waveProcesses       = @(
-            [ordered]@{ ProcessId = 4242; Name = 'basalt.exe'; ThreadCount = 67; MB = 10960 },
+            [ordered]@{ ProcessId = 4242; Name = ($residentProvider + '.exe'); ThreadCount = 67; MB = 10960 },
             [ordered]@{ ProcessId = 5555; Name = 'Memory Compression'; ThreadCount = 20; MB = 1400 },
             [ordered]@{ ProcessId = 6666; Name = 'pwsh'; ThreadCount = 15; MB = 210 }
         )
@@ -717,8 +727,8 @@ try {
 
     # ========================================================================
     Write-Host 'O. T946 / #873 Get-DispatchTaskWeight classifier (pure, fail closed)'
-    $remoteSel = [ordered]@{ selected_model = 'commandcode/z-ai/glm-5.3-flash'; selected_category = 'free' }
-    $localSel = [ordered]@{ selected_model = 'llama-local/qwen3.5-9b'; selected_category = 'local' }
+    $remoteSel = [ordered]@{ selected_model = $remoteModel; selected_category = 'free' }
+    $localSel = [ordered]@{ selected_model = $localModel; selected_category = 'local' }
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'explore'; verify = @(1, 6); files = @() }) -ModelLocality $remoteSel
     Assert 'O1 read-only explore role -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.predictedRamMB -gt 0 -and $w.source) "class=$($w.class) src=$($w.source)"
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'plan' })
@@ -738,8 +748,8 @@ try {
     Assert 'O8 serve taskKind -> heavy / serve profile' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 12 -and $w.predictedRamMB -eq 512) "class=$($w.class) threads=$($w.predictedCpuThreads) ram=$($w.predictedRamMB)"
     $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $localSel
     Assert 'O9 local GPU model -> heavy, localModel/gpuLocal true' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal -and $w.predictedRamMB -ge 12288) "class=$($w.class) local=$($w.localModel) gpu=$($w.gpuLocal) ram=$($w.predictedRamMB)"
-    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel 'basalt/qwen4-local' -SelectedCategory 'local'
-    Assert 'O10 basalt local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel $residentModel -SelectedCategory 'local'
+    Assert 'O10 resident local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
     $w = Get-DispatchTaskWeight
     Assert 'O11 missing metadata/model -> fail closed standard (not light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'mystery-role'; verify = @(1, 6) }) -ModelLocality $remoteSel
@@ -753,16 +763,16 @@ try {
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); childKind = 'light' }) -ModelLocality $localSel
     Assert 'O16 caller childKind light cannot downgrade local model' ($w.class -eq 'heavy' -and (-not (Get-Command Get-DispatchTaskWeight).Parameters.ContainsKey('ChildKind'))) "class=$($w.class)"
     $probeSel = [ordered]@{
-        selected_model    = 'opencode-go/hy4-flash'
+        selected_model    = $freeModel
         selected_category = 'free'
-        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @('llama-local/qwen3.5-9b'); reason = 'resident_conflict: llama-local/qwen3.5-9b excluded' }
+        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @($localModel); reason = ('resident_conflict: {0} excluded' -f $localModel) }
     }
     $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $probeSel
     Assert 'O17 remote selection with excluded-local probe stays light (no false heavy)' ($w.class -eq 'light' -and (-not $w.localModel)) "class=$($w.class) src=$($w.source)"
-    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'opencode-go/hy4-flash'; selected_category = 'free' }) -ResidentConflict $true
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = $freeModel; selected_category = 'free' }) -ResidentConflict $true
     Assert 'O18 explicit resident_conflict signal -> heavy' ($w.class -eq 'heavy' -and $w.localModel) "class=$($w.class)"
     $wRemote = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
-    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'llama-local/qwen3.5-4b'; selected_category = 'local'; swapped_from = 'commandcode/z-ai/glm-5.3-flash' })
+    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = $localModelSmall; selected_category = 'local'; swapped_from = $remoteModel })
     Assert 'O19 429 remote->local swap reclassifies light -> heavy' ($wRemote.class -eq 'light' -and $wLocal.class -eq 'heavy' -and $wLocal.localModel -and $wLocal.gpuLocal) "remote=$($wRemote.class) local=$($wLocal.class)"
 
     # ========================================================================
@@ -848,7 +858,7 @@ try {
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'P9 CLI light extreme CPU 96 -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'light') "exit=$code verdict=$($j.verdict)"
     $taskJson = '{"agent":"implementer","verify":[1,2,6],"files":["src/app.py"]}'
-    $locJson = '{"selected_model":"commandcode/z-ai/glm-5.3-flash","selected_category":"free"}'
+    $locJson = ('{"selected_model":"' + $remoteModel + '","selected_category":"free"}')
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -TaskJson $taskJson -ModelLocalityJson $locJson -StatePath (New-StatePath 't947-cli-remote') -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'P10 CLI remote-model coding -> light GO delay 1' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1) "exit=$code class=$($j.taskClass) reason=$($j.reason)"
@@ -859,9 +869,9 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Agent implementer -Verify 3 -Files src/app.py -StatePath $spH -Now (Get-ClockSec 1) -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'Q15 second heavy dispatch held on reservation headroom (24 + 24 > 32)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -match 'headroom 32' -and $j.activeHeavyThreads -eq 24) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
-    $fixture = Join-Path $work 't947-basalt-loaded.json'
-    [System.IO.File]::WriteAllText($fixture, '{"data":[{"id":"basalt/qwen4-local","status":{"value":"loaded"}}]}', (New-Object System.Text.UTF8Encoding($false)))
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel 'llama-local/qwen3.5-4b' -RequestedProvider 'llama-local' -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
+    $fixture = Join-Path $work 't947-resident-loaded.json'
+    [System.IO.File]::WriteAllText($fixture, ('{"data":[{"id":"' + $residentModel + '","status":{"value":"loaded"}}]}'), (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel $localModelSmall -RequestedProvider $localGpuProvider -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'Q16 GPU-local residency BLOCK preserved (exit 3) even for heavy task' ($code -eq 3 -and $j.verdict -eq 'BLOCK' -and $j.reason -match 'resident-model conflict') "exit=$code verdict=$($j.verdict)"
 

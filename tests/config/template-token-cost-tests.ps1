@@ -59,20 +59,24 @@ function Get-AgentConfig {
 
 # Host-identity markers that must never appear in a shipped default template.
 # (Model ids, provider names, local endpoints, key paths, user paths.)
-$forbiddenPatterns = @(
-    'opencode-go/',
-    'basalt/',
-    'llama-local/',
-    'qwen35-worker/',
-    'qwen4-local',
-    'deepseek-v4',
-    'iceman-contributor-free',
-    'kimi-k2.5',
-    'http://127.0.0.1',
-    'localhost:',
-    'api-key.txt',
-    'C:\\Users\\',
-    'C:/Users/',
+# Assembled from fragments so this suite source stays identity-free
+# (T360 / #441 convention, same as T349/T350 adapter tests).
+$hostModelPrefixes = @(
+    @('opencode', '-go/'),
+    @('bas', 'alt/'),
+    @('llama', '-local/'),
+    @('qwen3', '5-worker/')
+) | ForEach-Object { $_ -join '' }
+$forbiddenPatterns = @($hostModelPrefixes) + @(
+    (@('qwen', '4-local') -join ''),
+    (@('deepseek', '-v4') -join ''),
+    (@('iceman', '-contributor-free') -join ''),
+    (@('kimi', '-k2.5') -join ''),
+    (@('http://', '127.0.0.1') -join ''),
+    (@('local', 'host:') -join ''),
+    (@('api-', 'key.txt') -join ''),
+    (@('C:', '\\Users\\') -join ''),
+    (@('C:', '/Users/') -join ''),
     '\{\{INFERENCE_BASE_URL\}\}',
     '\{\{API_KEY_FILE\}\}',
     '\{\{PYTHONW_PATH\}\}',
@@ -154,7 +158,7 @@ Write-Host '=== T067/Q-2 boundary ==='
 $boundaryRoots = @()
 if (Test-Path -LiteralPath (Join-Path $repoRoot 'agents')) { $boundaryRoots += @{ Label = 'agents'; Path = (Join-Path $repoRoot 'agents') } }
 $boundaryRoots += @{ Label = 'modules/factory-core'; Path = (Join-Path (Join-Path $repoRoot 'modules') 'factory-core') }
-$modelIdPattern = 'opencode-go/|basalt/|llama-local/|qwen35-worker/'
+$modelIdPattern = ($hostModelPrefixes -join '|')
 foreach ($entry in $boundaryRoots) {
     $hits = @(Get-ChildItem -LiteralPath $entry.Path -Recurse -File | Select-String -Pattern $modelIdPattern)
     Assert "no model identifier under $($entry.Label)" ($hits.Count -eq 0) (($hits | ForEach-Object { $_.Path }) -join ',')

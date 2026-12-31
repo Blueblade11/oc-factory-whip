@@ -23,23 +23,23 @@ function Invoke-Dms {
 }
 
 try {
-    # Valid forms
-    $r = Invoke-Dms 'commandcode/deepseek/deepseek-v4.1-flash'
-    Assert 'V1 commandcode valid exit 0' ($r.exit -eq 0) "exit=$($r.exit) raw=$($r.raw)"
-    Assert 'V1 normalized' ($r.json.normalized -eq 'commandcode/deepseek/deepseek-v4.1-flash') "got=$($r.json.normalized)"
+    # Valid forms (neutral synthetic provider/model ids; T360 / #441)
+    $r = Invoke-Dms 'demo-provider/demo-model'
+    Assert 'V1 nested-style provider valid exit 0' ($r.exit -eq 0) "exit=$($r.exit) raw=$($r.raw)"
+    Assert 'V1 normalized' ($r.json.normalized -eq 'demo-provider/demo-model') "got=$($r.json.normalized)"
     Assert 'V1 valid=true' ($r.json.valid -eq $true)
 
-    $r = Invoke-Dms 'opencode-go/hy4-flash#low'
-    Assert 'V2 hy4-flash#low valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
+    $r = Invoke-Dms 'demo-provider/demo-model#low'
+    Assert 'V2 variant#low valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
 
-    $r = Invoke-Dms 'vercel/deepseek/deepseek-v4.1-flash-1214#none'
-    Assert 'V3 vercel#none valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
+    $r = Invoke-Dms 'alt-provider/sub/alt-model#none'
+    Assert 'V3 nested multi-segment#none valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
 
-    $r = Invoke-Dms 'basalt/qwen4-local'
-    Assert 'V4 basalt valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
+    $r = Invoke-Dms 'local-provider/local-model'
+    Assert 'V4 local-shaped valid' ($r.exit -eq 0 -and $r.json.valid -eq $true) "exit=$($r.exit)"
 
     # Invalid forms
-    $long = 'deepseek/deepseek-v4.1-flash-1214' + (' <parameter=model>' * 200)
+    $long = 'demo-provider/demo-model' + (' <parameter=model>' * 200)
     $r = Invoke-Dms $long
     Assert 'I1 long xml payload invalid' ($r.exit -ne 0 -and $r.json.valid -ne $true) "exit=$($r.exit)"
 
