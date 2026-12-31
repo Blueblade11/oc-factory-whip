@@ -238,6 +238,25 @@ if ($null -ne $sel2) {
     Assert 'T11 restricted model remains when guard disabled' ($chain2 -contains 'vercel/expensive-model-a') "chain=$($chain2 -join ',')"
 }
 
+# --- T12: built-in fallback default aligns with the shipped policy shape ---
+# T1138: the guard's Get-DefaultPolicy fallback must mirror
+# docs/registries/worker-models/paid-routing-policy.json (including the
+# TEMPORARY vercel budget exemption, owner directive 2026-12-31, #1132).
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$shippedPolicyPath = Join-Path $repoRoot 'docs\registries\worker-models\paid-routing-policy.json'
+$shippedPolicy = Get-Content -LiteralPath $shippedPolicyPath -Raw | ConvertFrom-Json
+$shippedRestricted = @($shippedPolicy.restricted_paid_models)
+$shippedExempt = @($shippedPolicy.budget_exempt_models)
+$guardText = [System.IO.File]::ReadAllText($guardScript)
+# Extract the Get-DefaultPolicy hashtable literal and evaluate it in isolation.
+$m = [regex]::Match($guardText, 'function Get-DefaultPolicy\s*\{[\s\S]*?return \[ordered\]@\{(?<body>.*?)\r?\n    \}\r?\n\}', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+Assert 'T12 Get-DefaultPolicy block located in guard source' ($m.Success)
+$defaultPolicy = $null
+if ($m.Success) { $defaultPolicy = Invoke-Expression ('[ordered]@{' + $m.Groups['body'].Value + '}') }
+Assert 'T12 fallback restricted_paid_models mirrors shipped policy' ($null -ne $defaultPolicy -and (@($defaultPolicy.restricted_paid_models) -join ',') -eq (@($shippedRestricted) -join ',')) "fallback=$(@($defaultPolicy.restricted_paid_models) -join ',') shipped=$($shippedRestricted -join ',')"
+Assert 'T12 fallback budget_exempt_models mirrors shipped policy' ($null -ne $defaultPolicy -and (@($defaultPolicy.budget_exempt_models) -join ',') -eq (@($shippedExempt) -join ',')) "fallback=$(@($defaultPolicy.budget_exempt_models) -join ',') shipped=$($shippedExempt -join ',')"
+Assert 'T12 fallback carries the temporary vercel exemption and keeps commandcode-flash-fast restricted' ($null -ne $defaultPolicy -and -not (@($defaultPolicy.restricted_paid_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214') -and (@($defaultPolicy.restricted_paid_models) -contains 'commandcode/deepseek/deepseek-v4.1-flash-fast') -and (@($defaultPolicy.budget_exempt_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214')) "fallback-restricted=$(@($defaultPolicy.restricted_paid_models) -join ',') fallback-exempt=$(@($defaultPolicy.budget_exempt_models) -join ',')"
+
 # cleanup
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 
