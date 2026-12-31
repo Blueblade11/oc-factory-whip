@@ -217,8 +217,21 @@ if (-not $SkipHooks) {
                 Where-Object { $_.Name -notlike '*-tests.ps1' } | ForEach-Object { $_.FullName })
         }
     }
+    # C7 detection-only exemption (T1111 / #1087): the static forbidden-op
+    # detector keeps forbidden cmdlet names only in literal pattern/regex
+    # strings; it is not a kill call. Exact repo-relative paths only.
+    $c7StaticDetectorExempt = @(
+        'tools/defender-forbidden-op-guard.ps1'
+    )
+    $rootPrefix = $rootFull.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $offenders = @()
     foreach ($file in $scriptFiles) {
+        $rel = $file
+        if ($file.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $file.Substring($rootPrefix.Length)
+        }
+        $relNorm = $rel.Replace('\', '/')
+        if ($c7StaticDetectorExempt -contains $relNorm) { continue }
         $lines = @([System.IO.File]::ReadAllLines($file))
         for ($i = 0; $i -lt $lines.Length; $i++) {
             if ($lines[$i] -match $killCmdlet -and $lines[$i] -match $serverRef) {
