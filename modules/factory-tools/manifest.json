@@ -134,7 +134,7 @@
                   {
                       "src":  "tools/factory-modules.ps1",
                       "dest":  "tools/factory-modules.ps1",
-                      "sha256":  "4BECEE22CA01DB58A0D11D7DEFB15BCDA8E431EA78CA7CA7C9185FD2DD01CA33"
+                      "sha256":  "2B08FE237FB0E6A7DC5A0D4AD62632FF8679CABB90A6B9CF307825B446AC5B2E"
                   },
                   {
                       "src":  "tools/factory-project-tests.ps1",
@@ -174,12 +174,12 @@
                   {
                       "src":  "tools/hung-worker-scanner-tests.ps1",
                       "dest":  "tools/hung-worker-scanner-tests.ps1",
-                      "sha256":  "73CA75DCEB2E17F9B4AA26886F05C35C67442081ACA48735BFD16AE5718C64E4"
+                      "sha256":  "4D9C9671229D9C2AD6F53297B03976F64BAECF088181DBAA374A1A47EBCE362F"
                   },
                   {
                       "src":  "tools/hung-worker-scanner.ps1",
                       "dest":  "tools/hung-worker-scanner.ps1",
-                      "sha256":  "3410C6336C02DA46DC1AB370050E21690B2BF3C4F9BED4D37999297CF7433F07"
+                      "sha256":  "B117BCBC95D8B95097D8CAC4753F2A30C147E6389619C3630717A294533BBF27"
                   },
                   {
                       "src":  "tools/idle-batch-reencode-tests.ps1",
