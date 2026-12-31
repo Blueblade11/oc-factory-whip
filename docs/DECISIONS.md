@@ -326,3 +326,13 @@ is unchanged; this entry only records forward.
 
 **Consequences:** New dispatches and config renders resolve the provider-reported `hy4-flash` ID. If/when the provider catalog renames the model, a follow-up decision will record the new ID and migrate active sources again.
 
+
+## D-248 - 2026-12-30 - Board-lease conflict: hand work to the lease-holding session, never take over a live lease (owner directive)
+
+**Context:** 2026-12-30 - the factory board lease was held by the Oscar orchestrator session (`ses_d52d99921ffeRTRyl9rpQ5SziN`) while the Basalt-Ada orchestrator session (`ses_d3e95d9a7ffe1U3W6kqOEYsThN`) was blocked by board isolation + owner conflict. The owner directed that queued work be handed to the active lease-holding session to queue and handle (example: issue #970 queued as T1003 by the lease holder for the Basalt-Ada orchestrator).
+
+**Decision:**
+1. On a board-lease conflict, never take over or force-write a live lease; hand the work to the active lease-holding session, which queues it (board task) and handles it.
+2. The lease-holding session remains the single writer of board state until the owner explicitly releases the lease; other sessions queue through it rather than bypassing isolation.
+
+**Consequences:** Cross-session task requests are delivered to the lease holder (handover message or board comment); the lease holder files/queues the board task and reports back. This record was added via branch `docs/d248-lease-handover-proc` (PR for owner review) because the canonical DECISIONS.md lives on origin/main.
