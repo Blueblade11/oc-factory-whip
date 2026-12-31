@@ -45,6 +45,17 @@
     their meaning. Detect -> refuse -> report only; never stops/restarts the
     resident server and never calls its load/unload API.
 
+    Agent-pin override guard (T1115 / #1098, D-254): optional
+    -AgentPinConfigPath / -AgentPinRegistryPath / -AgentPinGuardPath run
+    tools/check-agent-model-pins.ps1 BEFORE owner-lease/exempt/turbo admission
+    (defaults: <home>/.config/opencode/opencode.json and
+    docs/registries/agent-model-pins-allowlist.json). Any non-allow-listed
+    agents.*.model pin, malformed config/registry or missing guard is a hard
+    BLOCK: exit 3, verdict BLOCK, with remediation. An allow-listed pin on the
+    dispatched agent (-Agent) whose model differs from the requested dispatch
+    model (-SelectedModel / -RequestedModel) is advisory only (agentPinAdvisory
+    in -Json, non-blocking). Read-only: the gate never edits the config.
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
@@ -240,6 +251,12 @@ param(
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
     [string]$ModelDriftConfigPath = '',
+    # T1115 (#1098): agent-pin override guard (D-254) - fail-closed BLOCK (exit 3)
+    # while any non-allow-listed agents.*.model pin exists; advisory WARN when
+    # the dispatched agent's allow-listed pin differs from the requested model.
+    [string]$AgentPinGuardPath = '',
+    [string]$AgentPinConfigPath = '',
+    [string]$AgentPinRegistryPath = '',
     # ---- T541 / #695: sustained-HOLD pathology fixes ----
     [int]$IdleSampleSec = 1,
     [int]$IdleCpuFloorPercent = 1,
@@ -357,6 +374,15 @@ function Write-ModelDriftWarn {
     if (-not [string]::IsNullOrEmpty($script:modelDriftWarn)) {
         if ($Json) { [Console]::Error.WriteLine("[WARN] $script:modelDriftWarn") }
         else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
+    }
+}
+# T1115 (#1098): advisory for an allow-listed agent pin that differs from the
+# requested dispatch model (non-blocking; the pin silently wins at runtime).
+$script:agentPinAdvisory = ''
+function Write-AgentPinAdvisory {
+    if (-not [string]::IsNullOrEmpty($script:agentPinAdvisory)) {
+        if ($Json) { [Console]::Error.WriteLine("[WARN] $script:agentPinAdvisory") }
+        else { Write-Host "[WARN] $script:agentPinAdvisory" -ForegroundColor Yellow }
     }
 }
 # =========================================================================
@@ -566,8 +592,117 @@ if ($residencyTarget.Kind -ne 'none') {
             "[BLOCK] $residencyBlockReason"
         }
         Write-ModelDriftWarn
+        Write-AgentPinAdvisory
         exit 3
     }
+}
+
+# =========================================================================
+# T1115 (#1098): agent-pin override guard (D-254). opencode.json per-agent
+# `model` pins silently override dispatch-time model selection. Runs BEFORE
+# owner-lease/exempt/turbo short-circuits: a non-allow-listed pin is a hard
+# BLOCK (exit 3, fail closed) with remediation; an allow-listed pin on the
+# dispatched agent (-Agent) that differs from the requested dispatch model
+# (-SelectedModel / -RequestedModel) is an advisory WARN only (non-blocking).
+# Read-only: the gate never edits the config; remediation is -Fix.
+# =========================================================================
+$agentPinGuardResolved = $AgentPinGuardPath
+if ([string]::IsNullOrWhiteSpace($agentPinGuardResolved)) {
+    $agentPinGuardResolved = Join-Path $PSScriptRoot 'check-agent-model-pins.ps1'
+}
+$agentPinConfigResolved = $AgentPinConfigPath
+if ([string]::IsNullOrWhiteSpace($agentPinConfigResolved)) {
+    $pinHome = $HOME
+    if ([string]::IsNullOrEmpty($pinHome)) { $pinHome = [Environment]::GetFolderPath('UserProfile') }
+    $agentPinConfigResolved = Join-Path $pinHome '.config/opencode/opencode.json'
+}
+$agentPinRegistryResolved = $AgentPinRegistryPath
+if ([string]::IsNullOrWhiteSpace($agentPinRegistryResolved)) {
+    $agentPinRegistryResolved = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs/registries/agent-model-pins-allowlist.json'
+}
+$agentPinBlockReason = ''
+$agentPinResult = $null
+$agentPinRemediation = 'Remediation: run tools/check-agent-model-pins.ps1 -Fix (removes offending pins after a timestamped backup) or obtain owner approval and add the entry to docs/registries/agent-model-pins-allowlist.json'
+if (-not (Test-Path -LiteralPath $agentPinGuardResolved -PathType Leaf)) {
+    $agentPinBlockReason = "agent-pin override guard missing: $agentPinGuardResolved (fail closed)"
+}
+else {
+    try {
+        $pinGuardExe = (Get-Process -Id $PID).Path
+        if ([string]::IsNullOrWhiteSpace($pinGuardExe)) { throw 'powershell host executable unavailable' }
+        $pinGuardEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $pinGuardOut = & $pinGuardExe -NoProfile -ExecutionPolicy Bypass -File $agentPinGuardResolved `
+                -ConfigPath $agentPinConfigResolved -RegistryPath $agentPinRegistryResolved -Json 2>$null | Out-String
+            $pinGuardCode = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = $pinGuardEap }
+        try { $agentPinResult = $pinGuardOut | ConvertFrom-Json -ErrorAction Stop } catch { $agentPinResult = $null }
+        if ($pinGuardCode -ne 0) {
+            $pinReason = if ($null -ne $agentPinResult -and $agentPinResult.reason) { [string]$agentPinResult.reason } else { "guard exit $pinGuardCode" }
+            if ($pinReason -match 'remediation') { $agentPinBlockReason = "AGENT-PIN-OVERRIDE: $pinReason" }
+            else { $agentPinBlockReason = "AGENT-PIN-OVERRIDE: $pinReason. $agentPinRemediation" }
+        }
+        elseif ($null -eq $agentPinResult -or [string]$agentPinResult.verdict -ne 'PASS') {
+            $agentPinBlockReason = 'AGENT-PIN-OVERRIDE: agent-pin guard output unreadable or inconclusive (fail closed)'
+        }
+    }
+    catch {
+        $agentPinBlockReason = "AGENT-PIN-OVERRIDE: agent-pin guard error: $($_.Exception.Message) (fail closed)"
+    }
+}
+if ($agentPinBlockReason -eq '' -and $null -ne $agentPinResult) {
+    # Advisory (non-blocking): dispatched agent type carries an allow-listed pin
+    # whose model differs from the requested dispatch model. The pin silently
+    # wins at runtime, so surface it before dispatch.
+    $dispatchAgentName = ''
+    if ($Agent) { $dispatchAgentName = $Agent.Trim() }
+    $requestedDispatchModel = ''
+    if ($SelectedModel) { $requestedDispatchModel = $SelectedModel.Trim() }
+    elseif ($residencyModel) { $requestedDispatchModel = $residencyModel.Trim() }
+    if ($dispatchAgentName -ne '' -and $requestedDispatchModel -ne '') {
+        $agentPinForAgent = $null
+        foreach ($pinEntry in @($agentPinResult.pins)) {
+            if ($null -eq $pinEntry) { continue }
+            if (([string]$pinEntry.agent) -ieq $dispatchAgentName -and [bool]$pinEntry.allowListed) {
+                $agentPinForAgent = [string]$pinEntry.model
+                break
+            }
+        }
+        if ($null -ne $agentPinForAgent -and ($agentPinForAgent -ine $requestedDispatchModel)) {
+            $script:agentPinAdvisory = "AGENT-PIN-ADVISORY: dispatched agent '$dispatchAgentName' is pinned to '$agentPinForAgent' (owner-approved allow-listed pin); requested dispatch model '$requestedDispatchModel' differs - the pin overrides dispatch-time model selection"
+        }
+    }
+}
+if ($agentPinBlockReason -ne '') {
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'BLOCK'
+            recommendedDelaySec = 0
+            reason              = $agentPinBlockReason
+            agentPinStatus      = 'BLOCK'
+            agentPinAdvisory    = $script:agentPinAdvisory
+            agentPinGuard       = $agentPinGuardResolved
+            agentPinConfig      = $agentPinConfigResolved
+            agentPinRegistry    = $agentPinRegistryResolved
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 6
+    }
+    else {
+        "[BLOCK] $agentPinBlockReason"
+    }
+    Write-ModelDriftWarn
+    Write-AgentPinAdvisory
+    exit 3
 }
 
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
@@ -651,6 +786,7 @@ if ($null -ne $ownerConflict) {
         "[OWNER-CONFLICT] $ownerReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 2
 }
 if ($null -ne $ownerNoOwner) {
@@ -675,6 +811,7 @@ if ($null -ne $ownerNoOwner) {
         "[NO-OWNER] $ownerReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 2
 }
 # D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
@@ -712,6 +849,7 @@ if ($DispatchExempt -or $exemptPolicyOn) {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 0
 }
 
@@ -755,6 +893,7 @@ if ($turboPolicyOn) {
         "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 0
 }
 
@@ -1177,6 +1316,8 @@ $result = [ordered]@{
     stateWriteError       = $decision.StateWriteError
     reason                = $decision.Reason
     modelDriftWarn        = $script:modelDriftWarn
+    agentPinStatus        = $(if ($script:agentPinAdvisory) { 'ADVISORY' } else { 'PASS' })
+    agentPinAdvisory      = $script:agentPinAdvisory
     topWave               = @($topWave)
 }
 
@@ -1318,6 +1459,7 @@ elseif ($Enqueue) {
 }
 
 Write-ModelDriftWarn
+Write-AgentPinAdvisory
 
 if ($Json) {
     $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6
