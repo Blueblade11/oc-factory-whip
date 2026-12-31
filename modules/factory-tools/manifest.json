@@ -1,4 +1,4 @@
-﻿{
+{
     "name":  "factory-tools",
     "version":  "1.0.0",
     "schema":  1,
@@ -404,7 +404,7 @@
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "D82A09421E32DFB399B566268F16427A36F6847DA46E8FD73F6411FD22C3BD35"
+                      "sha256":  "13ADD896B4AA6D92426C73F9333307E02C9608690A98F666DAF7A9EA3F409D5F"
                   },
                   {
                       "src":  "tools/worker-model-audit.ps1",
