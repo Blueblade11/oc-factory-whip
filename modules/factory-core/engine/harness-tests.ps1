@@ -4886,11 +4886,11 @@ Assert-True 'T-328b validation has canonical equality' ($j328b.validation.per_ta
 Assert-True 'T-328b validation has receipt verdict parity field' ($null -ne $j328b.validation.receipt_verdict_mismatches)
 Assert-True 'T-328b validation has round_trip checked' ($j328b.validation.round_trip.checked -eq $true)
 
-# T-328c: -Keep preserves temp db on -Check
-$r328c = Invoke-HFile -Proj $p328 -Cmd @('migrate', '-Check', '-Keep', '-Json')
-Assert-True 'T-328c migrate -Check -Keep exits 0' ($r328c.Exit -eq 0)
+# T-328c: -KeepTemp preserves temp db on -Check (renamed from -Keep in T458: -Keep is compact's count)
+$r328c = Invoke-HFile -Proj $p328 -Cmd @('migrate', '-Check', '-KeepTemp', '-Json')
+Assert-True 'T-328c migrate -Check -KeepTemp exits 0' ($r328c.Exit -eq 0)
 $tmp328c = @(Get-ChildItem -LiteralPath (Join-Path $p328 '.harness') -Filter 'state.db.tmp-*' -ErrorAction SilentlyContinue)
-Assert-True 'T-328c -Keep preserves temp db' ($tmp328c.Count -ge 1)
+Assert-True 'T-328c -KeepTemp preserves temp db' ($tmp328c.Count -ge 1)
 foreach ($f in $tmp328c) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
 
 # T-328d: state-index build creates state.index.db; rebuild without -Force refused; -Force succeeds
@@ -6848,6 +6848,57 @@ Assert-True 'T1126b non-DryRun corrupt tasks.json keeps fail-closed semantics an
     $t1126Fc.Count -eq 1 -and $t1126St.active -eq $true -and $t1126St.reason -eq 'real corrupt edge' -and
     (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore
 ) "exit=$($r1126Real.Exit) err=$($r1126Real.Err.Trim()) fc=$($t1126Fc.Count) active=$($t1126St.active)"
+
+# ---------------------------------------------------------------- T458 (issue #586): board compaction (`compact`)
+# `compact -Keep N` archives older Completed records (full record) to
+# .harness\tasks-archive.json and leaves schema-valid dependency-safe stubs on
+# the board; a journal-derived rebuild treats 'compact' as journal-only and
+# restores the FULL records (compaction is a size optimisation, never data loss).
+$p458 = New-TestProject 'proj-t458-compact'
+Run-H $p458 @('init')
+for ($i = 1; $i -le 4; $i++) { Run-H $p458 @('add', '-Title', "t$i", '-Files', "f$i.txt") }
+foreach ($id in @('T001', 'T002', 'T003')) {
+    Run-H $p458 @('claim', '-Id', $id, '-Agent', 'implementer')
+    Run-H $p458 @('start', '-Id', $id)
+    Run-H $p458 @('impl-done', '-Id', $id, '-Files', 'x.txt', '-Tests', 'ok')
+    for ($s = 1; $s -le 6; $s++) { Run-H $p458 @('verify', '-Id', $id, '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+    Run-H $p458 @('complete', '-Id', $id, '-Note', 'done')
+}
+$h458neg = ''
+try { & $script:Harness compact -Project $p458 -Keep (-1) | Out-Null; $h458neg = 'no-throw' } catch { $h458neg = "$($_.Exception.Message)" }
+Assert-True 'T458a compact refuses negative -Keep (fail closed)' ($h458neg -like '*Keep must be >= 0*') "got=$h458neg"
+Run-H $p458 @('compact', '-Keep', '1')
+$stC = Read-StateJson (Join-Path $p458 '.harness\tasks.json')
+$archivedNow = @($stC.tasks | Where-Object { $_.archived })
+Assert-True 'T458b compact stubs older completed records' ($archivedNow.Count -eq 2) "archived=$($archivedNow.Count)"
+$t458c = $stC.tasks | Where-Object { $_.id -eq 'T003' }
+$t458c4 = $stC.tasks | Where-Object { $_.id -eq 'T004' }
+Assert-True 'T458c compact keeps the newest completed record full; non-Completed untouched' ((-not $t458c.archived) -and (-not $t458c4.archived) -and $t458c4.status -eq 'Ready') "t3arch=$($t458c.archived) t4=$($t458c4.status)"
+$archFile = @(Get-Content (Join-Path $p458 '.harness\tasks-archive.json') -Raw | ConvertFrom-Json)
+$archT1 = $archFile | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T458d archive holds the full records (files + 6 verification records)' ($archFile.Count -eq 2 -and $archT1.id -eq 'T001' -and (@($archT1.files) -contains 'f1.txt') -and (@($archT1.verification).Count -eq 6)) "arch=$($archFile.Count) files=$(@($archT1.files) -join ',') verif=$(@($archT1.verification).Count)"
+$stub1 = $stC.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T458e stub keeps status Completed for dependency resolution; schema arrays empty' ($stub1.status -eq 'Completed' -and $stub1.archived -eq $true -and @($stub1.files).Count -eq 0 -and @($stub1.verification).Count -eq 0 -and @($stub1.deps).Count -eq 0) "status=$($stub1.status) arch=$($stub1.archived)"
+$h458dep = Invoke-HInProcess $p458 @('add', '-Title', 'dep on archived stub', '-Deps', 'T001')
+Assert-True 'T458f archived stub still satisfies -Deps (dependent Ready)' ((-not $h458dep.Threw) -and $h458dep.Out -like '*T005 -> Ready*') "threw=$($h458dep.Threw) err=$($h458dep.Err) out=$($h458dep.Out)"
+$j458 = @(Get-Content (Join-Path $p458 '.harness\journal.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'compact' })
+Assert-True 'T458g compact journals the archive event' ($j458.Count -eq 1 -and $j458[0].detail -eq 'archived 2 completed task record(s) to tasks-archive.json (kept 1 recent)') "count=$($j458.Count) detail=$($j458[0].detail)"
+$h458c = Invoke-HInProcess $p458 @('compact', '-Keep', '1')
+Assert-True 'T458h compact re-run is a no-op (idempotent)' ((-not $h458c.Threw) -and $h458c.Out -like '*Nothing to compact*') "threw=$($h458c.Threw) out=$($h458c.Out) err=$($h458c.Err)"
+$r458l = Invoke-HInProcess $p458 @('list')
+Assert-True 'T458i compacted board still validates (list succeeds)' ((-not $r458l.Threw) -and $r458l.Out -like '*T001*') "threw=$($r458l.Threw) err=$($r458l.Err)"
+Run-H $p458 @('compact', '-Keep', '0')
+$archFile2 = @(Get-Content (Join-Path $p458 '.harness\tasks-archive.json') -Raw | ConvertFrom-Json)
+$stC2 = Read-StateJson (Join-Path $p458 '.harness\tasks.json')
+Assert-True 'T458j -Keep 0 archives the rest; archive merges by id without duplicates' ($archFile2.Count -eq 3 -and @($stC2.tasks | Where-Object { $_.archived }).Count -eq 3) "arch=$($archFile2.Count) archived=$(@($stC2.tasks | Where-Object { $_.archived }).Count)"
+$statePath458 = Join-Path $p458 '.harness\tasks.json'
+$stBad = Read-StateJson $statePath458
+$stBad.tasks[0].status = 'BogusStatus'
+$stBad | ConvertTo-Json -Depth 25 | Set-Content $statePath458 -Encoding utf8
+$r458rb = Invoke-HFile -Proj $p458 -Cmd @('list')
+$stRb = Read-StateJson $statePath458
+$t1rb = $stRb.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T458k journal rebuild treats compact as journal-only and restores the FULL record' ($r458rb.Exit -eq 0 -and $t1rb.status -eq 'Completed' -and (-not $t1rb.archived) -and (@($t1rb.files) -contains 'f1.txt') -and (@($t1rb.verification).Count -eq 6)) "exit=$($r458rb.Exit) err=$($r458rb.Err.Trim()) arch=$($t1rb.archived) files=$(@($t1rb.files) -join ',') verif=$(@($t1rb.verification).Count)"
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

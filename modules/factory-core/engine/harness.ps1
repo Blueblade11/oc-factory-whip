@@ -72,7 +72,8 @@ param(
                              #   pre-existing | flake | contention-suspect (non-regression classification,
                              #   verify only: requires -Evidence, never fails the task or burns an attempt)
     [switch]$KeepStages,     # reopen: carry forward pass/skip verdicts for unaffected stages (T237/#324)
-    [switch]$Keep,           # migrate -Check: keep the temp db
+    [switch]$KeepTemp,       # migrate -Check: keep the temp db (renamed from -Keep in T458: -Keep is compact's count)
+    [int]$Keep = 20,         # T458 (#586): compact - how many recent Completed records stay on the board
     [int]$KeepCompleted = 20,  # T557 (#739): bounded report rendering cap (completed tasks)
     [int]$KeepMilestones = 20, # T557 (#739): bounded report rendering cap (milestones)
     [string]$Evidence,
@@ -1101,7 +1102,7 @@ function Repair-StateFromJournal {
                 if (-not $acc.Success -and -not $ref.Success) { throw "Recovery refused: unparseable 'merge-proof-gate' journal event for '$id': $detail" }
                 if ($acc.Success -and $t) { $t['noPrReason'] = $acc.Groups[2].Value }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover', 'compact') } {
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -1114,6 +1115,9 @@ function Repair-StateFromJournal {
                 # threw before any state write, so there is nothing to replay).
                 # T500/#645 owner-* events: owner lease lives in owner.json (not
                 # tasks.json); journal records are audit evidence only.
+                # T458/#586 'compact' is a size optimisation over tasks.json: a
+                # rebuild deliberately restores the FULL records (the archive
+                # file is not consulted), so the board never loses data.
                 # A second 'init' is also a no-op (base state comes from the
                 # first init event; re-init preserves existing tasks).
                 break
@@ -3554,6 +3558,8 @@ $script:OperationRiskTable = [ordered]@{
                                        # the authoritative store); validation precedes any write; read
                                        # mode (no -Op) never journals
     'checkpoint'    = 'ordinary write'
+    'compact'       = 'ordinary write'   # T458/#586: Compress-Board - archive older Completed records,
+                                        # stub the board (deps keep resolving); archive written before state
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission - board read-only; persists the admission
                                         # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
     'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) - board read-only; fail-closed
@@ -8085,6 +8091,71 @@ function Invoke-StateIndex {
     }
 }
 
+function Compress-Board {
+    # T458 (issue #586; ported from PR #298): archive older Completed task
+    # records out of tasks.json into .harness\tasks-archive.json, leaving a
+    # dependency-safe stub (id + status Completed + title + attempts/priority/
+    # maxAttempts, empty schema arrays) so Pending/Ready tasks depending on them
+    # still promote and the rendered report keeps one row per task. Non-Completed
+    # records are never touched. Journal-derived recovery recognises the
+    # 'compact' event but does NOT re-apply it (full records come back from
+    # replay), so compaction is a size optimisation, never data loss.
+    param([string]$ProjectPath, [int]$KeepRecent = 20)
+    if ($KeepRecent -lt 0) { throw '-Keep must be >= 0 (number of recent Completed records to keep)' }
+    $harnessDir = Resolve-HarnessDir $ProjectPath
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'compact'
+    # T361 (issue #442): board-wide mutation - refuse a project-local board
+    # carrying canonical harness task ids.
+    Assert-TaskScopeBoard -ProjectPath $ProjectPath
+    $State = Read-State $harnessDir
+    $done = @($State.tasks | Where-Object { $_.status -eq 'Completed' -and -not $_.archived })
+    if ($done.Count -le $KeepRecent) {
+        Write-Output "Nothing to compact: $($done.Count) completed task(s) on the board, keeping $KeepRecent."
+        return
+    }
+    $victims = @($done[0..($done.Count - $KeepRecent - 1)])
+    $victimIds = @{}
+    foreach ($v in $victims) { $victimIds[[string]$v.id] = $true }
+
+    # Merge into the archive by id (idempotent: a re-run never duplicates records).
+    $archivePath = Join-Path $harnessDir 'tasks-archive.json'
+    $archive = @()
+    if (Test-Path $archivePath) {
+        try { $archive = @(Get-Content $archivePath -Raw -Encoding UTF8 | ConvertFrom-Json) }
+        catch { throw "tasks-archive.json is unreadable; refusing to compact ($($_.Exception.Message)). Restore or remove it first." }
+    }
+    $known = @{}
+    foreach ($a in $archive) { $known[[string]$a.id] = $true }
+    foreach ($v in $victims) {
+        if (-not $known.ContainsKey([string]$v.id)) { $archive += $v; $known[[string]$v.id] = $true }
+    }
+    # Archive first, then the board: a crash in between leaves the archive a
+    # superset, and the next compact run is idempotent. Atomic rename (temp+Move).
+    $tmp = "$archivePath.tmp-$PID"
+    Set-Content -Path $tmp -Value (ConvertTo-Json -InputObject @($archive) -Depth 25) -Encoding utf8
+    Move-Item -Path $tmp -Destination $archivePath -Force
+
+    foreach ($t in $State.tasks) {
+        if (-not $victimIds.ContainsKey([string]$t.id)) { continue }
+        # Schema-valid stub: required fields stay present (deps/files/verify/
+        # verification/deliverables as empty arrays) so the board validates and
+        # dependent tasks still see status Completed. Full record is archived.
+        $stub = [ordered]@{
+            id = $t.id; status = 'Completed'; title = $t.title
+            attempts = $t.attempts; priority = $t.priority; maxAttempts = $t.maxAttempts
+            deps = @(); files = @(); verify = @(); verification = @(); deliverables = @()
+            archived = $true
+        }
+        if ($t.updatedAt) { $stub['updatedAt'] = $t.updatedAt }
+        foreach ($k in @($t.Keys)) { $t.Remove($k) }
+        foreach ($k in $stub.Keys) { $t[$k] = $stub[$k] }
+    }
+    # P008 (issue #5): journal-first ordering (see Sync-Statuses).
+    Write-Journal $harnessDir 'compact' '' "archived $($victims.Count) completed task record(s) to tasks-archive.json (kept $KeepRecent recent)"
+    Write-State $State $harnessDir
+    Write-Output "Compacted: archived $($victims.Count) completed task(s) to tasks-archive.json; the board keeps $KeepRecent recent completed record(s) plus stubs."
+}
+
 # ---------------------------------------------------------------- dispatcher
 
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
@@ -8099,6 +8170,11 @@ try {
     # T325/#389: fail closed BEFORE any mutation when the SQLite mirror diverged
     if ($Command -notin @('migrate', 'state-index', 'update')) {
         Assert-StateMirrorGuard -HarnessDir $harnessDirLock
+    }
+    # T458 (#586): -Keep is the compact count; fail closed when passed to another verb
+    # (migrate/state-index preserve the temp db via -KeepTemp).
+    if ($Command -ne 'compact' -and $PSBoundParameters.ContainsKey('Keep')) {
+        throw "-Keep is only valid for 'compact' (recent Completed records to keep). migrate/state-index use -KeepTemp to keep the temp db."
     }
     switch ($Command) {
         'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
@@ -8189,16 +8265,16 @@ try {
         'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
-        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$Keep -Json:$Json }
+        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$KeepTemp -Json:$Json }
         'migrate'    {
             if ($VerifyMirror) {
                 Invoke-StateIndex -ProjectPath $Project -VerifyMirror -Json:$Json
             }
             elseif ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$Keep -Json:$Json
+                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
             }
             else {
-                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$Keep -Json:$Json
+                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
             }
         }
         'digest'     { Show-Digest -ProjectPath $Project }
@@ -8206,6 +8282,7 @@ try {
         'update'     { Invoke-EngineUpdate -ProjectPath $Project }
         'reap'       { Reap-StaleTasks -ProjectPath $Project }
         'report'     { Update-Report -ProjectPath $Project -KeepCompleted $KeepCompleted -KeepMilestones $KeepMilestones }
+        'compact'    { Compress-Board -ProjectPath $Project -KeepRecent $Keep }
         default {
             $unknownCommand = $true
             @"
@@ -8401,8 +8478,8 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         unless -Force -Reason (journalled); fail-closed
                                                         on missing/corrupt manifest or identity
   stats     -Project <path>                             read-only telemetry: status counts, attempts, tokens, journal window
-  state-index -Project <path> [-Force] [-Json] [-Keep]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
-  migrate     -Project <path> [-Check] [-Keep] [-Force] [-Json]
+  state-index -Project <path> [-Force] [-Json] [-KeepTemp]  T317/#373: build .harness/state.index.db (read-only SQLite index) from legacy files
+  migrate     -Project <path> [-Check] [-KeepTemp] [-Force] [-Json]
                                                        T317/#373: -Check = dry run (writes only state.db.tmp-<pid>); otherwise builds index
   issue-comments -Project <path> [-Id <task>] [-Since <ISO8601>] [-Json]
                                                         T239/#331: read-only, deterministic issue
@@ -8420,6 +8497,10 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
                                                         atomic swap + *.prev rollback; -Check = report only)
   reap      -Project <path> [-ThresholdMinutes 120]     reconcile stale claims (pid-liveness checks; skips paused; idempotent)
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
+  compact   -Project <path> [-Keep N]                   T458/#586: archive older Completed records to
+                                                       .harness\tasks-archive.json; the board keeps
+                                                       N recent ones (default 20) plus dependency-safe
+                                                       stubs. Journal recovery restores full records.
   sync      -Project <path> [-SyncIssues] [-IssueRepo <owner/repo>]
                                                          promote Pending -> Ready where deps Completed (implicit in list/next/add);
                                                          -SyncIssues (T449/#558): reconcile board <-> tracker (create missing
@@ -8445,7 +8526,7 @@ Task-scope isolation (T361/#442): a project-local harness copy (a project with a
 factory tasks. Every state/journal mutation verb (add, claim, start, impl-done,
 doc-fix, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause,
 resume, retitle, link-issue, receipt, merge-admission, restore, claims-check) and
-the board-wide sync/reap refuse Tnnn ids that exist on the canonical harness board
+the board-wide sync/reap/compact refuse Tnnn ids that exist on the canonical harness board
 and Blueblade11/oc-factory-whip issue targets. -CanonicalSource <path|owner/repo>
 designates an additional canonical source to compare against; it never downgrades
 .harness/canonical-source, and an empty/unreadable designated board fails closed.
