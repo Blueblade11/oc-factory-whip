@@ -11,7 +11,8 @@
          shell scanner cannot analyze:
            - characters in [U+2013-U+2015, U+2018-U+201E, U+0085, U+FEFF, NUL]
            - trailing '|' / '||' / '&&' chain operators
-           - bare 'for/foreach/if/while (...) { ... } |' statement pipelines
+           - bare statement blocks ('for/foreach/if/while/switch (...) { ... }',
+             'try { ... }', 'do { ... } while (...)') followed by '|', '||' or '&&'
            - bracket/brace/paren nesting depth > 32
            - command length > 65536
            - unterminated quotes / unmatched braces, brackets or parens
@@ -123,7 +124,9 @@ function Get-ShellStructuralScan {
         unmatched/mismatched closing delimiter, remaining open delimiter and
         maximum nesting depth. PowerShell single quotes ('') and double quotes
         ('""' and backtick escape) are honored. '#' comments at a token
-        boundary are skipped to the end of the line.
+        boundary are skipped to the end of the line. Here-string literals
+        (@'...'@ / @"..."@) are masked as a whole so apostrophes, braces or
+        pipes in their bodies are never analyzed as code.
     #>
     param([AllowEmptyString()][string]$Text)
     $n = $Text.Length
@@ -139,6 +142,7 @@ function Get-ShellStructuralScan {
     $maxDepth = 0
     $maxDepthOffset = -1
     $unmatched = $null
+    $unterminated = $null
     $i = 0
     while ($i -lt $n) {
         $ch = $chars[$i]
@@ -171,6 +175,36 @@ function Get-ShellStructuralScan {
             $mask[$i] = $true
             if ($ch -eq "`n") { $inComment = $false }
             $i++
+            continue
+        }
+        if ($ch -eq [char]64 -and ($i + 2) -lt $n -and ($chars[$i + 1] -eq [char]39 -or $chars[$i + 1] -eq [char]34) -and ($chars[$i + 2] -eq "`n" -or $chars[$i + 2] -eq "`r")) {
+            # PowerShell here-string: '@ or @" opens and the line must end; the
+            # matching '@ / "@ terminator sits at the start of a later line.
+            # Mask the whole literal so body apostrophes/braces/pipes stay inert.
+            $hsQuote = $chars[$i + 1]
+            $hsLineEnd = $i + 2
+            while ($hsLineEnd -lt $n -and $chars[$hsLineEnd] -ne "`n") { $hsLineEnd++ }
+            $hsTerm = -1
+            if ($hsLineEnd -lt $n) {
+                $cand = $hsLineEnd + 1
+                while ($cand -lt $n) {
+                    if ($chars[$cand] -eq $hsQuote -and ($cand + 1) -lt $n -and $chars[$cand + 1] -eq [char]64) { $hsTerm = $cand; break }
+                    while ($cand -lt $n -and $chars[$cand] -ne "`n") { $cand++ }
+                    if ($cand -lt $n) { $cand++ }
+                }
+            }
+            if ($hsTerm -ge 0) {
+                $hsEnd = $hsTerm + 2
+                for ($k = $i; $k -lt $hsEnd; $k++) { $mask[$k] = $true }
+                $i = $hsEnd
+                continue
+            }
+            if ($null -eq $unterminated) {
+                if ($hsQuote -eq [char]39) { $unterminated = @{ Offset = $i; Message = 'unterminated single-quoted here-string' } }
+                else { $unterminated = @{ Offset = $i; Message = 'unterminated double-quoted here-string' } }
+            }
+            for ($k = $i; $k -lt $n; $k++) { $mask[$k] = $true }
+            $i = $n
             continue
         }
         if ($ch -eq [char]39) { $inSingle = $true; $singleStart = $i; $mask[$i] = $true; $i++; continue }
@@ -218,11 +252,10 @@ function Get-ShellStructuralScan {
         }
         $i++
     }
-    $unterminated = $null
-    if ($inSingle -and $singleStart -ge 0) {
+    if ($null -eq $unterminated -and $inSingle -and $singleStart -ge 0) {
         $unterminated = @{ Offset = $singleStart; Message = 'unterminated single-quoted string' }
     }
-    elseif ($inDouble -and $doubleStart -ge 0) {
+    elseif ($null -eq $unterminated -and $inDouble -and $doubleStart -ge 0) {
         $unterminated = @{ Offset = $doubleStart; Message = 'unterminated double-quoted string' }
     }
     $openDelimiter = $null
@@ -243,43 +276,61 @@ function Get-ShellStructuralScan {
 function Find-BareBlockPipelines {
     <#
     .SYNOPSIS
-        Offsets of bare 'for/foreach/if/while (...) { ... } |' pipelines.
+        Offsets of bare statement blocks followed by '|', '||' or '&&'.
 
     .DESCRIPTION
-        A statement block whose closing brace is followed by '|' (without an
+        A statement block whose end is followed by a chain operator (without an
         '& { ... }' wrapper or subexpression) cannot be analyzed by the
-        portable shell scanner. Scans outside quoted/comment positions.
+        portable shell scanner. Scans outside quoted/comment/here-string
+        positions (Mask).
 
-        Only statement forms are matched: the keyword must be followed by a
-        parenthesized condition, so the 'ForEach-Object' cmdlet and the
-        'foreach' pipeline alias are never reported. Whitespace (including
-        newlines) may separate ')' from '{' and '}' from '|', and trailing
-        'else'/'elseif'/'catch'/'finally' clauses are followed to their block.
+        Statement forms: 'for/foreach/if/while/switch (...) { ... }',
+        'try { ... }' and 'do { ... } while (...)'. Paren keywords must be
+        followed by a parenthesized condition, so the 'ForEach-Object' cmdlet
+        and the 'foreach' pipeline alias are never reported. Whitespace
+        (including newlines) may separate ')' from '{' and the block from the
+        operator, and trailing 'else'/'elseif'/'catch'/'finally' clauses are
+        followed to their block. Each hit is a hashtable: Offset, Keyword,
+        Operator.
     #>
     param([AllowEmptyString()][string]$Text, [bool[]]$Mask)
-    $hits = New-Object 'System.Collections.Generic.List[int]'
+    $hits = New-Object 'System.Collections.Generic.List[object]'
     $n = $Text.Length
     if ($n -eq 0) { return ,$hits }
-    $rx = New-Object System.Text.RegularExpressions.Regex('\b(?:for|foreach|if|while)\b(?=\s*\()', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $rx = New-Object System.Text.RegularExpressions.Regex('\b(?:for|foreach|if|while|switch)\b(?=\s*(?:-\w+\s+)*\()|\b(?:try|do)\b(?=\s*\{)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     $rxTail = New-Object System.Text.RegularExpressions.Regex('^(?:elseif|else|catch|finally)\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $rxWhile = New-Object System.Text.RegularExpressions.Regex('^while\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     foreach ($m in $rx.Matches($Text)) {
         $start = $m.Index
         if ($start -lt $Mask.Length -and $Mask[$start]) { continue }
+        $kw = $m.Value.ToLowerInvariant()
         $j = $start + $m.Length
         while ($j -lt $n -and ($Text[$j] -eq [char]32 -or $Text[$j] -eq "`t" -or $Text[$j] -eq "`n" -or $Text[$j] -eq "`r")) { $j++ }
-        if ($j -ge $n -or $Mask[$j] -or $Text[$j] -ne '(') { continue }
-        $paren = 0
         $braceStart = -1
-        while ($j -lt $n) {
-            $c = $Text[$j]
-            if ($Mask[$j]) { $j++; continue }
-            if ($c -eq '(') { $paren++; $j++; continue }
-            if ($c -eq ')') { if ($paren -gt 0) { $paren-- }; $j++; continue }
-            if ($paren -eq 0) {
-                if ($c -eq '{') { $braceStart = $j; break }
-                if ($c -eq '}' -or $c -eq '|' -or $c -eq ';' -or $c -eq '&') { break }
+        if ($kw -eq 'try' -or $kw -eq 'do') {
+            if ($j -lt $n -and -not $Mask[$j] -and $Text[$j] -eq '{') { $braceStart = $j }
+        }
+        else {
+            # Skip optional -Parameter tokens (e.g. 'switch -Regex (...)').
+            while ($j -lt $n -and -not $Mask[$j] -and $Text[$j] -eq '-') {
+                $j++
+                while ($j -lt $n -and -not $Mask[$j] -and $Text[$j] -ne '(' -and $Text[$j] -ne [char]32 -and $Text[$j] -ne "`t" -and $Text[$j] -ne "`n" -and $Text[$j] -ne "`r") { $j++ }
+                while ($j -lt $n -and ($Text[$j] -eq [char]32 -or $Text[$j] -eq "`t" -or $Text[$j] -eq "`n" -or $Text[$j] -eq "`r")) { $j++ }
             }
-            $j++
+            if ($j -lt $n -and -not $Mask[$j] -and $Text[$j] -eq '(') {
+                $paren = 0
+                while ($j -lt $n) {
+                    $c = $Text[$j]
+                    if ($Mask[$j]) { $j++; continue }
+                    if ($c -eq '(') { $paren++; $j++; continue }
+                    if ($c -eq ')') { if ($paren -gt 0) { $paren-- }; $j++; continue }
+                    if ($paren -eq 0) {
+                        if ($c -eq '{') { $braceStart = $j; break }
+                        if ($c -eq '}' -or $c -eq '|' -or $c -eq ';' -or $c -eq '&') { break }
+                    }
+                    $j++
+                }
+            }
         }
         if ($braceStart -lt 0) { continue }
         $blockStart = $braceStart
@@ -301,11 +352,47 @@ function Find-BareBlockPipelines {
             if ($braceEnd -lt 0) { break }
             $p = $braceEnd + 1
             while ($p -lt $n -and ($Text[$p] -eq [char]32 -or $Text[$p] -eq "`t" -or $Text[$p] -eq "`n" -or $Text[$p] -eq "`r")) { $p++ }
-            if ($p -lt $n -and $Text[$p] -eq '|') {
-                if (-not $hits.Contains($start)) { $hits.Add($start) }
+            $op = ''
+            if ($p -lt $n -and -not $Mask[$p]) {
+                if ($Text[$p] -eq '|') {
+                    if (($p + 1) -lt $n -and $Text[$p + 1] -eq '|' -and -not $Mask[$p + 1]) { $op = '||' } else { $op = '|' }
+                }
+                elseif ($Text[$p] -eq '&' -and ($p + 1) -lt $n -and $Text[$p + 1] -eq '&' -and -not $Mask[$p + 1]) { $op = '&&' }
+            }
+            if ($op.Length -gt 0) {
+                $hits.Add(@{ Offset = $start; Keyword = $kw; Operator = $op })
                 break
             }
             if ($p -ge $n -or $Mask[$p]) { break }
+            $tailWhile = $rxWhile.Match($Text.Substring($p))
+            if ($tailWhile.Success) {
+                # do { ... } while (cond) [op]
+                $q = $p + $tailWhile.Length
+                while ($q -lt $n -and ($Text[$q] -eq [char]32 -or $Text[$q] -eq "`t" -or $Text[$q] -eq "`n" -or $Text[$q] -eq "`r")) { $q++ }
+                if ($q -ge $n -or $Mask[$q] -or $Text[$q] -ne '(') { break }
+                $wp = 0
+                $closed = $false
+                while ($q -lt $n) {
+                    $c = $Text[$q]
+                    if ($Mask[$q]) { $q++; continue }
+                    if ($c -eq '(') { $wp++; $q++; continue }
+                    if ($c -eq ')') { $wp--; $q++; if ($wp -le 0) { $closed = $true; break }; continue }
+                    $q++
+                }
+                if (-not $closed) { break }
+                while ($q -lt $n -and ($Text[$q] -eq [char]32 -or $Text[$q] -eq "`t" -or $Text[$q] -eq "`n" -or $Text[$q] -eq "`r")) { $q++ }
+                $op2 = ''
+                if ($q -lt $n -and -not $Mask[$q]) {
+                    if ($Text[$q] -eq '|') {
+                        if (($q + 1) -lt $n -and $Text[$q + 1] -eq '|' -and -not $Mask[$q + 1]) { $op2 = '||' } else { $op2 = '|' }
+                    }
+                    elseif ($Text[$q] -eq '&' -and ($q + 1) -lt $n -and $Text[$q + 1] -eq '&' -and -not $Mask[$q + 1]) { $op2 = '&&' }
+                }
+                if ($op2.Length -gt 0) {
+                    $hits.Add(@{ Offset = $start; Keyword = $kw; Operator = $op2 })
+                }
+                break
+            }
             $tail = $rxTail.Match($Text.Substring($p))
             if (-not $tail.Success) { break }
             $q = $p + $tail.Length
@@ -575,15 +662,22 @@ function Test-ShellCommandPreflight {
         Add-ShellPreflightFinding -State $state -MaxFindings $cap -Finding $f
     }
 
-    # 1e. Bare for/foreach/if/while block pipelines.
+    # 1e. Bare statement block pipelines/chains (for/foreach/if/while/switch,
+    #     try, do-while) followed by '|', '||' or '&&'.
     $blockHits = Find-BareBlockPipelines -Text $text -Mask $scan.Mask
-    foreach ($off in $blockHits) {
-        $kw = 'block'
-        $kwMatch = [regex]::Match($text.Substring($off), '^(foreach|while|if|for)\b(?=\s*\()', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if ($kwMatch.Success) { $kw = $kwMatch.Groups[1].Value.ToLowerInvariant() }
-        $f = New-ShellPreflightFinding -Kind 'opaque' -Code 'bare-block-pipe' -Offset ([int]$off) `
-            -Message ("bare '{0} (...) {{ ... }} |' statement pipeline cannot be analyzed by the portable shell scanner" -f $kw) `
-            -Hint ('wrap the block in a subexpression: ''& { ' + $kw + ' (...) { ... } } | <next-command>''')
+    foreach ($hit in $blockHits) {
+        $kw = [string]$hit.Keyword
+        if ([string]::IsNullOrEmpty($kw)) { $kw = 'block' }
+        $op = [string]$hit.Operator
+        if ([string]::IsNullOrEmpty($op)) { $op = '|' }
+        $shape = $kw + ' (...) { ... }'
+        if ($kw -eq 'try') { $shape = 'try { ... }' }
+        elseif ($kw -eq 'do') { $shape = 'do { ... } while (...)' }
+        $classWord = 'pipeline'
+        if ($op -eq '&&' -or $op -eq '||') { $classWord = 'chain' }
+        $f = New-ShellPreflightFinding -Kind 'opaque' -Code 'bare-block-pipe' -Offset ([int]$hit.Offset) `
+            -Message ("bare '{0} {1}' statement {2} cannot be analyzed by the portable shell scanner" -f $shape, $op, $classWord) `
+            -Hint ("wrap the block in a subexpression: '& {{ {0} }} {1} <next-command>'" -f $shape, $op)
         Add-ShellPreflightFinding -State $state -MaxFindings $cap -Finding $f
     }
 
