@@ -1,4 +1,4 @@
-{
+﻿{
     "name":  "factory-tools",
     "version":  "1.0.0",
     "schema":  1,
@@ -279,7 +279,7 @@
                   {
                       "src":  "tools/paid-spend-ledger-lib.ps1",
                       "dest":  "tools/paid-spend-ledger-lib.ps1",
-                      "sha256":  "61CFBB2E0B1B6F0DC7EA9B3E2FE2027F1802D95F9C8EFE274F7862DCA1DB0EC1"
+                      "sha256":  "9344D104C8BC4B2DD62D75FF70059C68F096900570469D914DE3E3A34176016C"
                   },
                   {
                       "src":  "tools/paid-spend-ledger-tests.ps1",
