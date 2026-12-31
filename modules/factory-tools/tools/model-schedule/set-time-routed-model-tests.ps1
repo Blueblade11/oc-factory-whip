@@ -33,6 +33,17 @@
       T13 live-config safety    -> the suite never references the live config path
       T14 native -File invoke   -> Windows PowerShell 5.1 resolves the default
                                    GateConfigPath without $PSScriptRoot (TR004)
+      T16 -ScheduleOwnedOnly    -> writes the scheduled agents.<id>.model while the
+                                   top-level operator pin (basalt/qwen4-local) never
+                                   trips the guard; agent pin guard + -Force intact
+      T18 -AgentIds multi-target-> comma list applies every named agent, top-level
+                                   pin and non-targeted agents untouched; missing
+                                   target fails closed (no partial write)
+      T19 owner-approved default-> -PeakModel default is vercel/deepseek/deepseek-v4.1-flash-1214
+                                   (owner decision 2026-12-31), -OffPeakModel default is
+                                   commandcode/deepseek/deepseek-v4.1-flash; peak window
+                                   selects vercel-1214, off-peak selects commandcode deepseek;
+                                   -Status and the operator-pin guard agree (no overrides)
 
 .EXAMPLE
     pwsh tools\model-schedule\set-time-routed-model-tests.ps1
@@ -55,11 +66,20 @@ function Assert {
     else { $script:fail++; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
-# ---- fixture model names (script defaults are both commandcode/deepseek/deepseek-v4.1-flash
-# since the owner 2026-12-26 reroute, so the switch tests pass explicit distinct
-# -OffPeakModel / -PeakModel overrides; see Invoke-Sched/Invoke-SchedStatus).
+# ---- fixture model names (the script defaults are DISTINCT since the owner
+# 2026-12-31 decision: off-peak = commandcode/deepseek/deepseek-v4.1-flash,
+# peak = vercel/deepseek/deepseek-v4.1-flash-1214; the switch tests still pass
+# explicit distinct fixture overrides so they never depend on the live defaults;
+# see Invoke-Sched/Invoke-SchedStatus).
 $offModel = 'fixture/model-alpha'
 $peakModel = 'fixture/model-beta'
+
+# ---- owner-approved default pin (2026-12-31) --------------------------------
+# The script's -OffPeakModel / -PeakModel defaults must be these exact
+# provider-qualified IDs; T19 asserts both the parameter block and the
+# end-to-end decision with NO explicit model overrides.
+$defaultOffPeak = 'commandcode/deepseek/deepseek-v4.1-flash'
+$defaultPeak = 'vercel/deepseek/deepseek-v4.1-flash-1214'
 
 # ---- fixture (tab-indented, mirrors the live config shape) ------------------
 $fixtureTemplate = @"
@@ -391,6 +411,121 @@ try {
     $code = Invoke-Sched @{ Now = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t15') }
     Assert 'T15 without -AtBoundary mid-window behaves as before (peak apply, exit 3)' (
         $code -eq 3 -and (Get-ModelOf $cfgPath) -eq $peakModel) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+
+    # ---- T19: owner-approved default peak target (2026-12-31) ---------------
+    # Peak must select vercel/deepseek/deepseek-v4.1-flash-1214; off-peak must
+    # select commandcode/deepseek/deepseek-v4.1-flash. Exercises the script with
+    # NO -OffPeakModel / -PeakModel overrides so the real defaults are pinned.
+    Write-Host 'T19 owner-approved default peak target (vercel ...-1214) vs off-peak (commandcode deepseek)'
+    $src19 = [System.IO.File]::ReadAllText($scriptPath)
+    $mOff = [regex]::Match($src19, '\[\s*string\s*\]\s*\$OffPeakModel\s*=\s*''([^'']*)''')
+    $mPeak = [regex]::Match($src19, '\[\s*string\s*\]\s*\$PeakModel\s*=\s*''([^'']*)''')
+    Assert 'T19 -OffPeakModel default is commandcode/deepseek/deepseek-v4.1-flash' (
+        $mOff.Success -and $mOff.Groups[1].Value -eq $defaultOffPeak) "got '$($mOff.Groups[1].Value)'"
+    Assert 'T19 -PeakModel default is vercel/deepseek/deepseek-v4.1-flash-1214' (
+        $mPeak.Success -and $mPeak.Groups[1].Value -eq $defaultPeak) "got '$($mPeak.Groups[1].Value)'"
+    Assert 'T19 default peak and off-peak targets are distinct' (
+        $mPeak.Success -and $mOff.Success -and $mPeak.Groups[1].Value -ne $mOff.Groups[1].Value) "peak='$($mPeak.Groups[1].Value)' off='$($mOff.Groups[1].Value)'"
+    # Peak window (Wed 2026-12-16T02:30:00Z) with defaults only -> vercel-1214.
+    # NB: invoke the script directly (not via Invoke-Sched) so NO -OffPeakModel /
+    # -PeakModel override is passed and the script's real defaults are exercised.
+    $cfgPath = New-TestConfig 't19-peak.json' -Model $defaultOffPeak
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T02:30:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 peak window selects vercel/deepseek/deepseek-v4.1-flash-1214 (exit 3)' (
+        ($code -eq 3) -and ((Get-ModelOf $cfgPath) -eq $defaultPeak)) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+    # Off-peak (Wed 2026-12-16T12:00:00Z) with defaults only -> commandcode deepseek, exit 2.
+    $cfgPath = New-TestConfig 't19-offpeak.json' -Model $defaultPeak
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T12:00:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 off-peak selects commandcode/deepseek/deepseek-v4.1-flash (exit 2)' (
+        ($code -eq 2) -and ((Get-ModelOf $cfgPath) -eq $defaultOffPeak)) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+    # -Status (defaults only) reports the same two targets per window.
+    $cfgPath = New-TestConfig 't19-status.json' -Model $defaultPeak
+    $st19peak = (& $scriptPath -ConfigPath $cfgPath -Status -AsOfUtc '2026-12-16T02:30:00Z' | Out-String)
+    Assert 'T19 -Status peak target is vercel-1214' (
+        ($st19peak -match 'PEAK') -and ($st19peak.Contains($defaultPeak))) $st19peak
+    $st19off = (& $scriptPath -ConfigPath $cfgPath -Status -AsOfUtc '2026-12-16T12:00:00Z' | Out-String)
+    Assert 'T19 -Status off-peak target is commandcode deepseek' (
+        ($st19off -match 'OFF-PEAK') -and ($st19off.Contains($defaultOffPeak))) $st19off
+    # Operator-pin guard still refuses a third, unmanaged model with defaults only.
+    $cfgPath = New-TestConfig 't19-pin.json' -Model 'operator/pinned-model'
+    $h0 = Get-FileHashText $cfgPath
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T02:30:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 operator-pin guard refuses unmanaged model with default targets (exit 1, no write)' (
+        ($code -eq 1) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$code"
+
+    # ---- T16: -ScheduleOwnedOnly scope (T1134 / #1142) ----------------------
+    Write-Host 'T16 -ScheduleOwnedOnly: live operator pin (basalt/qwen4-local) top-level never trips the guard'
+    # Root cause of the T1098 failed automatic cutover: boundary crons exited 1
+    # because the switcher saw the live top-level `model` operator pin
+    # (`basalt/qwen4-local`) and refused to overwrite it, aborting the atomic
+    # write for every target. With -ScheduleOwnedOnly the scheduled target
+    # (agents.<id>.model) is written while the top-level pin stays byte-identical.
+    $cfgPath = New-TestConfig 't16-pin.json' -Model $peakModel
+    $beforeText = [System.IO.File]::ReadAllText($cfgPath)
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t16'); ScheduleOwnedOnly = $true }
+    $j16 = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T16 -ScheduleOwnedOnly applies target while top-level operator pin is basalt/qwen4-local (exit 2)' (
+        ($code -eq 2) -and ($j16.agents.'time-routed'.model -eq $offModel) -and ($j16.model -eq 'basalt/qwen4-local')
+    ) "exit=$code global='$($j16.model)' agent='$($j16.agents.'time-routed'.model)'"
+    Assert 'T16 top-level operator pin bytes unchanged (basalt/qwen4-local preserved)' (
+        $j16.model -eq 'basalt/qwen4-local') "global='$($j16.model)'"
+    # -ScheduleOwnedOnly MUST NOT relax the operator-pin guard for the scheduled
+    # target itself: an unmanaged agents.<id>.model still refuses without -Force.
+    $cfgPath = New-TestConfig 't16-agent-pin.json' -Model 'operator/custom-agent'
+    $h0 = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t16'); ScheduleOwnedOnly = $true }
+    Assert 'T16 -ScheduleOwnedOnly still refuses unmanaged agents.time-routed.model without -Force (exit 1, no write)' (
+        ($code -eq 1) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$code"
+    # Manual -Force semantics unchanged.
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t16'); ScheduleOwnedOnly = $true; Force = $true }
+    Assert 'T16 manual -Force still overrides an agent pin (exit 2)' (
+        ($code -eq 2) -and ((Get-ModelOf $cfgPath) -eq $offModel)) "exit=$code"
+    # Read-only -Status with -ScheduleOwnedOnly never writes.
+    $cfgPath = New-TestConfig 't16-status.json' -Model $peakModel
+    $h0 = Get-FileHashText $cfgPath
+    $st16 = Invoke-SchedStatus @{ AsOfUtc = '2026-12-16T12:00:00Z'; Status = $true; ScheduleOwnedOnly = $true }
+    Assert 'T16 -Status -ScheduleOwnedOnly read-only, no write' (
+        ($st16.Exit -eq 0) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$($st16.Exit)"
+
+    # ---- T18: multi-agent targets (-AgentIds; T1134 / #1142) ----------------
+    Write-Host 'T18 -AgentIds multi-target: schedules every named agent, leaves the top-level pin untouched'
+    $multiFixture = @"
+{
+	"model": "basalt/qwen4-local",
+	"agents": {
+		"time-routed": { "steps": 300, "model": "__MODEL__" },
+		"orchestrator": { "steps": 400, "model": "__MODEL__" },
+		"build": { "steps": 500, "model": "__MODEL__" },
+		"implementer": { "steps": 300, "model": "__MODEL__" },
+		"plan": { "steps": 500, "model": "opencode-go/kimi-k3.1-pro" }
+	}
+}
+"@.Replace('__MODEL__', $peakModel)
+    $cfgPath = New-TestConfig 't18.json' -Raw $multiFixture
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t18'); ScheduleOwnedOnly = $true; AgentIds = @('time-routed,orchestrator,build,implementer') }
+    $j18 = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert 'T18 -AgentIds comma list applies all four targets (exit 2)' (
+        $code -eq 2 -and
+        $j18.agents.'time-routed'.model -eq $offModel -and
+        $j18.agents.orchestrator.model -eq $offModel -and
+        $j18.agents.build.model -eq $offModel -and
+        $j18.agents.implementer.model -eq $offModel
+    ) "exit=$code models=$(($j18.agents.PSObject.Properties | ForEach-Object { $_.Value.model }) -join ',')"
+    Assert 'T18 top-level pin and non-targeted agent unchanged' (
+        ($j18.model -eq 'basalt/qwen4-local') -and ($j18.agents.plan.model -eq 'opencode-go/kimi-k3.1-pro'))
+    $h18 = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t18'); ScheduleOwnedOnly = $true; AgentIds = @('time-routed,orchestrator,build,implementer') }
+    Assert 'T18 idempotent re-run with -AgentIds (exit 0, hash unchanged)' (
+        $code -eq 0 -and (Get-FileHashText $cfgPath) -eq $h18) "exit=$code"
+    # Missing target block fails closed (no partial write).
+    $cfgPath = New-TestConfig 't18-missing.json' -Raw $multiFixture
+    $h0 = Get-FileHashText $cfgPath
+    $code = Invoke-Sched @{ AsOfUtc = '2026-12-16T12:00:00Z'; BackupDir = (Join-Path $work 'bk-t18'); ScheduleOwnedOnly = $true; AgentIds = @('time-routed,nope') }
+    Assert 'T18 missing target block fails closed (exit 1, no write)' (
+        $code -eq 1 -and (Get-FileHashText $cfgPath) -eq $h0) "exit=$code"
 
     # ---- T13: suite safety ----------------------------------------------------
     Write-Host 'T13 suite safety'
