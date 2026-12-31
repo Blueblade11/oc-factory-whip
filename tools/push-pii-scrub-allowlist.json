@@ -52,5 +52,11 @@
       "path": "tools/defender-forbidden-op-guard.ps1",
       "reason": "static AST detector defines UNC/host-path forbidden-op detection patterns, not live PII"
     }
+    ,
+    {
+      "rule": "email",
+      "contains": "noreply@example.com",
+      "reason": "public synthetic noreply identity in historical Co-authored-by commit message 6ab4941 on origin/main ancestry"
+    }
   ]
 }
