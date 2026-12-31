@@ -26,7 +26,7 @@
   },
   "hard_environment_facts": [
     "opencode/* umbrella-provider models (e.g. opencode/hy4-flash-free) are rejected in this environment with 'OpenCode Go is active. Switch to an OpenCode Go model to keep going.' (issue #756 policy correction, 2026-12-25). They are NEVER listed here and the selector defensively drops any opencode/* candidate from every bucket.",
-    "FREE = opencode-go free models AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free, hy4-flash free.",
+    "FREE = opencode-go free models AND Command Code free models (':free' ids; T584/#775 2026-12-26: recursive/flint-v1.1:free, reflection/beam-contributor:free, stealth/glyph-cluster:free, stealth/crux-alpha:free). Opencode-go free models: beam-contributor, iceman-contributor-free.",
     "OWNER PROVIDER RULE (2026-12-25 correction + 2026-12-26 clarification, issue #756): the ACTIVE DeepSeek path is provider `vercel` ONLY - DeepSeek NEVER routes through the paid provider (any paid-provider DeepSeek name is forbidden). Standalone `deepseek/*` (provider `deepseek`) is retained as a documented FALLBACK entry (NOT ACTIVE, emergency use only) and is emitted only when the caller passes the explicit `-AllowStandaloneDeepseek` opt-in; it is never selected by default. The selector defensively drops any other non-vercel DeepSeek bucket candidate so future catalog syncs cannot reintroduce another active route. (An earlier note claiming the catalog had no vercel/deepseek entry was a query artifact: all=false hides older-per-family entries; with all=true vercel exposes a full DeepSeek catalog.)"
   ],
   "thinking_policy": {
@@ -68,19 +68,6 @@
           "cost_output_per_1m": 0,
           "source_url": "https://opencode.ai/inference/go/v1/models",
           "note": "no thinking variants exposed; emitted as-is"
-        },
-        {
-          "model": "opencode-go/hy4-flash",
-          "provider": "opencode-go",
-          "variants": [
-            "none",
-            "high"
-          ],
-          "default_variant": "none",
-          "cost_input_per_1m": 0,
-          "cost_output_per_1m": 0,
-          "source_url": "https://opencode.ai/inference/go/v1/models",
-          "note": "free via opencode API (owner-confirmed 2026-12-25); thinking none"
         },
         {
           "model": "commandcode/recursive/flint-v1.1:free",
@@ -125,20 +112,8 @@
       ]
     },
     "cheap": {
-      "approved": "owner-approved now: hy4-flash via opencode-go + ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). No Command Code paid pin (T952/#888 owner directive 2026-12-27: removed, too expensive); paid fallback is commandcode/deepseek/deepseek-v4.1-flash (180k-capped). Inactive fallback metadata lives in fallback_entries below.",
+      "approved": "owner-approved now: ACTIVE deepseek via provider vercel only (owner directive 2026-12-25; clarification 2026-12-26: standalone deepseek/* kept as INACTIVE fallback, emitted only behind -AllowStandaloneDeepseek; deepseek never routes through opencode-go). The paid opencode-go/hy4-flash entry stays worker-quarantined (T1106/#1082 owner directive 2026-12-30: repeated 429 rate limits; never selected). No Command Code paid pin (T952/#888 owner directive 2026-12-27: removed, too expensive); paid fallback is commandcode/deepseek/deepseek-v4.1-flash (180k-capped). Inactive fallback metadata lives in fallback_entries below.",
       "entries": [
-        {
-          "model": "opencode-go/hy4-flash",
-          "provider": "opencode-go",
-          "variants": [
-            "none",
-            "high"
-          ],
-          "default_variant": "none",
-          "cost_input_per_1m": 0.07,
-          "cost_output_per_1m": 0.281,
-          "source_url": "https://opencode.ai/inference/go/v1/models"
-        },
         {
           "model": "vercel/deepseek/deepseek-v4.1-flash",
           "provider": "vercel",
@@ -268,6 +243,19 @@
     "denied_providers": [
       "opencode"
     ],
-    "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. Default denies umbrella opencode/* (hard environment fact #756)."
+    "note": "Data-driven provider deny list (T962/#914). Denied providers are excluded from all bucket/rotation selection. Default denies umbrella opencode/* (hard environment fact #756); T1117 (#1100) restores this after T1087 wrongly emptied the list."
+  },
+  "worker_quarantine": {
+    "note": "Models excluded from worker-model-select rotation/fallback (worker-role dispatch) until each passes a bounded worker-role usability test (short brief -> edits landed -> summary under reply cap). Catalog eligibility/registry facts unchanged; re-enable by removing the entry.",
+    "models": [
+      {
+        "model": "commandcode/stealth/crux-alpha:free",
+        "reason": "T968/#927: 3/3 subagent dispatches in 2026-12-28 d2f-cutover errored (output-token truncation x2, cancelled x1) with zero edits landed; quarantined from worker-role dispatch until fresh bounded usability evidence exists."
+      },
+      {
+        "model": "opencode-go/hy4-flash",
+        "reason": "Owner directive 2026-12-30: remove hy4-flash (opencode-go) from subagent dispatch rotation. Repeated 429/rate-limit errors across verifier and implementer dispatches (T1084, T1087, T1091, T1092 verifiers errored 'Rate limit exceeded'); excluded from worker-model-select rotation/fallback until owner re-enables. Catalog entry and free-bucket eligibility unchanged."
+      }
+    ]
   }
 }

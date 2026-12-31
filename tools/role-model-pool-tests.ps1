@@ -6,7 +6,8 @@
 .DESCRIPTION
     Runs on PowerShell 5.1 and PowerShell 7. Verifies:
       A. verifier + explorer pool membership (free rotation + local qwen4 only,
-         no opencode-go/hy4-dot-1-flash mistaken pin);
+         no opencode-go/hy4-dot-1-flash mistaken pin; T1106/#1082 removed
+         opencode-go/hy4-flash from both role free rotations);
       B. zero 'opencode-go/hy4-dot-1-flash' strings in the active config/rules/tools
          set and no forbidden hy4-flash entry for either role in the active profile;
       C. cooldown / exclusion fallback picks a free-rotation or qwen4-local
@@ -51,10 +52,11 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # T915 (#832) owner directive 2026-12-26: role dispatch chains carry '#low' or
 # '#none' thinking defaults where the provider exposes the variant (iceman has
 # no thinking variants and stays bare).
+# T1106 (#1082) owner directive 2026-12-30: opencode-go/hy4-flash (and its
+# #none variant) is removed from both verifier/explorer free rotations.
 $freeExpected = @(
     'opencode-go/iceman-contributor-free',
-    'opencode-go/beam-contributor#low',
-    'opencode-go/hy4-flash#none'
+    'opencode-go/beam-contributor#low'
 )
 $localExpected = @('basalt/qwen4-local#low')
 # T539: hy4-flash is the provider-reported free model ID (D-247). The mistaken
@@ -76,6 +78,7 @@ try {
         Assert "A5 $role local_fallback exact" ((@($r.local_fallback) -join ',') -eq ($localExpected -join ',')) (@($r.local_fallback) -join ',')
         Assert "A6 $role forbidden list does not block provider-reported hy4-flash" (-not (@($r.forbidden) -contains 'opencode-go/hy4-flash'))
         Assert "A7 $role chain has no deprecated hy4-dot-1-flash pin" ((@($r.free_rotation) + @($r.local_fallback) + @($r.forbidden)) -notcontains $deprecatedPin)
+        Assert "A7b $role T1106 drift guard: no hy4-flash in any rotation/fallback/forbidden list" (@((@($r.free_rotation) + @($r.local_fallback) + @($r.forbidden)) | Where-Object { ([string]$_) -match 'hy4-flash' }).Count -eq 0) (@($r.free_rotation) + @($r.local_fallback) + @($r.forbidden) -join ',')
         $res = Invoke-PoolTool @('-Role', $role, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
@@ -83,7 +86,7 @@ try {
         Assert "A9 $role resolver chain exact" ($null -ne $j -and (@($j.fallback_chain) -join ',') -eq (($freeExpected + $localExpected) -join ',')) "$res.Out"
         Assert "A10 $role resolver selects first free entry" ($null -ne $j -and $j.selected_model -eq $freeExpected[0])
         $chainText = (@($r.free_rotation) + @($r.local_fallback)) -join ','
-        Assert "A11 $role chain defaults to low/none variants (T915/#832)" ($chainText -match 'beam-contributor#low' -and $chainText -match 'hy4-flash#none' -and $chainText -match 'basalt/qwen4-local#low' -and $chainText -notmatch '#(high|xhigh|max|medium)(,|$)')
+        Assert "A11 $role chain defaults to low/none variants (T915/#832)" ($chainText -match 'beam-contributor#low' -and $chainText -notmatch 'hy4-flash' -and $chainText -match 'basalt/qwen4-local#low' -and $chainText -notmatch '#(high|xhigh|max|medium)(,|$)')
     }
     Assert 'A12 registry documents T915 thinking policy (low/none default, owner-directed raise)' (([string]$doc.thinking_policy) -match 'T915' -and ([string]$doc.thinking_policy) -match 'LOW or NONE' -and ([string]$doc.thinking_policy) -match 'owner explicitly directs')
 
@@ -148,7 +151,7 @@ try {
     $freeBase = @($freeExpected | ForEach-Object { $_ -replace '#.*$' })
     $localBase = @($localExpected | ForEach-Object { $_ -replace '#.*$' })
     $cdPartial = Join-Path $work 'cooldown-partial.json'
-    Write-JsonFixture $cdPartial ('{ "schema_version":"1.0", "models": { "' + $freeBase[0] + '": { "cool_off_until":"' + $future + '", "source":"test" }, "' + $freeBase[1] + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
+    Write-JsonFixture $cdPartial ('{ "schema_version":"1.0", "models": { "' + $freeBase[0] + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
     $cdFreeAll = Join-Path $work 'cooldown-free-all.json'
     Write-JsonFixture $cdFreeAll ('{ "schema_version":"1.0", "models": { "' + ($freeBase -join '": { "cool_off_until":"' + $future + '", "source":"test" }, "') + '": { "cool_off_until":"' + $future + '", "source":"test" } } }')
     $cdAll = Join-Path $work 'cooldown-all.json'
@@ -160,8 +163,8 @@ try {
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdPartial, '-Now', $now, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
-        Assert "C1 $role partial cooldown falls to third free entry (hy4-flash)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
-        Assert "C2 $role cooling entries excluded from allowed" ($null -ne $j -and (@($j.allowed_candidates) -notcontains $freeExpected[0]) -and (@($j.allowed_candidates) -notcontains $freeExpected[1]))
+        Assert "C1 $role partial cooldown falls to remaining free entry (beam-contributor#low)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[1]) $res.Out
+        Assert "C2 $role cooling entries excluded from allowed" ($null -ne $j -and (@($j.allowed_candidates) -notcontains $freeExpected[0]) -and (@($j.allowed_candidates) -contains $freeExpected[1]))
 
         $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdFreeAll, '-Now', $now, '-Json')
         $j = $null
@@ -174,10 +177,10 @@ try {
         try { $j = $res.Out | ConvertFrom-Json } catch { }
         Assert "C5 $role exhausted pool escalates (no forbidden fallback)" ($res.Code -eq 3 -and $null -ne $j -and $null -eq $j.selected_model -and $j.escalate -eq $true) $res.Out
 
-        $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdExpired, '-ExcludeModel', ($freeBase[0] + ',' + $freeBase[1]), '-Now', $now, '-Json')
+        $res = Invoke-PoolTool @('-Role', $role, '-CooldownStatePath', $cdExpired, '-ExcludeModel', $freeBase[0], '-Now', $now, '-Json')
         $j = $null
         try { $j = $res.Out | ConvertFrom-Json } catch { }
-        Assert "C6 $role exclusion + expired cooldown picks free rotation (hy4-flash)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[2]) $res.Out
+        Assert "C6 $role exclusion + expired cooldown picks remaining free rotation entry (beam-contributor#low)" ($res.Code -eq 0 -and $null -ne $j -and $j.selected_model -eq $freeExpected[1]) $res.Out
     }
 
     # Fail-closed negative cases (hermetic fixtures only).

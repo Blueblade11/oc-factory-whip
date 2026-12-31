@@ -80,7 +80,7 @@ try {
     & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" init -Project $p9 | Out-Null
     & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" add -Project $p9 -Id T999 -Title 'duplicate test' | Out-Null
     $projLedger = Join-Path $p9 '.harness\agent-fallback-ledger.json'
-    Invoke-Swap @{ Action='record'; TaskId='T999'; SessionId='ses_active'; LedgerPath=$projLedger; Now='2026-12-23T00:08:00Z' } | Out-Null
+    Invoke-Swap @{ Action='record'; TaskId='T999'; SessionId='ses_active'; LedgerPath=$projLedger; FallbackChain=@('opencode-go/beam-contributor','opencode-go/iceman-contributor-free','llama-local/qwen3.5-4b'); Now='2026-12-23T00:08:00Z' } | Out-Null
     $o9 = ''
     try { $o9 = & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" claim -Project $p9 -Id T999 -Agent implementer 2>&1 | Out-String }
     catch { $o9 = $_.Exception.Message }

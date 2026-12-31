@@ -10,6 +10,12 @@ function Assert { param([string]$Name,[bool]$Cond,[string]$Detail='')
 
 $work = Join-Path $env:TEMP ('wmc-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Hermetic home (T1105 integration): keep the host OpenCode spend DB out of the
+# selector invocations so the paid-routing budget guard cannot trip or write
+# the repo paid-spend ledger.
+$origUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 try {
     # fixtures
     $regDir = Join-Path $work 'reg'
@@ -36,7 +42,7 @@ try {
                 @{ model='commandcode/free-b'; provider='commandcode'; variants=@(); default_variant=$null; cost_input_per_1m=0; cost_output_per_1m=0; source_url='https://example.test'; note='fixture' }
             ) }
             cheap = @{ approved='test'; entries=@(
-                @{ model='opencode-go/hy4-flash'; provider='opencode-go'; variants=@('none','high'); default_variant='none'; cost_input_per_1m=0.07; cost_output_per_1m=0.281; source_url='https://example.test' }
+                @{ model='vercel/deepseek/deepseek-v4.1-flash'; provider='vercel'; variants=@('none','low','high','max'); default_variant='none'; cost_input_per_1m=0.3; cost_output_per_1m=1.2; source_url='https://example.test' }
             ); fallback_entries=@() }
             local = @{ approved='test'; entries=@(
                 @{ model='basalt/qwen4-local'; provider='basalt'; variants=@('low','medium','high'); default_variant='low'; source_url='local' }
@@ -61,7 +67,9 @@ try {
 
     function Run-Cfg {
         param([string[]]$ArgList, [switch]$ExpectFail)
-        $out = & pwsh -NoLogo -NoProfile -File $script @ArgList 2>&1
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $out = & pwsh -NoLogo -NoProfile -File $script @ArgList 2>&1 } finally { $ErrorActionPreference = $prevEap }
         $code = $LASTEXITCODE
         $txt = ($out | ForEach-Object { [string]$_ }) -join "`n"
         return [pscustomobject]@{ exit_code=$code; text=$txt }
@@ -102,10 +110,10 @@ try {
     Assert 'T04 bad model refused' ($r.exit_code -ne 0)
     Assert 'T04 bad model message' ($r.text -match 'provider/model')
 
-    # T05 free add refusal: denied umbrella provider opencode
+    # T05 free add refusal: denied provider opencode per provider_policy
     $r = Run-Cfg -ArgList (@('free','add','opencode/hy4-flash-free','-Yes') + $common)
-    Assert 'T05 opencode umbrella refused' ($r.exit_code -ne 0)
-    Assert 'T05 opencode umbrella message' ($r.text -match 'umbrella|denied')
+    Assert 'T05 opencode denied refused' ($r.exit_code -ne 0)
+    Assert 'T05 opencode denied message' ($r.text -match 'denied')
 
     # T06 free remove
     $r = Run-Cfg -ArgList (@('free','remove','opencode-go/free-c','-Yes') + $common)
@@ -118,10 +126,10 @@ try {
     Assert 'T06 registry entry marked ineligible' ($regEntry3.eligibility_status -eq 'ineligible')
 
     # T07 lead set / clear
-    $r = Run-Cfg -ArgList (@('lead','set','opencode-go/hy4-flash','-Yes') + $common)
+    $r = Run-Cfg -ArgList (@('lead','set','opencode-go/free-a','-Yes') + $common)
     Assert 'T07 lead set exits 0' ($r.exit_code -eq 0) "exit=$($r.exit_code)`n$($r.text)"
     $b4 = Get-Content $bucketsPath -Raw | ConvertFrom-Json
-    Assert 'T07 lead set value' ($b4.lead.model -eq 'opencode-go/hy4-flash')
+    Assert 'T07 lead set value' ($b4.lead.model -eq 'opencode-go/free-a')
     $r = Run-Cfg -ArgList (@('lead','clear','-Yes') + $common)
     Assert 'T07b lead clear exits 0' ($r.exit_code -eq 0) "exit=$($r.exit_code)`n$($r.text)"
     $b5 = Get-Content $bucketsPath -Raw | ConvertFrom-Json
@@ -143,10 +151,10 @@ try {
     Assert 'T09b foo allowed' (-not (@($b7.provider_policy.denied_providers) -contains 'foo'))
 
     # T10 pin set/clear
-    $r = Run-Cfg -ArgList (@('pin','set','orchestrator','opencode-go/hy4-flash','-Yes') + $common)
+    $r = Run-Cfg -ArgList (@('pin','set','orchestrator','opencode-go/free-a','-Yes') + $common)
     Assert 'T10 pin set exits 0' ($r.exit_code -eq 0) "exit=$($r.exit_code)`n$($r.text)"
     $o2 = Get-Content $opencodePath -Raw | ConvertFrom-Json
-    Assert 'T10 pin set value' ($o2.agent.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert 'T10 pin set value' ($o2.agent.orchestrator.model -eq 'opencode-go/free-a')
     $r = Run-Cfg -ArgList (@('pin','clear','orchestrator','-Yes') + $common)
     Assert 'T10b pin clear exits 0' ($r.exit_code -eq 0) "exit=$($r.exit_code)`n$($r.text)"
     $o3 = Get-Content $opencodePath -Raw | ConvertFrom-Json
@@ -310,6 +318,7 @@ try {
     Assert 'T18 D2 error indicates commit failure/rollback' ($r.text -match 'commit failed|rolled back|no partial state|manual recovery')
 
 } finally {
+    $env:USERPROFILE = $origUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 

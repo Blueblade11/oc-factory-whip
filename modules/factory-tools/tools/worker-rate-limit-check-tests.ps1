@@ -15,6 +15,13 @@ function IsoStr($V) {
 
 $work = Join-Path $env:TEMP ('wrl-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# Hermetic home: isolate USERPROFILE for the run so the host's live OpenCode
+# spend DB cannot trip the paid-routing budget guard and alter selector chains
+# (same pattern as worker-model-allocation-tests.ps1).
+$origUserProfile = $env:USERPROFILE
+$env:USERPROFILE = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
 $now = '2026-12-17T13:00:00Z'
 $stateDir = Join-Path $work 'state'
 
@@ -73,12 +80,12 @@ function Write-Msg([string]$Sid, [string]$ModelId, [string]$ProviderId, [long]$A
     $json = '{ "data": [ { "id":"m1", "type":"assistant", "agent":"implementer", "model":{ "id":"' + $ModelId + '", "providerID":"' + $ProviderId + '" }, "time":{ "created":' + $AtMs + ' }, "retry":{ "attempt":9, "at":' + $AtMs + ', "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":' + $RetryAfterMs + ' } } } ] }'
     [System.IO.File]::WriteAllText((Join-Path $msgDir "$Sid.json"), $json)
 }
-Write-Msg 'ses_child' 'free-a' 'opencode-go' $u1258 32399000    # 429 on subagent free-a, retry-after ~9h -> capped at 1h
+Write-Msg 'ses_child' 'free-a' 'opencode-go' $u1258 32399000    # 429 on subagent free-a, retry-after ~9h -> T1104 clamp ceiling 15m + soft backoff (single session)
 Write-Msg 'ses_root' 'free-b' 'opencode-go' $u1259 600000       # root session (no parentID) -> must be ignored
 Write-Msg 'ses_old' 'free-b' 'opencode-go' $u1000 600000        # old inactive subagent -> session skipped
 Write-Msg 'ses_stale' 'free-b' 'opencode-go' $u1100 600000      # recent session but message outside lookback -> ignored
 
-# --- T01: detection + cooldown cap 1h + next-priority preview ---
+# --- T01: detection + T1104 clamp + single-session soft backoff + next-priority preview ---
 $cd1 = Join-Path $stateDir 'cooldown.json'
 $rot1 = Join-Path $work 'rot1.json'
 $out = & $checkScript -Now $now -CooldownStatePath $cd1 -SessionsFixturePath $sessionsFixture -ActiveFixturePath $activeFixture -MessagesFixtureDir $msgDir -RegistryDir $regDir -RotationStatePath $rot1 -LookbackMinutes 15 2>&1
@@ -86,17 +93,20 @@ Assert 'checker exits 0' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
 $r = $out | ConvertFrom-Json
 Assert 'sessions scanned = 2 subagents (child + stale)' ($r.sessions_scanned -eq 2) ("got=$($r.sessions_scanned)")
 Assert 'rate limits detected = 1' ($r.rate_limits_detected -eq 1) ("got=$($r.rate_limits_detected)")
-Assert 'cooled model is opencode-go/free-a' ((@($r.cooled_this_check | ForEach-Object { $_.model }) -join ',') -eq 'opencode-go/free-a')
-Assert 'cooldown capped at 1 hour (14:00:00Z)' ((IsoStr (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-a' })[0].cool_off_until)) -eq '2026-12-17T14:00:00Z') ("got=$((IsoStr (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-a' })[0].cool_off_until)))")
-Assert 'non-subagent free-b not cooled' (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0)
+Assert 'T1104 single-session 429 does not hard-cool model' (@($r.cooled_this_check).Count -eq 0 -and @($r.active_cooldowns).Count -eq 0) ("cooled=$(@($r.cooled_this_check).Count)")
+Assert 'T1104 single-session 429 records soft backoff until 13:05Z' (@($r.soft_backoffs_this_check).Count -eq 1 -and @($r.soft_backoffs_this_check)[0].model -eq 'opencode-go/free-a' -and (IsoStr @($r.soft_backoffs_this_check)[0].soft_backoff_until) -eq '2026-12-17T13:05:00Z') ("soft=$(IsoStr @($r.soft_backoffs_this_check)[0].soft_backoff_until)")
+Assert 'T1104 provider retry_after clamped to 15m ceiling' ([long]$r.active_soft_backoffs[0].session_count -eq 1 -and @($r.soft_backoffs_this_check)[0].retry_after_ms -eq 900000 -and @($r.soft_backoffs_this_check)[0].retry_after_clamped -eq $true) ("retry=$( @($r.soft_backoffs_this_check)[0].retry_after_ms ) clamped=$(@($r.soft_backoffs_this_check)[0].retry_after_clamped)")
+Assert 'T1104 clamp warning logged in notes' ((@($r.notes) -join ' ') -match 'retry_after clamped.*opencode-go/free-a.*900000')
+Assert 'non-subagent free-b not cooled' (@($r.active_cooldowns | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0 -and @($r.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -eq 0)
 Assert 'state file written' (Test-Path -LiteralPath $cd1)
 $st = Get-Content -LiteralPath $cd1 -Raw | ConvertFrom-Json
-Assert 'state free-a entries present' ($st.models.'opencode-go/free-a' -ne $null)
-Assert 'state free-a cool_off_until = 14:00Z' ((IsoStr $st.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
-Assert 'state free-a retry_after_ms recorded' ([long]$st.models.'opencode-go/free-a'.retry_after_ms -eq 32399000)
-Assert 'state source session:ses_child' ($st.models.'opencode-go/free-a'.source -eq 'session:ses_child')
+Assert 'state free-a hard cooldown absent (T1104)' ($null -eq $st.models.'opencode-go/free-a')
+Assert 'state free-a soft backoff until = 13:05Z' ($null -ne $st.soft_backoffs.'opencode-go/free-a' -and (IsoStr $st.soft_backoffs.'opencode-go/free-a'.soft_backoff_until) -eq '2026-12-17T13:05:00Z')
+Assert 'state soft retry_after_ms clamped = 900000' ([long]$st.soft_backoffs.'opencode-go/free-a'.retry_after_ms -eq 900000 -and $st.soft_backoffs.'opencode-go/free-a'.retry_after_clamped -eq $true)
+Assert 'state soft source session:ses_child' ($st.soft_backoffs.'opencode-go/free-a'.source -eq 'session:ses_child')
+Assert 'state soft sessions = ses_child' (@($st.soft_backoffs.'opencode-go/free-a'.sessions) -join ',' -eq 'ses_child')
 Assert 'state free-b absent' ($null -eq $st.models.'opencode-go/free-b')
-Assert 'next_selection skips cooled free-a -> free-b' ($r.next_selection.selected_model -eq 'opencode-go/free-b')
+Assert 'next_selection skips soft-backed free-a -> free-b' ($r.next_selection.selected_model -eq 'opencode-go/free-b') ("got=$($r.next_selection.selected_model)")
 Assert 'next_selection chain excludes free-a' ((@($r.next_selection.fallback_chain) -join ',') -notmatch 'free-a')
 Assert 'next_selection preview did not advance rotation' (-not (Test-Path -LiteralPath $rot1))
 
@@ -104,9 +114,9 @@ Assert 'next_selection preview did not advance rotation' (-not (Test-Path -Liter
 [System.IO.File]::WriteAllText((Join-Path $work 'unreach.txt'), 'UNREACHABLE')
 $selOut = & $selectScript -RegistryDir $regDir -Now $now -LocalModelsFixturePath (Join-Path $work 'unreach.txt') -RotationStatePath (Join-Path $work 'rot2.json') -CooldownStatePath $cd1 2>&1
 $sel = $selOut | ConvertFrom-Json
-Assert 'selector skips cooled free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
-Assert 'selector chain excludes cooled free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
-Assert 'selector active cooldown list has free-a' (@($sel.cooldown_state.active) -contains 'opencode-go/free-a')
+Assert 'T02 selector skips soft-backed free-a -> free-b' ($sel.selected_model -eq 'opencode-go/free-b')
+Assert 'T02 selector chain excludes free-a' ((@($sel.fallback_chain) -join ',') -notmatch 'free-a')
+Assert 'T02 selector cooldown_state reports soft-active free-a' (@($sel.cooldown_state.soft_active) -contains 'opencode-go/free-a' -and @($sel.reasons) -join ' ' -match 'soft backoff')
 
 # --- T03: manual marking with retry-after 2 min, no retry-after => 60 min, existing later expiry preserved ---
 $cd3 = Join-Path $stateDir 'cooldown3.json'
@@ -157,11 +167,17 @@ $st7 = Get-Content -LiteralPath $cd7 -Raw | ConvertFrom-Json
 Assert 'expired entry pruned on write' ($null -eq $st7.models.'opencode-go/old-model')
 Assert 'new entry kept' ($st7.models.'opencode-go/free-a' -ne $null)
 
-# --- T07: next_selection for depth 1 skips cooling hy4 when free models also cooling ---
+# --- T07: next_selection for depth 1 keeps last free model selectable (T1104 guard); soft-backed free falls to local ---
 $cd8 = Join-Path $stateDir 'cooldown8.json'
 $out = & $checkScript -Now $now -CooldownStatePath $cd8 -MarkRateLimited 'opencode-go/free-a','opencode-go/free-b','opencode-go/hy4-flash' -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8.json') -HostProfilePath $hostProfile 2>&1
 $r8 = $out | ConvertFrom-Json
-Assert 'next priority after cooling free+hy4 is basalt/qwen4-local' ($r8.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8.next_selection.tier -eq 'qwen4-local')
+Assert 'T1104 last-routable guard keeps last free model (free-b) selectable' ($r8.next_selection.selected_model -eq 'opencode-go/free-b' -and $r8.next_selection.tier -eq 'free-rotation' -and (@($r8.notes) -join ' ') -match 'last-routable guard.*free-b.*category .free') ("selected=$($r8.next_selection.selected_model) tier=$($r8.next_selection.tier) notes=$(@($r8.notes) -join ' | ')")
+Assert 'T1104 last-routable guard records soft backoff with blocks_selection=false' ($null -ne $r8.active_soft_backoffs -and @($r8.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' }).Count -ge 1 -and @($r8.active_soft_backoffs | Where-Object { $_.model -eq 'opencode-go/free-b' })[0].blocks_selection -eq $false)
+$cd8b = Join-Path $stateDir 'cooldown8b.json'
+[System.IO.File]::WriteAllText($cd8b, '{ "schema_version":"1.0","soft_backoffs": { "opencode-go/free-a": { "soft_backoff_until":"2026-12-17T13:05:00Z","source":"test","blocks_selection":true }, "opencode-go/free-b": { "soft_backoff_until":"2026-12-17T13:05:00Z","source":"test","blocks_selection":true } } }')
+$out = & $checkScript -Now $now -CooldownStatePath $cd8b -SkipDetection -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot8b.json') -HostProfilePath $hostProfile 2>&1
+$r8b = $out | ConvertFrom-Json
+Assert 'T1104 soft-backed free models fall through to basalt/qwen4-local' ($r8b.next_selection.selected_model -eq 'basalt/qwen4-local' -and $r8b.next_selection.tier -eq 'qwen4-local') ("selected=$($r8b.next_selection.selected_model) tier=$($r8b.next_selection.tier)")
 
 # --- T08 (#299): timeout marks follow the same cool-off/rotation contract ---
 $cd9 = Join-Path $stateDir 'cooldown9.json'
@@ -227,8 +243,8 @@ $dirMsgJson = @"
 "@
 [System.IO.File]::WriteAllText((Join-Path $dirMsg 'ses_dir.json'), $dirMsgJson)
 
-function Invoke-Checker([string]$CooldownPath, [string]$RotationPath, [string]$ActivePath = $dirActiveEmpty, [string]$LedgerPath = $null) {
-    $p = @{ Now = $now; CooldownStatePath = $CooldownPath; SessionsFixturePath = $dirSessions; ActiveFixturePath = $ActivePath; MessagesFixtureDir = $dirMsg; RegistryDir = $regDir; RotationStatePath = $RotationPath; LookbackMinutes = 15 }
+function Invoke-Checker([string]$CooldownPath, [string]$RotationPath, [string]$ActivePath = $dirActiveEmpty, [string]$LedgerPath = $null, [string]$SessionsPath = $dirSessions, [string]$MessagesPath = $dirMsg) {
+    $p = @{ Now = $now; CooldownStatePath = $CooldownPath; SessionsFixturePath = $SessionsPath; ActiveFixturePath = $ActivePath; MessagesFixtureDir = $MessagesPath; RegistryDir = $regDir; RotationStatePath = $RotationPath; LookbackMinutes = 15 }
     if ($LedgerPath) { $p['DispatchLedgerPath'] = $LedgerPath }
     $raw = & $checkScript @p 2>&1
     return ($raw | ConvertFrom-Json)
@@ -254,7 +270,7 @@ Assert 'directive: chain source selector' ($d1.chain_source -eq 'selector')
 Assert 'directive: task identified from brief text' ($d1.task -eq 'T309')
 Assert 'directive: brief preserved from session user message' ($d1.brief.source -eq 'session-message' -and $d1.brief.message_id -eq 'm0' -and $d1.brief.text -match 'resume directive')
 $stD1 = Get-Content -LiteralPath $cdD1 -Raw | ConvertFrom-Json
-Assert 'directive: cooldown still capped at 1 hour' ((IsoStr $stD1.models.'opencode-go/free-a'.cool_off_until) -eq '2026-12-17T14:00:00Z')
+Assert 'T1104 directive soft backoff recorded, no hard cooldown' ($null -eq $stD1.models.'opencode-go/free-a' -and $null -ne $stD1.soft_backoffs.'opencode-go/free-a' -and (IsoStr $stD1.soft_backoffs.'opencode-go/free-a'.soft_backoff_until) -eq '2026-12-17T13:05:00Z')
 
 # --- T10: dispatch ledger supplies recorded chain/task/brief ---
 $ledgerReady = Join-Path $dirWork 'ledger-ready.json'
@@ -281,10 +297,28 @@ Assert 'exhausted: no next model' ($null -eq $d3.next_model)
 Assert 'exhausted: retry_key marked exhausted' ($d3.retry_key -eq 'ses_dir|exhausted')
 
 # --- T12: idempotency - running / completed / already-retried are suppressed ---
+# D-224 (#1064): a running child whose LATEST message still carries a
+# swap-eligible provider error is STUCK and emits its directive instead of
+# being suppressed as session-running.
 $cdD4 = Join-Path $stateDir 'cooldown-d4.json'
 $rD4 = Invoke-Checker $cdD4 (Join-Path $work 'rotD4.json') $dirActiveRunning $ledgerReady
-Assert 'idempotency: running session not emitted again' (@($rD4.resume_directives).Count -eq 0 -and @($rD4.suppressed_resume_directives).Count -eq 1)
-Assert 'idempotency: running suppression reason' (@($rD4.suppressed_resume_directives)[0].suppression_reason -eq 'session-running')
+Assert 'stuck: running child with latest 429 emits directive (not suppressed)' (@($rD4.resume_directives).Count -eq 1 -and @($rD4.suppressed_resume_directives).Count -eq 0 -and @($rD4.resume_directives)[0].stuck -eq $true) "emitted=$(@($rD4.resume_directives).Count) suppressed=$(@($rD4.suppressed_resume_directives).Count)"
+
+# non-stuck running child: newer non-error activity after the 429 -> suppressed
+$runOkWork = Join-Path $dirWork 'runok'
+New-Item -ItemType Directory -Force -Path $runOkWork | Out-Null
+$runOkSessions = Join-Path $runOkWork 'sessions.json'
+$runOkActive = Join-Path $runOkWork 'active.json'
+$runOkMsgs = Join-Path $runOkWork 'messages'
+New-Item -ItemType Directory -Force -Path $runOkMsgs | Out-Null
+$runOkSessionsJson = '{ "data": [ { "id":"ses_runok", "parentID":"ses_parent", "agent":"implementer", "title":"T309 resume directive", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1259 + ' } } ] }'
+[System.IO.File]::WriteAllText($runOkSessions, $runOkSessionsJson)
+[System.IO.File]::WriteAllText($runOkActive, '{ "data": { "ses_runok": { "type":"running" } } }')
+$runOkMsgsJson = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T309: emit the resume directive." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1258 + ' }, "retry":{ "attempt":9, "at":' + $u1258 + ', "error":{ "type":"provider.rate-limit", "status":429, "message":"Rate limit exceeded. Please try again later.", "retryAfterMs":32399000 } } }, { "id":"m2", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1259 + ' }, "parts":[ { "type":"text", "text":"Working on the brief." } ] } ] }'
+[System.IO.File]::WriteAllText((Join-Path $runOkMsgs 'ses_runok.json'), $runOkMsgsJson)
+$cdD4b = Join-Path $stateDir 'cooldown-d4b.json'
+$rD4b = Invoke-Checker $cdD4b (Join-Path $work 'rotD4b.json') $runOkActive $null $runOkSessions $runOkMsgs
+Assert 'non-stuck running child suppressed (session-running)' (@($rD4b.resume_directives).Count -eq 0 -and @($rD4b.suppressed_resume_directives).Count -eq 1 -and @($rD4b.suppressed_resume_directives)[0].suppression_reason -eq 'session-running' -and @($rD4b.suppressed_resume_directives)[0].stuck -eq $false) "emitted=$(@($rD4b.resume_directives).Count) suppressed=$(@($rD4b.suppressed_resume_directives).Count)"
 
 $ledgerDone = Join-Path $dirWork 'ledger-done.json'
 Write-Ledger $ledgerDone 'completed' '[ "opencode-go/free-a", "opencode-go/free-b" ]' '[ "opencode-go/free-a" ]' '[]'
@@ -318,6 +352,47 @@ foreach ($f in $roInputs) { if ($roBefore[$f] -ne $roAfter[$f]) { $roSame = $fal
 Assert 'read-only: session/message/ledger inputs unchanged' $roSame
 $roFilesAfter = @(Get-ChildItem -LiteralPath $dirWork -Recurse -File | ForEach-Object { $_.FullName } | Sort-Object)
 Assert 'read-only: no new files next to fixtures (only cooldown state written)' ((Compare-Object $roFilesBefore $roFilesAfter).Count -eq 0)
+
+# --- D-224 (#1064): swap-eligible provider error classes + per-swap audit ---
+# Besides HTTP 429, four provider error classes cool the model and yield a
+# directive with error_class/reason; unknown errors are ignored. Each emitted
+# directive yields a swap_audit entry (model, reason, timestamp).
+$errDir = Join-Path $work 'errclasses'
+$errMsgs = Join-Path $errDir 'messages'
+New-Item -ItemType Directory -Force -Path $errMsgs | Out-Null
+$errSessions = Join-Path $errDir 'sessions.json'
+$errActive = Join-Path $errDir 'active.json'
+[System.IO.File]::WriteAllText($errActive, '{ "data": {} }')
+$errSessionRows = @(
+  ('{ "id":"ses_e_go", "parentID":"ses_parent", "agent":"implementer", "title":"T309 go-active", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_rej", "parentID":"ses_parent", "agent":"implementer", "title":"T309 rejected", "model":{ "id":"free-b", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_unavail", "parentID":"ses_parent", "agent":"implementer", "title":"T309 unavailable", "model":{ "id":"paid-u", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_probe", "parentID":"ses_parent", "agent":"implementer", "title":"T309 probe-skip", "model":{ "id":"paid-p", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_e_other", "parentID":"ses_parent", "agent":"implementer", "title":"T309 other", "model":{ "id":"paid-o", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }')
+)
+[System.IO.File]::WriteAllText($errSessions, '{ "data": [ ' + ($errSessionRows -join ', ') + ' ] }')
+$errCases = @(
+  @{ sid='ses_e_go'; mid='free-a'; pid='opencode-go'; cls='provider.go-active'; type='provider.go-active'; msg='OpenCode Go is active. Switch to an OpenCode Go model to keep going.' },
+  @{ sid='ses_e_rej'; mid='free-b'; pid='opencode-go'; cls='provider.rejected'; type='provider.error'; msg='Provider rejected this request' },
+  @{ sid='ses_e_unavail'; mid='paid-u'; pid='opencode-go'; cls='provider.unavailable'; type='provider.error'; msg='Upstream model provider is temporarily unavailable' },
+  @{ sid='ses_e_probe'; mid='paid-p'; pid='opencode-go'; cls='provider.health-probe-skipped'; type='provider.error'; msg='provider health probe skipped; cached provider_health used' },
+  @{ sid='ses_e_other'; mid='paid-o'; pid='opencode-go'; cls=''; type='provider.error'; msg='internal server error' }
+)
+foreach ($ec in $errCases) {
+    $m = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T309: emit the resume directive." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"' + $ec.mid + '", "providerID":"' + $ec.pid + '" }, "time":{ "created":' + $u1258 + ', "updated":' + $u1258 + ' }, "error":{ "type":"' + $ec.type + '", "message":"' + $ec.msg + '" } } ] }'
+    [System.IO.File]::WriteAllText((Join-Path $errMsgs ($ec.sid + '.json')), $m)
+}
+$cdErr = Join-Path $stateDir 'cooldown-errclasses.json'
+$rErr = Invoke-Checker $cdErr (Join-Path $work 'rot-errclasses.json') $errActive $null $errSessions $errMsgs
+$errDirectives = @($rErr.resume_directives)
+Assert 'error classes: only the 4 swap-eligible classes emit directives' ($errDirectives.Count -eq 4 -and $rErr.rate_limits_detected -eq 4) "directives=$($errDirectives.Count) detected=$($rErr.rate_limits_detected)"
+foreach ($ec in @($errCases | Where-Object { $_.cls })) {
+    $d = @($errDirectives | Where-Object { $_.sessionID -eq $ec.sid })
+    Assert "error class: $($ec.cls) emits directive with classified error_class + reason" ($d.Count -eq 1 -and $d[0].error_class -eq $ec.cls -and -not [string]::IsNullOrWhiteSpace([string]$d[0].reason)) "got=$($d | ConvertTo-Json -Compress)"
+}
+Assert 'error classes: non-swap error ignored' (@($errDirectives | Where-Object { $_.sessionID -eq 'ses_e_other' }).Count -eq 0)
+$errAudit = @($rErr.swap_audit)
+Assert 'swap audit: one entry per emitted directive with model, reason, timestamp' ($errAudit.Count -eq 4 -and @($errAudit | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.timestamp) -or [string]::IsNullOrWhiteSpace([string]$_.failed_model) -or [string]::IsNullOrWhiteSpace([string]$_.reason) -or [string]::IsNullOrWhiteSpace([string]$_.error_class) }).Count -eq 0) "audit=$($errAudit.Count)"
 
 # --- T510 (#669): hy4-flash cooldown fallback via checker next_selection -----
 $regT510 = Join-Path $work 'reg-t510'
@@ -368,6 +443,68 @@ $rTo0 = $out | ConvertFrom-Json
 $stTo0 = Get-Content -LiteralPath $cdTo0 -Raw | ConvertFrom-Json
 Assert 'T08b -TimeoutMinutes 0 disables timeout monitoring' ($rTo0.timeout_minutes -eq 0 -and $rTo0.timeouts_detected -eq 0 -and @($stTo0.models.PSObject.Properties).Count -eq 0) "timeout_minutes=$($rTo0.timeout_minutes) detected=$($rTo0.timeouts_detected)"
 
+# --- T1089 (#1065): explicit -CooldownStatePath off canonical cooldown root guard ---
+# Canonical cooldown root mirrors the module layout: <repo>/orchestration/state
+$repoRootTest = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+$canonicalRootTest = Join-Path $repoRootTest 'orchestration\state'
+$canonicalCooldownTest = Join-Path $canonicalRootTest 'worker-model-cooldown.json'
+
+# T1089a: off-canonical explicit override without strict/allow -> warning + structured guard, exit 0
+$cdOffWarn = Join-Path $work 'off-root-warn-cooldown.json'
+$gWarnOut = & $checkScript -Now $now -CooldownStatePath $cdOffWarn -SkipDetection -NoNextSelection 2>&1
+$gWarnExit = $LASTEXITCODE
+$gWarn = $gWarnOut | ConvertFrom-Json
+Assert 'T1089a off-canonical override exits 0 (warning only)' ($gWarnExit -eq 0) ("exit=$gWarnExit")
+Assert 'T1089a off-canonical override guard status warning' ($gWarn.cooldown_state_path_guard.status -eq 'off-canonical-root-warning' -and $gWarn.cooldown_state_path_guard.explicit_override -eq $true) ("got=$($gWarn.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+Assert 'T1089a off-canonical override guard reports canonical root' ($gWarn.cooldown_state_path_guard.canonical_state_root -eq $canonicalRootTest) ("got=$($gWarn.cooldown_state_path_guard.canonical_state_root)")
+Assert 'T1089a off-canonical override logged in notes' ((@($gWarn.notes) -join ' ') -match 'off-canonical|outside the canonical cooldown root') "notes=$(@($gWarn.notes) -join ' | ')"
+
+# T1089b: -StrictCooldownStatePath fails closed (exit 2) on off-canonical override
+$cdOffStrict = Join-Path $work 'off-root-strict-cooldown.json'
+$gStrictOut = & $checkScript -Now $now -CooldownStatePath $cdOffStrict -SkipDetection -NoNextSelection -StrictCooldownStatePath 2>&1
+$gStrictExit = $LASTEXITCODE
+$gStrict = $gStrictOut | ConvertFrom-Json
+Assert 'T1089b strict off-canonical override fails closed (exit 2)' ($gStrictExit -eq 2) ("exit=$gStrictExit")
+Assert 'T1089b strict off-canonical guard status rejected' ($gStrict.cooldown_state_path_guard.status -eq 'off-canonical-root-rejected' -and $gStrict.error -eq 'cooldown_state_path_off_canonical_root') ("got=$($gStrict.cooldown_state_path_guard.status) error=$($gStrict.error)")
+Assert 'T1089b strict off-canonical override wrote no cooldown file' (-not (Test-Path -LiteralPath $cdOffStrict)) ("exists=$(Test-Path -LiteralPath $cdOffStrict)")
+
+# T1089c: -AllowOffCanonicalCooldownPath silences the warning and proceeds (exit 0)
+$cdOffAllow = Join-Path $work 'off-root-allow-cooldown.json'
+$gAllowOut = & $checkScript -Now $now -CooldownStatePath $cdOffAllow -SkipDetection -NoNextSelection -AllowOffCanonicalCooldownPath 2>&1
+$gAllowExit = $LASTEXITCODE
+$gAllow = $gAllowOut | ConvertFrom-Json
+Assert 'T1089c allow switch proceeds with exit 0' ($gAllowExit -eq 0) ("exit=$gAllowExit")
+Assert 'T1089c allow switch guard status allowed' ($gAllow.cooldown_state_path_guard.status -eq 'off-canonical-root-allowed') ("got=$($gAllow.cooldown_state_path_guard.status)")
+Assert 'T1089c allow switch writes the cooldown file' (Test-Path -LiteralPath $cdOffAllow) ("exists=$(Test-Path -LiteralPath $cdOffAllow)")
+
+# T1089d: canonical explicit path is NOT flagged (status canonical, explicit_override true)
+$canonicalStateDirExistedBefore = Test-Path -LiteralPath $canonicalRootTest
+$canonicalCooldownExistedBefore = Test-Path -LiteralPath $canonicalCooldownTest
+$cdOnCanonical = Join-Path $canonicalRootTest 'worker-model-cooldown-t1089-test.json'
+$gOnOut = & $checkScript -Now $now -CooldownStatePath $cdOnCanonical -SkipDetection -NoNextSelection 2>&1
+$gOnExit = $LASTEXITCODE
+$gOn = $gOnOut | ConvertFrom-Json
+Assert 'T1089d canonical explicit override exits 0' ($gOnExit -eq 0) ("exit=$gOnExit")
+Assert 'T1089d canonical explicit override guard status canonical' ($gOn.cooldown_state_path_guard.status -eq 'canonical' -and $gOn.cooldown_state_path_guard.explicit_override -eq $true) ("got=$($gOn.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+if (Test-Path -LiteralPath $cdOnCanonical) { Remove-Item -LiteralPath $cdOnCanonical -Force }
+
+# T1089e: default (no -CooldownStatePath) resolves to canonical root and guard reports canonical
+$gDefaultOut = & $checkScript -Now $now -SkipDetection -NoNextSelection -StrictCooldownStatePath 2>&1
+$gDefaultExit = $LASTEXITCODE
+$gDefault = $gDefaultOut | ConvertFrom-Json
+Assert 'T1089e default path passes strict guard (canonical, not explicit)' ($gDefaultExit -eq 0 -and $gDefault.cooldown_state_path_guard.status -eq 'canonical' -and $gDefault.cooldown_state_path_guard.explicit_override -eq $false) ("exit=$gDefaultExit guard=$($gDefault.cooldown_state_path_guard | ConvertTo-Json -Compress)")
+Assert 'T1089e default cooldown path is the canonical root file' ($gDefault.cooldown_state_path_guard.cooldown_state_path -eq $canonicalCooldownTest) ("got=$($gDefault.cooldown_state_path_guard.cooldown_state_path)")
+# T1089e leaves no residue in the canonical state dir: remove only the file this
+# test created (a cooldown file that did NOT pre-exist). Never touch a live one.
+if (-not $canonicalCooldownExistedBefore -and (Test-Path -LiteralPath $canonicalCooldownTest)) {
+    Remove-Item -LiteralPath $canonicalCooldownTest -Force
+}
+if (-not $canonicalStateDirExistedBefore -and (Test-Path -LiteralPath $canonicalRootTest)) {
+    $remaining = @(Get-ChildItem -LiteralPath $canonicalRootTest -Force -ErrorAction SilentlyContinue)
+    if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $canonicalRootTest -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
+$env:USERPROFILE = $origUserProfile
 if ($fail -gt 0) { exit 1 } else { exit 0 }
