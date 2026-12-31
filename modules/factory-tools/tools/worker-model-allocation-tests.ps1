@@ -532,12 +532,24 @@ foreach ($needle in @('basalt', 'opencode-go', 'qwen', 'hy4', 'C:\Users', '127.0
     Assert "selector names no host identity '$needle'" (-not $selectorText.ToLowerInvariant().Contains($needle.ToLowerInvariant()))
 }
 # no host profile -> no host chain slots (never an implicit host default)
-$selNoProfileOut = & $selectScript -NoCategoryBuckets -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -RotationStatePath (Join-Path $work 'rot-noprofile.json') -Depth 2 2>&1
+# T1127 (#1127): hermetic. USERPROFILE/HOME alone cannot hide a host profile
+# installed at <repo>/orchestration/state/host-profile.json (gitignored live
+# state on a real host), so these cases disable implicit discovery explicitly
+# with -NoHostProfile. A decoy host profile in the isolated fake home proves
+# the opt-out is real and the cases are not vacuous.
+$decoyHomeProfile = Join-Path $env:USERPROFILE '.config\opencode\adapters\worker-model-host-profile.json'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $decoyHomeProfile) | Out-Null
+Copy-Item -LiteralPath $hostProfile -Destination $decoyHomeProfile -Force
+$selDecoyOut = & $selectScript -NoCategoryBuckets -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -RotationStatePath (Join-Path $work 'rot-decoy.json') -Depth 1 2>&1
+$selDecoy = $selDecoyOut | ConvertFrom-Json
+Assert 'T1127 hermetic host profile discovery is active without -NoHostProfile' ($selDecoy.host_profile.loaded -eq $true) "loaded=$($selDecoy.host_profile.loaded) path=$($selDecoy.host_profile.path)"
+$selNoProfileOut = & $selectScript -NoCategoryBuckets -NoHostProfile -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -RotationStatePath (Join-Path $work 'rot-noprofile.json') -Depth 2 2>&1
 Assert 'no host profile: depth2 exits non-zero (no host defaults)' ($LASTEXITCODE -ne 0)
 $selNoProfile = $selNoProfileOut | ConvertFrom-Json
 Assert 'no host profile: depth2 tier none' ($selNoProfile.tier -eq 'none' -and $null -eq $selNoProfile.selected_model)
+Assert 'no host profile: host_profile.loaded false under discovery opt-out' ($selNoProfile.host_profile.loaded -eq $false -and $null -eq $selNoProfile.host_profile.path) "loaded=$($selNoProfile.host_profile.loaded) path=$($selNoProfile.host_profile.path)"
 Assert 'no host profile: reason names the missing profile' ((@($selNoProfile.reasons) -join ' ') -match 'no host profile loaded')
-$selNoProfile1Out = & $selectScript -NoCategoryBuckets -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -ProviderHealthStatePath (Join-Path $work 'state\no-profile-health.json') -RotationStatePath (Join-Path $work 'rot-noprofile1.json') -Depth 1 2>&1
+$selNoProfile1Out = & $selectScript -NoCategoryBuckets -NoHostProfile -RegistryDir $regDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -ProviderHealthStatePath (Join-Path $work 'state\no-profile-health.json') -RotationStatePath (Join-Path $work 'rot-noprofile1.json') -Depth 1 2>&1
 $selNoProfile1 = $selNoProfile1Out | ConvertFrom-Json
 Assert 'no host profile: depth1 is registry free models only' ((@($selNoProfile1.fallback_chain) -join ',') -eq 'opencode-go/free-a,opencode-go/free-b' -and $selNoProfile1.tier -eq 'free-rotation')
 Assert 'no host profile: no local/provider-health probing' ($null -eq $selNoProfile1.local_availability.endpoint -and (($selNoProfile1.provider_health | ConvertTo-Json -Compress -Depth 5) -eq '{}'))
@@ -545,7 +557,7 @@ Assert 'no host profile: no local/provider-health probing' ($null -eq $selNoProf
 # no registry AND no profile -> fail closed with an explicit configuration reason
 $noRegDir = Join-Path $work 'no-registry'
 New-Item -ItemType Directory -Force -Path $noRegDir | Out-Null
-$selNoRegOut = & $selectScript -NoCategoryBuckets -RegistryDir $noRegDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -RotationStatePath (Join-Path $work 'rot-noreg.json') -Depth 1 2>&1
+$selNoRegOut = & $selectScript -NoCategoryBuckets -NoHostProfile -RegistryDir $noRegDir -Now $now2 -CooldownStatePath $noCooldown -SkipLocalProbe -RotationStatePath (Join-Path $work 'rot-noreg.json') -Depth 1 2>&1
 Assert 'no registry + no profile: exits non-zero' ($LASTEXITCODE -ne 0)
 $selNoReg = $selNoRegOut | ConvertFrom-Json
 Assert 'no registry + no profile: tier none, empty chain' ($selNoReg.tier -eq 'none' -and $null -eq $selNoReg.selected_model -and @($selNoReg.fallback_chain).Count -eq 0)
