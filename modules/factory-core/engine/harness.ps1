@@ -1097,7 +1097,9 @@ function Repair-StateFromJournal {
                 if (-not $acc.Success -and -not $ref.Success) { throw "Recovery refused: unparseable 'merge-proof-gate' journal event for '$id': $detail" }
                 if ($acc.Success -and $t) { $t['noPrReason'] = $acc.Groups[2].Value }
             }
-            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover') } {
+            { $_ -in @('init', 'reap-hold', 'report', 'health-probe', 'health-warn', 'health-refuse', 'sync', 'checkpoint', 'engine-update', 'event', 'receipt', 'receipt-gate', 'acceptance-gate', 'failure-class-gate', 'auto-dispatch', 'owner-acquire', 'owner-heartbeat', 'owner-release', 'owner-takeover', 'local-only-bypass') } {
+                # T1112 (#1088) D-246: 'local-only-bypass' is audit telemetry only
+                # (counted by stats/report); it has no board-state effect on replay.
                 # Journal-only events: no snapshot effect (the health probe cache
                 # is deliberately left empty so the next dispatch re-probes;
                 # CHECKPOINT.md is a reconstruction aid, never the authority;
@@ -1195,6 +1197,37 @@ function Write-Journal {
         $evidence = $Cmd -in @('impl-done', 'restore', 'merge-admission')
         Sync-StateMirror -HarnessDir $HarnessDir -ExpectTasks $mirrorPre.Tasks -ExpectJournal $mirrorPre.Journal -Evidence:$evidence
     }
+}
+
+function Write-LocalOnlyBypassEvent {
+    # T1112 (#1088) D-246: -LocalOnlyClaim bypass telemetry. One dedicated journal
+    # event per bypass site so `stats` / `report` surface how often the fail-closed
+    # GitHub source-of-truth gate was bypassed. Telemetry only: it never changes
+    # fail-closed semantics and a telemetry failure must never block the bypass path.
+    param([string]$HarnessDir, [string]$ProjectPath = '', [string]$Site = '', [string]$TaskId = '', [string]$Detail = '')
+    try {
+        if (-not $HarnessDir -and $ProjectPath) { $HarnessDir = Resolve-HarnessDir $ProjectPath }
+        if (-not $HarnessDir) { return }
+        $text = ("site=$Site" + $(if ($Detail) { " $Detail" } else { '' })) -replace '[\r\n]+', ' '
+        Write-Journal $HarnessDir 'local-only-bypass' ([string]$TaskId) $text
+    }
+    catch {
+        Write-Warning "T1112/#1088: local-only-bypass telemetry write failed: $($_.Exception.Message)"
+    }
+}
+
+function Get-LocalOnlyBypassCount {
+    # T1112 (#1088) D-246: count dedicated 'local-only-bypass' journal events.
+    # Claim bypass events also carry ghLocalOnly=true in the claim detail; only the
+    # dedicated event is counted so each bypass is counted exactly once.
+    param([string]$HarnessDir)
+    $jrnPath = Get-JournalPath $HarnessDir
+    if (-not (Test-Path -LiteralPath $jrnPath)) { return 0 }
+    $count = 0
+    foreach ($line in @(Get-Content -LiteralPath $jrnPath -Encoding UTF8)) {
+        if ($line -and ($line -like '*"cmd":"local-only-bypass"*')) { $count++ }
+    }
+    return $count
 }
 
 # ---------------------------------------------------------------- single-writer lock
@@ -2490,6 +2523,7 @@ function Invoke-GitHubStatusPropagation {
     param([string]$ProjectPath, [object]$Task, [string]$Status, [string]$Agent = '', [string]$Note = '', [switch]$ClearClaim)
     if ($script:LocalOnlyClaim) {
         Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$($Task.id)' status '$Status' - GitHub propagation SKIPPED."
+        Write-LocalOnlyBypassEvent -ProjectPath $ProjectPath -Site 'status-propagation' -TaskId ([string]$Task.id) -Detail "status=$Status"
         return $null
     }
     $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
@@ -4500,6 +4534,7 @@ function Claim-Task {
     $ghClaim = $null
     if ($script:LocalOnlyClaim) {
         Write-Warning "T538/#705: -LocalOnlyClaim bypass active for '$Id' - GitHub claim propagation SKIPPED (local-only maintenance mode)."
+        Write-LocalOnlyBypassEvent -HarnessDir $harnessDir -Site 'claim' -TaskId ([string]$Id) -Detail "agent=$Agent"
     }
     else {
         $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
@@ -6364,7 +6399,9 @@ function Show-Stats {
             $first = ($lines[0] | ConvertFrom-Json)
             $last = ($lines[-1] | ConvertFrom-Json)
             $completes = @($lines | Where-Object { $_ -like '*"cmd":"complete"*' }).Count
+            $localOnlyBypasses = @($lines | Where-Object { $_ -like '*"cmd":"local-only-bypass"*' }).Count
             Write-Output "Journal: $($lines.Count) events ($($first.at) .. $($last.at)); complete events: $completes"
+            Write-Output "Local-only bypasses (-LocalOnlyClaim): $localOnlyBypasses"
         }
         else { Write-Output 'Journal: empty' }
     }
@@ -6973,6 +7010,7 @@ function Reap-StaleTasks {
         $why = [string]$cand.why
         if ($script:LocalOnlyClaim) {
             Write-Warning "T538/#705: -LocalOnlyClaim bypass active for reap '$($t.id)' - GitHub propagation SKIPPED."
+            Write-LocalOnlyBypassEvent -HarnessDir $harnessDir -Site 'reap' -TaskId ([string]$t.id)
         }
         else {
             $isBacked = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $t
@@ -7418,6 +7456,7 @@ function Update-Report {
     [void]$statePre.AppendLine("_Generated: ${now}_")
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine($digestLine)
+    [void]$statePre.AppendLine("Local-only bypasses (-LocalOnlyClaim): $(Get-LocalOnlyBypassCount -HarnessDir $harnessDir)")
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Active work")
     [void]$statePre.AppendLine("")

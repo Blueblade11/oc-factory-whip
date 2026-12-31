@@ -6457,6 +6457,95 @@ $t925f = $st925f.tasks | Where-Object { $_.id -eq 'T001' }
 Assert-True 'T-925f escape alias -NoMergeProofReason accepted' (
     (-not $h925f.Threw) -and $t925f.status -eq 'Completed' -and $t925f.noPrReason -eq 'audit-only task, no PR') "threw=$($h925f.Threw) err=$($h925f.Err) status=$($t925f.status)"
 
+# ---------------------------------------------------------------- T1112 (#1088) D-246: -LocalOnlyClaim bypass telemetry + default-on sync smoke
+Write-Host ''
+Write-Host '--- T1112 (#1088) D-246: local-only bypass telemetry ---'
+
+$p1112 = New-TestProject 'proj-t1112-bypass'
+$mock1112 = New-T538MockGh -Dir $p1112 -Name 'mock-gh-t1112.ps1' -InitialState @{
+    failAll = $true; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 705; state = 'open'; title = 'T001: bypass telemetry'; assignees = @(); labels = @() });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock1112.state
+Assert-Ok 'T1112a init' $p1112 @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T1112a add linked task' $p1112 @('add', '-Title', 'Bypass telemetry', '-Issue', '705', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#705') 'T001 ->'
+
+$stats1112a0 = Invoke-HInProcess $p1112 @('stats')
+Assert-True 'T1112a baseline stats shows 0 bypasses' (
+    (-not $stats1112a0.Threw) -and ($stats1112a0.Out -match 'Local-only bypasses \(-LocalOnlyClaim\): 0')) "threw=$($stats1112a0.Threw) out=$($stats1112a0.Out)"
+
+$r1112c = Invoke-HInProcess $p1112 @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-LocalOnlyClaim', '-GhExe', $mock1112.mock)
+$stats1112a1 = Invoke-HInProcess $p1112 @('stats')
+$jrn1112 = @(Get-Content (Join-Path $p1112 '.harness/journal.jsonl') -Encoding UTF8 | Where-Object { $_ -like '*"cmd":"local-only-bypass"*' })
+$claimJrn1112 = @(Get-Content (Join-Path $p1112 '.harness/journal.jsonl') -Encoding UTF8 | Where-Object { $_ -like '*"cmd":"claim"*"task":"T001"*' })
+Assert-True 'T1112a claim -LocalOnlyClaim records exactly one dedicated bypass event' (
+    (-not $r1112c.Threw) -and $jrn1112.Count -eq 1 -and ($jrn1112[0] -like '*"task":"T001"*') -and ($jrn1112[0] -like '*site=claim*')) "threw=$($r1112c.Threw) jrn=$($jrn1112 -join ' | ') err=$($r1112c.Err)"
+Assert-True 'T1112a claim bypass keeps ghLocalOnly journal + output contract' (
+    (@($claimJrn1112 | Where-Object { $_ -like '*ghLocalOnly=true*' }).Count -eq 1) -and ($r1112c.Out -match '\[gh: local-only-bypass\]')) "claimJrn=$($claimJrn1112 -join ' | ') out=$($r1112c.Out)"
+Assert-True 'T1112a stats surfaces bypass count 1 after claim bypass' (
+    (-not $stats1112a1.Threw) -and ($stats1112a1.Out -match 'Local-only bypasses \(-LocalOnlyClaim\): 1')) "threw=$($stats1112a1.Threw) out=$($stats1112a1.Out)"
+
+# second site: start's status propagation also bypasses -> count increments exactly once per bypass
+$r1112s = Invoke-HInProcess $p1112 @('start', '-Id', 'T001', '-LocalOnlyClaim', '-GhExe', $mock1112.mock)
+$stats1112a2 = Invoke-HInProcess $p1112 @('stats')
+$jrn1112b = @(Get-Content (Join-Path $p1112 '.harness/journal.jsonl') -Encoding UTF8 | Where-Object { $_ -like '*"cmd":"local-only-bypass"*' })
+Assert-True 'T1112a status-propagation bypass adds telemetry (count 2, sites distinct)' (
+    (-not $r1112s.Threw) -and $jrn1112b.Count -eq 2 -and (@($jrn1112b | Where-Object { $_ -like '*site=status-propagation*' }).Count -eq 1) -and ($stats1112a2.Out -match 'Local-only bypasses \(-LocalOnlyClaim\): 2')) "threw=$($r1112s.Threw) count=$($jrn1112b.Count) stats=$($stats1112a2.Out) err=$($r1112s.Err)"
+
+$r1112rep = Invoke-HInProcess $p1112 @('report')
+$ps1112 = Get-Content (Join-Path $p1112 '.harness/PROJECT_STATE.md') -Raw -Encoding UTF8
+Assert-True 'T1112a report PROJECT_STATE surfaces bypass count' (
+    (-not $r1112rep.Threw) -and ($ps1112 -match 'Local-only bypasses \(-LocalOnlyClaim\): 2')) "threw=$($r1112rep.Threw) err=$($r1112rep.Err) state=$ps1112"
+
+# T1112b: default-on sync smoke - HARNESS_GH_AUTHORITATIVE=1 makes `next` reconcile
+# from GitHub without -SyncFromGitHub; env unset leaves local state untouched.
+$p1112s = New-TestProject 'proj-t1112-sync'
+$mock1112s = New-T538MockGh -Dir $p1112s -Name 'mock-gh-t1112s.ps1' -InitialState @{
+    failAll = $false; failCommands = @(); labels = @(); comments = @();
+    issues = @(@{ number = 706; state = 'open'; title = 'T001: sync smoke'; assignees = @(@{ login = 'Blueblade11' }); labels = @(@{ name = 'harness:claimed' }, @{ name = 'agent:implementer-1' }) });
+    calls = @()
+}
+$env:GH_MOCK_STATE = $mock1112s.state
+Assert-Ok 'T1112b init' $p1112s @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip') 'Issue tracker:'
+Assert-Ok 'T1112b add linked task' $p1112s @('add', '-Title', 'Sync smoke', '-Issue', '706', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Desc', 'Issue: Blueblade11/oc-factory-whip#706') 'T001 ->'
+
+$gh1112pre = Get-Content $mock1112s.state -Raw | ConvertFrom-Json
+$callsBefore1112 = @($gh1112pre.calls).Count
+# The suite restores an ambient HARNESS_GH_AUTHORITATIVE after T595; force it unset
+# for the baseline branch, then explicitly enable it for the auto-sync branch.
+$savedGhAuth1112 = $env:HARNESS_GH_AUTHORITATIVE
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+$r1112off = Invoke-HInProcess $p1112s @('next', '-Json', '-GhExe', $mock1112s.mock)
+$st1112off = Read-StateJson (Join-Path $p1112s '.harness/tasks.json')
+$t1112off = @($st1112off.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$gh1112off = Get-Content $mock1112s.state -Raw | ConvertFrom-Json
+if ((-not $r1112off.Threw) -and $t1112off -and $t1112off.status -eq 'Ready' -and @($gh1112off.calls).Count -eq $callsBefore1112) {
+    $script:Pass++; Write-Host 'PASS  T1112b env unset: next performs no GitHub sync (task stays Ready, no new gh calls)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1112b-off'
+    Write-Host "FAIL  T1112b env unset: next performs no GitHub sync - threw=$($r1112off.Threw) status=$($t1112off.status) calls=$(@($gh1112off.calls).Count)/$callsBefore1112 err=$($r1112off.Err)"
+}
+
+try {
+    $env:HARNESS_GH_AUTHORITATIVE = '1'
+    $r1112on = Invoke-HInProcess $p1112s @('next', '-Json', '-GhExe', $mock1112s.mock)
+}
+finally {
+    if ($null -eq $savedGhAuth1112) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+    else { $env:HARNESS_GH_AUTHORITATIVE = $savedGhAuth1112 }
+}
+$st1112on = Read-StateJson (Join-Path $p1112s '.harness/tasks.json')
+$t1112on = @($st1112on.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$gh1112on = Get-Content $mock1112s.state -Raw | ConvertFrom-Json
+$parsed1112on = $null
+try { $parsed1112on = ($r1112on.Out | ConvertFrom-Json) } catch { $parsed1112on = $null }
+Assert-True 'T1112b env set: next auto-syncs from GitHub without -SyncFromGitHub (Ready -> Assigned)' (
+    (-not $r1112on.Threw) -and $t1112on.status -eq 'Assigned' -and $t1112on.assignedAgent -eq 'implementer-1' -and @($gh1112on.calls).Count -ge 1) "threw=$($r1112on.Threw) status=$($t1112on.status) agent=$($t1112on.assignedAgent) calls=$(@($gh1112on.calls).Count) err=$($r1112on.Err)"
+Assert-True 'T1112b env set: next -Json stays clean and excludes the synced (Assigned) task' (
+    ($null -ne $parsed1112on) -and (@($parsed1112on.tasks).Count -eq 0) -and ($r1112on.Out -notmatch 'divergences')) "parsed=$([bool]$parsed1112on) out=$($r1112on.Out)"
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
