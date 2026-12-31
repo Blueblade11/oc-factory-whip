@@ -14,12 +14,12 @@
                   {
                       "src":  "tools/agent-budget-tests.ps1",
                       "dest":  "tools/agent-budget-tests.ps1",
-                      "sha256":  "02A7CA724EDD19C3467EA3821A78CB3C2FE09B636916670F37191E74624D9A1F"
+                      "sha256":  "2E21C6CC1A5B63D990FFBDD0BB6F91EB221A8207D17CA8EA6EF552174B1A9383"
                   },
                   {
                       "src":  "tools/agent-budget.ps1",
                       "dest":  "tools/agent-budget.ps1",
-                      "sha256":  "C0C01DBBAA4E5F4554B8D6C38E3C025A768C27A4A4F275EFEE3FF2AAE5AB9C4E"
+                      "sha256":  "64302E80F7F4D9DDB1833754FD6A22DCEC869B40477AB6BF322CF1F572BB6C38"
                   },
                   {
                       "src":  "tools/agent-session-gc-tests.py",
