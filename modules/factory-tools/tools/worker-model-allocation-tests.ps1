@@ -36,7 +36,16 @@ $missingLedger = @($allocText -split "\r?\n" | Where-Object { $_ -match '&\s+\$s
 Assert 'T920/T1114 hermetic: every direct selector invocation isolates -PaidSpendLedgerPath' ($missingLedger.Count -eq 0) "missing=$($missingLedger.Count)"
 $splatSelectors = @($allocText -split "\r?\n" | Where-Object { $_ -match '&\s+\$selectScript\s+@' })
 $splatVars = @($splatSelectors | ForEach-Object { if ($_ -match '&\s+\$selectScript\s+@(\w+)') { $Matches[1] } })
-$splatMissing = @($splatVars | Where-Object { -not ($allocText -match ('\$' + $_ + '\s*=\s*\$t1129BaseArgs\.Clone\(\)')) })
+# A splat var is isolated when it either clones the t1129 base (which sets
+# PaidSpendLedgerPath = $t1129Ledger) or is an inline hashtable literal that
+# assigns PaidSpendLedgerPath itself (e.g. the T1110 Invoke-T1110Selector helper
+# on main). Anything else could silently fall back to the default ledger.
+$splatMissing = @($splatVars | Where-Object {
+    $sv = $_
+    $fromBase = $allocText -match ('\$' + $sv + '\s*=\s*\$t1129BaseArgs\.Clone\(\)')
+    $inline = $allocText -match ('\$' + $sv + '\s*=\s*@\{[^}]*PaidSpendLedgerPath\s*=')
+    -not ($fromBase -or $inline)
+})
 Assert 'T920/T1114 hermetic: splat selector args derive from a base that isolates -PaidSpendLedgerPath' ($splatSelectors.Count -eq 0 -or ($splatMissing.Count -eq 0 -and $splatVars.Count -eq $splatSelectors.Count -and ($allocText -match 'PaidSpendLedgerPath\s*=\s*\$t1129Ledger'))) "splat=$($splatSelectors.Count) missing=$($splatMissing -join ',')"
 
 # fixture models JSON
