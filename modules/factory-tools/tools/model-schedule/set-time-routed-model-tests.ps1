@@ -39,6 +39,11 @@
       T18 -AgentIds multi-target-> comma list applies every named agent, top-level
                                    pin and non-targeted agents untouched; missing
                                    target fails closed (no partial write)
+      T19 owner-approved default-> -PeakModel default is vercel/deepseek/deepseek-v4.1-flash-1214
+                                   (owner decision 2026-12-31), -OffPeakModel default is
+                                   commandcode/deepseek/deepseek-v4.1-flash; peak window
+                                   selects vercel-1214, off-peak selects commandcode deepseek;
+                                   -Status and the operator-pin guard agree (no overrides)
 
 .EXAMPLE
     pwsh tools\model-schedule\set-time-routed-model-tests.ps1
@@ -61,11 +66,20 @@ function Assert {
     else { $script:fail++; Write-Host "  FAIL  $Name $Detail" -ForegroundColor Red }
 }
 
-# ---- fixture model names (script defaults are both commandcode/deepseek/deepseek-v4.1-flash
-# since the owner 2026-12-26 reroute, so the switch tests pass explicit distinct
-# -OffPeakModel / -PeakModel overrides; see Invoke-Sched/Invoke-SchedStatus).
+# ---- fixture model names (the script defaults are DISTINCT since the owner
+# 2026-12-31 decision: off-peak = commandcode/deepseek/deepseek-v4.1-flash,
+# peak = vercel/deepseek/deepseek-v4.1-flash-1214; the switch tests still pass
+# explicit distinct fixture overrides so they never depend on the live defaults;
+# see Invoke-Sched/Invoke-SchedStatus).
 $offModel = 'fixture/model-alpha'
 $peakModel = 'fixture/model-beta'
+
+# ---- owner-approved default pin (2026-12-31) --------------------------------
+# The script's -OffPeakModel / -PeakModel defaults must be these exact
+# provider-qualified IDs; T19 asserts both the parameter block and the
+# end-to-end decision with NO explicit model overrides.
+$defaultOffPeak = 'commandcode/deepseek/deepseek-v4.1-flash'
+$defaultPeak = 'vercel/deepseek/deepseek-v4.1-flash-1214'
 
 # ---- fixture (tab-indented, mirrors the live config shape) ------------------
 $fixtureTemplate = @"
@@ -397,6 +411,50 @@ try {
     $code = Invoke-Sched @{ Now = '2026-12-16T02:30:00Z'; BackupDir = (Join-Path $work 'bk-t15') }
     Assert 'T15 without -AtBoundary mid-window behaves as before (peak apply, exit 3)' (
         $code -eq 3 -and (Get-ModelOf $cfgPath) -eq $peakModel) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+
+    # ---- T19: owner-approved default peak target (2026-12-31) ---------------
+    # Peak must select vercel/deepseek/deepseek-v4.1-flash-1214; off-peak must
+    # select commandcode/deepseek/deepseek-v4.1-flash. Exercises the script with
+    # NO -OffPeakModel / -PeakModel overrides so the real defaults are pinned.
+    Write-Host 'T19 owner-approved default peak target (vercel ...-1214) vs off-peak (commandcode deepseek)'
+    $src19 = [System.IO.File]::ReadAllText($scriptPath)
+    $mOff = [regex]::Match($src19, '\[\s*string\s*\]\s*\$OffPeakModel\s*=\s*''([^'']*)''')
+    $mPeak = [regex]::Match($src19, '\[\s*string\s*\]\s*\$PeakModel\s*=\s*''([^'']*)''')
+    Assert 'T19 -OffPeakModel default is commandcode/deepseek/deepseek-v4.1-flash' (
+        $mOff.Success -and $mOff.Groups[1].Value -eq $defaultOffPeak) "got '$($mOff.Groups[1].Value)'"
+    Assert 'T19 -PeakModel default is vercel/deepseek/deepseek-v4.1-flash-1214' (
+        $mPeak.Success -and $mPeak.Groups[1].Value -eq $defaultPeak) "got '$($mPeak.Groups[1].Value)'"
+    Assert 'T19 default peak and off-peak targets are distinct' (
+        $mPeak.Success -and $mOff.Success -and $mPeak.Groups[1].Value -ne $mOff.Groups[1].Value) "peak='$($mPeak.Groups[1].Value)' off='$($mOff.Groups[1].Value)'"
+    # Peak window (Wed 2026-12-16T02:30:00Z) with defaults only -> vercel-1214.
+    # NB: invoke the script directly (not via Invoke-Sched) so NO -OffPeakModel /
+    # -PeakModel override is passed and the script's real defaults are exercised.
+    $cfgPath = New-TestConfig 't19-peak.json' -Model $defaultOffPeak
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T02:30:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 peak window selects vercel/deepseek/deepseek-v4.1-flash-1214 (exit 3)' (
+        ($code -eq 3) -and ((Get-ModelOf $cfgPath) -eq $defaultPeak)) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+    # Off-peak (Wed 2026-12-16T12:00:00Z) with defaults only -> commandcode deepseek, exit 2.
+    $cfgPath = New-TestConfig 't19-offpeak.json' -Model $defaultPeak
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T12:00:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 off-peak selects commandcode/deepseek/deepseek-v4.1-flash (exit 2)' (
+        ($code -eq 2) -and ((Get-ModelOf $cfgPath) -eq $defaultOffPeak)) "exit=$code model='$(Get-ModelOf $cfgPath)'"
+    # -Status (defaults only) reports the same two targets per window.
+    $cfgPath = New-TestConfig 't19-status.json' -Model $defaultPeak
+    $st19peak = (& $scriptPath -ConfigPath $cfgPath -Status -AsOfUtc '2026-12-16T02:30:00Z' | Out-String)
+    Assert 'T19 -Status peak target is vercel-1214' (
+        ($st19peak -match 'PEAK') -and ($st19peak.Contains($defaultPeak))) $st19peak
+    $st19off = (& $scriptPath -ConfigPath $cfgPath -Status -AsOfUtc '2026-12-16T12:00:00Z' | Out-String)
+    Assert 'T19 -Status off-peak target is commandcode deepseek' (
+        ($st19off -match 'OFF-PEAK') -and ($st19off.Contains($defaultOffPeak))) $st19off
+    # Operator-pin guard still refuses a third, unmanaged model with defaults only.
+    $cfgPath = New-TestConfig 't19-pin.json' -Model 'operator/pinned-model'
+    $h0 = Get-FileHashText $cfgPath
+    & $scriptPath -ConfigPath $cfgPath -Quiet -AsOfUtc '2026-12-16T02:30:00Z' -BackupDir (Join-Path $work 'bk-t19')
+    $code = $LASTEXITCODE
+    Assert 'T19 operator-pin guard refuses unmanaged model with default targets (exit 1, no write)' (
+        ($code -eq 1) -and ((Get-FileHashText $cfgPath) -eq $h0)) "exit=$code"
 
     # ---- T16: -ScheduleOwnedOnly scope (T1134 / #1142) ----------------------
     Write-Host 'T16 -ScheduleOwnedOnly: live operator pin (basalt/qwen4-local) top-level never trips the guard'

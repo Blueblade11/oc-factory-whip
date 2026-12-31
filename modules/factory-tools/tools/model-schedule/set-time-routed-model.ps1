@@ -23,11 +23,11 @@
         STRICT-direction: dates outside a covered year are never holidays.
       * Everything else (including full weekends) is off-peak.
 
-    Mapping (owner-approved, D-029):
+    Mapping (owner-approved, D-029 + owner decision 2026-12-31):
         off-peak / holiday-exempt  ->  agents.time-routed.model =
-                                      opencode-go/deepseek-v4.1-flash
-        peak window                ->  agents.time-routed.model =
                                       commandcode/deepseek/deepseek-v4.1-flash
+        peak window                ->  agents.time-routed.model =
+                                      vercel/deepseek/deepseek-v4.1-flash-1214
 
     Nothing else in the config is touched (precedent: tools\perry-fallback.ps1
     / D-019):
@@ -58,10 +58,12 @@
 
 .PARAMETER OffPeakModel
     Model used when DeepSeek is OFF-peak (or a covered holiday). Default:
-    opencode-go/deepseek-v4.1-flash.
+    commandcode/deepseek/deepseek-v4.1-flash.
 
 .PARAMETER PeakModel
-    Model used during a DeepSeek PEAK window. Default: commandcode/deepseek/deepseek-v4.1-flash.
+    Model used during a DeepSeek PEAK window. Default:
+    vercel/deepseek/deepseek-v4.1-flash-1214 (owner-approved peak target,
+    2026-12-31: vercel/deepseek/deepseek-v4.1-flash-1214).
 
 .PARAMETER AsOfUtc
     Evaluate the schedule at this UTC instant instead of "now" (accepts
@@ -138,7 +140,7 @@ param(
     [string]$AgentId = 'time-routed',
     [string[]]$AgentIds = @(),
     [string]$OffPeakModel = 'commandcode/deepseek/deepseek-v4.1-flash',
-    [string]$PeakModel = 'commandcode/deepseek/deepseek-v4.1-flash',
+    [string]$PeakModel = 'vercel/deepseek/deepseek-v4.1-flash-1214',
     [string]$AsOfUtc,
     [string]$Now,
     [switch]$AtBoundary,

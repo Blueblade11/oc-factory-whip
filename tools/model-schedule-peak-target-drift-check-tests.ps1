@@ -9,8 +9,9 @@
 
     Coverage:
       T01 PASS: repo and deployed peak targets agree -> exit 0
-      T02 DRIFT: repo deepseek-v4.1-flash vs deployed glm-5.3-flash -> exit 1,
-                 verdict DRIFT, ownerDecision names both values
+      T02 DRIFT: owner-approved repo target vercel-1214 vs deployed glm-5.3-flash
+                 (or old commandcode deepseek) -> exit 1, verdict DRIFT,
+                 ownerDecision names the owner-approved target and the deployed value
       T03 DRIFT: reverse direction -> exit 1
       T04 -Json emits a single parseable JSON object on stdout (verdict DRIFT)
       T05 -File form / -CommandText-style PS 5.1 parse safety (no nested call
@@ -18,6 +19,8 @@
       T06 missing deployed switcher -> exit 2
       T07 missing -PeakModel default in source -> exit 2
       T08 read-only: fixture bytes unchanged after every check
+      T09 the repo switcher's real -PeakModel default IS the owner-approved
+                 target vercel/deepseek/deepseek-v4.1-flash-1214
 
     Exit code 0 = all pass, 1 = at least one failure.
 #>
@@ -134,6 +137,38 @@ try {
     $same = ($nowLive.Length -eq $hLive.Length -and $nowGlm.Length -eq $hGlm.Length)
     if ($same) { for ($i = 0; $i -lt $nowLive.Length; $i++) { if ($nowLive[$i] -ne $hLive[$i]) { $same = $false; break } } }
     Assert 'T08 fixture bytes unchanged' $same
+
+    # ---- T09 owner-approved repo default (2026-12-31) ----------------------
+    # The guard compares against the REPO -PeakModel default; the repo switcher
+    # itself must carry the owner-approved target vercel/deepseek/deepseek-v4.1-flash-1214.
+    Write-Host 'T09 repo switcher default is the owner-approved peak target (vercel-1214)'
+    # Resolve the repo switcher by walking up to the repo root (this test file is
+    # run from both tools\ and modules\factory-tools\tools\ compat copies).
+    $repoRoot = $scriptDir
+    while ($repoRoot -and -not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration')) -and -not (Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+        $parent = Split-Path -Parent $repoRoot
+        if (-not $parent -or $parent -eq $repoRoot) { $repoRoot = ''; break }
+        $repoRoot = $parent
+    }
+    $repoSwitcher = Join-Path $repoRoot 'modules\factory-tools\tools\model-schedule\set-time-routed-model.ps1'
+    $repoPeakText = [System.IO.File]::ReadAllText($repoSwitcher)
+    $repoPeakMatch = [regex]::Match($repoPeakText, '\[\s*string\s*\]\s*\$PeakModel\s*=\s*''([^'']*)''')
+    Assert 'T09 repo switcher -PeakModel default = vercel/deepseek/deepseek-v4.1-flash-1214' (
+        $repoPeakMatch.Success -and $repoPeakMatch.Groups[1].Value -eq 'vercel/deepseek/deepseek-v4.1-flash-1214') "got '$($repoPeakMatch.Groups[1].Value)'"
+    $repoOffMatch = [regex]::Match($repoPeakText, '\[\s*string\s*\]\s*\$OffPeakModel\s*=\s*''([^'']*)''')
+    Assert 'T09 repo switcher -OffPeakModel default = commandcode/deepseek/deepseek-v4.1-flash' (
+        $repoOffMatch.Success -and $repoOffMatch.Groups[1].Value -eq 'commandcode/deepseek/deepseek-v4.1-flash') "got '$($repoOffMatch.Groups[1].Value)'"
+    # A fixture repo target of the owner-approved value vs a deployed old
+    # commandcode-deepseek copy: DRIFT, and the finding names the owner-approved target.
+    $depNew = New-SwitcherFixture 'repo-new.ps1' -Peak 'vercel/deepseek/deepseek-v4.1-flash-1214'
+    $oldDep = New-SwitcherFixture 'live-old.ps1' -Peak 'commandcode/deepseek/deepseek-v4.1-flash'
+    $res = Invoke-Guard @('-RepoScriptPath', $depNew, '-DeployedScriptPath', $oldDep)
+    Assert 'T09 DRIFT exit 1 (owner-approved vercel-1214 vs old commandcode deepseek)' ($res.Exit -eq 1) "exit=$($res.Exit)"
+    Assert 'T09 DRIFT names owner-approved target vercel-1214' ($res.Out -match 'vercel/deepseek/deepseek-v4\.1-flash-1214') "out=$($res.Out)"
+    Assert 'T09 DRIFT names deployed old commandcode deepseek' ($res.Out -match 'commandcode/deepseek/deepseek-v4\.1-flash') "out=$($res.Out)"
+    # And PASS when both carry the owner-approved target.
+    $res = Invoke-Guard @('-RepoScriptPath', $depNew, '-DeployedScriptPath', $depNew)
+    Assert 'T09 PASS exit 0 (both at owner-approved vercel-1214)' ($res.Exit -eq 0) "exit=$($res.Exit)"
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

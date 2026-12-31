@@ -234,12 +234,12 @@
                   {
                       "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
                       "dest":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
-                      "sha256":  "4DA5B4E6012C33E49235AE2DB6407A770AA299AAB6036299087323A9ADED2CFD"
+                      "sha256":  "F4CBC3694DDC1EA30A28B00EE95E6626AE10708076E6A08CAF2506763AD85587"
                   },
                   {
                       "src":  "tools/model-schedule-peak-target-drift-check.ps1",
                       "dest":  "tools/model-schedule-peak-target-drift-check.ps1",
-                      "sha256":  "3FEBE763A7419D6137671CA2D0950A96D01A2A98C11B30248C26E353777B0C4C"
+                      "sha256":  "4A0286EDABF99AE60339D179C54E657C55229204BF76B20C8915D73289D7C402"
                   },
                   {
                       "src":  "tools/model-schedule/deepseek-peak-gate-tests.ps1",
@@ -254,12 +254,12 @@
                   {
                       "src":  "tools/model-schedule/set-time-routed-model-tests.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model-tests.ps1",
-                      "sha256":  "0F629761DCA536AA1796734634525CC2E721F35C9AF16CFB13A17AF5505F0E9E"
+                      "sha256":  "FE522B49A6492E5E6BE58A1ECF4FEBE868793C0DA9DCAA458BA193BA7266FB2D"
                   },
                   {
                       "src":  "tools/model-schedule/set-time-routed-model.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model.ps1",
-                      "sha256":  "2A7F616788E99540087CB59B5F98F2266C9325763DF3DBCEB2F5CA34E75CD8FE"
+                      "sha256":  "116FF58C6E2796EEF91FF51DDE5CC881BF44513DD60F84E80D78518C91AD6281"
                   },
                   {
                       "src":  "tools/module-layout-tests.ps1",

@@ -6,20 +6,22 @@
 .DESCRIPTION
     The DeepSeek UTC peak schedule is driven by the peak-window decision of
     set-time-routed-model.ps1, whose peak target is the script's -PeakModel
-    default (origin/main: commandcode/deepseek/deepseek-v4.1-flash). The
-    deployed factory-live copy of the same switcher was observed carrying a
-    different peak target (commandcode/z-ai/glm-5.3-flash), which silently
-    disagrees with the repo tool at every peak boundary.
+    default. OWNER-APPROVED PEAK TARGET (owner decision 2026-12-31):
+    vercel/deepseek/deepseek-v4.1-flash-1214 (the repo default). The deployed
+    factory-live copy of the same switcher was observed carrying a different
+    peak target (commandcode/z-ai/glm-5.3-flash), which silently disagrees with
+    the repo tool at every peak boundary.
 
     This check compares the two targets and reports the mismatch. It is
     REPORT-ONLY: it never edits routing policy, never writes a config, never
-    touches the factory-live copy and never starts/stops servers. A mismatch
-    is owner-decision material (which model is the intended peak target) and
-    must be resolved by the owner; the check only makes the divergence
-    deterministic and visible.
+    touches the factory-live copy and never starts/stops servers. The
+    authoritative reference is the REPO default (the owner-approved target);
+    a deployed copy that disagrees is DRIFT, and the finding names the
+    owner-approved target and the deployed value explicitly.
 
     Sources compared:
-      * repo peak target   = -PeakModel default of the repo switcher
+      * repo peak target   = -PeakModel default of the repo switcher (the
+                             owner-approved target)
                              (modules/factory-tools/tools/model-schedule/
                              set-time-routed-model.ps1; root shim resolves to it)
       * deployed peak target = the same -PeakModel default in the deployed
@@ -28,8 +30,9 @@
                              set-time-routed-model.ps1)
 
     PASS: both sources resolve to the same peak target (exit 0).
-    DRIFT: targets differ (exit 1). The finding names both values and states
-           that an owner decision is required.
+    DRIFT: the deployed copy disagrees with the owner-approved repo target
+           (exit 1). The finding names the owner-approved target and the
+           deployed value.
     USAGE/IO error: missing file / unparseable parameter block (exit 2).
 
 .PARAMETER RepoRoot
@@ -168,9 +171,9 @@ if ([string]::IsNullOrEmpty($deployedPeak)) {
 $verdict = $(if ($repoPeak -ceq $deployedPeak) { 'PASS' } else { 'DRIFT' })
 $ownerDecision = ''
 if ($verdict -eq 'DRIFT') {
-    $ownerDecision = ("OWNER DECISION REQUIRED: the repo peak target ('{0}') and the deployed factory-live peak target ('{1}') disagree. " -f $repoPeak, $deployedPeak) +
-        "The check is report-only and does not change routing policy; the owner must choose which model is the intended peak target " +
-        "(and either re-sync factory-live or update the repo default accordingly)."
+    $ownerDecision = ("OWNER DECISION REQUIRED: the deployed factory-live peak target ('{0}') disagrees with the owner-approved repo default ('{1}'). " -f $deployedPeak, $repoPeak) +
+        "The owner-approved peak target is the repo -PeakModel default (vercel/deepseek/deepseek-v4.1-flash-1214, owner decision 2026-12-31). " +
+        "The check is report-only and does not change routing policy; re-sync factory-live to the owner-approved target (or record a new owner decision)."
 }
 
 $obj = [ordered]@{
@@ -185,13 +188,13 @@ $obj = [ordered]@{
 $jsonText = ($obj | ConvertTo-Json -Depth 6 -Compress)
 
 if ($verdict -eq 'PASS') {
-    $human = "PASS: peak target agrees (repo='$repoPeak', deployed='$deployedPeak')"
+    $human = "PASS: peak target agrees with the owner-approved target (repo='$repoPeak', deployed='$deployedPeak')"
     if ($Json) { [Console]::Out.WriteLine($jsonText); [Console]::Error.WriteLine($human) }
     else { [Console]::Out.WriteLine($human); [Console]::Out.WriteLine("DRIFT_JSON=$jsonText") }
     exit 0
 }
 
-$human = "DRIFT: peak target mismatch - repo='$repoPeak' vs deployed factory-live='$deployedPeak'"
+$human = "DRIFT: deployed factory-live peak target ('$deployedPeak') disagrees with the owner-approved repo target ('$repoPeak')"
 if ($Json) { [Console]::Out.WriteLine($jsonText); [Console]::Error.WriteLine($human) }
 else { [Console]::Out.WriteLine($human); [Console]::Out.WriteLine("DRIFT_JSON=$jsonText") }
 exit 1
