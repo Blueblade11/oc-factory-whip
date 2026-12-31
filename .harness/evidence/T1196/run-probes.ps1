@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 T1196 independent verification probes for tools/policy-registry-validator.ps1
 ratchet-only enforcement. Builds mutated copies of tools/policy-registry.json

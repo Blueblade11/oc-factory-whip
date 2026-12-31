@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 T1196 consumer-existence check: every consumer, check.script, drift_guard.test
 and drift_guard.wired_in declared in tools/policy-registry.json, plus whether
