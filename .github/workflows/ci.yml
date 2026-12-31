@@ -108,6 +108,23 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Pre-push secret/PII diff scan (T986 / #953)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scanner = Join-Path $env:GITHUB_WORKSPACE 'tools/push-pii-scrub-scan.ps1'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Range "origin/${{ github.base_ref }}...HEAD"
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Range '${{ github.sha }}'
+            } else {
+              & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Base '${{ github.event.before }}' -Head '${{ github.sha }}'
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Defender forbidden-op guard (T1111 / #1087)
         shell: pwsh
         run: |
@@ -117,6 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sw.Stop()
           Write-Host ("defender-forbidden-op-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
 
       - name: Decision-ID citation guard (T1133 / #1140)
         shell: pwsh

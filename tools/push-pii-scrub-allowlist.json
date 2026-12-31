@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "description": "Allowlist for tools/push-pii-scrub-scan.ps1 (T986 / #953). Every entry needs a reason and at least path or contains. See docs/workflow/push-pii-scrub-scan.md.",
+  "privateNames": [],
+  "allow": [
+    {
+      "rule": "*",
+      "path": "modules/factory-tools/tools/push-pii-scrub-scan.ps1",
+      "reason": "scanner source defines the secret/PII regex patterns"
+    },
+    {
+      "rule": "*",
+      "path": "modules/factory-tools/tools/push-pii-scrub-scan-tests.ps1",
+      "reason": "hermetic tests use synthetic secret/PII fixtures only"
+    },
+    {
+      "rule": "*",
+      "path": "tools/push-pii-scrub-allowlist.json",
+      "reason": "allowlist metadata contains documented fixture patterns"
+    },
+    {
+      "rule": "*",
+      "path": "docs/workflow/push-pii-scrub-scan.md",
+      "reason": "workflow doc shows example blocked shapes"
+    },
+    {
+      "rule": "home-path-windows",
+      "path": "docs/investigation/decision-policy-enforcement-map.md",
+      "reason": "canonical T1097 investigation evidence cites historical local decision-log paths verbatim; no live credentials or private data"
+    }
+    ,
+    {
+      "rule": "home-path-windows",
+      "path": "modules/factory-tools/tools/agent-budget-tests.ps1",
+      "reason": "pre-existing main baseline test fixture string (not introduced by #953); historical path literal in hermetic test"
+    }
+    ,
+    {
+      "rule": "email",
+      "contains": "1274933+Blueblade11@users.noreply.github.com",
+      "reason": "public GitHub noreply author email in a historical commit message on origin/main ancestry, not introduced by #953"
+    }
+    ,
+    {
+      "rule": "email",
+      "contains": "oscar.oc.harness@protonmail.com",
+      "reason": "public Oscar harness Co-authored-by identity in historical commit message on origin/main ancestry"
+    }
+    ,
+    {
+      "rule": "*",
+      "path": "tools/defender-forbidden-op-guard.ps1",
+      "reason": "static AST detector defines UNC/host-path forbidden-op detection patterns, not live PII"
+    }
+    ,
+    {
+      "rule": "email",
+      "contains": "noreply@example.com",
+      "reason": "public synthetic noreply identity in historical Co-authored-by commit message 6ab4941 on origin/main ancestry"
+    }
+  ]
+}

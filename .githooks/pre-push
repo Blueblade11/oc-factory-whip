@@ -1,0 +1,36 @@
+#!/bin/sh
+# pre-push hook: deterministic secret + PII diff scan (T986 / #953).
+# Install with: git config core.hooksPath .githooks (bootstrap wires this).
+# Blocks the push (exit non-zero) on any non-allowlisted finding.
+# Override (recorded): PUSH_PII_SCRUB_OVERRIDE="reason (8+ chars)" git push
+set -u
+
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  echo "pre-push: cannot resolve repository root" >&2
+  exit 2
+}
+scanner="$repo_root/tools/push-pii-scrub-scan.ps1"
+if [ ! -f "$scanner" ]; then
+  echo "pre-push: scanner not found: $scanner" >&2
+  exit 2
+fi
+if command -v pwsh >/dev/null 2>&1; then
+  ps_host="pwsh"
+elif command -v powershell >/dev/null 2>&1; then
+  ps_host="powershell"
+else
+  echo "pre-push: no PowerShell host found (need pwsh or powershell)" >&2
+  exit 2
+fi
+
+refs_file=$(mktemp 2>/dev/null) || refs_file="${TMPDIR:-/tmp}/pre-push-refs-$$.txt"
+if ! cat > "$refs_file"; then
+  rm -f "$refs_file"
+  echo "pre-push: failed to read pushed refs from stdin" >&2
+  exit 2
+fi
+
+"$ps_host" -NoProfile -ExecutionPolicy Bypass -File "$scanner" -RepoRoot "$repo_root" -RefsFile "$refs_file"
+code=$?
+rm -f "$refs_file"
+exit $code
