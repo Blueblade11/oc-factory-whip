@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "task": "T1098",
+  "issue": 1074,
+  "note": "Canonical contract for the live OpenCode Model Schedule automations. They MUST run the origin-main mirror switcher shim (which forwards to modules/factory-tools/tools/model-schedule/set-time-routed-model.ps1), never the stale local main checkout, never sync-factory-live.ps1 and never the factory-live runtime copy.",
+  "originMainRoot": "F:\\Opencode Projects\\oc-factory-whip.worktrees\\origin-main",
+  "switcherRelativePath": "tools\\model-schedule\\set-time-routed-model.ps1",
+  "agentIds": "time-routed,orchestrator,build,implementer",
+  "offPeakModel": "commandcode/deepseek/deepseek-v4.1-flash",
+  "peakModel": "vercel/deepseek/deepseek-v4.1-flash-1214",
+  "crons": [
+    {
+      "name": "OpenCode Model Schedule (boundary 00:59Z/05:59Z Mon-Fri UTC) - 4 agents",
+      "id": "aut_2b2f1722b001oytwoTK0IqQ2Dm",
+      "cron": "59 0,5 * * 1-5",
+      "atBoundary": true,
+      "quiet": true
+    },
+    {
+      "name": "OpenCode Model Schedule (boundary 04:01Z/10:01Z Mon-Fri UTC) - 4 agents",
+      "id": "aut_2b2f1722f0012dZMIGDu9ppLXj",
+      "cron": "1 4,10 * * 1-5",
+      "atBoundary": true,
+      "quiet": true
+    },
+    {
+      "name": "OpenCode Model Schedule - Weekend Reconcile (19:00Z Sat+Sun UTC) - 4 agents",
+      "id": "aut_2b2f17232001ZYObMeQOD5GWMW",
+      "cron": "0 19 * * 0,6",
+      "atBoundary": false,
+      "quiet": true
+    }
+  ]
+}
