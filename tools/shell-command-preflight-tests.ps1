@@ -476,6 +476,41 @@ try {
     Assert 'T1141-P direct deny Ok false' ($res.Ok -eq $false)
     $f = @($res.Findings)[0]
     Assert 'T1141-P direct deny finding shape' (($f.Kind -eq 'deny') -and ($f.Rule -eq 'gh pr merge*') -and ($f.SubCommand -eq 'gh pr merge 3') -and ($f.Kind -eq 'deny')) "kind=$($f.Kind) rule=$($f.Rule) sub=$($f.SubCommand)"
+
+    # ---------------------------------------------------------------
+    # Q. Bare block pipeline shapes: newline-separated ')' '{' '}' '|',
+    #    trailing clauses, uppercase keyword, and the non-statement
+    #    'ForEach-Object' / 'foreach' alias controls.
+    # ---------------------------------------------------------------
+    $blockShapes = @(
+        @{ Label = 'newline before pipe'; Cmd = "for (`$i = 0; `$i -lt 3; `$i++) { `$i }`n| ForEach-Object { `$_ }"; Kw = 'for' },
+        @{ Label = 'crlf before pipe'; Cmd = "for (`$i = 0; `$i -lt 3; `$i++) { `$i }`r`n| Out-Null"; Kw = 'for' },
+        @{ Label = 'newline before brace'; Cmd = "for (`$i = 0; `$i -lt 3; `$i++)`n{`n  `$i`n} | Out-Null"; Kw = 'for' },
+        @{ Label = 'else clause pipe'; Cmd = 'if ($true) { 1 } else { 2 } | Out-Null'; Kw = 'if' },
+        @{ Label = 'elseif clause pipe'; Cmd = 'if ($false) { 1 } elseif ($true) { 2 } else { 3 } | Out-Null'; Kw = 'if' },
+        @{ Label = 'uppercase keyword'; Cmd = 'IF ($true) { 1 } | Out-Null'; Kw = 'if' }
+    )
+    foreach ($t in $blockShapes) {
+        $r = Invoke-Preflight @('-Command', $t.Cmd)
+        Assert "T1141-Q $($t.Label) exit 1" ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Output)"
+        Assert "T1141-Q $($t.Label) code bare-block-pipe" ($r.Output -match '\[opaque:bare-block-pipe\]') "out=$($r.Output)"
+        Assert "T1141-Q $($t.Label) names keyword $($t.Kw)" ($r.Output -match ("bare '{0} \(\.\.\.\)" -f $t.Kw)) "out=$($r.Output)"
+    }
+
+    # 'ForEach-Object' and the 'foreach' pipeline alias are pipeline commands,
+    # not statement blocks: they must stay clean.
+    $pipelineBlocks = @(
+        'Get-ChildItem tools | ForEach-Object { $_.Name } | Sort-Object',
+        'Get-ChildItem tools | ForEach-Object { $_.Name }',
+        '1..3 | foreach { $_ } | Out-Null'
+    )
+    $qIdx = 0
+    foreach ($cmd in $pipelineBlocks) {
+        $qIdx++
+        $r = Invoke-Preflight @('-Command', $cmd)
+        Assert "T1141-Q$qIdx pipeline command clean exit 0: $cmd" ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Output)"
+        Assert "T1141-Q$qIdx pipeline command has no bare-block-pipe finding" ($r.Output -notmatch 'bare-block-pipe') "out=$($r.Output)"
+    }
 }
 finally {
     if (Test-Path -LiteralPath $script:Work) {

@@ -246,19 +246,28 @@ function Find-BareBlockPipelines {
         Offsets of bare 'for/foreach/if/while (...) { ... } |' pipelines.
 
     .DESCRIPTION
-        A statement block whose closing brace is directly followed by '|'
-        (without an '& { ... }' wrapper or subexpression) cannot be analyzed
-        by the portable shell scanner. Scans outside quoted/comment positions.
+        A statement block whose closing brace is followed by '|' (without an
+        '& { ... }' wrapper or subexpression) cannot be analyzed by the
+        portable shell scanner. Scans outside quoted/comment positions.
+
+        Only statement forms are matched: the keyword must be followed by a
+        parenthesized condition, so the 'ForEach-Object' cmdlet and the
+        'foreach' pipeline alias are never reported. Whitespace (including
+        newlines) may separate ')' from '{' and '}' from '|', and trailing
+        'else'/'elseif'/'catch'/'finally' clauses are followed to their block.
     #>
     param([AllowEmptyString()][string]$Text, [bool[]]$Mask)
     $hits = New-Object 'System.Collections.Generic.List[int]'
     $n = $Text.Length
     if ($n -eq 0) { return ,$hits }
-    $rx = New-Object System.Text.RegularExpressions.Regex('\b(?:for|foreach|if|while)\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $rx = New-Object System.Text.RegularExpressions.Regex('\b(?:for|foreach|if|while)\b(?=\s*\()', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $rxTail = New-Object System.Text.RegularExpressions.Regex('^(?:elseif|else|catch|finally)\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     foreach ($m in $rx.Matches($Text)) {
         $start = $m.Index
         if ($start -lt $Mask.Length -and $Mask[$start]) { continue }
         $j = $start + $m.Length
+        while ($j -lt $n -and ($Text[$j] -eq [char]32 -or $Text[$j] -eq "`t" -or $Text[$j] -eq "`n" -or $Text[$j] -eq "`r")) { $j++ }
+        if ($j -ge $n -or $Mask[$j] -or $Text[$j] -ne '(') { continue }
         $paren = 0
         $braceStart = -1
         while ($j -lt $n) {
@@ -268,30 +277,53 @@ function Find-BareBlockPipelines {
             if ($c -eq ')') { if ($paren -gt 0) { $paren-- }; $j++; continue }
             if ($paren -eq 0) {
                 if ($c -eq '{') { $braceStart = $j; break }
-                if ($c -eq '}' -or $c -eq '|' -or $c -eq ';' -or $c -eq "`n" -or $c -eq "`r" -or $c -eq '&') { break }
+                if ($c -eq '}' -or $c -eq '|' -or $c -eq ';' -or $c -eq '&') { break }
             }
             $j++
         }
         if ($braceStart -lt 0) { continue }
-        $depth = 0
-        $k = $braceStart
-        $braceEnd = -1
-        while ($k -lt $n) {
-            $c = $Text[$k]
-            if (-not $Mask[$k]) {
-                if ($c -eq '{') { $depth++ }
-                elseif ($c -eq '}') {
-                    $depth--
-                    if ($depth -eq 0) { $braceEnd = $k; break }
+        $blockStart = $braceStart
+        while ($blockStart -ge 0) {
+            $depth = 0
+            $k = $blockStart
+            $braceEnd = -1
+            while ($k -lt $n) {
+                $c = $Text[$k]
+                if (-not $Mask[$k]) {
+                    if ($c -eq '{') { $depth++ }
+                    elseif ($c -eq '}') {
+                        $depth--
+                        if ($depth -le 0) { $braceEnd = $k; break }
+                    }
                 }
+                $k++
             }
-            $k++
-        }
-        if ($braceEnd -lt 0) { continue }
-        $p = $braceEnd + 1
-        while ($p -lt $n -and ($Text[$p] -eq [char]32 -or $Text[$p] -eq "`t")) { $p++ }
-        if ($p -lt $n -and $Text[$p] -eq '|') {
-            if (-not $hits.Contains($start)) { $hits.Add($start) }
+            if ($braceEnd -lt 0) { break }
+            $p = $braceEnd + 1
+            while ($p -lt $n -and ($Text[$p] -eq [char]32 -or $Text[$p] -eq "`t" -or $Text[$p] -eq "`n" -or $Text[$p] -eq "`r")) { $p++ }
+            if ($p -lt $n -and $Text[$p] -eq '|') {
+                if (-not $hits.Contains($start)) { $hits.Add($start) }
+                break
+            }
+            if ($p -ge $n -or $Mask[$p]) { break }
+            $tail = $rxTail.Match($Text.Substring($p))
+            if (-not $tail.Success) { break }
+            $q = $p + $tail.Length
+            $cp = 0
+            $nextBrace = -1
+            while ($q -lt $n) {
+                $c = $Text[$q]
+                if ($Mask[$q]) { $q++; continue }
+                if ($c -eq '(') { $cp++; $q++; continue }
+                if ($c -eq ')') { if ($cp -gt 0) { $cp-- }; $q++; continue }
+                if ($cp -eq 0) {
+                    if ($c -eq '{') { $nextBrace = $q; break }
+                    if ($c -eq '}' -or $c -eq '|' -or $c -eq ';' -or $c -eq '&') { break }
+                }
+                $q++
+            }
+            if ($nextBrace -lt 0) { break }
+            $blockStart = $nextBrace
         }
     }
     return ,$hits
@@ -547,8 +579,8 @@ function Test-ShellCommandPreflight {
     $blockHits = Find-BareBlockPipelines -Text $text -Mask $scan.Mask
     foreach ($off in $blockHits) {
         $kw = 'block'
-        $kwMatch = [regex]::Match($text.Substring($off), '^(foreach|while|if|for)\b')
-        if ($kwMatch.Success) { $kw = $kwMatch.Groups[1].Value }
+        $kwMatch = [regex]::Match($text.Substring($off), '^(foreach|while|if|for)\b(?=\s*\()', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($kwMatch.Success) { $kw = $kwMatch.Groups[1].Value.ToLowerInvariant() }
         $f = New-ShellPreflightFinding -Kind 'opaque' -Code 'bare-block-pipe' -Offset ([int]$off) `
             -Message ("bare '{0} (...) {{ ... }} |' statement pipeline cannot be analyzed by the portable shell scanner" -f $kw) `
             -Hint ('wrap the block in a subexpression: ''& { ' + $kw + ' (...) { ... } } | <next-command>''')
