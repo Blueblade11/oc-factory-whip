@@ -1279,7 +1279,11 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
         if ($cooling.ContainsKey($id)) { $reasons.Add("$id cooling off until $(Iso $cooling[$id]) (rate limited); omitted from rotation"); continue }
-        if (-not $deepseekAllowed -and (Test-DeepSeekModelId $id)) {
+        # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
+        # models are not peak-price gated by this selector (the gate can be
+        # bypassed for vercel only; non-vercel DeepSeek stays peak-blocked).
+        $gateOmitted = (-not $deepseekAllowed) -and (Test-DeepSeekModelId $id) -and -not ((Get-ProviderKeyFromModel $id) -eq 'vercel')
+        if ($gateOmitted) {
             $reasons.Add("$id omitted from rotation: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
             continue
         }
@@ -1503,7 +1507,9 @@ function Add-ChainCandidate {
         $sUntil = if ($softCooling.ContainsKey($ModelId)) { $softCooling[$ModelId] } else { $softCooling[$base] }
         $reasons.Add("$ModelId soft backoff until $(Iso $sUntil) (single-session 429 not corroborated; T1104); skipped"); return
     }
-    if (-not $deepseekAllowed -and (Test-DeepSeekModelId $base)) {
+    # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
+    # bypasses the peak-price gate; non-vercel DeepSeek stays peak-blocked.
+    if ((-not $deepseekAllowed) -and (Test-DeepSeekModelId $base) -and -not ((Get-ProviderKeyFromModel $base) -eq 'vercel')) {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
         return
     }
@@ -1756,6 +1762,10 @@ if (-not $NoPaidRoutingGuard) {
     $prEnforceRestricted = $true
     $prEnforceBudgets = $true
     $prRestricted = @('vercel/deepseek/deepseek-v4.1-flash-1214', 'commandcode/deepseek/deepseek-v4.1-flash-fast')
+    # TEMPORARY (#1132, owner directive 2026-12-31): budget-exempt routes bypass
+    # the daily paid budget block (which falls back to the restricted guard set).
+    # Safe default: empty (no exemption) until the shipped policy lists one.
+    $prBudgetExempt = @()
     $prPatterns = @()
     $prDailyBudget = 5.0
     $prSessionBudget = 3.0
@@ -1763,6 +1773,7 @@ if (-not $NoPaidRoutingGuard) {
     $p = $prPolicy.PSObject.Properties['enforce_restricted_models']; if ($p) { $prEnforceRestricted = [bool]$p.Value }
     $p = $prPolicy.PSObject.Properties['enforce_budgets']; if ($p) { $prEnforceBudgets = [bool]$p.Value }
     $p = $prPolicy.PSObject.Properties['restricted_paid_models']; if ($p -and $null -ne $p.Value) { $prRestricted = @($p.Value) }
+    $p = $prPolicy.PSObject.Properties['budget_exempt_models']; if ($p -and $null -ne $p.Value) { $prBudgetExempt = @($p.Value) }
     $p = $prPolicy.PSObject.Properties['restricted_model_patterns']; if ($p -and $null -ne $p.Value) { $prPatterns = @($p.Value) }
     $p = $prPolicy.PSObject.Properties['daily_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prDailyBudget = [double]$p.Value }
     $p = $prPolicy.PSObject.Properties['per_session_paid_budget_usd']; if ($p -and $null -ne $p.Value) { $prSessionBudget = [double]$p.Value }
@@ -1782,6 +1793,12 @@ if (-not $NoPaidRoutingGuard) {
         foreach ($lp in @(Get-LocalProfileProviders $lpKey)) { if ($lp) { $profileLocalProviders[[string]$lp] = $true } }
     }
 
+    function Test-PrBudgetExempt([string]$ModelId) {
+        # TEMPORARY (#1132): base-model-id match against budget_exempt_models.
+        $base = Get-BaseModelId $ModelId
+        foreach ($m in @($prBudgetExempt)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
+        return $null
+    }
     function Test-PrModelRestricted([string]$ModelId) {
         $base = Get-BaseModelId $ModelId
         foreach ($m in @($prRestricted)) { if ($m -and $base -eq (Get-BaseModelId ([string]$m))) { return [string]$m } }
@@ -2062,7 +2079,12 @@ finally:
             if ($hit) { $blockReason = "restricted_paid_route:$hit" }
         }
         if (-not $blockReason -and $prBudgetBlockPaid -and (Test-PrPaidModel $m)) {
-            $blockReason = "paid_budget_exceeded"
+            $exemptHit = Test-PrBudgetExempt $m
+            if ($exemptHit) {
+                $reasons.Add("paid routing guard: kept $m (budget_exempt_route:$exemptHit; TEMPORARY #1132 owner directive 2026-12-31: bypasses paid_budget_exceeded)")
+            } else {
+                $blockReason = "paid_budget_exceeded"
+            }
         }
         if ($blockReason) {
             $prBlocked.Add($m)
