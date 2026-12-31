@@ -279,12 +279,22 @@
                   {
                       "src":  "tools/paid-routing-guard-tests.ps1",
                       "dest":  "tools/paid-routing-guard-tests.ps1",
-                      "sha256":  "4610D06F41872E4C9BA88E33E7EFB1F622D39E33E837A5472358EB658EC690FA"
+                      "sha256":  "80C9C2EDB781AFEDAC016404C7A117505D4C783D8369E50C38D030FBA4CBF03B"
                   },
                   {
                       "src":  "tools/paid-routing-guard.ps1",
                       "dest":  "tools/paid-routing-guard.ps1",
-                      "sha256":  "373DCC23885691B6AB97C36AA276E7FD3F0BEB65120E7FA84F11A4E63E69C9DF"
+                      "sha256":  "177A331B6B15B73D0C787AA172C6B414215FB39C91029D3292FB313B9E385C9A"
+                  },
+                  {
+                      "src":  "tools/paid-spend-ledger-lib.ps1",
+                      "dest":  "tools/paid-spend-ledger-lib.ps1",
+                      "sha256":  "9344D104C8BC4B2DD62D75FF70059C68F096900570469D914DE3E3A34176016C"
+                  },
+                  {
+                      "src":  "tools/paid-spend-ledger-tests.ps1",
+                      "dest":  "tools/paid-spend-ledger-tests.ps1",
+                      "sha256":  "73CA785F6870E2639FEED38BAD900562E83B5FF1C97933F2510F73EF4AAD9229"
                   },
                   {
                       "src":  "tools/parallel-throttle-tests.ps1",
@@ -414,7 +424,8 @@
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "55FB95D11EE5E368BF98E78B232D987B018552AE17A7DC25089A3A242FDF3817"
+                      "sha256":  "7B954BA5A9C6E5B31CE350D66C80E6E9B2ACCEC0C84CDB2E8B71515BF658C5A9"
+
                   },
                   {
                       "src":  "tools/worker-model-audit.ps1",
@@ -434,7 +445,7 @@
                   {
                       "src":  "tools/worker-model-select.ps1",
                       "dest":  "tools/worker-model-select.ps1",
-                      "sha256":  "3028091D5C77AA517580F667EED54247326BB69806104D61E0416502F8661756"
+                      "sha256":  "EFAF735F7A158F09B7A44E91EB74336C3921EA990C5C1D926008E958943EB8A1"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check-tests.ps1",
