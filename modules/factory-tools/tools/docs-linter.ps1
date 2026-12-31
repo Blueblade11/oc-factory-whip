@@ -80,7 +80,11 @@ $canonicalExclusions = @(
     '.harness/',
     'docs/DECISIONS.md',
     'docs/investigation/oc-factory-restructure-investigation/DECISIONS.md',
-    'orchestration/harness/HARNESS_AUDIT_REPORT.md'
+    'orchestration/harness/HARNESS_AUDIT_REPORT.md',
+    # T1140 (#1152): decision-policy enforcement map is the canonical T1097
+    # investigation record (evidence-class like .harness/**), not a workflow
+    # doc; it is intentionally large and never trimmed.
+    'docs/investigation/decision-policy-enforcement-map.md'
 )
 # Match any docs/investigation/**/DECISIONS.md canonical record too.
 $canonicalDecisionPattern = '^docs/investigation/.+/DECISIONS\.md$'
