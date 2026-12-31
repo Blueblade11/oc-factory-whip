@@ -34,5 +34,11 @@
       "path": "modules/factory-tools/tools/agent-budget-tests.ps1",
       "reason": "pre-existing main baseline test fixture string (not introduced by #953); historical path literal in hermetic test"
     }
+    ,
+    {
+      "rule": "email",
+      "contains": "1274933+Blueblade11@users.noreply.github.com",
+      "reason": "public GitHub noreply author email in a historical commit message on origin/main ancestry, not introduced by #953"
+    }
   ]
 }
