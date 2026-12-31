@@ -511,6 +511,80 @@ try {
         Assert "T1141-Q$qIdx pipeline command clean exit 0: $cmd" ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Output)"
         Assert "T1141-Q$qIdx pipeline command has no bare-block-pipe finding" ($r.Output -notmatch 'bare-block-pipe') "out=$($r.Output)"
     }
+
+    # ---------------------------------------------------------------
+    # R. Residual T1141 recheck classes: switch/try/do-while statement
+    #    blocks, bare block '&&'/'||' chains, and here-string bodies
+    #    with apostrophes (no spurious unterminated-quote).
+    # ---------------------------------------------------------------
+    $blockForms = @(
+        @{ Label = 'switch block pipe'; Cmd = 'switch ($x) { 1 { ''a'' } } | Out-String'; Kw = 'switch'; Op = '|' },
+        @{ Label = 'switch -Regex block pipe'; Cmd = 'switch -Regex ($x) { ''a'' { 1 } } | Out-String'; Kw = 'switch'; Op = '|' },
+        @{ Label = 'do-while block pipe'; Cmd = 'do { $i++ } while ($i -lt 3) | Out-Null'; Kw = 'do'; Op = '|' },
+        @{ Label = 'do-while block &&'; Cmd = 'do { $i++ } while ($i -lt 3) && Write-Output done'; Kw = 'do'; Op = '&&' },
+        @{ Label = 'do-while block ||'; Cmd = 'do { $i++ } while ($i -lt 3) || Write-Output fail'; Kw = 'do'; Op = '||' },
+        @{ Label = 'try-catch block pipe'; Cmd = 'try { 1 } catch { 2 } | Out-Null'; Kw = 'try'; Op = '|' },
+        @{ Label = 'try-finally block pipe'; Cmd = 'try { 1 } finally { 2 } | Out-Null'; Kw = 'try'; Op = '|' },
+        @{ Label = 'try-catch-finally block pipe'; Cmd = 'try { 1 } catch { 2 } finally { 3 } | Out-Null'; Kw = 'try'; Op = '|' },
+        @{ Label = 'try-catch typed block pipe'; Cmd = 'try { 1 } catch [System.Exception] { 2 } | Out-Null'; Kw = 'try'; Op = '|' },
+        @{ Label = 'for block &&'; Cmd = 'for ($i = 0; $i -lt 3; $i++) { $i } && Write-Output done'; Kw = 'for'; Op = '&&' },
+        @{ Label = 'for block ||'; Cmd = 'for ($i = 0; $i -lt 3; $i++) { $i } || Write-Output fail'; Kw = 'for'; Op = '||' },
+        @{ Label = 'if block &&'; Cmd = 'if ($true) { 1 } && Write-Output done'; Kw = 'if'; Op = '&&' },
+        @{ Label = 'while block ||'; Cmd = 'while ($false) { 1 } || Write-Output fail'; Kw = 'while'; Op = '||' },
+        @{ Label = 'newline before &&'; Cmd = "while (`$false) { 1 }`n&& Write-Output done"; Kw = 'while'; Op = '&&' }
+    )
+    foreach ($t in $blockForms) {
+        $r = Invoke-Preflight @('-Command', $t.Cmd)
+        $escOp = [regex]::Escape($t.Op)
+        $classWord = 'pipeline'
+        if ($t.Op -eq '&&' -or $t.Op -eq '||') { $classWord = 'chain' }
+        Assert "T1141-R $($t.Label) exit 1" ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Output)"
+        Assert "T1141-R $($t.Label) code bare-block-pipe" ($r.Output -match '\[opaque:bare-block-pipe\]') "out=$($r.Output)"
+        Assert "T1141-R $($t.Label) names keyword $($t.Kw)" ($r.Output -match ("bare '{0} " -f $t.Kw)) "out=$($r.Output)"
+        Assert "T1141-R $($t.Label) names operator $($t.Op)" ($r.Output -match (" {0}' statement {1} cannot" -f $escOp, $classWord)) "out=$($r.Output)"
+        Assert "T1141-R $($t.Label) suggests & { } wrapper" ($r.Output -match '& \{') "out=$($r.Output)"
+    }
+
+    # Statement blocks without a chain operator stay clean.
+    $cleanBlocks = @(
+        'switch ($x) { 1 { ''a'' } default { ''b'' } }',
+        'try { 1 } catch { 2 }',
+        'try { 1 } finally { 2 }',
+        'do { $i++ } while ($i -lt 3)',
+        '& { if ($true) { 1 } } && Write-Output done',
+        '& { try { 1 } catch { 2 } } | Out-Null'
+    )
+    $rIdx = 0
+    foreach ($cmd in $cleanBlocks) {
+        $rIdx++
+        $r = Invoke-Preflight @('-Command', $cmd)
+        Assert "T1141-R$rIdx clean block exit 0: $cmd" ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Output)"
+        Assert "T1141-R$rIdx clean block has no bare-block-pipe finding" ($r.Output -notmatch 'bare-block-pipe') "out=$($r.Output)"
+    }
+
+    # Here-string bodies: odd apostrophes, quotes, braces and pipes inside the
+    # body are literal text and must not trigger unterminated-quote or block findings.
+    $hereCases = @(
+        @{ Label = 'single-quoted here-string apostrophe'; Cmd = "`$body = @'`nit's fine`n'@`nWrite-Output `$body" },
+        @{ Label = 'double-quoted here-string apostrophe+quotes'; Cmd = "`$body = @`"`nit's `"fine`"`n`"@`nWrite-Output `$body" },
+        @{ Label = 'here-string braces pipes operators comment'; Cmd = "`$body = @'`nif (x) { it's | && # tricky }`n'@`nWrite-Output `$body" },
+        @{ Label = 'inline here-string argument'; Cmd = "Write-Output @'`ndon't`n'@" },
+        @{ Label = 'here-string crlf body'; Cmd = "`$body = @'`r`nit's fine`r`n'@`r`nWrite-Output `$body" }
+    )
+    $hIdx = 0
+    foreach ($t in $hereCases) {
+        $hIdx++
+        $r = Invoke-Preflight @('-Command', $t.Cmd)
+        Assert "T1141-R here-string $($t.Label) exit 0" ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Output)"
+        Assert "T1141-R here-string $($t.Label) says OK" ($r.Output -match 'shell-command-preflight: OK') "out=$($r.Output)"
+        Assert "T1141-R here-string $($t.Label) has no unterminated-quote" ($r.Output -notmatch 'unterminated-quote') "out=$($r.Output)"
+    }
+
+    $r = Invoke-Preflight @('-Command', "`$body = @'`nit's fine")
+    Assert 'T1141-R unterminated here-string exit 1' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Output)"
+    Assert 'T1141-R unterminated here-string code unterminated-quote' ($r.Output -match '\[opaque:unterminated-quote\]') "out=$($r.Output)"
+    Assert 'T1141-R unterminated here-string names here-string' ($r.Output -match 'unterminated single-quoted here-string') "out=$($r.Output)"
+    Assert 'T1141-R unterminated here-string offset command:1:9' ($r.Output -match 'command:1:9:') "out=$($r.Output)"
 }
 finally {
     if (Test-Path -LiteralPath $script:Work) {
