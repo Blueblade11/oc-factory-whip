@@ -8,8 +8,13 @@ audit records intact.
 
 - **Canonical records — never condense or delete:** `.harness/evidence/**`,
   `.harness/DECISIONS.md`, `.harness/journal.jsonl`, required G8 audit records,
-  decision logs (`docs/DECISIONS.md`, `docs/investigation/**/DECISIONS.md`) and
-  [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](../orchestration/harness/HARNESS_AUDIT_REPORT.md).
+  decision logs (`docs/DECISIONS.md`, `docs/investigation/**/DECISIONS.md`),
+  [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](../orchestration/harness/HARNESS_AUDIT_REPORT.md)
+  and the archival reference records
+  [`docs/investigation/861-capability-matrix.md`](investigation/861-capability-matrix.md)
+  (epic #861 deliverable) and
+  [`docs/workflow/worker-model-allocation.md`](workflow/worker-model-allocation.md)
+  (authoritative owner-directive policy, T1130/#1133).
   These are the authoritative evidence trail; link to them, do not rewrite them.
 - **Narrative docs — condense:** dated status snapshots, one-off audit reports,
   frozen designs, benchmark logs and superseded deployment narrations. Replace

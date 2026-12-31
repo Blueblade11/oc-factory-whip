@@ -1088,7 +1088,9 @@ function Repair-StateFromJournal {
                 # recognition with strict detail validation (fail closed like
                 # every other event type: an unparseable detail refuses the
                 # rebuild). An archive event never alters task state.
-                $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'$")
+                # T1130 (#1133): newer events append ' section=<name>'; older
+                # detail forms (no section) stay valid.
+                $m = [regex]::Match($detail, "^file=(TASKS|DELIVERABLES|PROJECT_STATE) entries=(\d+) bytes=(\d+) archive='(.+)'(?: section=[a-z-]+)?$")
                 if (-not $m.Success) { throw "Recovery refused: unparseable 'archive' journal event: $detail" }
             }
             'merge-proof-gate' {
@@ -7548,7 +7550,9 @@ function Invoke-ArchiveRotation {
     # Idempotent: a block whose hash is indexed - or whose exact text already
     # exists in the archive - is skipped, so a repeat report appends nothing.
     # Updates $Index in place; returns $true when the index gained hashes.
-    param([string]$HarnessDir, [string]$BaseName, [string[]]$Blocks, [hashtable]$Index)
+    # T1130 (#1133): -Section labels the rotation in the journal event (e.g.
+    # 'blockers'); it does not alter the archive path or dedupe semantics.
+    param([string]$HarnessDir, [string]$BaseName, [string[]]$Blocks, [hashtable]$Index, [string]$Section = '')
     if (-not $Blocks.Count) { return $false }
     $known = @{}
     foreach ($h in @($Index[$BaseName])) { if ($h) { $known[[string]$h] = $true } }
@@ -7578,7 +7582,9 @@ function Invoke-ArchiveRotation {
         $Index[$BaseName] = @(@($Index[$BaseName] | Where-Object { $_ }) + $newHashes)
     }
     if ($moved) {
-        Write-Journal $HarnessDir 'archive' '' ("file=$BaseName entries=$moved bytes=$movedBytes archive='{0}'" -f $chunkPath)
+        $suffix = ''
+        if ($Section) { $suffix = " section=$Section" }
+        Write-Journal $HarnessDir 'archive' '' ("file=$BaseName entries=$moved bytes=$movedBytes archive='{0}'$suffix" -f $chunkPath)
     }
     return ($newHashes.Count -gt 0)
 }
@@ -7607,6 +7613,25 @@ function Select-ReportWindow {
         $keepFrom = $i
     }
     return [pscustomobject]@{ KeepFrom = $keepFrom; Used = $used }
+}
+
+function Get-BlockerSortKey {
+    # Chronological key for blocker ordering: updatedAt when present, else
+    # createdAt, else empty (empty sorts first = oldest). Identical text for
+    # ties so the render is stable across reports.
+    param($Task)
+    if ($Task.updatedAt) { return [string]$Task.updatedAt }
+    if ($Task.createdAt) { return [string]$Task.createdAt }
+    return ''
+}
+
+function Get-BlockerLine {
+    # One rendered PROJECT_STATE blocker line, using the same shape as the
+    # historical inline render. Titles are the committed board text; the
+    # archiver strips volatile forms and never truncates the line itself.
+    param($Task)
+    $reason = if ($Task.blockReason) { [string]$Task.blockReason } else { [string]$Task.failureReason }
+    return "- **$($Task.id)** $($Task.title) - $($Task.status): $reason"
 }
 
 function Write-RenderedMemoryFile {
@@ -7860,9 +7885,40 @@ function Update-Report {
     if ($active.Count) { foreach ($t in $active) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) - $($t.status) ($($t.agent))" ) } }
     else { [void]$statePre.AppendLine("- (none)") }
     [void]$statePre.AppendLine("")
+    # T1130 (#1133): Blocked/Failed entries are a growing historical tail (~70
+    # on the production board). Render them through the same bounded-window +
+    # archive mechanism as milestones: the newest entries that fit the byte
+    # budget stay inline, older/superseded ones move VERBATIM into
+    # .harness/archive/PROJECT_STATE-*.md (lossless, deduped, journalled) and a
+    # one-line pointer appears at the cut. Entries are chronological (sorted by
+    # updatedAt then id) so a repeat report is a no-op: the drop set is stable
+    # and already-archived blocks are never re-appended.
+    $blockerEntries = @()
+    $blockersSorted = @($blockers | Sort-Object @{ Expression = { Get-BlockerSortKey $_ }; Ascending = $true }, @{ Expression = { [string]$_.id }; Ascending = $true })
+    foreach ($t in $blockersSorted) { $blockerEntries += ((Get-BlockerLine $t) + [Environment]::NewLine) }
+    $blockerKeepFrom = 0
+    $blockerDropped = @()
+    $blockerPtr = $null
+    if ($blockerEntries.Count) {
+        # Reserve room for the omission pointer (a fixed-shape sentence) in
+        # addition to the header, so the rendered window + pointer stay inside
+        # the cap. Select-ReportWindow returns the newest contiguous suffix.
+        $blockerPtrMax = "> $($blockerEntries.Count) older/superseded blockers omitted (of $($blockerEntries.Count)); full history: harness.ps1 list/next/report; older blockers in .harness/archive/PROJECT_STATE-*.md."
+        $blockerReserve = Get-TextByteCount ($blockerPtrMax + [Environment]::NewLine)
+        $blockerWindow = Select-ReportWindow -BaseName 'PROJECT_STATE' -PinnedBytes ((Get-TextByteCount $statePre.ToString()) + $blockerReserve) -Entries $blockerEntries
+        $blockerKeepFrom = $blockerWindow.KeepFrom
+        for ($i = 0; $i -lt $blockerKeepFrom; $i++) { $blockerDropped += $blockerEntries[$i] }
+        if ($blockerDropped.Count) {
+            if (Invoke-ArchiveRotation -HarnessDir $harnessDir -BaseName 'PROJECT_STATE' -Blocks $blockerDropped -Index $archiveIndex -Section 'blockers') { $indexChanged = $true }
+            $blockerPtr = "> $($blockerDropped.Count) older/superseded blockers omitted (of $($blockerEntries.Count)); full history: harness.ps1 list/next/report; older blockers in .harness/archive/PROJECT_STATE-*.md."
+        }
+    }
     [void]$statePre.AppendLine("## Blockers / failures")
     [void]$statePre.AppendLine("")
-    if ($blockers.Count) { foreach ($t in $blockers) { [void]$statePre.AppendLine("- **$($t.id)** $($t.title) - $($t.status): $(if ($t.blockReason) { $t.blockReason } else { $t.failureReason })" ) } }
+    if ($blockerEntries.Count) {
+        if ($blockerPtr) { [void]$statePre.AppendLine($blockerPtr) }
+        for ($i = $blockerKeepFrom; $i -lt $blockerEntries.Count; $i++) { [void]$statePre.AppendLine($blockerEntries[$i].TrimEnd("`r", "`n")) }
+    }
     else { [void]$statePre.AppendLine("- (none)") }
     [void]$statePre.AppendLine("")
     [void]$statePre.AppendLine("## Completed milestones")

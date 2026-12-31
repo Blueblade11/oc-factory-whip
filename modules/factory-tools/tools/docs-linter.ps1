@@ -19,6 +19,10 @@
       docs/DECISIONS.md     (canonical decision record)
       docs/investigation/**/DECISIONS.md (canonical investigation decision record)
       orchestration/harness/HARNESS_AUDIT_REPORT.md (canonical audit report)
+      docs/investigation/861-capability-matrix.md (canonical epic #861 deliverable;
+          evidence matrix, archival record by policy - not context-load doc)
+      docs/workflow/worker-model-allocation.md (canonical owner-directive reference
+          doc; is the authoritative policy record, links canonical records at top)
       Additional paths may be skipped with -ExcludePath (repo-relative, '/' separators).
 
     Per-file checks:
@@ -84,7 +88,16 @@ $canonicalExclusions = @(
     # T1140 (#1152): decision-policy enforcement map is the canonical T1097
     # investigation record (evidence-class like .harness/**), not a workflow
     # doc; it is intentionally large and never trimmed.
-    'docs/investigation/decision-policy-enforcement-map.md'
+    'docs/investigation/decision-policy-enforcement-map.md',
+    # T1130 (#1133): canonical reference/deliverable records that are archival
+    # by policy (see docs/DOC_STYLE.md: canonical records are never scanned).
+    # - 861-capability-matrix.md is the epic #861 deliverable (evidence matrix,
+    #   read-only investigation record, 38950B).
+    # - worker-model-allocation.md is the authoritative owner-directive policy
+    #   reference for dispatch-time model routing (linked/guarded by
+    #   tests/docs/worker-model-allocation-doc-tests.ps1).
+    'docs/investigation/861-capability-matrix.md',
+    'docs/workflow/worker-model-allocation.md'
 )
 # Match any docs/investigation/**/DECISIONS.md canonical record too.
 $canonicalDecisionPattern = '^docs/investigation/.+/DECISIONS\.md$'

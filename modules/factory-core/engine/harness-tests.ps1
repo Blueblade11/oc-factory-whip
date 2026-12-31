@@ -4226,6 +4226,61 @@ foreach ($t in $beforeC.tasks) {
 }
 Assert-True 'T313c3 rebuilt board matches the pre-corruption board' ($mismatchC -eq 0)
 
+# ---------------------------------------------------------------- T1130 / #1133: blocker archive (PROJECT_STATE)
+# A board whose Blocked/Failed tail alone exceeds the PROJECT_STATE cap must
+# render <= 12288 bytes: newest blockers stay inline, older/superseded ones
+# move VERBATIM into .harness/archive/PROJECT_STATE-*.md (lossless), a
+# one-line pointer appears at the cut, and a repeat report is a no-op.
+
+function New-T1130BlockerBoard {
+    param([string]$Name, [int]$Count, [int]$ReasonPad = 200)
+    $p = New-TestProject $Name
+    Run-H $p @('init')
+    $st = Get-Content (Join-Path $p '.harness\tasks.json') -Raw | ConvertFrom-Json
+    $list = @()
+    for ($i = 1; $i -le $Count; $i++) {
+        $id = 'B{0:D3}' -f $i
+        $status = if ($i % 2) { 'Blocked' } else { 'Failed' }
+        $reason = if ($i % 2) { 'blocked reason ' + ('b' * $ReasonPad) } else { 'failed reason ' + ('f' * $ReasonPad) }
+        $list += [ordered]@{
+            id = $id; title = ("blocker $id " + ('t' * 90)); status = $status; agent = 'implementer'
+            priority = 3; attempts = 1; maxAttempts = 3; deps = @(); files = @("src/$id.txt")
+            verify = @(1); verification = @(); deliverables = @()
+            blockReason = $(if ($i % 2) { $reason } else { '' })
+            failureReason = $(if ($i % 2) { '' } else { $reason })
+            updatedAt = (Get-Date).ToUniversalTime().AddHours(-200 + $i).ToString('o')
+            createdAt = (Get-Date).ToUniversalTime().AddHours(-300 + $i).ToString('o')
+        }
+    }
+    $st.tasks = $list
+    ($st | ConvertTo-Json -Depth 12) | Set-Content (Join-Path $p '.harness\tasks.json') -Encoding utf8
+    return $p
+}
+
+$pT1130 = New-T1130BlockerBoard -Name 'proj-t1130-blockers' -Count 60
+Assert-Ok 'T1130a report renders on a large blocker board' $pT1130 @('report') 'Report rendered'
+$state1130 = Get-Content (Join-Path $pT1130 '.harness\PROJECT_STATE.md') -Raw
+$state1130Bytes = (Get-Item (Join-Path $pT1130 '.harness\PROJECT_STATE.md')).Length
+Assert-True 'T1130b PROJECT_STATE stays within the 12288-byte cap' ($state1130Bytes -le 12288) "bytes=$state1130Bytes"
+Assert-True 'T1130c live file carries the blocker omission pointer' ($state1130.Contains('older/superseded blockers omitted'))
+$arch1130 = Get-T313ArchiveText $pT1130 'PROJECT_STATE'
+Assert-True 'T1130d archive chunk exists and carries older blockers' ($arch1130.Length -gt 0 -and $arch1130.Contains('blocked reason '))
+$once1130 = $true
+for ($i = 1; $i -le 60; $i++) {
+    $id = 'B{0:D3}' -f $i
+    if ([regex]::Matches(($arch1130 + $state1130), "(?m)^- \*\*$id\*\* ").Count -ne 1) { $once1130 = $false }
+}
+Assert-True 'T1130e every blocker appears exactly once across live + archive' $once1130
+Assert-True 'T1130f newest blocker stays inline, oldest left the window' (($state1130.Contains('- **B060** ')) -and (-not $state1130.Contains('- **B001** ')))
+$blkFiles = @('TASKS', 'DELIVERABLES', 'PROJECT_STATE') | ForEach-Object { Join-Path $pT1130 ".harness\$_.md" }
+Assert-ReportNoOp -Name 'T1130g repeat report is a no-op (normalized content unchanged, live + archive)' -ProjectPath $pT1130 -Files $blkFiles
+
+# Under-cap blocker board: no blocker archiving, entries render inline.
+$pT1130s = New-T1130BlockerBoard -Name 'proj-t1130-small' -Count 2 -ReasonPad 20
+Assert-Ok 'T1130h report renders on a small blocker board' $pT1130s @('report') 'Report rendered'
+$state1130s = Get-Content (Join-Path $pT1130s '.harness\PROJECT_STATE.md') -Raw
+Assert-True 'T1130i small board renders both blockers inline with no pointer' ($state1130s.Contains('- **B001** ') -and $state1130s.Contains('- **B002** ') -and -not $state1130s.Contains('blockers omitted'))
+
 # ---------------------------------------------------------------- T238 / #330: crash-safe verify-batch
 # Scope: harness.ps1 verify-batch + Repair-StateFromJournal replay. ONE journalled
 # call records a whole manifest of stage verdicts (one journal event + one state

@@ -110,9 +110,13 @@ try {
     Write-Md (Join-Path $canon 'docs\DECISIONS.md') $huge
     Write-Md (Join-Path $canon 'docs\investigation\foo\DECISIONS.md') $huge
     Write-Md (Join-Path $canon 'orchestration\harness\HARNESS_AUDIT_REPORT.md') $huge
+    # T1130 (#1133): archival canonical reference/deliverable records.
+    Write-Md (Join-Path $canon 'docs\investigation\861-capability-matrix.md') $huge
+    Write-Md (Join-Path $canon 'docs\workflow\worker-model-allocation.md') $huge
     Write-Md (Join-Path $canon 'docs\ok.md') "# OK`n"
     $r = Invoke-Linter $canon
     Assert 'F1 canonical records skipped, clean doc passes' ($r.Code -eq 0 -and $r.Output -match '1 passed, 0 failed \(1 checked\)') $r.Output
+    Assert 'F2 T1130 archival reference records excluded (capability matrix, worker-model allocation)' ($r.Code -eq 0 -and $r.Output -notmatch '861-capability-matrix|worker-model-allocation') $r.Output
 
     Write-Host 'G. -ExcludePath and -Json'
     $ex = New-Fixture 'exclude'
