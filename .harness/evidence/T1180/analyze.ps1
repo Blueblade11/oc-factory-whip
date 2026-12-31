@@ -1,4 +1,4 @@
-#requires -Version 7
+﻿#requires -Version 7
 # T1180 deterministic audit: worktrees / worktree-* branches created during the swarm wave.
 # Inputs are the captured read-only git outputs in this directory; nothing outside this
 # worktree is touched (no deletion, no pruning, no push).

@@ -1,4 +1,4 @@
-#requires -Version 7
+﻿#requires -Version 7
 # T1180: emit cleanup candidate lists and owner-authorised-only command sheet.
 # Read-only: only reads classification.csv / worktrees.porcelain.txt captured in this dir.
 Set-StrictMode -Version Latest
