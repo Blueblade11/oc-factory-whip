@@ -97,7 +97,8 @@ param(
     [string]$Mode = 'Status',
     [string]$ConfigPath,
     [string]$AdapterPath,
-    [string]$BackupDir
+    [string]$BackupDir,
+    [string]$CooldownRegistryPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -107,6 +108,30 @@ if ([string]::IsNullOrEmpty($ConfigPath)) {
     if ([string]::IsNullOrEmpty($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
     $ConfigPath = Join-Path $homeDir '.config/opencode/opencode.json'
 }
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# This skill lives in three byte-identical layouts: module source
+# (modules/factory-skills/skills/local-remote-toggle), the repo skills tree
+# (skills/local-remote-toggle) and the bootstrap-deployed live tree
+# (~/.config/opencode/skills/local-remote-toggle, where bootstrap has also
+# deployed the shared helper into the sibling tools/ dir from the
+# factory-tools manifest - the live tree has no modules/ layout). Resolve
+# the shared cooldown helper from any of them; first candidate that exists
+# wins, so repo layouts keep resolving the canonical module source. A
+# missing helper fails closed (the writer cannot prove its target is
+# cooldown-safe).
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperCandidates = @(
+        (Join-Path $PSScriptRoot '..\..\..\factory-tools\tools\model-pin-cooldown.ps1'),
+        (Join-Path $PSScriptRoot '..\..\modules\factory-tools\tools\model-pin-cooldown.ps1'),
+        (Join-Path $PSScriptRoot '..\..\tools\model-pin-cooldown.ps1')
+    )
+    $cooldownHelperPath = $cooldownHelperCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $cooldownHelperPath) { throw "cooldown helper not found (looked in: $($cooldownHelperCandidates -join '; '))" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 # Managed model pair; filled from the host adapter (see Read-HostAdapter).
 $script:RemoteModel = $null
@@ -389,6 +414,16 @@ $targetModel = $(if ($targetMode -eq 'Remote') { $script:RemoteModel } else { $s
 
 if ($currentMode -eq $targetMode) {
     Write-Info "no change: already $targetMode (model and agents.orchestrator.model = $targetModel)"
+    exit 0
+}
+
+# Cooldown gate (T1147 / #1274): never switch onto a cooling/exhausted managed
+# model. Skip = warn + exit 0 (deliberate no-op; config untouched).
+if ($script:CooldownGateLoadError) { Fail "cooldown gate unavailable - refusing to write: $($script:CooldownGateLoadError)" }
+$cooldownGate = Invoke-PinCooldownGate -Model $targetModel -RegistryPath $CooldownRegistryPath -ToolName 'toggle-local-remote'
+if ($cooldownGate.Action -eq 'refuse') { Fail $cooldownGate.Message }
+if ($cooldownGate.Action -eq 'skip') {
+    Write-Info "WARN: $($cooldownGate.Message)"
     exit 0
 }
 

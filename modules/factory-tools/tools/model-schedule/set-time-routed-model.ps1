@@ -146,6 +146,7 @@ param(
     [switch]$AtBoundary,
     [int]$BoundaryToleranceSec = 120,
     [string]$BackupDir,
+    [string]$CooldownRegistryPath = '',
     [switch]$Status,
     [switch]$ProbeOnly,
     [switch]$Force,
@@ -155,6 +156,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ReadOnly = [bool]$Status -or [bool]$ProbeOnly
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed (the
+# writer cannot prove its write target is cooldown-safe). The gate is only
+# consulted on the write path; read-only modes (-Status/-ProbeOnly) report.
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot '..\model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 # Multi-agent support (T908/#826 spirit, ported here for T1134 / #1142):
 # -AgentIds accepts a list (entries may be comma-separated). Empty => the
@@ -532,6 +545,19 @@ if ($ReadOnly) {
 
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
     Fail "config not found: $ConfigPath"
+}
+
+# Cooldown gate (T1147 / #1274): never re-pin a cooling/exhausted target
+# (the off-peak/peak schedule must not steer agents back onto a quota-exhausted
+# model; reachability is not quota state).
+if ($script:CooldownGateLoadError) {
+    Fail "cooldown gate unavailable - refusing to write: $($script:CooldownGateLoadError)"
+}
+$cooldownGate = Invoke-PinCooldownGate -Model $targetModel -RegistryPath $CooldownRegistryPath -ToolName 'set-time-routed-model'
+if ($cooldownGate.Action -eq 'refuse') { Fail $cooldownGate.Message }
+if ($cooldownGate.Action -eq 'skip') {
+    Write-Host "[model-schedule] WARN: $($cooldownGate.Message)"
+    exit 0
 }
 
 $read = Read-JsonText $ConfigPath
