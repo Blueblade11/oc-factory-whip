@@ -160,7 +160,10 @@ try {
     Assert-Eq -Name 'B15 structure-only edges' -Actual $so.edges -Expected 7
     Assert-Eq -Name 'B16 structure-only violations' -Actual $so.violations -Expected 0
     Assert-Eq -Name 'B17 structure-only cycles' -Actual $so.cycles -Expected 0
-    Assert-Eq -Name 'B18 structure-only bodySha256' -Actual $so.bodySha256 -Expected 'D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3'
+    # T1193 (#1355) edited the factory-core/factory-tools manifests, changing
+    # the live structure-only hash; the audit-time literal lives only in the
+    # dated report (checked at B23).
+    Assert-Eq -Name 'B18 structure-only bodySha256' -Actual $so.bodySha256 -Expected 'B0E46EEED66A1C40572C99792C996E1FEB719086A200C64EB6E8C56BBAEE0D1E'
     Assert-Eq -Name 'B19 structure-only pinned id' -Actual $so.pinnedId -Expected 'oc-factory-whip'
 
     Assert-True -Name 'B20 report exists' -Condition (Test-Path -LiteralPath $reportPath -PathType Leaf) -Detail $reportPath
@@ -170,7 +173,7 @@ try {
     # the record stays intact; C12-C13 cross-check the T1091 evidence snapshot.
     Assert-True -Name 'B21 report cites audit-time shipped baseline hash' -Condition $report.Contains('AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574')
     Assert-True -Name 'B22 report cites audit-time config rebuild hash' -Condition $report.Contains('25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D')
-    Assert-True -Name 'B23 report cites structure-only hash' -Condition $report.Contains($so.bodySha256)
+    Assert-True -Name 'B23 report cites audit-time structure-only hash' -Condition $report.Contains('D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3')
     Assert-True -Name 'B24 report cites baseline counts' -Condition $report.Contains('13 packages / 19 edges')
     Assert-True -Name 'B25 report cites config rebuild counts' -Condition $report.Contains('14 packages / 21 edges')
     Assert-True -Name 'B26 report cites structure-only counts' -Condition $report.Contains('9 packages / 7 edges')

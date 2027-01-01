@@ -1117,7 +1117,7 @@ Rules for a billable session:
 start, impl-done, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause, resume,
 retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, compact, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 938 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 947 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 

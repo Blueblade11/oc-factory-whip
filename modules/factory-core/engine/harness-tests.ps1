@@ -5845,6 +5845,20 @@ if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'comment') {
   $st.comments = @($st.comments) + ,@{ issue = $num; body = $body }
   Save-State; Write-Output 'ok'; exit 0
 }
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'close') {
+  # T1193 (#1349): engine close-on-complete seam. Records the close call, flips
+  # the issue state to closed and stores the --comment body (if any) as a comment.
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  $issue.state = 'closed'
+  $closeComment = Get-ArgVal '--comment' $Args
+  if ($closeComment) { $st.comments = @($st.comments) + ,@{ issue = $num; body = $closeComment } }
+  $newIssues = @()
+  foreach ($it in @($st.issues)) { if ([int]$it.number -eq $num) { $newIssues += ,$issue } else { $newIssues += ,$it } }
+  $st.issues = $newIssues
+  Save-State; Write-Output 'ok'; exit 0
+}
 if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
   Save-State; (@($st.issues | ForEach-Object { @{ number = [int]$_.number; state = [string]$_.state; title = [string]$_.title } }) | ConvertTo-Json -Depth 10 -Compress); exit 0
 }
@@ -6298,7 +6312,7 @@ else {
     $script:Fail++; $script:Failures += 'T565a'
     Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
 }
-if ($mf565a.engineVersion -eq '2.2.9') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.9' }
+if ($mf565a.engineVersion -eq '2.3.0') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.3.0' }
 else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
 # b: unmapped criterion refused (fail closed), diagnostic names the missing key
 $h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
@@ -7395,6 +7409,108 @@ $t1158c = @($state1158.tasks | Where-Object { $_.id -eq 'T001' })[0]
 Assert-True 'T1158c fresh lease reads LIVE: intruder refused OWNER-CONFLICT, state untouched' (
     $r1158c.Exit -ne 0 -and $r1158c.Err -like '*OWNER-CONFLICT*' -and $t1158c.status -eq 'Ready') (
     "exit=$($r1158c.Exit) err=$($r1158c.Err.Trim()) status=$($t1158c.status)")
+
+# ---------------------------------------------------------------- T1193 / #1349 fail-soft issue close on complete
+# `complete` of an issue-backed task closes the linked GitHub issue with a
+# comment citing task id/status/verification evidence (engine v2.3.0).
+# Fail-soft: a gh close failure only warns - the local completion always
+# stands. -LocalOnlyClaim skips the close entirely. Hermetic: every gh call
+# goes through the T538 mock (issue close seam, T538 mock extended).
+# Warning-stream note (T449g precedent): Write-Warning text may not be
+# captured in-process; in a child process (Invoke-HFile) warnings render as
+# "WARNING: ..." on stdout (.Out). Behavioral contract asserted first.
+Write-Host ''
+Write-Host '--- T1193 fail-soft issue close on complete (issue #1349) ---'
+
+function New-T1193VerifiedIssueTask {
+    # Drives a tracker-backed project to a merge-proven T001 ready to complete
+    # (T907 pattern); returns @{ Proj; Mock } (mock gh seam + state file path).
+    param([string]$Name, [switch]$FailClose)
+    $proj = New-TestProject $Name
+    $failCmds = @()
+    # Specific pattern: the mock matches substrings of the JOINED gh args, and the
+    # propagation comment body carries the note text 'issue close fail-soft ...' -
+    # a bare 'issue close' would force-fail the pre-mutation comment instead.
+    if ($FailClose) { $failCmds = @('issue close 1349') }
+    $mock = New-T538MockGh -Dir $proj -Name "mock-gh-$Name.ps1" -InitialState @{
+        failAll = $false; failCommands = $failCmds; labels = @(); comments = @();
+        issues = @(@{ number = 1349; state = 'open'; title = 'T001: close-on-complete fixture'; assignees = @(); labels = @() });
+        calls = @()
+    }
+    $env:GH_MOCK_STATE = $mock.state
+    Assert-Ok "T1193/$Name init (project tracker configured)" $proj @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+    Assert-Ok "T1193/$Name add linked task" $proj @('add', '-Title', 'close-on-complete fixture', '-Issue', '1349', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Files', 'a.txt') 'T001 ->'
+    $null = Invoke-HInProcess $proj @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock.mock)
+    $null = Invoke-HInProcess $proj @('start', '-Id', 'T001', '-GhExe', $mock.mock)
+    $null = Invoke-HInProcess $proj @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green')
+    for ($s = 1; $s -le 6; $s++) {
+        $null = Invoke-HInProcess $proj @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier', '-GhExe', $mock.mock)
+    }
+    # T925/#847 merge proof so the completion gate passes.
+    $adm = Join-Path $proj ".harness\evidence\admission\T001-$Name"
+    New-Item -ItemType Directory -Force -Path $adm | Out-Null
+    "{""verdict"":""ACCEPT"",""task"":""T001"",""ref"":""$Name"",""reasons"":[]}" | Set-Content -LiteralPath (Join-Path $adm 'record.json') -Encoding utf8
+    return @{ Proj = $proj; Mock = $mock }
+}
+
+# a: successful complete closes the linked issue with a task/status/evidence comment.
+$fx1193a = New-T1193VerifiedIssueTask 't1193-close'
+$r1193a = Invoke-HInProcess $fx1193a.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193a.Mock.mock)
+$st1193a = Read-StateJson (Join-Path $fx1193a.Proj '.harness\tasks.json')
+$t1193a = $st1193a.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193a = Get-Content $fx1193a.Mock.state -Raw | ConvertFrom-Json
+$iss1193a = @($gh1193a.issues | Where-Object { [int]$_.number -eq 1349 })[0]
+$closeCalls1193a = @($gh1193a.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+$closeComment1193a = @($gh1193a.comments | Where-Object { [int]$_.issue -eq 1349 -and [string]$_.body -like '*harness-close:T001*' })
+if ((-not $r1193a.Threw) -and $t1193a.status -eq 'Completed' -and [string]$iss1193a.state -eq 'closed' -and
+    $closeCalls1193a.Count -eq 1 -and $closeComment1193a.Count -ge 1 -and
+    ([string]$closeComment1193a[0].body -like '*task: T001*') -and
+    ([string]$closeComment1193a[0].body -like '*status: Completed*') -and
+    ([string]$closeComment1193a[0].body -like '*verification: stage 1=pass*') -and
+    ($r1193a.Out -like '*issue #1349 closed*')) {
+    $script:Pass++; Write-Host 'PASS  T1193a complete closes the linked issue with task/status/verification evidence comment'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193a'
+    Write-Host "FAIL  T1193a - threw=$($r1193a.Threw) err=$($r1193a.Err) status=$($t1193a.status) issState=$($iss1193a.state) closeCalls=$($closeCalls1193a.Count) comments=$($closeComment1193a.Count) out=$($r1193a.Out)"
+}
+
+# b: gh close failure is fail-soft - completion stands (exit 0, local
+# Completed), the issue stays open, a close attempt was made and the warning
+# rendered (child-process stdout carries "WARNING: ...").
+$fx1193b = New-T1193VerifiedIssueTask 't1193-failsoft' -FailClose
+$r1193b = Invoke-HFile $fx1193b.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193b.Mock.mock)
+$st1193b = Read-StateJson (Join-Path $fx1193b.Proj '.harness\tasks.json')
+$t1193b = $st1193b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193b = Get-Content $fx1193b.Mock.state -Raw | ConvertFrom-Json
+$iss1193b = @($gh1193b.issues | Where-Object { [int]$_.number -eq 1349 })[0]
+$closeCalls1193b = @($gh1193b.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+if ($r1193b.Exit -eq 0 -and $r1193b.Out -like '*T001 -> Completed*' -and $t1193b.status -eq 'Completed' -and
+    $closeCalls1193b.Count -ge 1 -and [string]$iss1193b.state -eq 'open' -and
+    $r1193b.Out -like '*issue close #1349 FAILED*') {
+    $script:Pass++; Write-Host 'PASS  T1193b gh close failure is fail-soft: completion stands, warning emitted, issue stays open'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193b'
+    Write-Host "FAIL  T1193b - exit=$($r1193b.Exit) status=$($t1193b.status) issState=$($iss1193b.state) closeCalls=$($closeCalls1193b.Count) out=$($r1193b.Out) err=$($r1193b.Err)"
+}
+
+# c: -LocalOnlyClaim skips the close (warns); no close call reaches gh at all.
+$fx1193c = New-T1193VerifiedIssueTask 't1193-localonly'
+$r1193c = Invoke-HFile $fx1193c.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193c.Mock.mock, '-LocalOnlyClaim')
+$st1193c = Read-StateJson (Join-Path $fx1193c.Proj '.harness\tasks.json')
+$t1193c = $st1193c.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193c = Get-Content $fx1193c.Mock.state -Raw | ConvertFrom-Json
+$closeCalls1193c = @($gh1193c.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+if ($r1193c.Exit -eq 0 -and $t1193c.status -eq 'Completed' -and $closeCalls1193c.Count -eq 0 -and
+    $r1193c.Out -like '*issue close SKIPPED*') {
+    $script:Pass++; Write-Host 'PASS  T1193c -LocalOnlyClaim skips the issue close (warns, completion stays local)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193c'
+    Write-Host "FAIL  T1193c - exit=$($r1193c.Exit) status=$($t1193c.status) closeCalls=$($closeCalls1193c.Count) out=$($r1193c.Out) err=$($r1193c.Err)"
+}
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
 
 # ============================== T980 (issue #945): linked-worktree board-write guard
 # Board-mutating verbs refuse fail-closed when -Project resolves to a linked git
