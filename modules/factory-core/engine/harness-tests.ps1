@@ -3814,7 +3814,9 @@ Copy-Item -Recurse -LiteralPath (Join-Path $main2 '.harness') -Destination (Join
 $evDir2 = Join-Path $wt2 '.harness\evidence\T001'
 New-Item -ItemType Directory -Force -Path $evDir2 | Out-Null
 Set-Content (Join-Path $evDir2 'summary.md') '# from wt' -Encoding utf8
-Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+# T980 (#945): board writes from a linked worktree are refused fail-closed unless
+# -AllowLinkedWorktree is passed; this case deliberately writes the worktree mirror.
+Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok','-AllowLinkedWorktree') | Out-Null
 $mainEv2 = Join-Path $main2 '.harness\evidence\T001\summary.md'
 Assert-True 'T234 impl-done from worktree collects to main' (Test-Path -LiteralPath $mainEv2)
 $null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'remove', $wt2, '--force')
@@ -7393,6 +7395,81 @@ $t1158c = @($state1158.tasks | Where-Object { $_.id -eq 'T001' })[0]
 Assert-True 'T1158c fresh lease reads LIVE: intruder refused OWNER-CONFLICT, state untouched' (
     $r1158c.Exit -ne 0 -and $r1158c.Err -like '*OWNER-CONFLICT*' -and $t1158c.status -eq 'Ready') (
     "exit=$($r1158c.Exit) err=$($r1158c.Err.Trim()) status=$($t1158c.status)")
+
+# ============================== T980 (issue #945): linked-worktree board-write guard
+# Board-mutating verbs refuse fail-closed when -Project resolves to a linked git
+# worktree (.git is a `gitdir:` file pointer, so .harness there is a stale mirror)
+# unless -AllowLinkedWorktree is passed; read-only verbs stay allowed; the primary
+# checkout is unaffected. Fixture: hermetic temp git repo + linked worktree.
+Write-Host '--- T980: linked-worktree board-write guard'
+$main980 = New-TestProject 't980-main'
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('init', '-q')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('config', 'user.email', 'test@test.local')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('config', 'user.name', 'test')
+Set-Content -LiteralPath (Join-Path $main980 'a.txt') -Value 'x' -Encoding utf8
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('add', 'a.txt')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('commit', '-q', '-m', 'init')
+Run-H $main980 @('init') | Out-Null
+Run-H $main980 @('add', '-Id', 'T001', '-Title', 'main task', '-Files', 'a.txt', '-NoIssueCheck') | Out-Null
+$wt980 = Join-Path $script:TmpRoot 't980-wt'
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('worktree', 'add', '-q', '-b', 'wt-t980', $wt980, 'HEAD')
+$wtDotGit = Join-Path $wt980 '.git'
+Assert-True 'T980a fixture worktree has a .git gitdir: file pointer' ((Test-Path -LiteralPath $wtDotGit -PathType Leaf) -and ((Get-Content -LiteralPath $wtDotGit -Raw) -match 'gitdir:'))
+
+# a: init refused on linked worktree without flag; nothing written
+$r980a = Invoke-HInProcess $wt980 @('init')
+Assert-True 'T980b init on linked worktree refused fail-closed without flag' (
+    $r980a.Threw -and $r980a.Err -like '*LINKED-WORKTREE REFUSED*' -and $r980a.Err -like '*primary checkout*' -and $r980a.Err -like '*-AllowLinkedWorktree*') "threw=$($r980a.Threw) err=$($r980a.Err)"
+Assert-True 'T980b2 refused init left no .harness mirror in the worktree' (-not (Test-Path -LiteralPath (Join-Path $wt980 '.harness')))
+
+# b: init allowed with the explicit escape flag
+$r980c = Invoke-HInProcess $wt980 @('init', '-AllowLinkedWorktree')
+Assert-True 'T980c init on linked worktree allowed with -AllowLinkedWorktree' (
+    (-not $r980c.Threw) -and (Test-Path -LiteralPath (Join-Path $wt980 '.harness\tasks.json')) -and (Test-Path -LiteralPath (Join-Path $main980 '.harness\tasks.json'))) "threw=$($r980c.Threw) err=$($r980c.Err)"
+
+# c: add refused without flag; worktree mirror untouched
+$r980d = Invoke-HInProcess $wt980 @('add', '-Title', 'wt task', '-Files', 'a.txt', '-NoIssueCheck')
+$wt980State = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+Assert-True 'T980d add on linked worktree refused without flag (mirror unchanged)' (
+    $r980d.Threw -and $r980d.Err -like '*LINKED-WORKTREE REFUSED*' -and $r980d.Err -like '*primary checkout*' -and @($wt980State.tasks).Count -eq 0) "threw=$($r980d.Threw) err=$($r980d.Err) tasks=$(@($wt980State.tasks).Count)"
+
+# d: add + claim allowed with flag -> explicit linked-worktree write, primary untouched
+$r980e = Invoke-HInProcess $wt980 @('add', '-Title', 'wt task', '-Files', 'a.txt', '-NoIssueCheck', '-AllowLinkedWorktree')
+$wt980State2 = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+$main980State = Read-StateJson (Join-Path $main980 '.harness\tasks.json')
+Assert-True 'T980e add on linked worktree allowed with -AllowLinkedWorktree (writes worktree mirror only)' (
+    (-not $r980e.Threw) -and @($wt980State2.tasks).Count -eq 1 -and @($main980State.tasks | Where-Object { $_.title -eq 'wt task' }).Count -eq 0) "threw=$($r980e.Threw) err=$($r980e.Err) wtTasks=$(@($wt980State2.tasks).Count)"
+$r980f = Invoke-HInProcess $wt980 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Assert-True 'T980f claim on linked worktree refused without flag' (
+    $r980f.Threw -and $r980f.Err -like '*LINKED-WORKTREE REFUSED*') "threw=$($r980f.Threw) err=$($r980f.Err)"
+$r980g = Invoke-HInProcess $wt980 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-AllowLinkedWorktree')
+$wt980State3 = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+$t980g = @($wt980State3.tasks | Where-Object { $_.id -eq 'T001' })[0]
+Assert-True 'T980g claim on linked worktree allowed with -AllowLinkedWorktree' (
+    (-not $r980g.Threw) -and $t980g.status -eq 'Assigned') "threw=$($r980g.Threw) err=$($r980g.Err) status=$($t980g.status)"
+
+# e: read-only verbs stay allowed on the linked worktree without the flag
+$r980h = Invoke-HInProcess $wt980 @('list')
+$r980i = Invoke-HInProcess $wt980 @('owner', '-Action', 'status')
+$r980j = Invoke-HInProcess $wt980 @('stats')
+$r980k = Invoke-HInProcess $main980 @('list')
+Assert-True 'T980h read-only verbs allowed on linked worktree without flag' (
+    (-not $r980h.Threw) -and (-not $r980i.Threw) -and (-not $r980j.Threw)) "list=$($r980h.Threw)/$($r980h.Err) owner=$($r980i.Threw)/$($r980i.Err) stats=$($r980j.Threw)/$($r980j.Err)"
+Assert-True 'T980i read-only list on primary checkout unaffected' (-not $r980k.Threw) "threw=$($r980k.Threw) err=$($r980k.Err)"
+
+# f: owner lease mutation on the linked worktree is refused without flag
+$r980l = Invoke-HInProcess $wt980 @('owner', '-Action', 'acquire', '-SessionID', 't980-guard')
+Assert-True 'T980j owner acquire on linked worktree refused without flag' (
+    $r980l.Threw -and $r980l.Err -like '*LINKED-WORKTREE REFUSED*') "threw=$($r980l.Threw) err=$($r980l.Err)"
+
+# g: primary checkout mutation stays allowed without the flag
+$r980m = Invoke-HInProcess $main980 @('add', '-Title', 'primary extra', '-Files', 'b.txt', '-NoIssueCheck')
+Assert-True 'T980k primary checkout mutation allowed without flag' (-not $r980m.Threw) "threw=$($r980m.Threw) err=$($r980m.Err)"
+
+# h: help output documents the guard + escape flag
+$help980 = & $script:Harness help -Project $main980 2>&1 | Out-String
+Assert-True 'T980l help documents -AllowLinkedWorktree + linked-worktree guard' ($help980 -like '*AllowLinkedWorktree*' -and $help980 -like '*Linked-worktree board guard*')
+# ============================== end T980 =====================================
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
