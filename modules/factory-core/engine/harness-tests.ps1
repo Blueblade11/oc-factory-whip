@@ -6650,6 +6650,103 @@ if (-not (Test-Path -LiteralPath $owner569)) {
 Assert-Ok 'T569f5 mutation after release re-acquires automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
 
 # ============================== end T569 =====================================
+
+# ============================== T1208 (issue #1208): owner lease IDLE TTL ====
+# The lease is an IDLE time slice: it expires 3 minutes (new default) after the
+# holder's LAST harness write - every mutating verb renews the heartbeat stamp
+# (the idle stamp) atomically, so no separate heartbeat call is required. An
+# idle holder past the window is auto-taken-over by the next mutation of ANY
+# session (no explicit release/handoff); a LIVE lease (heartbeat inside the
+# window) is never force-handed off (D-248): a different session's mutation
+# throws OWNER-CONFLICT BEFORE any state change.
+Write-Host '--- T1208: owner lease idle TTL (3-min default)'
+$p1208 = New-TestProject 't1208'
+Run-H $p1208 @('init')
+$owner1208 = Join-Path $p1208 '.harness\owner.json'
+$journal1208 = Join-Path $p1208 '.harness\journal.jsonl'
+
+function Set-OwnerHeartbeatAge {
+    # Backdate the lease heartbeat to approximate N minutes of idle. The pid is
+    # left untouched on purpose: a live pid does NOT protect an idle-stale
+    # lease - the idle stamp (heartbeatAt) is the liveness signal (T500/T1208).
+    param([int]$MinutesAgo)
+    $ownTmp = Get-Content $owner1208 -Raw | ConvertFrom-Json
+    # T1158 (#1297) convention: source UTC from [DateTime]::UtcNow directly
+    # (host-tz-independent); the engine's Kind-independent readers parse the
+    # 'Z'-suffixed stamp without host-tz drift.
+    $ownTmp.heartbeatAt = [DateTime]::UtcNow.AddMinutes(-$MinutesAgo).ToString('o')
+    $ownTmp | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $owner1208 -Encoding utf8
+}
+
+# a: holder A idles past the 3-min window -> session B's mutation auto-acquires
+$r1208a0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 base', '-Files', 'src/t1208-base.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+Set-OwnerHeartbeatAge 5   # idle 5 min > 3-min default window => expired
+$r1208a = Invoke-HFile $p1208 @('add', '-Title', 't1208 takeover', '-Files', 'src/t1208-takeover.txt', '-NoIssueCheck', '-SessionID', 't1208-beta')
+$ownA = $null
+try { $ownA = Get-Content $owner1208 -Raw | ConvertFrom-Json } catch { }
+$jrnlA = if (Test-Path -LiteralPath $journal1208) { Get-Content $journal1208 -Raw } else { '' }
+if ($r1208a0.Exit -eq 0 -and $r1208a.Exit -eq 0 -and $null -ne $ownA -and $ownA.sessionID -eq 't1208-beta' `
+        -and $jrnlA -match 'owner-acquire' -and $jrnlA -match "sessionID='t1208-beta'" -and $jrnlA -match 'source=auto' -and $jrnlA -match 'previous=''stale:') {
+    $script:Pass++; Write-Host 'PASS  T1208a idle-expired lease auto-acquired by a different session (journalled)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208a'
+    Write-Host "FAIL  T1208a - exit0=$($r1208a0.Exit) exitA=$($r1208a.Exit) owner=$($ownA | ConvertTo-Json -Compress) errA=$($r1208a.Err.Trim())"
+}
+
+# b/c: holder A's own mutation renews the idle stamp; a different session is
+# then refused OWNER-CONFLICT BEFORE any state change (live lease, D-248).
+Set-OwnerHeartbeatAge 5   # expire again so alpha can re-acquire cleanly
+$r1208b0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha re-acquire', '-Files', 'src/t1208-alpha2.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+$ownB1 = Get-Content $owner1208 -Raw | ConvertFrom-Json
+$hbB1 = [string]$ownB1.heartbeatAt
+Start-Sleep -Milliseconds 1100   # ISO timestamps have 100ns ticks; ensure an observable bump
+$r1208b1 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha renew', '-Files', 'src/t1208-alpha3.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+$ownB2 = Get-Content $owner1208 -Raw | ConvertFrom-Json
+if ($r1208b0.Exit -eq 0 -and $r1208b1.Exit -eq 0 -and $ownB1.sessionID -eq 't1208-alpha' `
+        -and $ownB2.sessionID -eq 't1208-alpha' -and $ownB2.heartbeatAt -gt $hbB1) {
+    $script:Pass++; Write-Host 'PASS  T1208b holder mutation renews the idle stamp (heartbeat bumped, owner unchanged)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208b'
+    Write-Host "FAIL  T1208b - exit0=$($r1208b0.Exit) exit1=$($r1208b1.Exit) sid=$($ownB2.sessionID) hb1=$hbB1 hb2=$($ownB2.heartbeatAt)"
+}
+# c: live holder (stamp inside the 3-min window) -> different session refused
+# BEFORE any state change; owner.json untouched by the refusal.
+$r1208c = Invoke-HFile $p1208 @('block', '-Id', 'T001', '-Reason', 't1208 intruder', '-SessionID', 't1208-beta')
+$state1208c = Read-StateJson (Join-Path $p1208 '.harness\tasks.json')
+$t1208c = @($state1208c.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$ownC = Get-Content $owner1208 -Raw | ConvertFrom-Json
+if ($r1208c.Exit -ne 0 -and $r1208c.Err -like '*OWNER-CONFLICT*' -and $t1208c.status -eq 'Ready' -and $ownC.sessionID -eq 't1208-alpha') {
+    $script:Pass++; Write-Host 'PASS  T1208c live holder refused OWNER-CONFLICT before state change (no force handoff)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208c'
+    Write-Host "FAIL  T1208c - exit=$($r1208c.Exit) err=$($r1208c.Err.Trim()) status=$($t1208c.status) owner=$($ownC.sessionID)"
+}
+
+# d: owner status reports the new idle-TTL fields (default window + idle stamp age)
+$r1208d = Invoke-HFile $p1208 @('owner', '-Action', 'status')
+if ($r1208d.Exit -eq 0 -and $r1208d.Out -match 'owner\.ttlMinutes=3' -and $r1208d.Out -match 'owner\.idleMinutes=[0-9]' -and $r1208d.Out -match 'idle') {
+    $script:Pass++; Write-Host 'PASS  T1208d owner status reports ttlMinutes=3 + idleMinutes + idle reason'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208d'
+    Write-Host "FAIL  T1208d - exit=$($r1208d.Exit) out=$($r1208d.Out.Trim())"
+}
+
+# e: sub-1 TTL is clamped to 1 (operational knob; no throw) AND the clamp
+# warns - T1192/D2: the warning fires at the SINGLE script-scope clamp point
+# (the former duplicate clamp inside Invoke-OwnerCommand was dead code).
+$r1208e = Invoke-HFile $p1208 @('owner', '-Action', 'status', '-OwnerTtlMinutes', '0')
+if ($r1208e.Exit -eq 0 -and $r1208e.Out -match 'owner\.ttlMinutes=1' -and $r1208e.Out -match 'clamped to 1 minute') {
+    $script:Pass++; Write-Host 'PASS  T1208e -OwnerTtlMinutes 0 clamped to 1 with warning (no throw)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208e'
+    Write-Host "FAIL  T1208e - exit=$($r1208e.Exit) out=$($r1208e.Out.Trim()) err=$($r1208e.Err.Trim())"
+}
+# ============================== end T1208 ===================================
 # ---------------------------------------------------------------- T925 / #847 complete merge-proof gate
 # Completion of an issue-backed task requires merge proof (ACCEPT admission
 # record, 'merge'/'merge-admission' ACCEPT journal event) or an explicit no-PR

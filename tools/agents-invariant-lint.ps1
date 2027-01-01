@@ -140,8 +140,11 @@ $required = @(
     @{ id = 'I5'; name = 'new project registered; Defender never stopped/disabled'; patterns = @('projects\.json', 'session\.move', 'Never stop/disable Defender services', 'windows-defender-guidance\.md') },
     @{ id = 'I6'; name = 'host safety overlays never deleted or weakened'; patterns = @('Host safety overlays', 'never delete or weaken an active overlay') },
     @{ id = 'I7'; name = 'owner lease; OWNER-CONFLICT stand down; gate never bypassed'; patterns = @('Owner lease', 'OPENCODE_SESSION_ID', 'owner -Action status', 'OWNER-CONFLICT', 'stand down', 'never bypassed') },
-    # I8: lease-contention zero-token-idle rule (T1028 / #991, owner directive 2026-12-30).
-    @{ id = 'I8'; name = 'lease contention: zero-token idle until holder announces release; never re-acquire a live lease'; patterns = @('Lease contention', 'zero-token idle', 'no polling, no dispatches, no turns', 'Never re-acquire a lease the holder has not released', 'D-248', 'explicit release announcement') },
+    # I8: lease-contention zero-token-idle rule (T1028 / #991, owner directive
+    # 2026-12-30) + idle-TTL semantics (T1192/D1, issue #1208): the lease is an
+    # idle time slice - wake-up is the release announcement OR idle expiry, and
+    # idle expiry auto-acquires; a LIVE lease is still never force-handed off.
+    @{ id = 'I8'; name = 'lease contention idle TTL: zero-token idle until release announcement or idle expiry; never re-acquire a live lease'; patterns = @('Lease contention', 'idle TTL', 'zero-token idle', 'no polling, no dispatches, no turns', 'Never re-acquire a lease the holder has not released', 'D-248', 'explicit release announcement', 'idle expiry', 'auto-acquires') },
     @{ id = 'L1'; name = 'loop: independent verifier; no self-verify/bypass; report'; patterns = @('independent `verifier`', 'no self-verify/bypass', 'harness\.ps1 report') }
 )
 foreach ($rule in $required) {
