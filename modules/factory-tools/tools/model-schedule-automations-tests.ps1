@@ -20,12 +20,20 @@
           switcher, no -ScheduleOwnedOnly) -> DRIFT with exact finding codes
       T07 -Audit missing automation -> DRIFT missing-automation
       T08 -Audit wrong trigger/status/agentIds/AtBoundary -> DRIFT findings
+          (status tampered on the reconcile cron: 'paused' is only an accepted
+          steady state for atBoundary crons)
       T09 -Audit unexpected active duplicate referencing model schedule -> DRIFT
       T10 -Audit -Json single parseable JSON object; human emits AUDIT_JSON
       T11 read-only: inventory + spec bytes unchanged after audit
       T12 tampered spec peak target -> DRIFT peak-target-drift; malformed spec
           JSON -> exit 2
       T13 -Audit without -InventoryPath -> exit 2
+      T14 -Audit live-shaped inventory (T1164/#1306 drift class): the spec
+          carries the live ids/names; paused boundary crons + active reconcile
+          with canonical commands -> PASS with zero findings
+      T15 -Audit fixtures with mutated ids -> DRIFT: recreated id+name on the
+          active reconcile -> missing-automation + unexpected-model-schedule-
+          automation; id-only drift on a paused boundary cron -> id-mismatch
 
     Exit code 0 = all pass, 1 = at least one failure.
 #>
@@ -104,6 +112,31 @@ function New-ConformantInventory {
     $items = @()
     foreach ($c in @($spec.crons)) {
         $items += (New-Automation -Id ([string]$c.id) -Name ([string]$c.name) -Cron ([string]$c.cron) -Command (Get-Canonical -Cron $c))
+    }
+    return $items
+}
+
+function New-LiveShapeItems {
+    # The live model-schedule block as of 2027-01-01 (issue #1306 table): the
+    # ids/names below are the LIVE ones and the spec must carry exactly these
+    # (T1164/#1306 stale-id drift class). Both boundary crons sit paused between
+    # quota windows and the weekend reconcile cron is active. Commands are the
+    # canonical spec commands - the shape the live block has after the T1164
+    # repoint. Spec cron order is the contract order, so index alignment holds.
+    $liveIds = @(
+        'aut_2ccdb5c7b001IrIuvMkCijBXB0',
+        'aut_2ccdb5c7e001BddfGscbGgmLca',
+        'aut_2ccdb5c80001zbu87SirXsBx2u'
+    )
+    $liveNames = @(
+        'Model Schedule boundary 00:59Z/05:59Z Mon-Fri UTC',
+        'Model Schedule boundary 04:01Z/10:01Z Mon-Fri UTC',
+        'Model Schedule Weekend Reconcile 19:00Z Sat+Sun UTC'
+    )
+    $items = @()
+    for ($i = 0; $i -lt $liveIds.Count; $i++) {
+        $status = $(if ($i -lt 2) { 'paused' } else { 'active' })
+        $items += (New-Automation -Id $liveIds[$i] -Name $liveNames[$i] -Cron ([string]$spec.crons[$i].cron) -Command (Get-Canonical -Cron $spec.crons[$i]) -Status $status)
     }
     return $items
 }
@@ -219,8 +252,10 @@ try {
     $tampered = @()
     $conformant = New-ConformantInventory
     for ($i = 0; $i -lt $conformant.Count; $i++) { $tampered += $conformant[$i] }
-    $tampered[0].status = 'paused'
     $tampered[0].trigger.cron = '59 1,5 * * 1-5'
+    # 'paused' is an accepted steady state for boundary (atBoundary) crons, so
+    # tamper the status on the reconcile cron instead (T1164/#1306).
+    $tampered[2].status = 'paused'
     $tampered[1].action.command = (Get-Canonical -Cron $spec.crons[1]).Replace([string]$spec.agentIds, 'time-routed')
     $tampered[2].action.command = ((Get-Canonical -Cron $spec.crons[2]).Replace(' -ScheduleOwnedOnly', '')) + ' -AtBoundary'
     $tamperInv = Write-Inventory -Name 'tampered.json' -Items $tampered
@@ -282,6 +317,57 @@ try {
     Write-Host 'T13 -Audit without -InventoryPath -> exit 2'
     $res = Invoke-Tool @('-Audit', '-RepoRoot', $repoRoot)
     Assert 'T13 exit 2' ($res.Exit -eq 2) "exit=$($res.Exit)"
+
+    # ---- T14 live-shaped inventory (T1164 / #1306 drift class) --------------
+    Write-Host 'T14 -Audit live-shaped inventory (paused boundary crons) -> PASS'
+    $liveItems = New-LiveShapeItems
+    Assert 'T14 live fixture has 3 entries' ($liveItems.Count -eq 3) "count=$($liveItems.Count)"
+    $specIds14 = @($spec.crons | ForEach-Object { [string]$_.id })
+    $specNames14 = @($spec.crons | ForEach-Object { [string]$_.name })
+    Assert 'T14 spec carries the live ids' (($specIds14 -join '|') -ceq (($liveItems | ForEach-Object { [string]$_.id }) -join '|')) "spec ids=$($specIds14 -join ',')"
+    Assert 'T14 spec carries the live names' (($specNames14 -join '|') -ceq (($liveItems | ForEach-Object { [string]$_.name }) -join '|')) "spec names=$($specNames14 -join ',')"
+    $liveInv = Write-Inventory -Name 'live-shape.json' -Items $liveItems -AsObject
+    $res = Invoke-Tool @('-Audit', '-InventoryPath', $liveInv, '-RepoRoot', $repoRoot, '-Json')
+    Assert 'T14 exit 0' ($res.Exit -eq 0) "exit=$($res.Exit) out=$($res.Out) err=$($res.Err)"
+    $t14 = $null
+    try { $t14 = $res.Out.Trim() | ConvertFrom-Json } catch { $t14 = $null }
+    Assert 'T14 verdict PASS' ($null -ne $t14 -and $t14.verdict -eq 'PASS') "out=$($res.Out)"
+    $codes14 = @()
+    if ($null -ne $t14) { $codes14 = @($t14.findings | ForEach-Object { [string]$_.code }) }
+    Assert 'T14 zero findings (paused boundary crons accepted)' ($codes14.Count -eq 0) "codes=$($codes14 -join ',')"
+
+    # ---- T15 mutated ids (recreated live block drift class) -----------------
+    Write-Host 'T15 -Audit mutated-id fixtures -> DRIFT'
+    # Scenario A: the active reconcile entry is "recreated" with a new id+name
+    # (exactly what happened live before #1306): the spec entry goes missing and
+    # the orphan becomes an unexpected active model-schedule automation.
+    $mutA = New-LiveShapeItems
+    $mutA[2].id = 'aut_2ccdb5c80001recreated00001'
+    $mutA[2].name = 'Model Schedule Weekend Reconcile 19:00Z Sat+Sun UTC (recreated)'
+    $mutAInv = Write-Inventory -Name 'mutated-recreated.json' -Items $mutA
+    $res = Invoke-Tool @('-Audit', '-InventoryPath', $mutAInv, '-RepoRoot', $repoRoot, '-Json')
+    Assert 'T15a exit 1' ($res.Exit -eq 1) "exit=$($res.Exit) out=$($res.Out)"
+    $t15a = $null
+    try { $t15a = $res.Out.Trim() | ConvertFrom-Json } catch { $t15a = $null }
+    $codes15a = @()
+    if ($null -ne $t15a) { $codes15a = @($t15a.findings | ForEach-Object { [string]$_.code }) }
+    Assert 'T15a missing-automation finding' ($codes15a -contains 'missing-automation') "codes=$($codes15a -join ',')"
+    Assert 'T15a unexpected-model-schedule-automation finding' ($codes15a -contains 'unexpected-model-schedule-automation') "codes=$($codes15a -join ',')"
+    Assert 'T15a exactly the two drift findings' ($codes15a.Count -eq 2) "codes=$($codes15a -join ',')"
+    # Scenario B: id-only drift on a paused boundary cron (name unchanged): the
+    # name fallback locates the live entry and reports id-mismatch, never
+    # missing-automation.
+    $mutB = New-LiveShapeItems
+    $mutB[0].id = 'aut_2ccdb5c7b001staleid000001'
+    $mutBInv = Write-Inventory -Name 'mutated-id-only.json' -Items $mutB
+    $res = Invoke-Tool @('-Audit', '-InventoryPath', $mutBInv, '-RepoRoot', $repoRoot, '-Json')
+    Assert 'T15b exit 1' ($res.Exit -eq 1) "exit=$($res.Exit) out=$($res.Out)"
+    $t15b = $null
+    try { $t15b = $res.Out.Trim() | ConvertFrom-Json } catch { $t15b = $null }
+    $codes15b = @()
+    if ($null -ne $t15b) { $codes15b = @($t15b.findings | ForEach-Object { [string]$_.code }) }
+    Assert 'T15b id-mismatch finding' ($codes15b -contains 'id-mismatch') "codes=$($codes15b -join ',')"
+    Assert 'T15b no missing-automation (name fallback matched)' (-not ($codes15b -contains 'missing-automation')) "codes=$($codes15b -join ',')"
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
