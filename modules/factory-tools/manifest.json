@@ -132,9 +132,14 @@
                       "sha256":  "2382446C0D9C10FAAD04F622479AE49575269420C345E4EF7000A923A6DEE045"
                   },
                   {
+                      "src":  "tools/factory-modules-tests.ps1",
+                      "dest":  "tools/factory-modules-tests.ps1",
+                      "sha256":  "C26C8FD00B5FE2759C0A55D2C9E375A310CE4D52A17A1D4417E31048E079F14B"
+                  },
+                  {
                       "src":  "tools/factory-modules.ps1",
                       "dest":  "tools/factory-modules.ps1",
-                      "sha256":  "2B08FE237FB0E6A7DC5A0D4AD62632FF8679CABB90A6B9CF307825B446AC5B2E"
+                      "sha256":  "4A41CA4C0FADB04C3E2DB2D9F4985B3DA2C390FD42F71D9489025FCCAD76EDED"
                   },
                   {
                       "src":  "tools/factory-project-tests.ps1",
@@ -384,7 +389,7 @@
                   {
                       "src":  "tools/pdg-backfill-audit-tests.ps1",
                       "dest":  "tools/pdg-backfill-audit-tests.ps1",
-                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                      "sha256":  "F6F8D82514ACEF713922E8FC896B5284CE6E8E019D99CCF838C48E39A828A7DB"
                   },
                   {
                       "src":  "tools/perry-fallback-tests.ps1",
