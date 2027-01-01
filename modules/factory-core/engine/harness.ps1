@@ -176,7 +176,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:HarnessVersion = 1        # state-schema version (tasks.json `version`; bumped only by migrations)
-$script:EngineVersion = '2.2.9'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done; 2.2.8 = T566 (issue #735) failure-classification enforcement: clean-base verdict gate at impl-done + classified non-regression verify kinds; 2.2.9 = T569 (issue #748) default-on owner lease: session identity from -SessionID/$env:OPENCODE_SESSION_ID + auto-acquire/heartbeat on board mutation
+$script:EngineVersion = '2.3.0'   # engine version (C001): 2.x = hardening era (lock/pause/checkpoint/telemetry); 2.2 adds issue-map (issue #66, D-013); 2.2.1 = F008 (issue #90); 2.2.2 = I85 integration (issue #85); 2.2.3 = T032 (issue #84); 2.2.4 = T074 (issue #158) verifier independence; 2.2.5 = T076 (issue #168) depth-2 delegation + global active-agent budget; 2.2.6 = T564 (issue #727) merge-admission post-Verified handoff repair path; 2.2.7 = T565 (issue #731) acceptance-criteria-to-artifact checklist gate at impl-done; 2.2.8 = T566 (issue #735) failure-classification enforcement: clean-base verdict gate at impl-done + classified non-regression verify kinds; 2.2.9 = T569 (issue #748) default-on owner lease: session identity from -SessionID/$env:OPENCODE_SESSION_ID + auto-acquire/heartbeat on board mutation; 2.3.0 = T1193 (issue #1349) fail-soft GitHub issue close on complete + tools/issue-close-sweep.ps1 batch path
 # T566 (issue #735): failure kinds that classify a verification failure as NOT
 # caused by the task (non-regression). Engine contract (enforced, not prose):
 # each requires -Evidence pointing at the documented clean-base control verdict
@@ -2755,10 +2755,86 @@ function Set-GitHubIssueStatus {
         "- note: $Note"
         "- repo: $repo"
         ''
-        '_Propagated by harness.ps1 (GitHub source-of-truth mode; issue not auto-closed)._'
+        '_Propagated by harness.ps1 (GitHub source-of-truth mode)._'
     ) -join "`n"
     $commentResult = Set-GitHubIssueCommentMarker -Repo $repo -IssueNumber $issueNum -Marker $marker -Body $body
     return @{ propagated = $true; repo = $repo; issue = $issueNum; status = $Status; label = $desired; removed = $toRemove; comment = $commentResult.action }
+}
+
+function Close-TaskGitHubIssue {
+    # T1193 (#1349): fail-soft GitHub issue close on a successful `complete`.
+    # Fires only for issue-backed tasks (tracker/issueRepo resolvable) outside
+    # -LocalOnlyClaim. The linked issue is closed with a comment citing task
+    # id/status/verification evidence. NEVER blocks completion: a missing gh or
+    # any gh failure only warns and the local completion stands (the completed
+    # task is the record); tools/issue-close-sweep.ps1 is the batch/backfill
+    # path for misses. Already-closed issues are a no-op, not an error.
+    param([string]$ProjectPath, [object]$Task, [string]$Status = 'Completed')
+    if ($script:LocalOnlyClaim) {
+        Write-Warning "T1193/#1349: -LocalOnlyClaim bypass active for '$($Task.id)' - GitHub issue close SKIPPED."
+        return @{ closed = $false; reason = 'local-only' }
+    }
+    $issueNum = Resolve-TaskIssueNumber -Task $Task
+    if ($issueNum -le 0) { return @{ closed = $false; reason = 'no-issue' } }
+    $backed = Test-IsTaskIssueBacked -ProjectPath $ProjectPath -Task $Task
+    if (-not $backed) { return @{ closed = $false; reason = 'not-issue-backed' } }
+    $repo = Resolve-TaskIssueRepo -ProjectPath $ProjectPath -Task $Task
+    if (-not $repo) {
+        Write-Warning "T1193/#1349: task '$($Task.id)' issue #$issueNum has no resolvable repo - close SKIPPED."
+        return @{ closed = $false; reason = 'no-repo' }
+    }
+    # Evidence digest cited on the close comment (deterministic order; both task
+    # shapes - OrderedHashtable on PS7+ and PSCustomObject - read via Get-TaskField).
+    $ts = Get-UtcNowStamp
+    $verif = @()
+    foreach ($v in @(Get-TaskField -Task $Task -Name 'verification')) {
+        if ($null -eq $v) { continue }
+        $vr = [string](Get-TaskField -Task $v -Name 'result')
+        if ($vr -notin @('pass', 'skip')) { continue }
+        $vs = Get-TaskField -Task $v -Name 'stage'
+        $verif += "stage $vs=$vr"
+    }
+    $deliverables = @()
+    foreach ($d in @(Get-TaskField -Task $Task -Name 'deliverables')) {
+        if ($d) { $deliverables += [string]$d }
+    }
+    $notes = [string](Get-TaskField -Task $Task -Name 'notes')
+    $lines = New-Object System.Collections.Generic.List[string]
+    [void]$lines.Add("<!-- harness-close:$($Task.id) -->")
+    [void]$lines.Add('## Harness completion (T1193/#1349)')
+    [void]$lines.Add("- task: $($Task.id)")
+    [void]$lines.Add("- status: $Status")
+    [void]$lines.Add("- timestamp: $ts")
+    [void]$lines.Add("- verification: $(if ($verif.Count) { $verif -join ', ' } else { 'none recorded' })")
+    [void]$lines.Add("- deliverables: $(if ($deliverables.Count) { $deliverables -join ', ' } else { 'none' })")
+    if ($notes) { [void]$lines.Add("- note: $notes") }
+    [void]$lines.Add('')
+    [void]$lines.Add('_Closed automatically by harness.ps1 on `complete` (fail-soft; issue #1349)._')
+    $body = $lines -join "`n"
+    try {
+        # Idempotency: an already-closed issue is a no-op, not a forced error.
+        $view = Invoke-HarnessGh -GhArgs @('issue', 'view', "$issueNum", '--repo', $repo, '--json', 'state')
+        if ($view.Exit -eq 0) {
+            try {
+                $vj = $view.Out | ConvertFrom-Json
+                if ($vj -and [string]$vj.state -ieq 'closed') {
+                    return @{ closed = $true; repo = $repo; issue = $issueNum; reason = 'already-closed' }
+                }
+            }
+            catch { }
+        }
+        $r = Invoke-HarnessGh -GhArgs @('issue', 'close', "$issueNum", '--repo', $repo, '--reason', 'completed', '--comment', $body)
+        if ($r.Exit -ne 0) {
+            $msg = if ($r.Err) { $r.Err } else { $r.Out }
+            Write-Warning "T1193/#1349: issue close #$issueNum FAILED (exit $($r.Exit)) - local completion stands: $((($msg -replace '\s+', ' ') -replace '^\s+|\s+$', '')). Sweep: tools/issue-close-sweep.ps1"
+            return @{ closed = $false; reason = 'gh-failed'; exit = $r.Exit }
+        }
+        return @{ closed = $true; repo = $repo; issue = $issueNum }
+    }
+    catch {
+        Write-Warning "T1193/#1349: issue close #$issueNum errored - local completion stands: $($_.Exception.Message). Sweep: tools/issue-close-sweep.ps1"
+        return @{ closed = $false; reason = 'error' }
+    }
 }
 
 function Get-GitHubStatusFromLabels {
@@ -6249,9 +6325,10 @@ function Complete-Task {
 
     $deliverableRefs = @(Normalize-FileList -List $Files)
     # T538 (#705): propagate status to GitHub before local mutation (fail closed).
-    # NEVER auto-closes the GitHub issue; only labels/comment. Closure stays with
-    # the orchestrator's strict merge proof.
-    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Completed' -Agent ([string]$t.assignedAgent) -Note 'complete (no auto-close; merge proof required)'
+    # Propagation stays label/comment-only; T1193 (#1349): the issue itself is
+    # closed fail-soft AFTER the local mutation succeeds (Close-TaskGitHubIssue
+    # below) - a gh failure there never blocks the completion.
+    $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Completed' -Agent ([string]$t.assignedAgent) -Note 'complete (issue close fail-soft after local mutation; T1193/#1349)'
     if ($deliverableRefs.Count -gt 0) { $t.deliverables = @($t.deliverables + $deliverableRefs | Select-Object -Unique) }
     # T076 (#168): release worker slot on complete.
     Release-AgentBudgetSlot -HarnessDir $harnessDir -SlotId $t.agentSlot
@@ -6276,6 +6353,13 @@ function Complete-Task {
     # Release dependents immediately.
     $State = Read-State $harnessDir
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
+    # T1193 (#1349): fail-soft GitHub issue close on successful completion.
+    # Runs AFTER the local mutation so a gh failure can never block completion
+    # (warns only); tools/issue-close-sweep.ps1 backfills any miss.
+    $closeResult = Close-TaskGitHubIssue -ProjectPath $ProjectPath -Task $t -Status 'Completed'
+    if ($closeResult.closed -and $closeResult.reason -ne 'already-closed') {
+        Write-Output "issue #$($closeResult.issue) closed (T1193/#1349)"
+    }
     # T393 (#483): automatic dependency-aware dispatch hook.
     # Fail-soft by default: a missing/broken helper never blocks a verified
     # completion (the plan is advisory - workers are launched by the
