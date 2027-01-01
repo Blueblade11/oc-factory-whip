@@ -24,6 +24,7 @@ Resident `AGENTS.md` carries the 6 invariants and minimal loop. This file is the
 | Credentials / diagnostics | `events/credential-safe-diagnostics.md` | `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
 | Defender / new project | `events/new-project-defender.md` | live host `orchestration\docs\workflow\defender-operations.md`; `docs/workflow/windows-defender-guidance.md`; `docs/workflow/project-onboarding.md` |
 | Shift-left investigation follow-through | `events/shift-left.md` | resident `AGENTS.md` invariant 4 |
+| Lease contention / OWNER-CONFLICT / board-lease wait | `events/lease-contention.md` | `docs/workflow/harness-owner-lease.md`; `tools/dispatch-gate.ps1`; `tools/dispatch-gate-watch.ps1`; resident `AGENTS.md` invariant 8 |
 
 ## Godot overlay (host safety invariant 6)
 
