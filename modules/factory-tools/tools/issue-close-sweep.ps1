@@ -18,6 +18,11 @@
     $env:GH_MOCK_STATE). gh calls are paced ~MinCallGapSec apart and retried on
     the "was submitted too quickly" rate-limit message.
 
+    Listing cap: open issues are listed with --limit 1000, so a sweep only sees
+    the first 1000 open issues per run. A larger backlog is reported truncated
+    (stderr warning) and the remainder is picked up by subsequent runs - the
+    sweep is idempotent, so rerun until clean.
+
 .PARAMETER Project
     Project root containing .harness\tasks.json (default: current directory).
 
@@ -231,6 +236,12 @@ $rawList = [string]$listResult.Out
 if ($rawList.Trim()) {
     try { $openIssues = @($rawList | ConvertFrom-Json) }
     catch { Write-SweepFailure -Message "gh issue list output unparseable: $($_.Exception.Message)" }
+}
+if (@($openIssues).Count -ge 1000) {
+    # gh issue list is capped at --limit 1000: surface truncation so the
+    # operator reruns until the backlog drains (the sweep is idempotent).
+    # stderr only - stdout stays a clean verdict (JSON or report).
+    [Console]::Error.WriteLine('issue-close-sweep: WARNING: open-issue list hit the 1000-item cap; remaining open issues were not swept - rerun until clean.')
 }
 
 # ---- sweep: close only when EVERY linked task is terminal-done ----

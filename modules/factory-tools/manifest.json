@@ -254,12 +254,12 @@
     {
       "src": "tools/issue-close-sweep-tests.ps1",
       "dest": "tools/issue-close-sweep-tests.ps1",
-      "sha256": "7B7B6117976D1E1A0468F9A2727641ED6EC20098DD7917BC6D1308C11CEB3309"
+      "sha256": "DDBC295C5299915AFDE434B305A3FC81C3036FD06A8E64907A7CC3BE95CA502A"
     },
     {
       "src": "tools/issue-close-sweep.ps1",
       "dest": "tools/issue-close-sweep.ps1",
-      "sha256": "777719F93094337636EF0C7A25142756374EFC157B4AE29EC4B41E62BF7628BC"
+      "sha256": "1A1EA6C7480C71C7498DC948B2A56AF11DBB9CF9BB990EC5C5D5001B30CDEAD2"
     },
     {
       "src": "tools/merge-proof-tests.ps1",
