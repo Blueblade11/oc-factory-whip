@@ -28,9 +28,25 @@ function BudgetState([string]$p) {
     if (-not (Test-Path $p)) { return @{ slots = @() } }
     return (Get-Content $p -Raw | ConvertFrom-Json)
 }
+# T1123 follow-up (PR #1256): layout-independent script resolution. This suite
+# ships twice, byte-identical (root tools\ and modules\factory-tools\tools\),
+# but worker-dispatch-retry.ps1 and the harness CLI are root-only; a bare
+# $PSScriptRoot reference resolves to a nonexistent path in the module copy and
+# pwsh -File fails with exit 64 ("not recognized as the name of a script file").
+# Walk up to the 'orchestration' marker (same convention as boundary-check.ps1)
+# so both copies invoke the same real scripts.
+$repoRoot = $PSScriptRoot
+while ($repoRoot -and -not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration') -PathType Container)) {
+    $repoRoot = Split-Path -Parent $repoRoot
+}
+if (-not $repoRoot) { throw 'repo root not found' }
 
 $tmp = Join-Path $env:TEMP "ddg-$(Get-Random)"
 New-Item -ItemType Directory -Path $tmp | Out-Null
+# T569 (#748): default-on owner lease - present a resolvable session identity for
+# the engine CLI mutation below (restored in the finally block).
+$prevOpenCodeSessionId = $env:OPENCODE_SESSION_ID
+$env:OPENCODE_SESSION_ID = 'duplicate-dispatch-guard-tests-suite'
 $fixture = Join-Path $tmp 'gate-go.json'
 @{ verdict='GO'; reason='hermetic T548 fixture' } | ConvertTo-Json | Set-Content $fixture
 $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $fixture
@@ -85,7 +101,7 @@ try {
     New-Item -ItemType Directory -Path $hDir | Out-Null
     @{ T1='Ready'; T2='Ready' } | ConvertTo-Json | Set-Content (Join-Path $hDir 'tasks.json')
     $err = 'ECONNREFUSED 127.0.0.1:8090'
-    $hdrArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
+    $hdrArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $repoRoot 'tools\worker-dispatch-retry.ps1'),
                  '-HarnessDir',$hDir,'-FailureText',$err,'-Task','T1','-SessionID','ses-live',
                  '-DuplicateGuardStatePath',$sp,'-DuplicateGuardScriptPath',"$PSScriptRoot\duplicate-dispatch-guard.ps1",
                  '-EvidenceDir',(Join-Path $tmp 'ev'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
@@ -94,7 +110,7 @@ try {
     $wCode = $LASTEXITCODE
     Assert 'real dispatch path invokes guard on requeue (T1 allowed)' ($wCode -eq 0 -and ($wOut -join "`n") -match '"action"\s*:\s*"requeued"') ("code=$($wCode)")
     # now T1 is in-flight in the same registry (owner worker-dispatch-retry); second requeue of T1 must be refused
-    $hdrArgs2 = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
+    $hdrArgs2 = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $repoRoot 'tools\worker-dispatch-retry.ps1'),
                   '-HarnessDir',$hDir,'-FailureText',$err,'-Task','T1',
                   '-DuplicateGuardStatePath',$sp,'-DuplicateGuardScriptPath',(Join-Path $PSScriptRoot 'duplicate-dispatch-guard.ps1'),
                   '-EvidenceDir',(Join-Path $tmp 'ev'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
@@ -107,7 +123,7 @@ try {
     $uDir = Join-Path $tmp 'ungated'; New-Item -ItemType Directory -Path $uDir | Out-Null
     @{ T1='Ready'; T2='Ready' } | ConvertTo-Json | Set-Content (Join-Path $uDir 'tasks.json')
     [System.IO.File]::WriteAllText((Join-Path $uDir 'journal.jsonl'), '')
-    $uCommon = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'worker-dispatch-retry.ps1'),
+    $uCommon = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $repoRoot 'tools\worker-dispatch-retry.ps1'),
                  '-HarnessDir',$uDir,'-FailureText','ECONNREFUSED 127.0.0.1:8090',
                  '-EvidenceDir',(Join-Path $tmp 'ev-u'),'-SelectScript',(Join-Path $PSScriptRoot 'worker-model-select.ps1'))
     $u1 = & $ps (@($uCommon) + @('-Task','T1')) 2>&1 | Out-String | ConvertFrom-Json
@@ -128,7 +144,7 @@ try {
     # Complete T1 via tools/task-complete-guard.ps1 (the release helper invoked
     # by harness.ps1 complete/fail/block/reap). Entry + slot freed, redispatch allowed.
     # Verify the REAL harness completion path is wired (not just the helper).
-    $engine = Join-Path $PSScriptRoot '..\modules\factory-core\engine\harness.ps1'
+    $engine = Join-Path $repoRoot 'modules\factory-core\engine\harness.ps1'
     $engineSrc = Get-Content -LiteralPath $engine -Raw
     Assert 'engine complete/fail/block/reap call Release-TaskCompleteGuard' (([regex]::Matches($engineSrc, 'Release-TaskCompleteGuard -HarnessDir \$harnessDir -TaskId \$t\.id')).Count -ge 4)
     $relScript = Join-Path $PSScriptRoot 'task-complete-guard.ps1'
@@ -142,6 +158,27 @@ try {
     # report already-queued for the same failure fingerprint, which is expected.
     Assert 'T1 immediately redispatchable after completion (no duplicate-refused)' ($u4.actions[0].action -ne 'duplicate-refused' -and $u4.actions[0].action -ne 'guard-error') ($u4.actions[0] | ConvertTo-Json -Compress)
     Assert 'redispatch after completion holds a fresh real budget slot' (@((Get-Content $uBudget -Raw | ConvertFrom-Json).slots | Where-Object { $_.task_id -eq 'T1' }).Count -eq 1)
+
+    # (h2) T579 corrective: REAL CLI e2e through orchestration/harness/harness.ps1
+    # (shim -> modules/factory-core/engine/harness.ps1); catches dead helper path.
+    $cliProj = Join-Path $tmp 'cli-proj'; New-Item -ItemType Directory -Path $cliProj | Out-Null
+    $cliHarness = Join-Path $repoRoot 'orchestration\harness\harness.ps1'
+    $cliHDir = Join-Path $cliProj '.harness'
+    & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'init' | Out-Null
+    & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'add' '-Title' 'CLI release proof' '-Agent' 'implementer' | Out-Null
+    $cliBoardPath = Join-Path $cliHDir 'tasks.json'
+    $cliBoard = Get-Content $cliBoardPath -Raw | ConvertFrom-Json
+    $cliBoard.tasks[0].status = 'Ready'
+    [System.IO.File]::WriteAllText($cliBoardPath, ($cliBoard | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    $cliAcq = & $ps '-NoProfile' '-File' (Join-Path $repoRoot 'tools\worker-dispatch-retry.ps1') '-HarnessDir' $cliHDir '-FailureText' 'T001: connect ECONNREFUSED 127.0.0.1:8090' '-Task' 'T001' '-EvidenceDir' (Join-Path $tmp 'ev-cli') '-SelectScript' (Join-Path $PSScriptRoot 'worker-model-select.ps1') 2>&1 | Out-String | ConvertFrom-Json
+    $cliGuardState = Join-Path $cliHDir 'dispatch-inflight.json'
+    $cliBudget = Join-Path $cliHDir 'agent-budget.json'
+    Assert 'CLI e2e: dispatch acquired in-flight + slot' ($cliAcq.actions[0].action -eq 'requeued' -and (Test-Path -LiteralPath $cliGuardState) -and @((Get-Content $cliBudget -Raw | ConvertFrom-Json).slots).Count -eq 1)
+    $cliOut = & $ps '-NoProfile' '-File' $cliHarness '-Project' $cliProj 'block' '-Id' 'T001' '-Reason' 'T579 CLI e2e release proof' 2>&1
+    $cliExit = $LASTEXITCODE
+    Assert 'CLI e2e: harness.ps1 block succeeded' ($cliExit -eq 0) ($cliOut -join "`n")
+    Assert 'CLI e2e: real CLI clears in-flight entry' (@((Get-Content $cliGuardState -Raw | ConvertFrom-Json).inFlight).Count -eq 0)
+    Assert 'CLI e2e: real CLI frees agent-budget slot' (@((Get-Content $cliBudget -Raw | ConvertFrom-Json).slots).Count -eq 0)
 
     # (i) T579: budget-state-path consistency - recorded budgetStatePath honored
     $cState = Join-Path $tmp 'consistent\dispatch-inflight.json'
@@ -158,6 +195,7 @@ try {
     Write-Host "RESULTS: $pass passed, $fail failed"
     if ($fail -gt 0) { exit 1 }
 } finally {
+    $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
     Remove-Item Env:\AGENT_BUDGET_GATE_VERDICT_FIXTURE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

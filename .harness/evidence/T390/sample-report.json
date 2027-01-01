@@ -2,42 +2,103 @@
   "applied_utc": "2026-12-30T15:48:07Z",
   "config": {
     "backup_file_exists": true,
-    "mtime_utc": "2026-12-31T02:23:00Z",
+    "mtime_utc": "2026-12-31T22:51:07Z",
     "opencode_go_hy4_flash_settings": {
       "reasoningEffort": "none"
     },
-    "path_sha256": "ca84f40dbef3809eaf8d14f7a108984e2d0e016f7cd36f4d5a19ab6d1f020517"
+    "path_sha256": "eb831371fdd32679f8f275e612922f2390e08a6b6df4b939690f744f303690f6"
   },
-  "db_last_write_utc": "2026-12-31T10:26:59Z",
+  "db_last_write_utc": "2026-12-31T23:15:23Z",
   "effective_restart": {
     "effective_restart_utc": "2026-12-31T10:15:11.118Z",
     "previous_run_last_utc": "2026-12-31T10:14:50.131Z",
     "run_id": "c47132ec",
     "server_runs_since_application": [
       {
-        "first": "2026-12-26T10:22:58.516Z",
+        "first": "2026-12-26T21:16:12.080Z",
         "last": "2026-12-31T10:14:50.131Z",
         "run": "af4083e1"
       },
       {
         "first": "2026-12-31T10:15:11.118Z",
-        "last": "2026-12-31T10:23:28.659Z",
+        "last": "2026-12-31T13:23:42.531Z",
         "run": "c47132ec"
+      },
+      {
+        "first": "2026-12-31T13:25:42.728Z",
+        "last": "2026-12-31T13:30:39.659Z",
+        "run": "e6077b57"
+      },
+      {
+        "first": "2026-12-31T13:30:57.367Z",
+        "last": "2026-12-31T13:35:44.102Z",
+        "run": "acf0821a"
+      },
+      {
+        "first": "2026-12-31T13:35:54.687Z",
+        "last": "2026-12-31T13:36:25.755Z",
+        "run": "96bc6d65"
+      },
+      {
+        "first": "2026-12-31T13:44:38.031Z",
+        "last": "2026-12-31T13:50:16.333Z",
+        "run": "dc3804a7"
+      },
+      {
+        "first": "2026-12-31T13:50:32.107Z",
+        "last": "2026-12-31T13:55:31.027Z",
+        "run": "5b95229f"
+      },
+      {
+        "first": "2026-12-31T13:55:42.835Z",
+        "last": "2026-12-31T14:00:43.158Z",
+        "run": "e48b3649"
+      },
+      {
+        "first": "2026-12-31T14:00:53.473Z",
+        "last": "2026-12-31T16:05:53.055Z",
+        "run": "7a60c58d"
+      },
+      {
+        "first": "2026-12-31T16:49:34.528Z",
+        "last": "2026-12-31T16:59:58.619Z",
+        "run": "55284540"
+      },
+      {
+        "first": "2026-12-31T17:00:12.484Z",
+        "last": "2026-12-31T22:22:48.855Z",
+        "run": "87ee9ea4"
+      },
+      {
+        "first": "2026-12-31T22:22:51.869Z",
+        "last": "2026-12-31T22:58:59.226Z",
+        "run": "3c66c5a8"
       }
     ]
   },
   "generated_by": "T390 deterministic sampler (no inference)",
   "issue": 480,
+  "min_post_hy4_default_requests_floor": 10,
   "min_post_hy4_requests_floor": 10,
-  "now_utc": "2026-12-31T10:26:58Z",
-  "post_change_sample_present": false,
+  "now_utc": "2026-12-31T23:15:21Z",
+  "post_change_sample_present": true,
+  "post_rates": {
+    "brief_over_guideline_rate_pct": 10.6,
+    "briefs": 161,
+    "briefs_per_hour": 12.38,
+    "compactions_per_100_requests": 0.821,
+    "compactions_per_hour": 0.461,
+    "duration_hours": 13.0025,
+    "orchestrator_requests": 731,
+    "orchestrator_requests_per_hour": 56.22
+  },
   "post_window": {
     "briefs": {
-      "chars_max": 918,
-      "chars_p50": 811.0,
-      "chars_p90": 891.6,
-      "count": 4,
-      "over_guideline_count": 0,
+      "chars_max": 2965,
+      "chars_p50": 942.0,
+      "chars_p90": 1564.0,
+      "count": 161,
+      "over_guideline_count": 17,
       "samples": [
         {
           "chars": 792,
@@ -58,87 +119,136 @@
           "chars": 778,
           "child": "ses_d345fcd9dffe2RJluGiCE04MFP",
           "over_guideline": false
+        },
+        {
+          "chars": 2006,
+          "child": "ses_d3453d4adffe8n62vm5HqVcBZ3",
+          "over_guideline": true
         }
       ],
-      "with_issue_ref": 4,
-      "with_report_or_evidence": 4,
-      "with_scope_or_acceptance": 4,
-      "with_task_id": 4
+      "with_issue_ref": 128,
+      "with_report_or_evidence": 159,
+      "with_scope_or_acceptance": 138,
+      "with_task_id": 141
     },
     "compaction_log_lines": [],
     "hy4_flash_model": {
-      "by_variant": {},
-      "default_variant_requests": 0,
-      "total": 0
+      "by_variant": {
+        "default": {
+          "empty_output": 0,
+          "max_output": 5411,
+          "n": 135,
+          "output": 47763,
+          "reasoning": 0,
+          "reasoning_share_pct": 0.0,
+          "zero_reasoning": 135
+        },
+        "none": {
+          "empty_output": 2,
+          "max_output": 5161,
+          "n": 392,
+          "output": 153158,
+          "reasoning": 0,
+          "reasoning_share_pct": 0.0,
+          "zero_reasoning": 392
+        }
+      },
+      "default_variant_requests": 135,
+      "total": 527
     },
     "orchestrator": {
       "affected_model_orchestrator_requests": 0,
-      "budget_per_request_max": 1034,
-      "budget_per_request_p50": 342.0,
-      "budget_per_request_p90": 565.1,
+      "budget_per_request_max": 4042,
+      "budget_per_request_p50": 390.0,
+      "budget_per_request_p90": 1044.0,
       "by_model": {
         "opencode/hy4-flash-free#none": {
-          "n": 20,
-          "output": 7262,
+          "n": 234,
+          "output": 90447,
+          "reasoning": 0
+        },
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": {
+          "n": 497,
+          "output": 307027,
           "reasoning": 0
         }
       },
-      "compaction_by_model": {},
-      "compaction_by_reason": {},
-      "compaction_by_status": {},
-      "compaction_events": 0,
-      "empty_output_requests": 1,
-      "orchestrator_sessions_in_project": 50,
-      "output_plus_reasoning_tokens": 7262,
-      "output_tokens": 7262,
+      "compaction_by_model": {
+        "opencode/hy4-flash-free#none": 1,
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": 5
+      },
+      "compaction_by_reason": {
+        "auto": 4,
+        "manual": 2
+      },
+      "compaction_by_status": {
+        "completed": 6
+      },
+      "compaction_events": 6,
+      "empty_output_requests": 15,
+      "orchestrator_sessions_in_project": 1,
+      "output_plus_reasoning_tokens": 397474,
+      "output_tokens": 397474,
       "reasoning_share_pct": 0.0,
       "reasoning_tokens": 0,
-      "requests": 20,
-      "zero_reasoning_requests": 20
+      "requests": 731,
+      "zero_reasoning_requests": 731
     },
     "window": {
+      "duration_hours": 13.0025,
+      "duration_s": 46809,
       "from_utc": "2026-12-31T10:15:11Z",
-      "to_utc": "2026-12-31T10:26:58Z"
+      "to_utc": "2026-12-31T23:15:21Z"
     }
+  },
+  "pre_rates": {
+    "brief_over_guideline_rate_pct": 66.6,
+    "briefs": 722,
+    "briefs_per_hour": 4.3,
+    "compactions_per_100_requests": 1.351,
+    "compactions_per_hour": 0.464,
+    "duration_hours": 168.0,
+    "orchestrator_requests": 5774,
+    "orchestrator_requests_per_hour": 34.37
   },
   "pre_window": {
     "briefs": {
       "chars_max": 8728,
-      "chars_p50": 2000.0,
-      "chars_p90": 3833.3,
-      "count": 940,
-      "over_guideline_count": 661,
+      "chars_p50": 1896.0,
+      "chars_p90": 3349.0,
+      "count": 722,
+      "over_guideline_count": 481,
       "samples": [
         {
-          "chars": 1494,
-          "child": "ses_d5801923cffeJDMw267LFGflgI",
-          "over_guideline": false
-        },
-        {
-          "chars": 1778,
-          "child": "ses_d58010a4cffe1japqMgSWhu70l",
+          "chars": 4711,
+          "child": "ses_d52a6f26fffeep11XFsgjDQBsN",
           "over_guideline": true
         },
         {
-          "chars": 3971,
-          "child": "ses_d57c61655ffeq7PUKT9FEZRL2I",
+          "chars": 4394,
+          "child": "ses_d52a6f26fffdMaJfoYXnOEtgmS",
           "over_guideline": true
         },
         {
-          "chars": 3063,
-          "child": "ses_d57591d88ffes0kUPUcbO65s3N",
+          "chars": 6932,
+          "child": "ses_d5286542effe7IcWJPLlHCuoJ5",
           "over_guideline": true
         },
         {
-          "chars": 3038,
-          "child": "ses_d573367b9ffefA7QsE84t1Fjdd",
+          "chars": 2962,
+          "child": "ses_d52684937ffexThthrMYmc0zLo",
+          "over_guideline": true
+        },
+        {
+          "chars": 4118,
+          "child": "ses_d52684938ffeLcSH6bGAd1s2wo",
           "over_guideline": true
         }
       ],
-      "with_issue_ref": 868,
-      "with_report_or_evidence": 927,
-      "with_scope_or_acceptance": 518,
-      "with_task_id": 888
+      "with_issue_ref": 670,
+      "with_report_or_evidence": 714,
+      "with_scope_or_acceptance": 392,
+      "with_task_id": 689
     },
     "compaction_log_lines": [],
     "hy4_flash_model": {
@@ -146,11 +256,11 @@
         "default": {
           "empty_output": 10,
           "max_output": 14665,
-          "n": 15676,
-          "output": 3597617,
-          "reasoning": 2277061,
-          "reasoning_share_pct": 38.8,
-          "zero_reasoning": 3239
+          "n": 15554,
+          "output": 3563827,
+          "reasoning": 2254055,
+          "reasoning_share_pct": 38.7,
+          "zero_reasoning": 3202
         },
         "none": {
           "empty_output": 8,
@@ -162,73 +272,58 @@
           "zero_reasoning": 9403
         }
       },
-      "default_variant_requests": 15676,
-      "total": 25079
+      "default_variant_requests": 15554,
+      "total": 24957
     },
     "orchestrator": {
-      "affected_model_orchestrator_requests": 6,
-      "budget_per_request_max": 16384,
-      "budget_per_request_p50": 463.0,
-      "budget_per_request_p90": 1799.3,
+      "affected_model_orchestrator_requests": 0,
+      "budget_per_request_max": 15025,
+      "budget_per_request_p50": 561.0,
+      "budget_per_request_p90": 1996.7,
       "by_model": {
         "basalt/qwen4-local#default": {
-          "n": 1315,
-          "output": 586451,
-          "reasoning": 990693
+          "n": 624,
+          "output": 353797,
+          "reasoning": 669975
         },
         "basalt/qwen4-local#low": {
-          "n": 1949,
-          "output": 844149,
-          "reasoning": 1720451
+          "n": 899,
+          "output": 393424,
+          "reasoning": 706386
         },
         "commandcode/deepseek/deepseek-v4.1-flash#default": {
-          "n": 158,
-          "output": 51842,
-          "reasoning": 24761
+          "n": 13,
+          "output": 7808,
+          "reasoning": 5041
         },
         "commandcode/deepseek/deepseek-v4.1-flash#low": {
-          "n": 3280,
-          "output": 1158286,
-          "reasoning": 1074162
+          "n": 2336,
+          "output": 897339,
+          "reasoning": 767366
         },
         "commandcode/deepseek/deepseek-v4.1-flash-fast#low": {
-          "n": 408,
-          "output": 129436,
-          "reasoning": 112126
+          "n": 98,
+          "output": 56692,
+          "reasoning": 40330
         },
         "commandcode/z-ai/glm-5.3-flash#low": {
-          "n": 273,
-          "output": 57944,
-          "reasoning": 29487
+          "n": 5,
+          "output": 1461,
+          "reasoning": 4142
         },
         "deepseek/deepseek-flash#low": {
           "n": 5,
           "output": 3321,
           "reasoning": 1045
         },
-        "opencode-go/deepseek-v4.1-flash#low": {
-          "n": 2,
-          "output": 1458,
-          "reasoning": 183
-        },
-        "opencode-go/hy4-flash#default": {
-          "n": 6,
-          "output": 586,
-          "reasoning": 724
-        },
         "opencode-go/hy4-flash#none": {
-          "n": 584,
-          "output": 200299,
+          "n": 67,
+          "output": 28339,
           "reasoning": 0
         },
-        "opencode/deepseek-v4.1-flash-free#low": {
-          "n": 1,
-          "output": 234,
-          "reasoning": 33
-        },
         "opencode/hy4-flash-free#none": {
-          "n": 807,
-          "output": 322536,
+          "n": 356,
+          "output": 150371,
           "reasoning": 0
         },
         "vercel/deepseek/deepseek-v4.1-flash-1214#default": {
@@ -237,48 +332,48 @@
           "reasoning": 0
         },
         "vercel/deepseek/deepseek-v4.1-flash-1214#low": {
-          "n": 2543,
-          "output": 1972692,
+          "n": 1344,
+          "output": 1218212,
           "reasoning": 0
         }
       },
       "compaction_by_model": {
-        "None/None#None": 2,
-        "basalt/qwen4-local#default": 21,
-        "basalt/qwen4-local#low": 30,
+        "basalt/qwen4-local#default": 10,
+        "basalt/qwen4-local#low": 14,
         "commandcode/deepseek/deepseek-v4.1-flash#default": 1,
-        "commandcode/deepseek/deepseek-v4.1-flash#low": 42,
-        "opencode-go/hy4-flash#none": 1,
-        "opencode/hy4-flash-free#none": 1,
+        "commandcode/deepseek/deepseek-v4.1-flash#low": 34,
         "vercel/deepseek/deepseek-v4.1-flash-1214#low": 19
       },
       "compaction_by_reason": {
-        "auto": 110,
-        "manual": 7
+        "auto": 75,
+        "manual": 3
       },
       "compaction_by_status": {
-        "completed": 115,
-        "failed": 2
+        "completed": 78
       },
-      "compaction_events": 117,
-      "empty_output_requests": 38,
-      "orchestrator_sessions_in_project": 50,
-      "output_plus_reasoning_tokens": 9322080,
-      "output_tokens": 5368415,
-      "reasoning_share_pct": 42.4,
-      "reasoning_tokens": 3953665,
-      "requests": 11358,
-      "zero_reasoning_requests": 4141
+      "compaction_events": 78,
+      "empty_output_requests": 19,
+      "orchestrator_sessions_in_project": 1,
+      "output_plus_reasoning_tokens": 5344230,
+      "output_tokens": 3149945,
+      "reasoning_share_pct": 41.1,
+      "reasoning_tokens": 2194285,
+      "requests": 5774,
+      "zero_reasoning_requests": 1812
     },
     "window": {
+      "duration_hours": 168.0,
+      "duration_s": 604800,
       "from_utc": "2026-12-24T10:15:11Z",
       "to_utc": "2026-12-31T10:15:11Z"
     }
   },
   "rollback_recommended": false,
+  "rollback_thresholds": {
+    "brief_over_guideline_rate_pct": 83.2,
+    "compaction_rate_per_100_requests": 3.026
+  },
   "task": "T390",
-  "verdict": "INCONCLUSIVE_NO_POST_CHANGE_SAMPLE",
-  "verdict_reasons": [
-    "post-change window has 0 opencode-go/hy4-flash request(s) (< 10 bounded-sample floor) and 0 orchestrator request(s) on the affected model"
-  ]
+  "verdict": "PASS_NO_REGRESSION",
+  "verdict_reasons": []
 }

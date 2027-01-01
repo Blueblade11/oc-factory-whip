@@ -168,6 +168,68 @@ try {
     $r = New-Root 'empty'
     $t = Invoke-Tool $lintScript @('-Root', $r, '-GlobalAgentsPath', (Join-Path $work 'absent-global.md'))
     Assert 'T14 empty root exits 0 with skips' ($t.Exit -eq 0 -and $t.Out -match 'SKIP\s+\.harness/DECISIONS\.md' -and $t.Out -match 'SKIP\s+docs/\*\*/\*\.md') "exit=$($t.Exit) out=$($t.Out)"
+
+    # --- T15-T18: -ChangedOnly -BaseRef delta mode (T1020/#992) -------------
+    $gr = New-Root 'gitrepo'
+    Push-Location $gr
+    try {
+        & git init -q 2>$null | Out-Null
+        & git config user.email test@example.invalid 2>$null | Out-Null
+        & git config user.name test 2>$null | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $gr 'docs') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $gr '.harness') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $gr 'config') | Out-Null
+        Write-FixtureFile (Join-Path $gr 'docs\a.md') "# A`nbase"
+        Write-FixtureFile (Join-Path $gr '.harness\DECISIONS.md') "# Decisions`n`n## D-001 - small`n"
+        Write-FixtureFile (Join-Path $gr '.harness\PROJECT_STATE.md') "# State`n"
+        Write-FixtureFile (Join-Path $gr 'config\AGENTS.md') "# Config`nshort"
+        & git add -A 2>$null | Out-Null
+        & git commit -qm base 2>$null | Out-Null
+        $base = (& git rev-parse HEAD).Trim()
+
+        # change a doc (on-demand) - grows
+        Write-FixtureFile (Join-Path $gr 'docs\a.md') "# A`nbase`nmore text here"
+        & git add -A 2>$null | Out-Null
+        & git commit -qm change 2>$null | Out-Null
+        $head = (& git rev-parse HEAD).Trim()
+
+        $t = Invoke-Tool $lintScript @('-Root', $gr, '-SkipGlobalAgents', '-ChangedOnly', '-BaseRef', $base, '-Json')
+        $j = $null; try { $j = $t.Out | ConvertFrom-Json } catch { $j = $null }
+        Assert 'T15 changed-only exits 0 on small doc change' ($t.Exit -eq 0) "exit=$($t.Exit) out=$($t.Out)"
+        Assert 'T15b json has changedMarkdown row' ($null -ne $j -and @($j.changedMarkdown).Count -ge 1) $t.Out
+        $row = $null; if ($j) { $row = @($j.changedMarkdown | Where-Object { $_.path -eq 'docs/a.md' } | Select-Object -First 1) }
+        Assert 'T15c delta bytes positive' ($null -ne $row -and [int]$row.delta_bytes -gt 0) $t.Out
+        Assert 'T15d delta tokens reported' ($null -ne $row -and [int]$row.delta_tokens -ge 1) $t.Out
+        Assert 'T15e kind is on-demand' ($null -ne $row -and $row.kind -eq 'on-demand') $t.Out
+
+        # T16: on-demand doc over budget => WARN, exit 0 in ChangedOnly mode
+        Write-FixtureFile (Join-Path $gr 'docs\a.md') (New-Big 200)
+        & git add -A 2>$null | Out-Null
+        & git commit -qm big 2>$null | Out-Null
+        $head2 = (& git rev-parse HEAD).Trim()
+        $t = Invoke-Tool $lintScript @('-Root', $gr, '-SkipGlobalAgents', '-ChangedOnly', '-BaseRef', $base, '-DocMaxBytes', 100, '-Json')
+        $j = $null; try { $j = $t.Out | ConvertFrom-Json } catch { $j = $null }
+        Assert 'T16 on-demand over budget warns (exit 0) in ChangedOnly' ($t.Exit -eq 0) "exit=$($t.Exit) out=$($t.Out)"
+        $row = $null; if ($j) { $row = @($j.changedMarkdown | Where-Object { $_.path -eq 'docs/a.md' } | Select-Object -First 1) }
+        Assert 'T16b row status WARN' ($null -ne $row -and $row.status -eq 'WARN') $t.Out
+
+        # T17: always-loaded breach => FAIL
+        Write-FixtureFile (Join-Path $gr 'config\AGENTS.md') (New-Big 200)
+        & git add -A 2>$null | Out-Null
+        & git commit -qm bigagents 2>$null | Out-Null
+        $t = Invoke-Tool $lintScript @('-Root', $gr, '-SkipGlobalAgents', '-ChangedOnly', '-BaseRef', $base, '-GlobalAgentsMaxBytes', 100, '-Json')
+        $j = $null; try { $j = $t.Out | ConvertFrom-Json } catch { $j = $null }
+        Assert 'T17 always-loaded breach fails in ChangedOnly' ($t.Exit -eq 1) "exit=$($t.Exit) out=$($t.Out)"
+        $row = $null; if ($j) { $row = @($j.changedMarkdown | Where-Object { $_.path -eq 'config/AGENTS.md' } | Select-Object -First 1) }
+        Assert 'T17b row kind always-loaded' ($null -ne $row -and $row.kind -eq 'always-loaded') $t.Out
+        Assert 'T17c row status FAIL' ($null -ne $row -and $row.status -eq 'FAIL') $t.Out
+
+        # T18: missing BaseRef => exit 2
+        $t = Invoke-Tool $lintScript @('-Root', $gr, '-SkipGlobalAgents', '-ChangedOnly')
+        Assert 'T18 ChangedOnly without BaseRef exits 2' ($t.Exit -eq 2) "exit=$($t.Exit) out=$($t.Out)"
+    } finally {
+        Pop-Location
+    }
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

@@ -3157,6 +3157,14 @@ function Assert-TaskScopeBoard {
 function Get-GlobalPauseStatePath {
     param([string]$Override)
     if ($Override) { return $Override }
+    # T1125 (#1124): explicit global-pause state path seam (mirrors
+    # HARNESS_OWNER_STATE_PATH). Lets suites sandbox pause/lock state in their own
+    # temp dir WITHOUT pinning -StateRoot (which would also merge independent
+    # task boards). Wins over -StateRoot so a sandboxed process never falls back
+    # to a shared pause file.
+    if (-not [string]::IsNullOrWhiteSpace($env:HARNESS_GLOBAL_PAUSE_PATH)) {
+        return ([System.IO.Path]::GetFullPath($env:HARNESS_GLOBAL_PAUSE_PATH))
+    }
     # T563 (#674): isolated state root owns its own global-pause.json + lock so
     # concurrent suites cannot collide on the shared pause state (Mode 5 / T497).
     if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
