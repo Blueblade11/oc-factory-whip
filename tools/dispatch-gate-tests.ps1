@@ -869,7 +869,15 @@ try {
     Assert 'P9 CLI light extreme CPU 96 -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'light') "exit=$code verdict=$($j.verdict)"
     $taskJson = '{"agent":"implementer","verify":[1,2,6],"files":["src/app.py"]}'
     $locJson = ('{"selected_model":"' + $remoteModel + '","selected_category":"free"}')
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -TaskJson $taskJson -ModelLocalityJson $locJson -StatePath (New-StatePath 't947-cli-remote') -Now $now -Json 2>&1 | Out-String
+    # T1127 (#1127): Windows PowerShell 5.1 strips embedded double quotes when
+    # forwarding a JSON string to a native child process, mangling -TaskJson /
+    # -ModelLocalityJson. The gate accepts a JSON fixture path for both args, so
+    # pass fixtures (identical parsing/classification on PS5.1 and PS7).
+    $taskJsonPath = Join-Path $work 't947-cli-task.json'
+    $locJsonPath = Join-Path $work 't947-cli-locality.json'
+    [System.IO.File]::WriteAllText($taskJsonPath, $taskJson, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($locJsonPath, $locJson, (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -TaskJson $taskJsonPath -ModelLocalityJson $locJsonPath -StatePath (New-StatePath 't947-cli-remote') -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'P10 CLI remote-model coding -> light GO delay 1' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1) "exit=$code class=$($j.taskClass) reason=$($j.reason)"
     $spH = New-StatePath 't947-cli-heavy'

@@ -512,7 +512,7 @@ function Get-HungWorkerScan {
     )
 
     $nowUtc = ConvertTo-HungScannerUtcDateTime $Now
-    if ($null -eq $nowUtc) { $nowUtc = (Get-Date).ToUniversalTime() }
+    if ($null -eq $nowUtc) { $nowUtc = [DateTime]::UtcNow }   # T1158: tz-immune UTC fallback
 
     if (-not $TasksPath) {
         if (-not $HarnessDir) { $HarnessDir = Join-Path (Get-Location).Path '.harness' }

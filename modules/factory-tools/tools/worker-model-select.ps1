@@ -173,6 +173,7 @@ param(
     [switch]$Escalation,                  # hard-engineering escalation chain (overrides depth chain)
     [string]$RegistryDir = 'docs/registries/worker-models',
     [string]$HostProfilePath = $null,      # host identity record (see .DESCRIPTION; no default host pins)
+    [switch]$NoHostProfile,                # T1127 (#1127): hermetic tests: skip env + implicit host-profile discovery (fail closed with -HostProfilePath/env)
     [string]$Now = $null,
     [string]$LocalUrl = $null,            # local inference base URL (default: host profile local.url)
     [string]$LocalApiKeyFile = $null,     # key file for the advisory probe (default: host profile local.api_key_file)
@@ -294,11 +295,19 @@ $hostProfileInfo = [ordered]@{ path = $null; name = $null; loaded = $false; erro
 $hostProfile = $null
 $profilePath = $HostProfilePath
 $profileExplicit = [bool]$HostProfilePath
-if (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) {
+if ($NoHostProfile) {
+    # T1127 (#1127): hermetic no-profile tests must not resolve a real host
+    # profile from $HOME or the repo state paths. Combining the opt-out with an
+    # explicit profile is contradictory: fail closed.
+    if ($profileExplicit -or $env:OPENCODE_FACTORY_HOST_PROFILE) {
+        Write-Error '-NoHostProfile cannot be combined with -HostProfilePath or OPENCODE_FACTORY_HOST_PROFILE'
+        exit 2
+    }
+} elseif (-not $profilePath -and $env:OPENCODE_FACTORY_HOST_PROFILE) {
     $profilePath = [string]$env:OPENCODE_FACTORY_HOST_PROFILE
     $profileExplicit = $true
 }
-if (-not $profilePath) {
+if (-not $profilePath -and -not $NoHostProfile) {
     # T1104: prefer USERPROFILE so a test/CI harness that isolates the home via
     # USERPROFILE is honoured on Windows PowerShell 5.1 too ($HOME is fixed at
     # startup there and cannot be overridden from inside a process).

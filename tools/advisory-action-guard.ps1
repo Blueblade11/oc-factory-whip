@@ -64,7 +64,7 @@ if ([string]::IsNullOrWhiteSpace($LedgerPath)) {
 }
 $ledgerFull = [System.IO.Path]::GetFullPath($LedgerPath)
 
-$nowUtc = (Get-Date).ToUniversalTime()
+$nowUtc = [DateTime]::UtcNow   # T1158: tz-immune UTC (Get-Date shifts on corrupt tzdata)
 if (-not [string]::IsNullOrWhiteSpace($Now)) {
     try { $nowUtc = [DateTime]::Parse($Now).ToUniversalTime() }
     catch {

@@ -6,14 +6,44 @@
 # under both Windows PowerShell 5.1 and PowerShell 7. Any suite failure (or a
 # suite host that cannot start) makes the whole script exit non-zero.
 #
+# Execution (issue #1287 rec 2): suites are hermetic child processes, so on
+#   PS7+ they run in parallel via ForEach-Object -Parallel -ThrottleLimit 6.
+#   Results are re-ordered into deterministic selection order before the
+#   per-suite OK/FAIL lines and the summary are printed, so aggregation and
+#   output order never depend on completion order. Windows PowerShell 5.1 has
+#   no -Parallel and runs suites sequentially; output and aggregation are
+#   identical either way.
+#
 # Modes:
-#   (default)               discover and run every *-tests.ps1 suite under -Root
+#   (default)               discover and run every *-tests.ps1 suite under -Root.
+#                           Discovery dedupes suites owned by dedicated CI jobs
+#                           (issue #1287 rec 3): harness-tests.ps1 and the
+#                           dispatch/merge-queue suites are excluded from the
+#                           discovered/fallback set because selftest_ps7 and
+#                           dispatch_ps7 already run them. Explicit -Suites and
+#                           direct changed-file mapping still resolve and run
+#                           them (dedupe applies to discovery only).
 #   -ChangedFiles <paths>   map changed files to their matching *-tests.ps1 suites
-#                           (path list, comma-separated, or a file containing one
-#                           path per line). Unknown .ps1 changes fall back to the
-#                           full discovered set (fail closed).
-#   -Suites <names>         run only the named suites (paths or bare names).
+#                           (space-separated or comma-separated path list, or a
+#                           file containing one path per line; multiple bare
+#                           values bind together - T1159/#1299). Unknown .ps1
+#                           changes fall back to the full discovered set (fail
+#                           closed).
+#   -ChangedFilesPath <f>   point at a path file instead (one path per line).
+#                           This is the CI hand-off for the `changes` job's
+#                           changed-paths.txt artifact (issue #1287 rec 6): the
+#                           artifact is optional input (a caller whose artifact
+#                           is absent recomputes the diff itself), but when a
+#                           path file IS given and cannot be read, check.ps1
+#                           fails closed instead of silently selecting nothing.
+#   -Suites <names>         run only the named suites (paths or bare names;
+#                           space-separated or comma-separated - T1159/#1299).
 #   -List                   print the selected suites and exit.
+#
+# Argument binding (T1159/#1299): every argument arrives in one catch-all and
+#   is bound manually - extra bare tokens after -ChangedFiles/-Suites extend
+#   those lists instead of silently binding positionally into -Root & friends;
+#   unknown parameters, stray tokens and missing values fail closed.
 #
 # Preflight (deterministic, read-only, fails closed before any suite runs):
 #   defender-forbidden-op-guard (always), then deployed-tools-drift-check
@@ -22,22 +52,117 @@
 #   When no deployed directory is configured the drift preflight is skipped
 #   explicitly (no host path is assumed).
 #
-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
+# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-ChangedFilesPath <file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
 # Exit:   0 = all selected suites passed (or none selected in changed mode);
 #         1 = any failure, no suites found in full-discovery mode, or bad root.
 
-[CmdletBinding()]
 param(
-    [string]$Root = '',
-    [string[]]$ChangedFiles = @(),
-    [string]$ChangedFilesPath = '',
-    [string[]]$Suites = @(),
-    [string]$DeployedToolsDir = '',
-    [switch]$List,
-    [switch]$Quiet
+    # T1159/#1299: single catch-all. Every token (named and bare) arrives here
+    # and is bound manually below, deterministically and identically on PS 5.1
+    # and PS 7. The previous CmdletBinding parameter signature could not support
+    # the bare multi-value form (-ChangedFiles a b c / -Suites s1 s2): extra
+    # bare tokens were silently bound positionally into unrelated parameters
+    # ($Root, $ChangedFilesPath, ...), because ParameterAttribute offers no way
+    # to disable positional binding and ValueFromRemainingArguments only sees
+    # what positional binding left over.
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$RestArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
+
+$Root = ''
+$ChangedFiles = @()
+$ChangedFilesPath = ''
+$Suites = @()
+$DeployedToolsDir = ''
+$List = $false
+$Quiet = $false
+
+$rest = @($RestArgs)
+$argIndex = 0
+$consuming = $null   # list parameter currently collecting bare tokens
+$collected = 0       # values collected by $consuming so far
+while ($argIndex -lt $rest.Count) {
+    $tok = [string]$rest[$argIndex]
+    $argIndex++
+    if ($tok.Length -gt 1 -and $tok[0] -eq '-') {
+        # A dash token closes any open bare-token collection.
+        if ($consuming) {
+            if ($collected -eq 0) {
+                Write-Host "check: FAIL - missing argument for -$consuming"
+                exit 1
+            }
+            $consuming = $null
+        }
+        $argName = $tok.Substring(1)
+        $inlineValue = $null
+        $hasInline = $false
+        $colon = $argName.IndexOf(':')
+        if ($colon -ge 0) {
+            $inlineValue = $argName.Substring($colon + 1)
+            $argName = $argName.Substring(0, $colon)
+            $hasInline = $true
+        }
+        switch ($argName) {
+            'Root' {
+                if (-not $hasInline) {
+                    if ($argIndex -ge $rest.Count) { Write-Host 'check: FAIL - missing argument for -Root'; exit 1 }
+                    $inlineValue = [string]$rest[$argIndex]; $argIndex++
+                }
+                $Root = $inlineValue
+            }
+            'ChangedFilesPath' {
+                if (-not $hasInline) {
+                    if ($argIndex -ge $rest.Count) { Write-Host 'check: FAIL - missing argument for -ChangedFilesPath'; exit 1 }
+                    $inlineValue = [string]$rest[$argIndex]; $argIndex++
+                }
+                $ChangedFilesPath = $inlineValue
+            }
+            'DeployedToolsDir' {
+                if (-not $hasInline) {
+                    if ($argIndex -ge $rest.Count) { Write-Host 'check: FAIL - missing argument for -DeployedToolsDir'; exit 1 }
+                    $inlineValue = [string]$rest[$argIndex]; $argIndex++
+                }
+                $DeployedToolsDir = $inlineValue
+            }
+            'List' {
+                if ($hasInline) { Write-Host 'check: FAIL - switch -List does not take a value'; exit 1 }
+                $List = $true
+            }
+            'Quiet' {
+                if ($hasInline) { Write-Host 'check: FAIL - switch -Quiet does not take a value'; exit 1 }
+                $Quiet = $true
+            }
+            'ChangedFiles' {
+                if ($hasInline) { $ChangedFiles = @($ChangedFiles) + @($inlineValue) }
+                else { $consuming = 'ChangedFiles'; $collected = 0 }
+            }
+            'Suites' {
+                if ($hasInline) { $Suites = @($Suites) + @($inlineValue) }
+                else { $consuming = 'Suites'; $collected = 0 }
+            }
+            default {
+                Write-Host "check: FAIL - unknown parameter: -$argName"
+                exit 1
+            }
+        }
+    } else {
+        # Bare argument: extends the currently consuming list parameter, else stray.
+        if ($consuming) {
+            if ($consuming -eq 'ChangedFiles') { $ChangedFiles = @($ChangedFiles) + @($tok) }
+            else { $Suites = @($Suites) + @($tok) }
+            $collected++
+        } else {
+            Write-Host "check: FAIL - unexpected extra argument: $tok"
+            exit 1
+        }
+    }
+}
+if ($consuming -and $collected -eq 0) {
+    Write-Host "check: FAIL - missing argument for -$consuming"
+    exit 1
+}
 
 if (-not $Root) {
     $Root = Split-Path -Parent $PSScriptRoot
@@ -62,8 +187,24 @@ $Root = (Resolve-Path -LiteralPath $Root).Path
 #   - tools/worker-rate-limit-check-tests.ps1 (passes on current main)
 # Class B (proved hermetic on bare runner in #726 / T553):
 $script:QuarantinedSuites = @()
+# Fallback-discovery dedupe (issue #1287 rec 3): these suites are covered by
+# dedicated CI jobs (selftest_ps7 runs harness-tests.ps1; dispatch_ps7 runs the
+# dispatch/merge-queue suites below), so Get-CheckSuites excludes them from the
+# discovered/fallback set instead of re-running them there. The exclusion is
+# discovery-only: explicit -Suites and direct changed-file mapping still
+# resolve and run them. Callers that need the complete set (name resolution)
+# pass -ForResolve.
+$script:DedupedDiscoverySuites = @(
+    'orchestration/harness/harness-tests.ps1'
+    'tools/dispatch-queue-tests.ps1'
+    'tools/dispatch-gate-tests.ps1'
+    'tools/dispatch-turbo-tests.ps1'
+    'tools/dispatch-gate-owner-tests.ps1'
+    'tools/swarm-queue-tests.ps1'
+    'tools/merge-queue-tests.ps1'
+)
 function Get-CheckSuites {
-    param([string]$Base)
+    param([string]$Base, [switch]$ForResolve)
     $found = @()
     $engineSuite = Join-Path $Base 'orchestration\harness\harness-tests.ps1'
     if (Test-Path -LiteralPath $engineSuite -PathType Leaf) { $found += $engineSuite }
@@ -74,7 +215,14 @@ function Get-CheckSuites {
                 ForEach-Object { $found += $_.FullName }
         }
     }
-    return @($found | Sort-Object -Unique)
+    $all = @($found | Sort-Object -Unique)
+    if (-not $ForResolve) {
+        $all = @($all | Where-Object {
+            $rel = $_.Substring($Base.Length).TrimStart('\', '/') -replace '\\', '/'
+            -not ($script:DedupedDiscoverySuites -contains $rel)
+        })
+    }
+    return $all
 }
 
 function Resolve-SuitePath {
@@ -82,7 +230,7 @@ function Resolve-SuitePath {
     if ([System.IO.Path]::IsPathRooted($Name)) { return $Name }
     $candidate = Join-Path $Base $Name
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
-    $all = @(Get-CheckSuites -Base $Base)
+    $all = @(Get-CheckSuites -Base $Base -ForResolve)
     $match = @($all | Where-Object { [System.IO.Path]::GetFileName($_) -ieq $Name }) | Select-Object -First 1
     if ($match) { return $match }
     return $candidate
@@ -172,10 +320,27 @@ $fullFallback = $false
 
 if ($Suites.Count -gt 0) {
     $mode = 'suites'
-    foreach ($s in $Suites) { $selectedSuites += (Resolve-SuitePath -Base $Root -Name $s) }
+    # T1159/#1299: -Suites accepts the same comma-joined form as -ChangedFiles.
+    $suiteNames = @()
+    foreach ($s in $Suites) {
+        foreach ($part in ($s -split ',')) {
+            $t = $part.Trim()
+            if ($t) { $suiteNames += $t }
+        }
+    }
+    foreach ($s in $suiteNames) { $selectedSuites += (Resolve-SuitePath -Base $Root -Name $s) }
     $selectedSuites = @($selectedSuites | Sort-Object -Unique)
 } elseif ($ChangedFiles.Count -gt 0 -or $ChangedFilesPath) {
     $mode = 'changed'
+    # Issue #1287 rec 6: a given -ChangedFilesPath (e.g. the `changes` job's
+    # changed-paths.txt artifact) must exist; fail closed rather than silently
+    # selecting nothing. The artifact itself is optional at the caller level:
+    # when it is absent the caller recomputes the diff and passes -ChangedFiles
+    # instead (no silent fail-open here).
+    if ($ChangedFilesPath -and -not (Test-Path -LiteralPath $ChangedFilesPath -PathType Leaf)) {
+        Write-Host "check: FAIL - ChangedFilesPath not found: $ChangedFilesPath"
+        exit 1
+    }
     $changed = @(Get-ChangedPathList -Paths $ChangedFiles -PathFile $ChangedFilesPath)
     $map = Map-ChangedFilesToSuites -Base $Root -Changed $changed
     if ($map.UnknownPs1) {
@@ -274,27 +439,82 @@ $failed = 0
 $skipped = 0
 $failedNames = @()
 
+# Build the execution plan in deterministic selection order. PS7-only suites
+# are skipped (not run) when the invoking host is not PS7.
+$plan = @()
+$planIndex = 0
 foreach ($suite in $selectedSuites) {
     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
-    if (Test-SuiteRequiresPs7 -Path $suite -and $PSVersionTable.PSEdition -ne 'Core') {
+    # T1161/#1029: both operands MUST be parenthesised. Unparenthesised, the
+    # call parses in command mode and swallows the following -and/-ne tokens as
+    # its own parameters (CommandParameterAst), so the whole condition
+    # degenerates to the bare function result and PS7-only suites are wrongly
+    # skipped on a PS7 host.
+    if ((Test-SuiteRequiresPs7 -Path $suite) -and ($PSVersionTable.PSEdition -ne 'Core')) {
         $skipped++
-        Write-Host "check: SKIP (PS7-only) $rel" 
+        Write-Host "check: SKIP (PS7-only) $rel"
         continue
     }
-    if (-not $Quiet) { Write-Host "check: running $rel" }
-    $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $suite 2>&1
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
+    $plan += [pscustomobject]@{ Index = $planIndex; Rel = $rel; Path = $suite }
+    $planIndex++
+}
+
+# Run the suites (issue #1287 rec 2). On PS7+ the hermetic child-process suites
+# run through ForEach-Object -Parallel (throttle 6); results carry their plan
+# index so they can be re-sorted into deterministic selection order no matter
+# which suite finishes first. Windows PowerShell 5.1 has no -Parallel, so it
+# keeps the sequential path; both paths produce identical output and
+# aggregation (per-suite result lines printed in plan order).
+$useParallel = ($PSVersionTable.PSEdition -eq 'Core') -and ($plan.Count -gt 1)
+$results = @()
+if ($useParallel) {
+    if (-not $Quiet) {
+        foreach ($p in $plan) { Write-Host "check: running $($p.Rel)" }
+    }
+    $results = @(
+        $plan |
+            ForEach-Object -Parallel {
+                $output = & $using:hostExe -NoProfile -ExecutionPolicy Bypass -File $_.Path 2>&1
+                $code = $LASTEXITCODE
+                # NOTE: no nested scriptblocks using $_ in here - automatic $_
+                # binding inside nested pipelines of a -Parallel block proved
+                # unreliable (empty lines); the explicit foreach below is the
+                # deterministic form.
+                $tail = @()
+                foreach ($line in @($output)) {
+                    if ($line) { $tail += [string]$line }
+                }
+                $tail = @($tail | Select-Object -Last 20)
+                [pscustomobject]@{ Index = $_.Index; Rel = $_.Rel; Code = $code; Tail = $tail }
+            } -ThrottleLimit 6 |
+            Sort-Object -Property Index
+    )
+} else {
+    foreach ($p in $plan) {
+        if (-not $Quiet) { Write-Host "check: running $($p.Rel)" }
+        $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $p.Path 2>&1
+        $code = $LASTEXITCODE
+        $tail = @()
+        foreach ($line in @($output)) {
+            if ($line) { $tail += [string]$line }
+        }
+        $tail = @($tail | Select-Object -Last 20)
+        $results += [pscustomobject]@{ Index = $p.Index; Rel = $p.Rel; Code = $code; Tail = $tail }
+    }
+}
+
+foreach ($r in $results) {
+    if ($r.Code -eq 0) {
         $passed++
         if (-not $Quiet) {
-            $tail = @($output | Where-Object { $_ } | Select-Object -Last 2)
-            if ($tail.Count -gt 0) { Write-Host "  OK  $($tail -join ' | ')" }
+            $tail2 = @($r.Tail | Select-Object -Last 2)
+            if ($tail2.Count -gt 0) { Write-Host "  OK  $($tail2 -join ' | ')" }
         }
     } else {
         $failed++
-        $failedNames += $rel
-        Write-Host "  FAIL $rel (exit $code)"
-        @($output | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
+        $failedNames += $r.Rel
+        Write-Host "  FAIL $($r.Rel) (exit $($r.Code))"
+        foreach ($line in $r.Tail) { Write-Host "    $line" }
     }
 }
 
