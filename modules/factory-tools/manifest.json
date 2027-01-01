@@ -14,12 +14,12 @@
                   {
                       "src":  "tools/agent-budget-tests.ps1",
                       "dest":  "tools/agent-budget-tests.ps1",
-                      "sha256":  "02A7CA724EDD19C3467EA3821A78CB3C2FE09B636916670F37191E74624D9A1F"
+                      "sha256":  "2E21C6CC1A5B63D990FFBDD0BB6F91EB221A8207D17CA8EA6EF552174B1A9383"
                   },
                   {
                       "src":  "tools/agent-budget.ps1",
                       "dest":  "tools/agent-budget.ps1",
-                      "sha256":  "C0C01DBBAA4E5F4554B8D6C38E3C025A768C27A4A4F275EFEE3FF2AAE5AB9C4E"
+                      "sha256":  "64302E80F7F4D9DDB1833754FD6A22DCEC869B40477AB6BF322CF1F572BB6C38"
                   },
                   {
                       "src":  "tools/agent-session-gc-tests.py",
@@ -132,9 +132,14 @@
                       "sha256":  "2382446C0D9C10FAAD04F622479AE49575269420C345E4EF7000A923A6DEE045"
                   },
                   {
+                      "src":  "tools/factory-modules-tests.ps1",
+                      "dest":  "tools/factory-modules-tests.ps1",
+                      "sha256":  "C26C8FD00B5FE2759C0A55D2C9E375A310CE4D52A17A1D4417E31048E079F14B"
+                  },
+                  {
                       "src":  "tools/factory-modules.ps1",
                       "dest":  "tools/factory-modules.ps1",
-                      "sha256":  "2B08FE237FB0E6A7DC5A0D4AD62632FF8679CABB90A6B9CF307825B446AC5B2E"
+                      "sha256":  "4A41CA4C0FADB04C3E2DB2D9F4985B3DA2C390FD42F71D9489025FCCAD76EDED"
                   },
                   {
                       "src":  "tools/factory-project-tests.ps1",
@@ -244,12 +249,12 @@
                   {
                       "src":  "tools/merge-readiness-tests.ps1",
                       "dest":  "tools/merge-readiness-tests.ps1",
-                      "sha256":  "24585E29195D2FD527F514BF627EADED15378F90692B7809B8F008AF9186866C"
+                      "sha256":  "05D19498BF64671BD4BEBEA30FFD40DF87A4A244C81FD0E510CA54FA8DCA510D"
                   },
                   {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "70DC83893A0BB3A716C9D23BCE6B763E6DD9A9FB65C37AC4DAE584AE2B7A65E5"
+                      "sha256":  "5A985CE9B7DDD699C2B97F08DCEEA886A630D16DBC47039B1D2DD1B03EFE0F96"
                   },
                   {
                       "src":  "tools/merge-train-tests.ps1",
@@ -270,6 +275,16 @@
                       "src":  "tools/model-drift-guard.ps1",
                       "dest":  "tools/model-drift-guard.ps1",
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
+                  },
+                  {
+                      "src":  "tools/model-schedule-automations-tests.ps1",
+                      "dest":  "tools/model-schedule-automations-tests.ps1",
+                      "sha256":  "EC3E637430E8A46A017B62A4BADF6188E85498B6E791B695FEEBE822468416B4"
+                  },
+                  {
+                      "src":  "tools/model-schedule-automations.ps1",
+                      "dest":  "tools/model-schedule-automations.ps1",
+                      "sha256":  "58C6FA4556B4915A400EE9AB80F45817F5C8E19061794DDC5BFA18370AA6F836"
                   },
                   {
                       "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
@@ -305,6 +320,26 @@
                       "src":  "tools/module-layout-tests.ps1",
                       "dest":  "tools/module-layout-tests.ps1",
                       "sha256":  "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-apply-tests.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-apply-tests.ps1",
+                      "sha256":  "A36C3F2EDF3CD0E1A6759E471B476FCF35C3B841BB6C9C7F3221B89DCCFF00F8"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-apply.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-apply.ps1",
+                      "sha256":  "4284498AE20FC06B28E61E40746C64BF872FE695A67A307DFC1157202394AF8F"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1",
+                      "sha256":  "8A58BFB9E062A450490295B08CB70E64A3109054AA2E2EDB5B742485D1B29CEF"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-plugin-drift-guard.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-plugin-drift-guard.ps1",
+                      "sha256":  "3B271CEAE445C26BE93692B242A82643AC5B0D69B0B2B63921C3156CB1504AFE"
                   },
                   {
                       "src":  "tools/paid-routing-guard-lift-restore-tests.ps1",
@@ -374,7 +409,7 @@
                   {
                       "src":  "tools/pdg-backfill-audit-tests.ps1",
                       "dest":  "tools/pdg-backfill-audit-tests.ps1",
-                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                      "sha256":  "F6F8D82514ACEF713922E8FC896B5284CE6E8E019D99CCF838C48E39A828A7DB"
                   },
                   {
                       "src":  "tools/perry-fallback-tests.ps1",

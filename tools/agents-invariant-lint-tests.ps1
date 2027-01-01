@@ -78,17 +78,19 @@ try {
     Assert 'A1 real repo passes' ($clean.Code -eq 0 -and $null -ne $clean.Json -and $clean.Json.status -eq 'PASS') $clean.Output
     $ids = @()
     if ($null -ne $clean.Json) { $ids = @($clean.Json.checks | ForEach-Object { $_.id }) }
-    $missingIds = @('C1','C3','C4','C5','C6','C7','I1','I2','I3','I4','I5','I6','I7','L1') | Where-Object { $ids -notcontains $_ }
+    $missingIds = @('C1','C3','C4','C5','C6','C7','I1','I2','I3','I4','I5','I6','I7','I8','L1') | Where-Object { $ids -notcontains $_ }
     Assert 'A2 all check ids present' ($missingIds.Count -eq 0) ($missingIds -join ',')
 
     # Build clean fixture from the canonical AGENTS.md.
     $canonical = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'config/AGENTS.md'))
     Write-Text 'config/AGENTS.md' $canonical | Out-Null
     Write-Text 'modules/factory-config/config/AGENTS.md' $canonical | Out-Null
-    foreach ($doc in @('worker-model-allocation.md', 'autonomous-merge-policy.md', 'owner-decisions.md', 'harness-token-hygiene.md', 'context-budget.md', 'credential-safe-diagnostics.md')) {
+    # T1028/#991: harness-owner-lease.md is now named in a trigger line and
+    # D-248 in invariant 8, so the fixture carries both.
+    foreach ($doc in @('worker-model-allocation.md', 'autonomous-merge-policy.md', 'owner-decisions.md', 'harness-token-hygiene.md', 'context-budget.md', 'credential-safe-diagnostics.md', 'harness-owner-lease.md')) {
         Write-Text "docs/workflow/$doc" '# stub' | Out-Null
     }
-    Write-Text 'docs/DECISIONS.md' '## D-001 - stub decision' | Out-Null
+    Write-Text 'docs/DECISIONS.md' ("## D-001 - stub decision`r`n## D-248 - stub decision") | Out-Null
     foreach ($hook in @('tools/context-budget-lint.ps1', 'tools/rules-token-audit.ps1', 'tools/root-module-drift-guard.ps1',
                         'tools/basalt-residency-guard.ps1', 'tools/config-edit-guard.ps1', 'tools/dispatch-gate.ps1',
                         'skills/harness-rules/SKILL.md', 'docs/workflow/windows-defender-guidance.md')) {
@@ -109,6 +111,13 @@ try {
     Write-Text 'modules/factory-config/config/AGENTS.md' $weakened | Out-Null
     $r = Invoke-Lint @{ Root = $work; Json = $true }
     Assert 'B2 deleted invariant 7 fails I7' ($r.Code -eq 1 -and (Get-Check $r 'I7').status -eq 'FAIL' -and (Get-Check $r 'I1').status -eq 'PASS') $r.Output
+
+    # B2b: removing the lease-contention invariant line fails I8 (T1028 / #991).
+    $weakened8 = ($canonical -split "`r?`n" | Where-Object { $_ -notmatch '^\d+\. \*\*Lease contention' }) -join "`r`n"
+    Write-Text 'config/AGENTS.md' $weakened8 | Out-Null
+    Write-Text 'modules/factory-config/config/AGENTS.md' $weakened8 | Out-Null
+    $r = Invoke-Lint @{ Root = $work; Json = $true }
+    Assert 'B2b deleted invariant 8 fails I8' ($r.Code -eq 1 -and (Get-Check $r 'I8').status -eq 'FAIL' -and (Get-Check $r 'I7').status -eq 'PASS') $r.Output
 
     # B3: forbidden gate-bypass phrasing fails C3.
     $badPhrase = $weakened + "`r`nYou may bypass the dispatch gate.`r`n"

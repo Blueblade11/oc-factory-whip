@@ -10,7 +10,11 @@
       - heavy test jobs selftest_ps7, dispatch_ps7, targeted_tool_tests
         have timeout-minutes >= 45 (swarm/runner-queue headroom),
       - changes, preflight, factory_modules_verify, selftest stay at 10,
-      - every job in the file is classified (fail closed on a new job).
+      - every job in the file is classified (fail closed on a new job),
+      - queue-wait telemetry contract (T1183): tools/ci-wait-probe.ps1 exists,
+        its default heavy timeout matches the policy heavy value, its queue
+        warning threshold and risk margin sit inside that timeout, and it is
+        read-only (no mutating gh verbs).
 
     Fixture negatives prove the contract check itself catches a regressed
     timeout, a missing timeout, an unclassified job, and that step-level
@@ -239,6 +243,38 @@ Assert 'D7 historical MaxParallel=20 mention without cap wording is not flagged'
 
 $raisedFixture = "Owner-approved ``MaxParallel=40`` is the dispatch slot ceiling used by the board. D-249's cap of 2 is scoped to local model/worker slots.`n"
 Assert 'D8 raised MaxParallel=40 wording is compatible and clean' ((@(Get-HardCap20Hits -Text $raisedFixture).Count -eq 0) -and (Test-D249LocalScope -Text $raisedFixture))
+Write-Host 'E. queue-wait telemetry contract (tools/ci-wait-probe.ps1)'
+$probePath = Join-Path $repoRoot 'tools\ci-wait-probe.ps1'
+$probeExists = Test-Path -LiteralPath $probePath -PathType Leaf
+Assert 'E1 ci-wait-probe.ps1 exists' $probeExists $probePath
+$probeText = ''
+if ($probeExists) { $probeText = [System.IO.File]::ReadAllText($probePath) }
+
+function Get-ProbeIntDefault {
+    param([string]$Text, [string]$ParamName)
+    if ([string]::IsNullOrEmpty($Text)) { return $null }
+    $m = [regex]::Match($Text, ('\[int\]\$' + [regex]::Escape($ParamName) + '\s*=\s*(\d+)'))
+    if (-not $m.Success) { return $null }
+    return [int]$m.Groups[1].Value
+}
+
+$probeHeavy = Get-ProbeIntDefault -Text $probeText -ParamName 'HeavyTimeoutMin'
+$probeWarn = Get-ProbeIntDefault -Text $probeText -ParamName 'WarnQueueSec'
+$probeMargin = Get-ProbeIntDefault -Text $probeText -ParamName 'RiskMarginMin'
+Assert 'E2 probe default HeavyTimeoutMin matches policy heavy timeout' (
+    ($null -ne $probeHeavy) -and ($probeHeavy -eq $script:HeavyMinTimeout)) "probe=$probeHeavy policy=$($script:HeavyMinTimeout)"
+Assert 'E3 probe WarnQueueSec >= 60 and below heavy timeout' (
+    ($null -ne $probeWarn) -and ($probeWarn -ge 60) -and ($probeWarn -lt ($script:HeavyMinTimeout * 60))) "probe=$probeWarn"
+Assert 'E4 probe RiskMarginMin positive and below heavy timeout' (
+    ($null -ne $probeMargin) -and ($probeMargin -gt 0) -and ($probeMargin -lt $script:HeavyMinTimeout)) "probe=$probeMargin"
+$probeMutating = @()
+foreach ($needle in @('run cancel', 'run rerun', 'run delete', "'--method'", '"--method"', '-X POST', '-X PATCH', '-X DELETE')) {
+    if ($probeText.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $probeMutating += $needle }
+}
+Assert 'E5 probe is read-only (no mutating gh verbs/flags)' (
+    $probeExists -and ($probeMutating.Count -eq 0)) ("hits=" + ($probeMutating -join ','))
+Assert 'E6 probe documents the policy reference' (
+    $probeExists -and ($probeText -match 'docs/workflow/ci-timeout-policy\.md'))
 
 Write-Host ''
 Write-Host ("ci-timeout-tests: {0} passed, {1} failed" -f $script:Pass, $script:Fail)

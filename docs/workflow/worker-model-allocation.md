@@ -78,6 +78,15 @@ On HTTP 429 / quota exhaustion, timeout, or unavailable provider/model, **swap t
 
 Rotation is automatic in **state tooling, not in-process inference retry**: `worker-rate-limit-check.ps1` persists cool-off (`-MarkRateLimited` / `-MarkTimeout`), the selector omits cooling models, and `-ExcludeModel` excludes the failed model for that dispatch (not a global blacklist); re-running the selector returns the next chain entry for the orchestrator's resume.
 
+### Automatic in-session swap - vendored OpenCode plugin (T1090 / #1066, D-257)
+
+Auto-swap of child sessions stuck on a swap-eligible provider error. The vendored OpenCode v2 server plugin `orchestration/vendor/opencode-d224-autoswap/` (pinned in the config template as a local `file:///` package) handles the OpenCode `retry` hook and `session.step.failed` / `session.retry.scheduled` fallback events: on a swap-eligible error class (`tools/worker-429-detect.ps1`) it refuses the same-model retry, picks the next model via `tools/worker-model-select.ps1 -Depth 1 -SkipLocalProbe -ExcludeModel <failed full>,<failed base>`, then `interrupt` -> `switchModel` -> `prompt` resume directive on the **same** session. Child sessions only (`onlyChildSessions: true`), capped at `maxSwapsPerSession: 3` per session, fail-closed paid guard (`tools/paid-routing-guard.ps1` must return `allowed: true`; selector/guard failures refuse the swap), each decision appended to the gitignored JSONL ledger `orchestration/state/d224-autoswap-ledger.jsonl`.
+
+- **Install / verify:** `pwsh tools/opencode-d224-autoswap-apply.ps1 apply|verify` syncs repo vendor source to `~/.config/opencode/orchestration/vendor/opencode-d224-autoswap` (idempotent; verify is read-only).
+- **Drift guard:** `pwsh tools/opencode-d224-autoswap-plugin-drift-guard.ps1` (template must pin the vendored `file:///` URL with `maxSwapsPerSession: 3`, `onlyChildSessions: true`).
+- **Tests:** `node --test orchestration/vendor/opencode-d224-autoswap/test/`, `pwsh tools/opencode-d224-autoswap-apply-tests.ps1`, `pwsh tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1`.
+- **Details:** [`orchestration/vendor/opencode-d224-autoswap/README.md`](../../orchestration/vendor/opencode-d224-autoswap/README.md).
+
 ## Periodic rate-limit check, cool-off and resume directives (T097; T309/#342 D-224)
 
 **Canonical registration:** OpenCode shell cron `worker-rate-limit-check` (`*/10 * * * *`, UTC) — see [`config/cron-registry.json`](../../config/cron-registry.json) and [`cron-registry.md`](cron-registry.md). Legacy Windows Scheduled Task name: **`OpenCode Worker Rate-Limit Check`**.
