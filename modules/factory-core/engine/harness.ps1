@@ -4813,7 +4813,7 @@ function Release-TaskCompleteGuard {
     if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-    try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }
+    try { & $psExe @guardArgs 1> $o 2> $e | Out-Null } catch { }
     finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
 }
 

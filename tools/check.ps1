@@ -39,6 +39,13 @@
 #   -Suites <names>         run only the named suites (paths or bare names;
 #                           space-separated or comma-separated - T1159/#1299).
 #   -List                   print the selected suites and exit.
+#   -FailFast               stop after the first failing suite (default OFF for
+#                           full local runs; CI targeted_tool_tests enables it).
+#                           Implies sequential execution: parallel dispatch
+#                           cannot honour "stop before the next suite".
+#   -SuiteTimeoutSec <n>    per-suite wall-clock cap in seconds (0 = unlimited,
+#                           default). A timed-out suite fails closed (exit code
+#                           124) and counts as a failure.
 #
 # Argument binding (T1159/#1299): every argument arrives in one catch-all and
 #   is bound manually - extra bare tokens after -ChangedFiles/-Suites extend
@@ -52,7 +59,7 @@
 #   When no deployed directory is configured the drift preflight is skipped
 #   explicitly (no host path is assumed).
 #
-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-ChangedFilesPath <file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
+# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-ChangedFilesPath <file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet] [-FailFast] [-SuiteTimeoutSec <n>]
 # Exit:   0 = all selected suites passed (or none selected in changed mode);
 #         1 = any failure, no suites found in full-discovery mode, or bad root.
 
@@ -78,6 +85,8 @@ $Suites = @()
 $DeployedToolsDir = ''
 $List = $false
 $Quiet = $false
+$FailFast = $false
+$SuiteTimeoutSec = 0
 
 $rest = @($RestArgs)
 $argIndex = 0
@@ -133,6 +142,22 @@ while ($argIndex -lt $rest.Count) {
             'Quiet' {
                 if ($hasInline) { Write-Host 'check: FAIL - switch -Quiet does not take a value'; exit 1 }
                 $Quiet = $true
+            }
+            'FailFast' {
+                if ($hasInline) { Write-Host 'check: FAIL - switch -FailFast does not take a value'; exit 1 }
+                $FailFast = $true
+            }
+            'SuiteTimeoutSec' {
+                if (-not $hasInline) {
+                    if ($argIndex -ge $rest.Count) { Write-Host 'check: FAIL - missing argument for -SuiteTimeoutSec'; exit 1 }
+                    $inlineValue = [string]$rest[$argIndex]; $argIndex++
+                }
+                $parsed = 0
+                if (-not [int]::TryParse($inlineValue, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or $parsed -lt 0) {
+                    Write-Host "check: FAIL - invalid -SuiteTimeoutSec value: $inlineValue"
+                    exit 1
+                }
+                $SuiteTimeoutSec = $parsed
             }
             'ChangedFiles' {
                 if ($hasInline) { $ChangedFiles = @($ChangedFiles) + @($inlineValue) }
@@ -256,6 +281,65 @@ function Get-SuiteHost {
     $cmd = Get-Command 'powershell.exe' -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return ''
+}
+
+function ConvertTo-ProcessArg {
+    # CI(#8857ccd): quote one argument for a native child -ArgumentList string.
+    # Empty -> '""'; no special chars -> as-is; otherwise escape backslashes
+    # before quotes and double trailing backslashes, then wrap in quotes.
+    param([string]$Arg)
+    if ($null -eq $Arg -or $Arg.Length -eq 0) { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    $escaped = $Arg -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Get-SuiteArgLine {
+    # CI(#8857ccd): the child argument line for one suite, precomputed in the
+    # parent scope so -Parallel runspaces (which cannot call parent functions)
+    # can Start-Process with the identical, correctly quoted invocation.
+    param([string]$SuitePath)
+    return (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SuitePath) | ForEach-Object { ConvertTo-ProcessArg $_ }) -join ' '
+}
+
+function Invoke-SuiteTimed {
+    # CI(#8857ccd): run one suite as a child process with a wall-clock cap.
+    # 0 = unlimited. A timed-out suite is killed, fails closed with exit code
+    # 124 and counts as a failure.
+    param([string]$Exe, [string]$SuitePath, [int]$TimeoutSec)
+    $outFile = [System.IO.Path]::GetTempFileName()
+    $errFile = [System.IO.Path]::GetTempFileName()
+    $argLine = Get-SuiteArgLine -SuitePath $SuitePath
+    $proc = $null
+    $timedOut = $false
+    $code = 1
+    $lines = @()
+    try {
+        $proc = Start-Process -FilePath $Exe -ArgumentList $argLine -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        if ($TimeoutSec -gt 0) {
+            if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+                $timedOut = $true
+                try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                try { [void]$proc.WaitForExit(5000) } catch { }
+            }
+        }
+        if (-not $timedOut) {
+            $proc.WaitForExit()
+            $code = [int]$proc.ExitCode
+        } else {
+            $code = 124
+        }
+        foreach ($f in @($outFile, $errFile)) {
+            if (Test-Path -LiteralPath $f) {
+                $raw = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue)
+                if ($raw.Count -gt 0) { $lines += $raw }
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+    return [pscustomobject]@{ ExitCode = $code; Output = @($lines); TimedOut = $timedOut }
 }
 
 function Get-ChangedPathList {
@@ -455,7 +539,7 @@ foreach ($suite in $selectedSuites) {
         Write-Host "check: SKIP (PS7-only) $rel"
         continue
     }
-    $plan += [pscustomobject]@{ Index = $planIndex; Rel = $rel; Path = $suite }
+    $plan += [pscustomobject]@{ Index = $planIndex; Rel = $rel; Path = $suite; ArgLine = (Get-SuiteArgLine -SuitePath $suite) }
     $planIndex++
 }
 
@@ -465,8 +549,11 @@ foreach ($suite in $selectedSuites) {
 # which suite finishes first. Windows PowerShell 5.1 has no -Parallel, so it
 # keeps the sequential path; both paths produce identical output and
 # aggregation (per-suite result lines printed in plan order).
-$useParallel = ($PSVersionTable.PSEdition -eq 'Core') -and ($plan.Count -gt 1)
+# CI(#8857ccd): -FailFast forces the sequential path - parallel dispatch
+# cannot honour "stop before the next suite starts".
+$useParallel = ($PSVersionTable.PSEdition -eq 'Core') -and ($plan.Count -gt 1) -and (-not $FailFast)
 $results = @()
+$stoppedEarly = $false
 if ($useParallel) {
     if (-not $Quiet) {
         foreach ($p in $plan) { Write-Host "check: running $($p.Rel)" }
@@ -474,8 +561,36 @@ if ($useParallel) {
     $results = @(
         $plan |
             ForEach-Object -Parallel {
-                $output = & $using:hostExe -NoProfile -ExecutionPolicy Bypass -File $_.Path 2>&1
-                $code = $LASTEXITCODE
+                $code = 0
+                $timedOut = $false
+                $output = @()
+                if ($using:suiteTimeoutSec -gt 0) {
+                    # CI(#8857ccd): wall-clock cap per suite; timed out -> kill,
+                    # fail closed with exit code 124. ArgLine is precomputed in
+                    # the parent (runspaces cannot call parent functions).
+                    $outFile = [System.IO.Path]::GetTempFileName()
+                    $errFile = [System.IO.Path]::GetTempFileName()
+                    try {
+                        $proc = Start-Process -FilePath $using:hostExe -ArgumentList $_.ArgLine -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+                        if (-not $proc.WaitForExit($using:suiteTimeoutSec * 1000)) {
+                            $timedOut = $true
+                            try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                            try { [void]$proc.WaitForExit(5000) } catch { }
+                        }
+                        if ($timedOut) { $code = 124 } else { $code = [int]$proc.ExitCode }
+                        foreach ($f in @($outFile, $errFile)) {
+                            if (Test-Path -LiteralPath $f) {
+                                $raw = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue)
+                                if ($raw.Count -gt 0) { $output += $raw }
+                            }
+                        }
+                    } finally {
+                        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+                    }
+                } else {
+                    $output = & $using:hostExe -NoProfile -ExecutionPolicy Bypass -File $_.Path 2>&1
+                    $code = $LASTEXITCODE
+                }
                 # NOTE: no nested scriptblocks using $_ in here - automatic $_
                 # binding inside nested pipelines of a -Parallel block proved
                 # unreliable (empty lines); the explicit foreach below is the
@@ -485,26 +600,37 @@ if ($useParallel) {
                     if ($line) { $tail += [string]$line }
                 }
                 $tail = @($tail | Select-Object -Last 20)
-                [pscustomobject]@{ Index = $_.Index; Rel = $_.Rel; Code = $code; Tail = $tail }
+                [pscustomobject]@{ Index = $_.Index; Rel = $_.Rel; Code = $code; TimedOut = $timedOut; Tail = $tail }
             } -ThrottleLimit 6 |
             Sort-Object -Property Index
     )
 } else {
     foreach ($p in $plan) {
         if (-not $Quiet) { Write-Host "check: running $($p.Rel)" }
-        $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $p.Path 2>&1
-        $code = $LASTEXITCODE
+        $timedOut = $false
+        if ($SuiteTimeoutSec -gt 0) {
+            # CI(#8857ccd): per-suite wall-clock cap via the timed child helper.
+            $res = Invoke-SuiteTimed -Exe $hostExe -SuitePath $p.Path -TimeoutSec $SuiteTimeoutSec
+            $output = @($res.Output)
+            $code = [int]$res.ExitCode
+            $timedOut = [bool]$res.TimedOut
+        } else {
+            $output = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $p.Path 2>&1
+            $code = $LASTEXITCODE
+        }
         $tail = @()
         foreach ($line in @($output)) {
             if ($line) { $tail += [string]$line }
         }
         $tail = @($tail | Select-Object -Last 20)
-        $results += [pscustomobject]@{ Index = $p.Index; Rel = $p.Rel; Code = $code; Tail = $tail }
+        $results += [pscustomobject]@{ Index = $p.Index; Rel = $p.Rel; Code = $code; TimedOut = $timedOut; Tail = $tail }
+        # CI(#8857ccd): fail-fast stops collection after the first failing suite.
+        if ($FailFast -and $code -ne 0) { $stoppedEarly = $true; break }
     }
 }
 
 foreach ($r in $results) {
-    if ($r.Code -eq 0) {
+    if ($r.Code -eq 0 -and -not $r.TimedOut) {
         $passed++
         if (-not $Quiet) {
             $tail2 = @($r.Tail | Select-Object -Last 2)
@@ -513,12 +639,14 @@ foreach ($r in $results) {
     } else {
         $failed++
         $failedNames += $r.Rel
-        Write-Host "  FAIL $($r.Rel) (exit $($r.Code))"
+        if ($r.TimedOut) { Write-Host "  FAIL $($r.Rel) (timeout after $SuiteTimeoutSec s)" }
+        else { Write-Host "  FAIL $($r.Rel) (exit $($r.Code))" }
         foreach ($line in $r.Tail) { Write-Host "    $line" }
     }
 }
 
 Write-Host "check: $passed passed, $failed failed, $skipped skipped ($($selectedSuites.Count) suites)"
+if ($stoppedEarly) { Write-Host 'check: FAILFAST stopped after first failing suite' }
 if ($failed -gt 0) {
     Write-Host "check: FAILED suites: $($failedNames -join ', ')"
     exit 1
