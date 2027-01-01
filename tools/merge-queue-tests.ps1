@@ -21,6 +21,9 @@
       - missing gh CLI / gh pr list failure -> exit 2 fail closed
       - base-update churn guard: active head CI / fresh selftest skip
         update-base with no branch mutation; -MinHeadAgeMinutes overrides age
+      - exact-head-SHA selftest check-run precheck: success on matching head ->
+        merge; failure / wrong head_sha / other check name / empty / gh api
+        failure -> skipped with reason selftest-not-on-head and no gh pr merge
 
     Run with either edition:
       pwsh -NoProfile -File tools/merge-queue-tests.ps1
@@ -204,6 +207,7 @@ echo %*>>"%MOCK_GH_CALL_LOG%"
 if "%1"=="--version" goto :ver
 if "%1"=="pr" if "%2"=="list" goto :list
 if "%1"=="pr" if "%2"=="merge" goto :merge
+if "%1"=="api" goto :api
 echo unexpected gh args: %* 1>&2
 exit /b 1
 :ver
@@ -220,10 +224,32 @@ if defined MOCK_GH_MERGE_FAIL (
 )
 echo merged %3
 exit /b 0
+:api
+set "SHA="
+for /f "tokens=5 delims=/" %%e in ("%2") do set "SHA=%%e"
+if exist "%MOCK_GH_CHECKRUNS_DIR%\fail-%SHA%" (
+  echo api failure injected by mock 1>&2
+  exit /b 1
+)
+if exist "%MOCK_GH_CHECKRUNS_DIR%\checkruns-%SHA%.json" (
+  type "%MOCK_GH_CHECKRUNS_DIR%\checkruns-%SHA%.json"
+  exit /b 0
+)
+echo {"total_count":0,"check_runs":[]}
+exit /b 0
 '@ | Set-Content -LiteralPath $mockGh -Encoding Ascii
 
 $callLog = Join-Path $work 'gh-calls.log'
 $listFile = Join-Path $work 'pr-list.json'
+$checkDir = Join-Path $work 'checkruns'
+New-Item -ItemType Directory -Force -Path $checkDir | Out-Null
+
+function Write-CheckRuns {
+    param([string]$Sha, $Runs)
+    $runsArray = @($Runs)
+    $doc = [ordered]@{ total_count = $runsArray.Count; check_runs = $runsArray }
+    Write-Fixture (Join-Path $checkDir ("checkruns-$Sha.json")) $doc
+}
 
 $prList = @(
     [ordered]@{
@@ -282,13 +308,18 @@ $prList = @(
     }
 )
 Write-Fixture $listFile $prList
+Write-CheckRuns -Sha $cleanSha -Runs @(
+    [ordered]@{ name = 'selftest'; status = 'completed'; conclusion = 'success'; head_sha = $cleanSha }
+)
 
 $prevList = $env:MOCK_GH_LIST_JSON
 $prevLog = $env:MOCK_GH_CALL_LOG
 $prevMergeFail = $env:MOCK_GH_MERGE_FAIL
+$prevCheckDir = $env:MOCK_GH_CHECKRUNS_DIR
 $env:MOCK_GH_LIST_JSON = $listFile
 $env:MOCK_GH_CALL_LOG = $callLog
 $env:MOCK_GH_MERGE_FAIL = ''
+$env:MOCK_GH_CHECKRUNS_DIR = $checkDir
 
 function Run-Queue {
     param([string[]]$ExtraArgs)
@@ -312,7 +343,7 @@ try {
     Assert 'A1 DryRun exits 0 and emits parseable JSON' ($rDry.Exit -eq 0 -and $null -ne $jDry) "exit=$($rDry.Exit) out=$($rDry.Out)"
     Assert 'A2 dry_run=true, gh_available=true, base=main' ($jDry.dry_run -eq $true -and $jDry.gh_available -eq $true -and $jDry.base_branch -eq 'main')
     Assert 'A3 all 9 open PRs reported' (@($jDry.results).Count -eq 9) "count=$(@($jDry.results).Count)"
-    Assert 'A4 CLEAN+selftest pass -> would-merge' ($byDry[[int]11].action -eq 'merge' -and $byDry[[int]11].status -eq 'would-merge' -and $byDry[[int]11].selftest -eq 'pass')
+    Assert 'A4 CLEAN+selftest pass -> would-merge' ($byDry[[int]11].action -eq 'merge' -and $byDry[[int]11].status -eq 'would-merge' -and $byDry[[int]11].selftest -eq 'pass' -and $byDry[[int]11].selftest_head_verified -eq $true)
     Assert 'A5 BEHIND+selftest pass -> would-update with linked worktree' ($byDry[[int]12].action -eq 'update-base' -and $byDry[[int]12].status -eq 'would-update' -and (Split-Path -Leaf ([string]$byDry[[int]12].worktree)) -eq 'wt-behind') "worktree=$($byDry[[int]12].worktree)"
     Assert 'A6 BEHIND conflict branch -> would-update with linked worktree' ($byDry[[int]13].status -eq 'would-update' -and (Split-Path -Leaf ([string]$byDry[[int]13].worktree)) -eq 'wt-conflict')
     Assert 'A7 BEHIND without linked worktree -> blocked' ($byDry[[int]14].status -eq 'blocked' -and $byDry[[int]14].detail -like '*no linked worktree*')
@@ -336,7 +367,7 @@ try {
     $jReal = Read-Parsed $rReal
     $byReal = Get-ResultsByNumber $jReal
     Assert 'B1 real pass exits 0' ($rReal.Exit -eq 0 -and $null -ne $jReal) "exit=$($rReal.Exit) out=$($rReal.Out)"
-    Assert 'B2 CLEAN PR 11 merged' ($byReal[[int]11].action -eq 'merge' -and $byReal[[int]11].status -eq 'merged')
+    Assert 'B2 CLEAN PR 11 merged' ($byReal[[int]11].action -eq 'merge' -and $byReal[[int]11].status -eq 'merged' -and $byReal[[int]11].selftest_head_verified -eq $true)
     Assert 'B3 BEHIND PR 12 updated (not merged this pass)' ($byReal[[int]12].action -eq 'update-base' -and $byReal[[int]12].status -eq 'updated')
     Assert 'B4 BEHIND conflict PR 13 reported as conflict with paths' ($byReal[[int]13].status -eq 'conflict' -and (@($byReal[[int]13].conflict_paths) -contains 'base.txt')) "detail=$($byReal[[int]13].detail) paths=$(@($byReal[[int]13].conflict_paths) -join ',')"
     Assert 'B5 missing worktree PR 14 still blocked' ($byReal[[int]14].status -eq 'blocked')
@@ -445,12 +476,84 @@ try {
     Assert 'E8 no churn: worktree HEADs unchanged and clean' ($activeCiHeadAfter -eq $activeCiShaBefore -and $freshHeadAfter -eq $freshShaBefore -and [string]::IsNullOrWhiteSpace((Invoke-Git @('-C', $wtActiveCi, 'status', '--porcelain')).Out) -and [string]::IsNullOrWhiteSpace((Invoke-Git @('-C', $wtFresh, 'status', '--porcelain')).Out))
     $churnLog = if (Test-Path -LiteralPath $callLog) { Get-Content -LiteralPath $callLog -Raw } else { '' }
     Assert 'E9 skipped churn PRs never call gh pr merge' ($churnLog -notmatch 'pr merge') "log=$churnLog"
+    Write-Host 'F. Exact-head-SHA selftest check-run precheck'
+    $goodSha = '1111111111111111111111111111111111111111'
+    $failSha = '2222222222222222222222222222222222222222'
+    $wrongSha = '3333333333333333333333333333333333333333'
+    $otherSha = '4444444444444444444444444444444444444444'
+    $emptySha = '5555555555555555555555555555555555555555'
+    $apiFailSha = '6666666666666666666666666666666666666666'
+    Write-CheckRuns -Sha $goodSha -Runs @(
+        [ordered]@{ name = 'selftest'; status = 'completed'; conclusion = 'success'; head_sha = $goodSha }
+    )
+    Write-CheckRuns -Sha $failSha -Runs @(
+        [ordered]@{ name = 'selftest'; status = 'completed'; conclusion = 'failure'; head_sha = $failSha }
+    )
+    Write-CheckRuns -Sha $wrongSha -Runs @(
+        [ordered]@{ name = 'selftest'; status = 'completed'; conclusion = 'success'; head_sha = $goodSha }
+    )
+    Write-CheckRuns -Sha $otherSha -Runs @(
+        [ordered]@{ name = 'build'; status = 'completed'; conclusion = 'success'; head_sha = $otherSha }
+    )
+    Write-Fixture (Join-Path $checkDir "checkruns-$emptySha.json") '{"total_count":0,"check_runs":[]}'
+    Write-Fixture (Join-Path $checkDir "fail-$apiFailSha") '1'
+
+    function New-CheckPr {
+        param([int]$Number, [string]$Head, [string]$Sha)
+        return [ordered]@{
+            number = $Number; title = "E$Number check-run PR"; headRefName = $Head; baseRefName = 'main'
+            mergeStateStatus = 'CLEAN'; mergeable = 'MERGEABLE'; isDraft = $false
+            statusCheckRollup = @([ordered]@{ name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' })
+            headRefOid = $Sha; url = "https://example.invalid/pr/$Number"
+        }
+    }
+    $checkPrs = @(
+        (New-CheckPr 21 'feat/good-head' $goodSha),
+        (New-CheckPr 22 'feat/fail-head' $failSha),
+        (New-CheckPr 23 'feat/wrong-sha-head' $wrongSha),
+        (New-CheckPr 24 'feat/other-name-head' $otherSha),
+        (New-CheckPr 25 'feat/empty-head' $emptySha),
+        (New-CheckPr 26 'feat/api-fail-head' $apiFailSha)
+    )
+    $checkList = Join-Path $work 'pr-checkruns.json'
+    Write-Fixture $checkList $checkPrs
+    $env:MOCK_GH_LIST_JSON = $checkList
+    if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
+    $rCheck = Run-Queue -ExtraArgs @('-Once', '-DryRun')
+    $jCheck = Read-Parsed $rCheck
+    $byCheck = Get-ResultsByNumber $jCheck
+    Assert 'F1 check-run DryRun exits 0' ($rCheck.Exit -eq 0 -and $null -ne $jCheck) "exit=$($rCheck.Exit) out=$($rCheck.Out)"
+    Assert 'F2 selftest success on exact head -> would-merge + verified=true' ($byCheck[[int]21].action -eq 'merge' -and $byCheck[[int]21].status -eq 'would-merge' -and $byCheck[[int]21].selftest_head_verified -eq $true)
+    Assert 'F3 selftest failure on head -> skipped selftest-not-on-head' ($byCheck[[int]22].status -eq 'skipped' -and $byCheck[[int]22].detail -eq 'selftest-not-on-head' -and $byCheck[[int]22].selftest_head_verified -eq $false)
+    Assert 'F4 success on different head_sha -> skipped selftest-not-on-head' ($byCheck[[int]23].status -eq 'skipped' -and $byCheck[[int]23].detail -eq 'selftest-not-on-head' -and $byCheck[[int]23].selftest_head_verified -eq $false)
+    Assert 'F5 other check-run name only -> skipped selftest-not-on-head' ($byCheck[[int]24].status -eq 'skipped' -and $byCheck[[int]24].detail -eq 'selftest-not-on-head')
+    Assert 'F6 no check-runs -> skipped selftest-not-on-head' ($byCheck[[int]25].status -eq 'skipped' -and $byCheck[[int]25].detail -eq 'selftest-not-on-head')
+    Assert 'F7 gh api failure -> skipped selftest-not-on-head (fail closed)' ($byCheck[[int]26].status -eq 'skipped' -and $byCheck[[int]26].detail -eq 'selftest-not-on-head' -and $byCheck[[int]26].selftest_head_verified -eq $false)
+    Assert 'F8 counts (would_merge=1, skipped=5, errors=0)' (
+        $jCheck.counts.would_merge -eq 1 -and $jCheck.counts.skipped -eq 5 -and $jCheck.counts.merged -eq 0 -and $jCheck.counts.errors -eq 0) "counts=$($jCheck.counts | ConvertTo-Json -Compress)"
+    $checkLog = if (Test-Path -LiteralPath $callLog) { Get-Content -LiteralPath $callLog -Raw } else { '' }
+    $apiCalls = @($checkLog -split "`r?`n" | Where-Object { $_ -match '^api ' })
+    $expectedEndpoints = @($goodSha, $failSha, $wrongSha, $otherSha, $emptySha, $apiFailSha | ForEach-Object { "api repos/Test/Repo/commits/$_/check-runs" })
+    $missingEndpoints = @($expectedEndpoints | Where-Object { $apiCalls -notcontains $_ })
+    Assert 'F9 exact check-runs endpoint queried for each candidate head' ($apiCalls.Count -eq 6 -and $missingEndpoints.Count -eq 0) "calls=$($apiCalls -join ' | ')"
+    Assert 'F10 DryRun never calls gh pr merge on unverified heads' ($checkLog -notmatch 'pr merge')
+
+    $badList = Join-Path $work 'pr-checkruns-bad.json'
+    Write-Fixture $badList @($checkPrs[1], $checkPrs[2], $checkPrs[3], $checkPrs[4], $checkPrs[5])
+    $env:MOCK_GH_LIST_JSON = $badList
+    if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
+    $rCheckReal = Run-Queue -ExtraArgs @('-Once')
+    $jCheckReal = Read-Parsed $rCheckReal
+    Assert 'F11 real pass with only unverified heads exits 0 and skips all' ($rCheckReal.Exit -eq 0 -and $jCheckReal -and $jCheckReal.counts.skipped -eq 5 -and $jCheckReal.counts.merged -eq 0 -and $jCheckReal.counts.errors -eq 0) "exit=$($rCheckReal.Exit) out=$($rCheckReal.Out)"
+    $checkRealLog = if (Test-Path -LiteralPath $callLog) { Get-Content -LiteralPath $callLog -Raw } else { '' }
+    Assert 'F12 real pass never calls gh pr merge when selftest not on head' ($checkRealLog -notmatch 'pr merge')
     $env:MOCK_GH_LIST_JSON = $listFile
 }
 finally {
     $env:MOCK_GH_LIST_JSON = $prevList
     $env:MOCK_GH_CALL_LOG = $prevLog
     $env:MOCK_GH_MERGE_FAIL = $prevMergeFail
+    $env:MOCK_GH_CHECKRUNS_DIR = $prevCheckDir
     try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue } catch { }
 }
 
