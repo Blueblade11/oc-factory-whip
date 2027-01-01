@@ -18,7 +18,7 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 - stop-all -> HR - Stop-all
 - merge/G1-G8 -> HR - Merge & GitHub; autonomous-merge-policy.md; human-auth
 - G7/owner -> HR - G7; owner-decisions.md (`question` tool)
-- issue/PR -> HR - Issue targets; upstream-pr-identity
+- issue/PR -> HR - Issue targets; upstream-pr-identity; fork-first -> docs/workflow/fork-first.md
 - deploy/restore -> environment-reference; harness-token-hygiene.md
 - Godot/GUI -> active host overlay skill (`headless-godot-policy`)
 - token audit -> harness-token-hygiene.md; context-budget.md

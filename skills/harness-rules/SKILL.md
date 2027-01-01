@@ -16,7 +16,7 @@ Resident `AGENTS.md` carries the 6 invariants and minimal loop. This file is the
 | Stop-all / cancel wave | `events/stop-all.md` | resident `AGENTS.md` invariant 3 |
 | Merge / G1-G8 / gates | `events/merge-github.md` | `docs/workflow/autonomous-merge-policy.md`; `human-auth` skill (owned-repo D-220 waiver) |
 | G7 path / owner decision | `events/g7-owner-decisions.md` | `docs/workflow/owner-decisions.md` (`question` tool) |
-| Issue / PR filing | `events/issue-targets.md` | `upstream-pr-identity` skill; `docs/workflow/github-identity.md` |
+| Issue / PR filing | `events/issue-targets.md` | `upstream-pr-identity` skill; `docs/workflow/github-identity.md`; fork-first: `docs/workflow/fork-first.md`, `tools/fork-first-guard.ps1` |
 | Deploy / restore / profile restart | `events/deploy-restore.md` | `environment-reference` skill; `docs/workflow/harness-token-hygiene.md`; `BACKUP_AND_RECOVERY.md` |
 | Godot / GUI tool checks | (no chunk: resident `AGENTS.md` invariant 6) | active host overlay skill (`headless-godot-policy` when active); `docs/workflow/harness-token-hygiene.md` |
 | Human authorization / ledger | `events/merge-github.md` | `human-auth` skill; `docs/workflow/human-auth.md` |

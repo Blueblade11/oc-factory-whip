@@ -58,6 +58,11 @@ authored by `Blu` and are **not** retroactively reassigned.
    or PRs. Project-local boards hold only that project's tasks, scoped to its
    own issue tracker; the harness engine refuses such mutations
    deterministically.
+7. **Fork-first for public-repo work (T1026, issue #911)** - fork under
+   `Blueblade11`, clone with `origin`=fork and `upstream`=parent, file issues/PRs
+   on the fork, sync often, and draft owner-reviewed PRs only after certification
+   (upstream-facing drafts require explicit owner approval). See
+   [`fork-first.md`](fork-first.md) and `tools/fork-first-guard.ps1`.
 
 ## Access automation routine
 
