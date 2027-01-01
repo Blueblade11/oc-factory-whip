@@ -124,22 +124,22 @@ Write-Host '== stale-lock expiry: dead pid, pid reuse, age, corrupt =='
 $nowUtc = [datetime]::UtcNow
 $deadP = New-ManualLock -LockName 'dead-pid' -Meta @{
     name = 'dead-pid'; pid = 2147483647; processStartUtc = '2020-01-01T00:00:00.0000000Z'
-    host = $env:COMPUTERNAME; startedAtUtc = $nowUtc.ToString('o'); token = 'deadbeef'; script = ''
+    host = $env:COMPUTERNAME; startedAtUtc = $nowUtc.ToString('o'); token = '<redacted>'; script = ''
 }
 $stDead = Get-CronLockStatus -Name 'dead-pid' -LockDir $ld -StaleAfterSec 900
 Assert 'non-existent pid reported stale-owner-dead' ((-not $stDead.Held) -and ($stDead.Reason -eq 'stale-owner-dead')) ('reason=' + $stDead.Reason)
 $d = Enter-CronSingleInstance -Name 'dead-pid' -LockDir $ld -StaleAfterSec 900
-Assert 'dead-pid lock reclaimed on enter' ($d.Acquired -and ($d.Token -ne 'deadbeef'))
+Assert 'dead-pid lock reclaimed on enter' ($d.Acquired -and ($d.Token -ne '<redacted>'))
 [void](Exit-CronSingleInstance -Lock $d)
 
 $reuseP = New-ManualLock -LockName 'pid-reuse' -Meta @{
     name = 'pid-reuse'; pid = $PID; processStartUtc = '2001-01-01T00:00:00.0000000Z'
-    host = $env:COMPUTERNAME; startedAtUtc = $nowUtc.ToString('o'); token = 'reuse01'; script = ''
+    host = $env:COMPUTERNAME; startedAtUtc = $nowUtc.ToString('o'); token = '<redacted>'; script = ''
 }
 $stReuse = Get-CronLockStatus -Name 'pid-reuse' -LockDir $ld -StaleAfterSec 900
 Assert 'reused pid (start time mismatch) reported stale-owner-dead' ((-not $stReuse.Held) -and ($stReuse.Reason -eq 'stale-owner-dead')) ('reason=' + $stReuse.Reason)
 $r1 = Enter-CronSingleInstance -Name 'pid-reuse' -LockDir $ld -StaleAfterSec 900
-Assert 'reused-pid lock reclaimed' ($r1.Acquired -and ($r1.Token -ne 'reuse01'))
+Assert 'reused-pid lock reclaimed' ($r1.Acquired -and ($r1.Token -ne '<redacted>'))
 [void](Exit-CronSingleInstance -Lock $r1)
 
 $t0 = [datetime]::UtcNow.AddSeconds(-10)
@@ -246,7 +246,7 @@ Assert 'child cli runs once lock is released' (($r6.ExitCode -eq 0) -and ((Get-R
 
 [void](New-ManualLock -LockName 'cli-stale' -Meta @{
     name = 'cli-stale'; pid = 2147483647; processStartUtc = '2020-01-01T00:00:00.0000000Z'
-    host = $env:COMPUTERNAME; startedAtUtc = ([datetime]::UtcNow).ToString('o'); token = 'crashed'; script = ''
+    host = $env:COMPUTERNAME; startedAtUtc = ([datetime]::UtcNow).ToString('o'); token = '<redacted>'; script = ''
 })
 Reset-RanLines
 $r7 = Invoke-CronCli @('-Name', 'cli-stale', '-LockDir', $ld, '-StaleAfterSec', '900', '-Script', $okScript)

@@ -273,7 +273,7 @@ function Enter-CronSingleInstance {
         New-Item -ItemType Directory -Path $root -Force | Out-Null
     }
     $path = Join-Path $root ($Name + '.lock')
-    $token = [guid]::NewGuid().ToString()
+    $token = ([guid]::NewGuid()).ToString()
     $utcNow = $Now.ToUniversalTime()
     $procStart = ''
     try { $procStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o') } catch { $procStart = '' }
@@ -376,7 +376,7 @@ function Exit-CronSingleInstance {
     if (-not (@($Lock.PSObject.Properties.Name) -contains 'Acquired')) { return $false }
     if (-not $Lock.Acquired) { return $false }
     $path = [string]$Lock.LockPath
-    $token = [string]$Lock.Token
+    $token = ([string]$Lock.Token)
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $true }
     $current = Read-CronLockMetadata -Path $path
     if ($null -eq $current) { return $false }
