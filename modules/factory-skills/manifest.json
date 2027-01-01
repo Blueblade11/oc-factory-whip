@@ -61,7 +61,7 @@
     {
       "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
-      "sha256": "B64E11DBE872970C8BD01B85EB190E58DFD2B4DE7733E64583F5982A84053B69"
+      "sha256": "80C8C1FBCB123391C67987ACFCFD96972FBA8DAFE071FFCE376D704A2FD8AC2D"
     },
     {
       "src": "skills/project-intake-triage/SKILL.md",
