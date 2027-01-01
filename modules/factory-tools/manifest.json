@@ -277,6 +277,11 @@
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
                   },
                   {
+                      "src":  "tools/model-pin-cooldown.ps1",
+                      "dest":  "tools/model-pin-cooldown.ps1",
+                      "sha256":  "B341E5DFE91A5A8120E126746E1222545D79EDDD149ED7DC0CA851DB53CD40F6"
+                  },
+                  {
                       "src":  "tools/model-schedule-automations-tests.ps1",
                       "dest":  "tools/model-schedule-automations-tests.ps1",
                       "sha256":  "EC3E637430E8A46A017B62A4BADF6188E85498B6E791B695FEEBE822468416B4"

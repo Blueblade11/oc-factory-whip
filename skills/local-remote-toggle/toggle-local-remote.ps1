@@ -110,14 +110,22 @@ if ([string]::IsNullOrEmpty($ConfigPath)) {
 }
 
 # --- cooldown gate (T1147 / #1274) ------------------------------------------
-# This skill lives in two byte-identical layouts (module source + deployed
-# skills tree); resolve the shared cooldown helper from either. A missing
-# helper fails closed (the writer cannot prove its target is cooldown-safe).
+# This skill lives in three byte-identical layouts: module source
+# (modules/factory-skills/skills/local-remote-toggle), the repo skills tree
+# (skills/local-remote-toggle) and the bootstrap-deployed live tree
+# (~/.config/opencode/skills/local-remote-toggle, where bootstrap has also
+# deployed the shared helper into the sibling tools/ dir from the
+# factory-tools manifest - the live tree has no modules/ layout). Resolve
+# the shared cooldown helper from any of them; first candidate that exists
+# wins, so repo layouts keep resolving the canonical module source. A
+# missing helper fails closed (the writer cannot prove its target is
+# cooldown-safe).
 $script:CooldownGateLoadError = ''
 try {
     $cooldownHelperCandidates = @(
         (Join-Path $PSScriptRoot '..\..\..\factory-tools\tools\model-pin-cooldown.ps1'),
-        (Join-Path $PSScriptRoot '..\..\modules\factory-tools\tools\model-pin-cooldown.ps1')
+        (Join-Path $PSScriptRoot '..\..\modules\factory-tools\tools\model-pin-cooldown.ps1'),
+        (Join-Path $PSScriptRoot '..\..\tools\model-pin-cooldown.ps1')
     )
     $cooldownHelperPath = $cooldownHelperCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if (-not $cooldownHelperPath) { throw "cooldown helper not found (looked in: $($cooldownHelperCandidates -join '; '))" }

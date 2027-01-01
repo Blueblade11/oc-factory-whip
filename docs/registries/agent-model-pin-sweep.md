@@ -60,7 +60,7 @@ dot-source-only; shim `tools/model-pin-cooldown.ps1`). Exposes
 | 3 | `tools/orchestrator-fallback.ps1` | `agents.orchestrator.model` | `-CooldownRegistryPath` | Same semantics. |
 | 4 | `tools/orchestrator-escalate.ps1` | `agents.orchestrator.model` | `-CooldownRegistryPath` | `-Escalate` and auto-escalate (RecordFailure threshold): cooled target → record failure count, WARN, exit 0. **`-Restore` deviation**: restores the saved previous model unconditionally but WARNs when the restore target is cooling (§4). |
 | 5 | `tools/overnight-oscar.ps1` | top-level `model` + `agents.orchestrator.model` | `-CooldownRegistryPath` | `-Enable`: cooled target → WARN + exit 0 (config/state untouched), after the provider-catalog check. **`-Restore` deviation**: restores `previous_model`/`previous_orchestrator_model` unconditionally, WARN if cooling (§4). |
-| 6 | `modules/factory-skills/skills/local-remote-toggle/toggle-local-remote.ps1` + deployed twin `skills/local-remote-toggle/toggle-local-remote.ps1` (byte-identical) | top-level `model` + `agents.orchestrator.model` (Local/Remote switch) | `-CooldownRegistryPath` | Cooled target → WARN + exit 0 after the no-change check. Both copies resolve the shared helper (module sibling path; deployed layout via `..\..\modules\...` candidates). |
+| 6 | `modules/factory-skills/skills/local-remote-toggle/toggle-local-remote.ps1` + deployed twin `skills/local-remote-toggle/toggle-local-remote.ps1` (byte-identical) | top-level `model` + `agents.orchestrator.model` (Local/Remote switch) | `-CooldownRegistryPath` | Cooled target → WARN + exit 0 after the no-change check. Both copies resolve the shared helper from three byte-identical layouts: module source sibling, repo checkout via `..\..\modules\...`, and the bootstrap-deployed live tree (`~/.config/opencode/skills/local-remote-toggle/`) via the factory-tools-manifest-deployed sibling `..\..\tools\model-pin-cooldown.ps1` (no modules/ layout exists in the live tree). |
 | 7 | `tools/check-agent-model-pins.ps1 -Fix` | removes offending `agents.<name>.model` keys | `-CooldownRegistryPath` | `-Fix` removes cooled-down pins as well (after timestamped backup + read-back); refuses (exit 1, config byte-identical) on unreadable registry. |
 | 8 | `modules/factory-tools/tools/profile-render.ps1` (script mode only) | renders top-level `model` + `agents.<name>.model` from a profile | `-CooldownRegistryPath` | Gates the profile's top-level `model` (skips `@none`, requires `provider/model`) and every `agents.<name>.model` before rendering: cooled pin → WARN + exit 0 (nothing written); unreadable registry/missing helper → throw (fail closed). Library/dot-source consumers unaffected. |
 
@@ -97,7 +97,7 @@ throw path).
 
 ## 5. Verification
 
-- Hermetic suite: `tools/model-pin-cooldown-tests.ps1` (60 assertions: helper
+- Hermetic suite: `tools/model-pin-cooldown-tests.ps1` (62 assertions: helper
   states, gate decisions, guard cooldown behaviour incl. `-Fix`, and every
   writer's skip/refuse/proceed paths; fixture paths only — the live
   `opencode.json` is never read or written, SHA-256-proven).

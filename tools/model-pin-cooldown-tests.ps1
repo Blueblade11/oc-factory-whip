@@ -529,6 +529,28 @@ $togH1 = Get-Sha256 $togCfg3
 Write-Registry $regD6 'cool:demo/local'
 $r = Invoke-Script $toggleDeployedScript @{ ConfigPath = $togCfg3; AdapterPath = $adapterPath; BackupDir = (Join-Path $work 'bk-d6d'); CooldownRegistryPath = $regD6; Mode = 'Local' }
 Assert 'D6d deployed copy: cooled target -> exit 0, config untouched' ($r.Exit -eq 0 -and (Get-Sha256 $togCfg3) -eq $togH1 -and $r.All -match 'cooling/exhausted') "exit=$($r.Exit)"
+# Bootstrap-deployed live layout (T1147 corrective #1274): <live>/skills/
+# local-remote-toggle with the helper deployed by factory-tools into the
+# sibling <live>/tools/. No repo modules/ layout exists here, so the
+# installed-layout candidate (..\..\tools\model-pin-cooldown.ps1) must win.
+$d6Live = Join-Path $work 'd6-live'
+$d6SkillsDir = Join-Path $d6Live 'skills\local-remote-toggle'
+New-Item -ItemType Directory -Force -Path $d6SkillsDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $d6Live 'tools') | Out-Null
+$d6Script = Join-Path $d6SkillsDir 'toggle-local-remote.ps1'
+Copy-Item -LiteralPath $toggleDeployedScript -Destination $d6Script
+$d6Helper = Join-Path $d6Live 'tools\model-pin-cooldown.ps1'
+Copy-Item -LiteralPath $helperModule -Destination $d6Helper
+$togCfg4 = New-ToggleConfig 'd6-toggle-installed.json'
+Write-Registry $regD6 'clean'
+$r = Invoke-Script $d6Script @{ ConfigPath = $togCfg4; AdapterPath = $adapterPath; BackupDir = (Join-Path $work 'bk-d6e'); CooldownRegistryPath = $regD6; Mode = 'Local' }
+$j4 = Get-Content -Raw $togCfg4 | ConvertFrom-Json
+Assert 'D6e installed layout: healthy -> switched Local (exit 0, both pins)' ($r.Exit -eq 0 -and [string]$j4.model -eq 'demo/local' -and [string]$j4.agents.orchestrator.model -eq 'demo/local') "exit=$($r.Exit) model=$($j4.model)"
+$togCfg5 = New-ToggleConfig 'd6-toggle-installed-cool.json'
+$togH2 = Get-Sha256 $togCfg5
+Write-Registry $regD6 'cool:demo/local'
+$r = Invoke-Script $d6Script @{ ConfigPath = $togCfg5; AdapterPath = $adapterPath; BackupDir = (Join-Path $work 'bk-d6f'); CooldownRegistryPath = $regD6; Mode = 'Local' }
+Assert 'D6f installed layout: cooled target -> exit 0, config untouched + WARN' ($r.Exit -eq 0 -and (Get-Sha256 $togCfg5) -eq $togH2 -and $r.All -match 'cooling/exhausted') "exit=$($r.Exit)"
 
 # ---- D7. profile-render --------------------------------------------------------------
 Write-Host 'D7 profile-render'
