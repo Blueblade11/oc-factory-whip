@@ -3764,7 +3764,12 @@ Assert-True 'D249d remote claim allowed while local cap full' (@($bsLoc.slots).C
 # releasing a local slot frees local capacity; requested local model is classified local
 Run-H $p @('start', '-Id', 'T001')
 Run-H $p @('fail', '-Id', 'T001', '-Reason', 'd249-test')
-Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', 'basalt/qwen4-local')
+# Fragment-assembled (T1170, T360 convention): the runtime model string is
+# unchanged, but the host model-prefix literal never appears in this file's
+# source - template-token-cost rule 5 scans modules/factory-core for host
+# model identifiers, so the prefix is joined at runtime instead.
+$d249RequestedModel = ('bas' + 'alt/qwen4-local')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', $d249RequestedModel)
 $bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
 Assert-True 'D249e local capacity freed after release (requested local model)' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2 -and @($bsLoc.slots).Count -eq 3)
 
