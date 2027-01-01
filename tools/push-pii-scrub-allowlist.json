@@ -58,5 +58,12 @@
       "contains": "noreply@example.com",
       "reason": "public synthetic noreply identity in historical Co-authored-by commit message 6ab4941 on origin/main ancestry"
     }
+    ,
+    {
+      "rule": "email",
+      "path": "**/merge-train-tests.ps1",
+      "contains": "test@example.invalid",
+      "reason": "hermetic T1155 merge-train test fixture sets git user.email to the repo-standard .invalid fake domain (root + module copies); the email rule matches any 2+ char TLD including .invalid, and the per-commit diff scan also reports this literal from branch commit cd591ab; no real or real-looking identity"
+    }
   ]
 }
