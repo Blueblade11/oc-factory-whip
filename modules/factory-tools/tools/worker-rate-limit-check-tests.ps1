@@ -504,6 +504,98 @@ if (-not $canonicalStateDirExistedBefore -and (Test-Path -LiteralPath $canonical
     if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $canonicalRootTest -Force -ErrorAction SilentlyContinue }
 }
 
+# ============================================================================
+# T1148 (#1248): weekly/plan-cap detection + "resets at <ISO>" parsing
+# Weekly caps hard-cool until the stated reset (no MaxRetryAfterMinutes
+# shortening, no corroboration gate); unparseable/past resets fail closed with
+# a conservative fallback + warning; minute-scale 429s keep the T1104 clamp;
+# unrelated errors still produce nothing.
+# ============================================================================
+$wcDir = Join-Path $work 'weeklycap'
+$wcMsgs = Join-Path $wcDir 'messages'
+New-Item -ItemType Directory -Force -Path $wcMsgs | Out-Null
+$wcActive = Join-Path $wcDir 'active.json'
+$wcSessions = Join-Path $wcDir 'sessions.json'
+[System.IO.File]::WriteAllText($wcActive, '{ "data": {} }')
+
+$wcSessionRows = @(
+  ('{ "id":"ses_wc_ms", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 weekly cap", "model":{ "id":"qwen4-local", "providerID":"basalt" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_wc_nooat", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 weekly cap", "model":{ "id":"qwen4-workers", "providerID":"basalt" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_wc_past", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 weekly cap", "model":{ "id":"paid-past", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_wc_unparse", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 weekly cap", "model":{ "id":"paid-unparse", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_429_a", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 429 clamp", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'),
+  ('{ "id":"ses_429_b", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 429 clamp", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1259 + ' } }'),
+  ('{ "id":"ses_unrel", "parentID":"ses_parent", "agent":"implementer", "title":"T1148 unrelated", "model":{ "id":"paid-unrel", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }')
+)
+[System.IO.File]::WriteAllText($wcSessions, '{ "data": [ ' + ($wcSessionRows -join ', ') + ' ] }')
+
+function Write-WcErr([string]$Sid, [string]$Mid, [string]$ProviderId, [long]$AtMs, [string]$ErrType, [string]$ErrMsg, [long]$RetryAfterMs = -1, [int]$Status = 0) {
+    $err = [ordered]@{ type = $ErrType; message = $ErrMsg }
+    if ($Status -gt 0) { $err['status'] = $Status }
+    if ($RetryAfterMs -ge 0) { $err['retryAfterMs'] = $RetryAfterMs }
+    $errJson = $err | ConvertTo-Json -Depth 5 -Compress
+    $json = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T1148: weekly cap fixture." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"' + $Mid + '", "providerID":"' + $ProviderId + '" }, "time":{ "created":' + $AtMs + ', "updated":' + $AtMs + ' }, "error":' + $errJson + ' } ] }'
+    [System.IO.File]::WriteAllText((Join-Path $wcMsgs "$Sid.json"), $json)
+}
+# observed 2026-12-31 variants: "resets at <ISO>" with fractional seconds, and
+# "resets <ISO>" without "at" (no fractional seconds)
+Write-WcErr 'ses_wc_ms' 'qwen4-local' 'basalt' $u1258 'provider.error' "You've reached your weekly usage limit for your plan. Your limit resets at 2027-01-02T02:22:06.601Z."
+Write-WcErr 'ses_wc_nooat' 'qwen4-workers' 'basalt' $u1258 'provider.error' "You have reached your weekly usage limit for your plan. The limit resets 2027-01-02T02:22:06Z."
+Write-WcErr 'ses_wc_past' 'paid-past' 'opencode-go' $u1258 'provider.error' "You've reached your weekly usage limit for your plan. It resets at 2026-12-17T12:00:00Z."
+Write-WcErr 'ses_wc_unparse' 'paid-unparse' 'opencode-go' $u1258 'provider.error' "You've reached your weekly usage limit for your plan. Please contact support for assistance."
+Write-WcErr 'ses_429_a' 'free-a' 'opencode-go' $u1258 'provider.rate-limit' 'Rate limit exceeded. Please try again later.' 600000 429
+Write-WcErr 'ses_429_b' 'free-a' 'opencode-go' $u1259 'provider.rate-limit' 'Rate limit exceeded. Please try again later.' 32399000 429
+Write-WcErr 'ses_unrel' 'paid-unrel' 'opencode-go' $u1258 'provider.error' 'internal server error'
+
+$cdWc = Join-Path $stateDir 'cooldown-weeklycap.json'
+$rawWc = & $checkScript -Now $now -CooldownStatePath $cdWc -SessionsFixturePath $wcSessions -ActiveFixturePath $wcActive -MessagesFixtureDir $wcMsgs -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-weeklycap.json') -HostProfilePath $hostProfile -LookbackMinutes 15 -NoNextSelection 2>&1
+Assert 'T1148 checker exits 0' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
+$rWc = $rawWc | ConvertFrom-Json
+$stWc = Get-Content -LiteralPath $cdWc -Raw | ConvertFrom-Json
+$wcNotes = @($rWc.notes) -join ' | '
+
+# weekly-cap parse: reset-in-future cool-off equals the stated reset (ms truncated),
+# never shortened by MaxRetryAfterMinutes, hard-cooled from a single session
+$wcLocal = $stWc.models.'basalt/qwen4-local'
+Assert 'T1148 weekly cap parsed: cooldown = stated reset (ms truncated, beyond 60m clamp)' ($null -ne $wcLocal -and (IsoStr $wcLocal.cool_off_until) -eq '2027-01-02T02:22:06Z') ("got=$($wcLocal | ConvertTo-Json -Compress)")
+Assert 'T1148 weekly cap status quota.weekly-cap + weekly_cap_reset_at recorded' ($wcLocal.last_status -eq 'quota.weekly-cap' -and (IsoStr $wcLocal.weekly_cap_reset_at) -eq '2027-01-02T02:22:06Z') ("status=$($wcLocal.last_status) reset=$($wcLocal.weekly_cap_reset_at)")
+Assert 'T1148 weekly cap cooldown note (not clamped, not soft-backed)' (($wcNotes -match 'weekly-cap detected for basalt/qwen4-local; cooled off until stated reset 2027-01-02T02:22:06Z') -and -not ($wcNotes -match 'retry_after clamped for basalt/qwen4-local') -and ($null -eq $stWc.soft_backoffs.'basalt/qwen4-local'))
+Assert 'T1148 weekly cap hard-cools from a single session (no corroboration gate)' (@($wcLocal.sessions).Count -ge 1 -and $null -ne $wcLocal.cool_off_until)
+
+# "resets <ISO>" variant without "at" parses identically
+$wcWorkers = $stWc.models.'basalt/qwen4-workers'
+Assert 'T1148 weekly cap "resets <ISO>" (no "at") parses to the same reset' ($null -ne $wcWorkers -and (IsoStr $wcWorkers.cool_off_until) -eq '2027-01-02T02:22:06Z' -and (IsoStr $wcWorkers.weekly_cap_reset_at) -eq '2027-01-02T02:22:06Z') ("got=$($wcWorkers | ConvertTo-Json -Compress)")
+
+# reset in the past: fail closed with the conservative fallback + warning
+$wcPast = $stWc.models.'opencode-go/paid-past'
+Assert 'T1148 past reset fails closed: conservative 72h fallback (2026-12-20T13:00:00Z)' ($null -ne $wcPast -and (IsoStr $wcPast.cool_off_until) -eq '2026-12-20T13:00:00Z' -and (IsoStr $wcPast.weekly_cap_reset_at) -eq '2026-12-17T12:00:00Z') ("got=$($wcPast | ConvertTo-Json -Compress)")
+Assert 'T1148 past reset warning noted' ($wcNotes -match 'weekly-cap reset in the past for opencode-go/paid-past')
+
+# unparseable reset: fail closed with the conservative fallback + warning
+$wcUnparse = $stWc.models.'opencode-go/paid-unparse'
+Assert 'T1148 unparseable reset fails closed: conservative 72h fallback, no reset recorded' ($null -ne $wcUnparse -and (IsoStr $wcUnparse.cool_off_until) -eq '2026-12-20T13:00:00Z' -and [string]::IsNullOrEmpty([string]$wcUnparse.weekly_cap_reset_at)) ("got=$($wcUnparse | ConvertTo-Json -Compress)")
+Assert 'T1148 unparseable reset warning noted' ($wcNotes -match 'weekly-cap reset unparseable for opencode-go/paid-unparse')
+
+# counters + directives
+Assert 'T1148 weekly_caps_detected = 4' ($rWc.weekly_caps_detected -eq 4) ("got=$($rWc.weekly_caps_detected)")
+Assert 'T1148 rate_limits_detected counts weekly + 429 events (6)' ($rWc.rate_limits_detected -eq 6) ("got=$($rWc.rate_limits_detected)")
+$wcDirectiveCount = @($rWc.resume_directives | Where-Object { $_.error_class -eq 'quota.weekly-cap' }).Count
+Assert 'T1148 weekly-cap directives carry error_class quota.weekly-cap' ($wcDirectiveCount -eq 4) ("got=$wcDirectiveCount")
+
+# minute-scale 429 still clamped (corroborated hard cooldown at the MaxRetryAfterMinutes ceiling)
+$wc429 = $stWc.models.'opencode-go/free-a'
+Assert 'T1148 minute-scale 429 hard cooldown clamped to MaxRetryAfterMinutes ceiling (13:15Z)' ($null -ne $wc429 -and (IsoStr $wc429.cool_off_until) -eq '2026-12-17T13:15:00Z' -and $wc429.retry_after_clamped -eq $true -and $wc429.last_status -eq 429) ("got=$($wc429 | ConvertTo-Json -Compress)")
+Assert 'T1148 minute-scale 429 clamp warning noted' ($wcNotes -match 'retry_after clamped for opencode-go/free-a')
+
+# unrelated error: nothing recorded, no directive
+Assert 'T1148 unrelated error: no cooldown, no soft backoff, no directive' ($null -eq $stWc.models.'opencode-go/paid-unrel' -and $null -eq $stWc.soft_backoffs.'opencode-go/paid-unrel' -and (@($rWc.resume_directives | Where-Object { $_.sessionID -eq 'ses_unrel' }).Count -eq 0))
+
+# -WeeklyCapFallbackMinutes is honored (hermetic override)
+$cdWc2 = Join-Path $stateDir 'cooldown-weeklycap-fallback.json'
+$rawWc2 = & $checkScript -Now $now -CooldownStatePath $cdWc2 -SessionsFixturePath $wcSessions -ActiveFixturePath $wcActive -MessagesFixtureDir $wcMsgs -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-weeklycap2.json') -HostProfilePath $hostProfile -LookbackMinutes 15 -WeeklyCapFallbackMinutes 1440 -NoNextSelection 2>&1
+$stWc2 = Get-Content -LiteralPath $cdWc2 -Raw | ConvertFrom-Json
+Assert 'T1148 -WeeklyCapFallbackMinutes honored (1440 -> 2026-12-18T13:00:00Z)' ((IsoStr $stWc2.models.'opencode-go/paid-unparse'.cool_off_until) -eq '2026-12-18T13:00:00Z') ("got=$($stWc2.models.'opencode-go/paid-unparse'.cool_off_until)")
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 $env:USERPROFILE = $origUserProfile
