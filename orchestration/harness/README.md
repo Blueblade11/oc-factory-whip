@@ -17,7 +17,7 @@ See `docs/workflow/harness-owner-lease.md` for the full preflight/stand-down wor
 GitHub Issues are the source of truth for claim/assignment and task status; local `.harness/tasks.json` is a mirror/cache.
 
 - `claim` propagates to GitHub before local mutation (assignee + `harness:claimed`/`agent:*` labels + structured claim comment). Fail closed when GH is unavailable/fails or issue linkage is missing for an issue-backed task. Explicit offline bypass: `-LocalOnlyClaim` (warning, never default).
-- `start|verify|complete|fail|reopen|block|reap` propagate status/labels/comments to GitHub (idempotent). `complete` never auto-closes issues (merge proof owns closure). `reap` clears claim labels/comment.
+- `start|verify|complete|fail|reopen|block|reap` propagate status/labels/comments to GitHub (idempotent). `complete` closes the linked issue fail-soft AFTER the local mutation succeeds (evidence comment; any gh failure warns only - completion never blocked; skipped with a warning under `-LocalOnlyClaim`; already-closed is a no-op); `tools/issue-close-sweep.ps1` is the batch/backfill safety net for misses. `reap` clears claim labels/comment.
 - `sync-from-github` reconciles local mirror from GH labels/comments (conflict-safe; never regresses local Verified/Completed on stale GH state; reports divergences).
 - Auto-sync before `claim|next|list` when `-SyncFromGitHub` or `HARNESS_GH_AUTHORITATIVE=1`.
 - See `docs/workflow/github-source-of-truth.md`.
