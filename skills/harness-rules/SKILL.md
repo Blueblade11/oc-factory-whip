@@ -20,10 +20,11 @@ Resident `AGENTS.md` carries the 6 invariants and minimal loop. This file is the
 | Deploy / restore / profile restart | `events/deploy-restore.md` | `environment-reference` skill; `docs/workflow/harness-token-hygiene.md`; `BACKUP_AND_RECOVERY.md` |
 | Godot / GUI tool checks | (no chunk: resident `AGENTS.md` invariant 6) | active host overlay skill (`headless-godot-policy` when active); `docs/workflow/harness-token-hygiene.md` |
 | Human authorization / ledger | `events/merge-github.md` | `human-auth` skill; `docs/workflow/human-auth.md` |
-| Token audit / context budget | `events/token-audit.md` | `docs/workflow/harness-token-hygiene.md`; `docs/workflow/context-budget.md`; `docs/workflow/cost-practices.md`; `.harness/evidence/token-audit/` |
+| Token audit / context budget / .md-write hygiene | `events/token-audit.md` | `docs/workflow/harness-token-hygiene.md`; `docs/workflow/context-budget.md`; `docs/workflow/cost-practices.md`; `.harness/evidence/token-audit/` |
 | Credentials / diagnostics | `events/credential-safe-diagnostics.md` | `docs/workflow/credential-safe-diagnostics.md`; `tools/secret-redaction.ps1` |
 | Defender / new project | `events/new-project-defender.md` | live host `orchestration\docs\workflow\defender-operations.md`; `docs/workflow/windows-defender-guidance.md`; `docs/workflow/project-onboarding.md` |
 | Shift-left investigation follow-through | `events/shift-left.md` | resident `AGENTS.md` invariant 4 |
+| Lease contention / OWNER-CONFLICT / board-lease wait | `events/lease-contention.md` | `docs/workflow/harness-owner-lease.md`; `tools/dispatch-gate.ps1`; `tools/dispatch-gate-watch.ps1`; resident `AGENTS.md` invariant 8 |
 
 ## Godot overlay (host safety invariant 6)
 

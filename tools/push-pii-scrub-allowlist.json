@@ -61,6 +61,30 @@
     ,
     {
       "rule": "email",
+      "path": "tools/ps1-bom-guard-tests.ps1",
+      "reason": "synthetic git config user.email fixture (t@example.com) in hermetic BOM guard tests from #1185"
+    }
+    ,
+    {
+      "rule": "email",
+      "path": "modules/factory-tools/tools/context-budget-lint-tests.ps1",
+      "contains": "test@example.invalid",
+      "reason": "hermetic T1020 delta-mode test fixture sets git user.email to the repo-standard .invalid fake domain; no real or real-looking identity"
+    }
+    ,
+    {
+      "rule": "home-path-windows",
+      "path": "**/model-schedule-automations-tests.ps1",
+      "reason": "hermetic test fixture (T1098/#1074): model-schedule-automations-tests.ps1 simulates stale factory-live commands with synthetic Windows user-profile paths; per-commit diff scan still reports the pre-fix literals from branch commits 0d4e43c/6553b1f, HEAD fixture replaced with a benign C:\\Temp placeholder"
+    }
+    ,
+    {
+      "rule": "password-assignment",
+      "path": "**/cron-single-instance*.ps1",
+      "reason": "T1174 cron lock guard: hermetic test fixtures write synthetic owner-token strings (fix commit redacts them to '<redacted>'); the two production lines are non-literal RHS false positives ([guid]::NewGuid() and a [string] cast, parenthesized in the fix commit). The per-commit diff scan re-reports the original literals from branch commit 100edf5, which the fix commit on top cannot remove; no real credentials or private data"
+    }
+    ,
+    {
       "path": "tools/fork-first-guard-tests.ps1",
       "reason": "hermetic fork-first guard test fixtures use SSH scp-form git URLs (git@github.com:..., ssh://git@...) that match the email shape; URL userinfo, not email identities (T1026 / #911)"
     }

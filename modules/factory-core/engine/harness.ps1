@@ -61,6 +61,14 @@ param(
     [string]$CorrectiveOf,  # corrective link to another task ID (NO hard dep edge; records relationship only)
     [string]$TaskKind,      # task kind preset (e.g. doc-only) - presets verify stages at add time
     [int]$MaxParallel = 20,
+    # T1107 (#1083) / D-249: host-local worker cap scope. -Locality local|remote
+    # and -RequestedModel/-RequestedProvider declare the dispatch locality for
+    # next/claim; task metadata pins/locality are also classified. Local
+    # dispatches are admitted against the budget local cap (default 2); remote
+    # dispatch is never throttled by it.
+    [string]$Locality = '',
+    [string]$RequestedModel = '',
+    [string]$RequestedProvider = '',
     [int]$Count = 0,
     [string]$Status,
     [int]$Stage = 0,
@@ -1939,7 +1947,7 @@ function Test-ServiceReachable {
 }
 
 function Get-NextTasks {
-    param([string]$ProjectPath)
+    param([string]$ProjectPath, [string]$Locality = '', [string]$RequestedModel = '', [string]$RequestedProvider = '')
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
@@ -2022,6 +2030,11 @@ function Get-NextTasks {
     }
     $budgetSlots = [Math]::Max(0, $budgetMax - $budgetActive)
     $slots = [Math]::Min($slots, $budgetSlots)
+    # T1107 (#1083) / D-249: host-local worker cap (default 2). Local candidates
+    # are bounded by free local slots; remote candidates keep the global slots.
+    $localActive = Get-AgentBudgetLocalActiveCount -HarnessDir $harnessDir
+    $localMax = Get-AgentBudgetLocalMax -HarnessDir $harnessDir
+    $localSlots = [Math]::Max(0, $localMax - $localActive)
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
     # NB: PS 5.1 Sort-Object misorders hashtables; project through PSCustomObject
@@ -2030,19 +2043,24 @@ function Get-NextTasks {
         ForEach-Object { [pscustomobject]@{ k = '{0:00}-{1}' -f [int]$_.priority, [string]$_.id; t = $_ } } |
         Sort-Object k | ForEach-Object { $_.t })
     $selected = @()
+    $selectedLocal = 0
     foreach ($t in $candidates) {
         if ($selected.Count -ge $slots) { break }
+        $candLoc = Get-TaskDispatchLocality -Task $t -ExplicitLocality $Locality -ExplicitModel $RequestedModel -ExplicitProvider $RequestedProvider
+        $candIsLocal = ($candLoc.locality -eq 'local')
+        if ($candIsLocal -and $selectedLocal -ge $localSlots) { continue }
         $conflicts = Test-FileConflict $State $t
         if ($conflicts.Count -gt 0) { continue }
         $selected += $t
+        if ($candIsLocal) { $selectedLocal++ }
     }
     if ($Json) {
-        $out = [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; tasks = $selected }
+        $out = [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; localMax = $localMax; localActive = $localActive; localSlots = $localSlots; tasks = $selected }
         if ($healthNote) { $out['healthNote'] = $healthNote }
         $out | ConvertTo-Json -Depth 10
         return
     }
-    Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots)"
+    Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots; local slots: $localSlots)"
     if ($healthNote) { Write-Output "NOTE: $healthNote" }
     if ($selected.Count -eq 0) { Write-Output 'No dispatchable tasks (dependencies unmet, file conflicts, or no free slots).' }
     $selected |
@@ -3157,6 +3175,14 @@ function Assert-TaskScopeBoard {
 function Get-GlobalPauseStatePath {
     param([string]$Override)
     if ($Override) { return $Override }
+    # T1125 (#1124): explicit global-pause state path seam (mirrors
+    # HARNESS_OWNER_STATE_PATH). Lets suites sandbox pause/lock state in their own
+    # temp dir WITHOUT pinning -StateRoot (which would also merge independent
+    # task boards). Wins over -StateRoot so a sandboxed process never falls back
+    # to a shared pause file.
+    if (-not [string]::IsNullOrWhiteSpace($env:HARNESS_GLOBAL_PAUSE_PATH)) {
+        return ([System.IO.Path]::GetFullPath($env:HARNESS_GLOBAL_PAUSE_PATH))
+    }
     # T563 (#674): isolated state root owns its own global-pause.json + lock so
     # concurrent suites cannot collide on the shared pause state (Mode 5 / T497).
     if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
@@ -4639,6 +4665,105 @@ function Get-AgentBudgetActiveCount {
     } catch { return 0 }
 }
 
+# T1107 (#1083) / D-249: host-local worker cap classification + budget helpers.
+# Local dispatch = resident Basalt server / GPU-local model / explicit local
+# locality. Everything else is 'remote' and never throttled by the local cap.
+function Get-HarnessTaskFieldValue {
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) { if ([string]$k -ieq $n) { return $Object[$k] } }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) { if ($p.Name -ieq $n) { return $p.Value } }
+        }
+    }
+    return $null
+}
+
+function Test-HarnessTruthy {
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return -not (@('false', '0', 'no', 'none', 'null') -contains $s)
+    }
+    return [bool]$Value
+}
+
+function Test-HarnessLocalModelText {
+    # Same local-model token contract as tools/dispatch-throttle.ps1.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-HarnessLocalLocalityValue {
+    param([string]$Loc)
+    $l = ([string]$Loc).Trim().ToLowerInvariant()
+    if (-not $l) { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident', 'resident-server', 'llama-local') -contains $l) { return $true }
+    if ($l -match 'local|resident|on-prem|onprem') { return $true }
+    return $false
+}
+
+function Get-TaskDispatchLocality {
+    # Returns [ordered]@{ locality; requested_model; requested_provider; model_locality_json }.
+    param($Task, [string]$ExplicitLocality = '', [string]$ExplicitModel = '', [string]$ExplicitProvider = '')
+    $isLocal = $false
+    if (Test-HarnessLocalLocalityValue $ExplicitLocality) { $isLocal = $true }
+    if (Test-HarnessLocalModelText (([string]$ExplicitModel) + ' ' + ([string]$ExplicitProvider))) { $isLocal = $true }
+    $taskModel = ''
+    $taskProv = ''
+    if ($null -ne $Task) {
+        if (Test-HarnessLocalLocalityValue ([string](Get-HarnessTaskFieldValue $Task @('locality', 'modelLocality', 'localityKind')))) { $isLocal = $true }
+        $taskModel = [string](Get-HarnessTaskFieldValue $Task @('requestedModel', 'requested_model', 'model', 'modelHint', 'model_hint'))
+        $taskProv = [string](Get-HarnessTaskFieldValue $Task @('provider', 'modelProvider'))
+        if (Test-HarnessLocalModelText ($taskModel + ' ' + $taskProv)) { $isLocal = $true }
+        foreach ($flagName in @('localModel', 'local_model', 'is_local', 'isLocal', 'gpu_local', 'gpuLocal')) {
+            if (Test-HarnessTruthy (Get-HarnessTaskFieldValue $Task @($flagName))) { $isLocal = $true; break }
+        }
+    }
+    $model = if (-not [string]::IsNullOrWhiteSpace($ExplicitModel)) { $ExplicitModel } else { $taskModel }
+    $prov = if (-not [string]::IsNullOrWhiteSpace($ExplicitProvider)) { $ExplicitProvider } else { $taskProv }
+    $loc = if ($isLocal) { 'local' } else { 'remote' }
+    $locJson = ''
+    if (-not [string]::IsNullOrWhiteSpace($model)) {
+        try { $locJson = (@{ selected_model = $model } | ConvertTo-Json -Depth 5 -Compress) } catch { $locJson = '' }
+    }
+    return [ordered]@{ locality = $loc; requested_model = $model; requested_provider = $prov; model_locality_json = $locJson }
+}
+
+function Get-AgentBudgetLocalActiveCount {
+    param([string]$HarnessDir)
+    $p = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    if (-not (Test-Path $p)) { return 0 }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj.slots) { return 0 }
+        return @($obj.slots | Where-Object { ([string](Get-HarnessTaskFieldValue $_ @('locality'))).Trim().ToLowerInvariant() -eq 'local' }).Count
+    } catch { return 0 }
+}
+
+function Get-AgentBudgetLocalMax {
+    param([string]$HarnessDir)
+    $max = 2
+    $p = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    if (Test-Path $p) {
+        try {
+            $obj = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+            if ($null -ne $obj.maxLocal -and [int]$obj.maxLocal -ge 0) { $max = [int]$obj.maxLocal }
+        } catch {}
+    }
+    return $max
+}
+
 function Invoke-AgentBudget {
     param([string[]]$Arguments)
     # #1126: prefer pwsh. Windows PowerShell 5.1's native-argument escaper
@@ -4679,11 +4804,17 @@ function Acquire-AgentBudgetSlot {
         [string]$ModelLocalityJson = '',
         [string]$AgentRole = '',
         [string]$TaskKind = '',
-        [string]$Locality = ''
+        [string]$Locality = '',
+        # T1107 (#1083) / D-249: requested model/provider forwarded to the budget
+        # so local dispatch is admitted against the local cap.
+        [string]$RequestedModel = '',
+        [string]$RequestedProvider = ''
     )
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
     $args = @('-Acquire','-Kind',$Kind,'-Owner',$Owner,'-TaskId',$TaskId,'-StatePath',$sp)
     if ($ParentSlot) { $args += @('-ParentSlot',$ParentSlot) }
+    if ($RequestedModel) { $args += @('-RequestedModel', $RequestedModel) }
+    if ($RequestedProvider) { $args += @('-RequestedProvider', $RequestedProvider) }
     if ($TaskJson) { $args += @('-TaskJson', $TaskJson) }
     if ($ModelLocalityJson) { $args += @('-ModelLocalityJson', $ModelLocalityJson) }
     if ($AgentRole) { $args += @('-AgentRole', $AgentRole) }
@@ -4944,7 +5075,10 @@ function Claim-Task {
     # T948/#875: pass task metadata + agent role so dispatch-gate can classify weight/reserve headroom.
     $taskJsonForGate = ''
     try { $taskJsonForGate = ($t | ConvertTo-Json -Depth 20 -Compress) } catch { $taskJsonForGate = '' }
-    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id -TaskJson $taskJsonForGate -AgentRole $Agent
+    # T1107 (#1083) / D-249: classify the claim locality (explicit CLI locality/
+    # model or task pin) and forward it so local claims obey the local cap.
+    $locInfo = Get-TaskDispatchLocality -Task $t -ExplicitLocality $Locality -ExplicitModel $RequestedModel -ExplicitProvider $RequestedProvider
+    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id -TaskJson $taskJsonForGate -AgentRole $Agent -Locality $locInfo.locality -RequestedModel $locInfo.requested_model -RequestedProvider $locInfo.requested_provider -ModelLocalityJson $locInfo.model_locality_json
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.agentSlot = $slotId
@@ -7248,11 +7382,19 @@ function Write-Checkpoint {
     # Dispatchable now (Ready, dep-satisfied by promotion above, no file conflicts, slots left).
     $inFlight = @(Get-InFlightTasks $State)
     $slots = [Math]::Max(0, [int]$State.maxParallel - $inFlight.Count)
+    # T1107 (#1083) / D-249: bound local dispatchable tasks by the local cap too.
+    $checkpointLocalActive = Get-AgentBudgetLocalActiveCount -HarnessDir $harnessDir
+    $checkpointLocalMax = Get-AgentBudgetLocalMax -HarnessDir $harnessDir
+    $checkpointLocalSlots = [Math]::Max(0, $checkpointLocalMax - $checkpointLocalActive)
     $dispatchable = @()
+    $dispatchableLocal = 0
     foreach ($t in @($queued | Where-Object { $_.status -eq 'Ready' })) {
         if ($dispatchable.Count -ge $slots) { break }
+        $tIsLocal = ((Get-TaskDispatchLocality -Task $t).locality -eq 'local')
+        if ($tIsLocal -and $dispatchableLocal -ge $checkpointLocalSlots) { continue }
         if ((Test-FileConflict $State $t).Count -gt 0) { continue }
         $dispatchable += $t
+        if ($tIsLocal) { $dispatchableLocal++ }
     }
 
     # Git state (best effort; never fatal).
@@ -8113,7 +8255,7 @@ try {
         # hashtable otherwise leaks into the success stream and corrupts `-Json` output
         # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
         'list'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
-        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project }
+        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project -Locality $Locality -RequestedModel $RequestedModel -RequestedProvider $RequestedProvider }
         'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }

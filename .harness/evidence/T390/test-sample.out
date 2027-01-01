@@ -23,6 +23,6 @@ test_window_metrics_project_filter_and_briefs (__main__.TestWindowMetricsPure.te
 test_window_metrics_usable_without_main (__main__.TestWindowMetricsPure.test_window_metrics_usable_without_main) ... ok
 
 ----------------------------------------------------------------------
-Ran 23 tests in 0.104s
+Ran 23 tests in 0.134s
 
 OK
