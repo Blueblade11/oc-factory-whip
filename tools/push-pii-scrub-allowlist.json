@@ -184,5 +184,12 @@
       "contains":  "test@test.local",
       "reason":  "T980(#945) linked-worktree guard hermetic git fixture sets user.email to a .local-TLD fake-domain email (same posture as the guard@test.local entry); not a real identity"
     }
+    ,
+    {
+      "rule":  "machine-hostname",
+      "path":  ".harness/evidence/T1177/portable-audit.md",
+      "contains":  "laptop-handoff",
+      "reason":  "T1177 portability audit quotes the documented 'laptop-handoff' project-path token verbatim (case-insensitively matches the LAPTOP-* hostname pattern); frozen audit evidence, token kept verbatim per audit scope; not a machine identifier"
+    }
   ]
 }
