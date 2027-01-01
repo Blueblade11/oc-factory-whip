@@ -27,6 +27,15 @@ State file (default `.harness/dispatch-gate-monitor.json`) contains `events` arr
 Fail-closed: corrupt gate state yields HOLD (no false GO). DryRun (`-DryRun`) prints events
 without writing state.
 
+## OWNER-CONFLICT is a stand-down, not a load HOLD (T1028 / #991)
+
+The monitor never wakes or dequeues on an `OWNER-CONFLICT` (or `NO-OWNER`) verdict: those
+are fail-closed owner-lease stands, not resource-saturation HOLDs. A session that stands down
+on `OWNER-CONFLICT` goes **zero-token idle** (no in-turn re-polling, no dispatches) until the
+lease holder explicitly announces release; the wait runs through `tools/dispatch-gate-watch.ps1
+-Once` / a `type: shell` automation. Never re-acquire a live lease (D-248). See
+`docs/workflow/harness-owner-lease.md`.
+
 ## Tests
 ```powershell
 pwsh -NoProfile -File tools/dispatch-gate-monitor-tests.ps1

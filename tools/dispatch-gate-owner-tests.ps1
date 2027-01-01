@@ -174,6 +174,8 @@ try {
     $confObj = $null; try { $confObj = ($conf -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F2 different session => OWNER-CONFLICT verdict' ($confCode -eq 2 -and $null -ne $confObj -and $confObj.verdict -eq 'OWNER-CONFLICT')
     Assert 'F3 conflict reason names owner session/host' (($confObj.reason -match 'ses-owner') -and ($confObj.reason -match 'host-a'))
+    # T1028 / #991: the stand-down verdict must carry the zero-token-idle rule.
+    Assert 'F3b conflict reason carries stand-down zero-token-idle wording' (($confObj.reason -match 'zero-token idle') -and ($confObj.reason -match 'holder announces release') -and ($confObj.reason -match 'D-248'))
 
     # same session => GO
     $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }

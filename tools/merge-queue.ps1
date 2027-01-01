@@ -12,8 +12,13 @@
           git -C <worktree> push <remote> HEAD:refs/heads/<head>
         Merge conflicts are aborted and reported explicitly with conflict paths.
       - CLEAN PRs whose `selftest` check passed and that are mergeable are
-        merged through the PR merge API (`gh pr merge --merge`). The helper
-        never passes --admin, never force-pushes, and never bypasses checks.
+        first verified against the head commit's own check-runs
+        (`gh api repos/<owner>/<repo>/commits/<headRefOid>/check-runs`,
+        requiring a `selftest` run with conclusion `success` on that head SHA);
+        unverified heads are skipped with reason `selftest-not-on-head`.
+        Verified PRs are merged through the PR merge API (`gh pr merge --merge`).
+        The helper never passes --admin, never force-pushes, and never bypasses
+        checks.
       - DIRTY PRs are reported as conflicts without touching git.
       - PRs that do not satisfy every condition are reported as skipped with an
         explicit reason.
@@ -224,6 +229,33 @@ function Get-MergeSelftestCompletedAt {
     return $latest
 }
 
+function Get-MergeHeadSelftestVerified {
+    param([string]$GhPath, [string]$RepoName, [string]$HeadOid)
+    if ([string]::IsNullOrWhiteSpace($HeadOid)) { return $false }
+    $repoSlug = $RepoName
+    if ([string]::IsNullOrWhiteSpace($repoSlug)) { $repoSlug = '{owner}/{repo}' }
+    $endpoint = "repos/$repoSlug/commits/$HeadOid/check-runs"
+    $run = Invoke-MergeCommand -Exe $GhPath -ArgList @('api', $endpoint)
+    if ($run.exitCode -ne 0) { return $false }
+    if ([string]::IsNullOrWhiteSpace($run.text)) { return $false }
+    $parsed = $null
+    try { $parsed = $run.text | ConvertFrom-Json -ErrorAction Stop }
+    catch { return $false }
+    $runs = Get-MergeProp $parsed 'check_runs' $null
+    if ($null -eq $runs) { return $false }
+    foreach ($cr in @($runs)) {
+        if ($null -eq $cr) { continue }
+        $name = [string](Get-MergeProp $cr 'name' '')
+        if ($name -ne 'selftest') { continue }
+        $conclusion = [string](Get-MergeProp $cr 'conclusion' '')
+        if ($conclusion -ne 'success') { continue }
+        $checkSha = [string](Get-MergeProp $cr 'head_sha' '')
+        if (-not [string]::IsNullOrWhiteSpace($checkSha) -and $checkSha -ne $HeadOid) { continue }
+        return $true
+    }
+    return $false
+}
+
 function Get-MergeWorktrees {
     param([string]$RepoFull)
     $r = Invoke-MergeCommand -Exe 'git' -ArgList @('-C', $RepoFull, 'worktree', 'list', '--porcelain')
@@ -379,6 +411,7 @@ function Invoke-MergeQueue {
             mergeStateStatus  = $state
             mergeable         = $mergeable
             selftest          = $selftest
+            selftest_head_verified = $false
             action            = 'none'
             status            = 'skipped'
             worktree          = ''
@@ -423,6 +456,15 @@ function Invoke-MergeQueue {
 
         if ($state -eq 'CLEAN') {
             $res.action = 'merge'
+            $headVerified = Get-MergeHeadSelftestVerified -GhPath $GhPath -RepoName $RepoName -HeadOid $headOid
+            $res.selftest_head_verified = [bool]$headVerified
+            if (-not $headVerified) {
+                $res.status = 'skipped'
+                $res.detail = 'selftest-not-on-head'
+                $counts.skipped++
+                $results += $res
+                continue
+            }
             $mergeArgs = @('pr', 'merge', [string]$number, '--merge')
             if (-not [string]::IsNullOrWhiteSpace($RepoName)) { $mergeArgs += @('--repo', $RepoName) }
             if (-not [string]::IsNullOrWhiteSpace($headOid)) { $mergeArgs += @('--match-head-commit', $headOid) }

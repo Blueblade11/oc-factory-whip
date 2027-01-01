@@ -26,9 +26,12 @@ on:
 permissions:
   contents: read
 
+# T1153 (#1287): ref-based group for pushes — one active run per ref, superseded
+# runs cancelled (kills main-push pile-up bursts). PR behaviour unchanged: PR
+# number-keyed group with cancel-in-progress. merge_group keeps cancel off.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   changes:
@@ -182,6 +185,37 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Markdown token-delta gate (changed .md, T1020/#992)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Keyed explicitly on changed *.md (md-only changes classify docs_only
+          # in select-ci-scope, so this step must not depend on scope flags).
+          # Base/diff handling mirrors the PS1 syntax guard above.
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $base = "origin/${{ github.base_ref }}"
+            $changed = @(git diff --name-only "$base...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $base = '${{ github.event.merge_group.base_sha }}'
+            $changed = @(git diff --name-only "$base...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              $changed = @(git ls-tree -r --name-only HEAD)
+              $base = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+            } else {
+              $base = $before
+              $changed = @(git diff --name-only "$before..${{ github.sha }}")
+            }
+          }
+          $md = @($changed | Where-Object { $_.ToLower().EndsWith('.md') })
+          if ($md.Count -eq 0) { Write-Host 'md-token-gate: no changed .md files'; exit 0 }
+          Write-Host ("md-token-gate: {0} changed .md file(s); base={1}" -f $md.Count, $base)
+          # FAIL on always-loaded budget breach; on-demand docs WARN (exit 0).
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/context-budget-lint.ps1') -Root $env:GITHUB_WORKSPACE -SkipGlobalAgents -ChangedOnly -BaseRef $base
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Issue dedup guard tests (hermetic, no network)
         shell: pwsh
         run: |
@@ -189,6 +223,7 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'tools/issue-create-dedup-tests.ps1') 2>&1 |
             Tee-Object -FilePath issue-create-dedup-tests.log
           if ($LASTEXITCODE -ne 0) { Write-Host 'issue-create-dedup-tests FAILED'; exit 1 }
+
       # T1009 (#980): deterministic 0-token min_tests test-count floor guard.
       # Fails closed when suites are deleted/quarantined or the declared floor is
       # lowered without a recorded, issue-linked justification
@@ -315,7 +350,10 @@ jobs:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from the preflight gate so heavy jobs start in
+    # parallel with preflight. Fail-closed is preserved by the `selftest`
+    # aggregator, which still requires preflight to have succeeded.
+    needs: [changes]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -381,7 +419,9 @@ jobs:
     name: Dispatch suites (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -439,7 +479,9 @@ jobs:
     name: Targeted tool suites
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
