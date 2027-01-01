@@ -50,7 +50,9 @@
     Caller session identity (default: $env:OPENCODE_SESSION_ID).
 
 .PARAMETER OwnerTtlMinutes
-    Owner lease TTL in minutes (default 15, same as the engine).
+    Owner lease idle-TTL in minutes (default 3, same as the engine: the lease
+    expires this many minutes after the holder's last harness write; T1208/#1208).
+    Sub-1 values are clamped to 1 with a warning (T1192/D7).
 
 .PARAMETER MaxParallel
     Optional cap on the board maxParallel (0 = board value).
@@ -96,7 +98,7 @@ param(
     [string]$OwnerStatePath = '',
     [string]$BudgetStatePath = '',
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default
     [int]$MaxParallel = 0,
     [int]$MaxItems = 0,
     [string]$Now = '',
@@ -110,6 +112,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:SwarmToolsDir = $PSScriptRoot
+# T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
+# identically) and warn on sub-1 input - a zero/negative window would make every
+# holder look instantly stale.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    $OwnerTtlMinutes = 1
+}
 
 function Get-SwarmRepoRoot {
     return [System.IO.Path]::GetFullPath((Join-Path $script:SwarmToolsDir '..'))
@@ -275,7 +284,7 @@ function Get-SwarmOwnerLease {
     else {
         if ($null -eq $ageMin) { $stale = 'owner heartbeat is missing or unparseable' }
         elseif (-not $pidAlive) { $stale = "owner PID $ownerPid is not alive (stale)" }
-        else { $stale = "owner heartbeat is stale ($([Math]::Round([double]$ageMin, 2))m > ${TtlMinutes}m TTL)" }
+        else { $stale = "owner heartbeat is idle-stale ($([Math]::Round([double]$ageMin, 2))m since last harness write > ${TtlMinutes}m idle TTL)" }
         $r.status = 'NO-OWNER'
         $r.reason = "owner lease is stale/not live: $stale"
     }

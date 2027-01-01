@@ -83,5 +83,106 @@
       "path": "**/cron-single-instance*.ps1",
       "reason": "T1174 cron lock guard: hermetic test fixtures write synthetic owner-token strings (fix commit redacts them to '<redacted>'); the two production lines are non-literal RHS false positives ([guid]::NewGuid() and a [string] cast, parenthesized in the fix commit). The per-commit diff scan re-reports the original literals from branch commit 100edf5, which the fix commit on top cannot remove; no real credentials or private data"
     }
+    ,
+    {
+      "rule":  "machine-hostname",
+      "path":  ".harness/evidence/T1091/audit.json",
+      "reason":  "T1091 evidence snapshot records the laptop-handoff project path and id; frozen historical evidence containing owner machine identifiers; not a secret"
+    }
+    ,
+    {
+      "rule":  "machine-hostname",
+      "path":  ".harness/evidence/T1091/projects.snapshot.json",
+      "reason":  "T1091 project snapshot cites the laptop-handoff project path; frozen historical evidence containing owner machine identifiers; not a secret"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  ".harness/evidence/T1193/closed-completed-aligned.tsv",
+      "reason":  "T1193 reconciliation TSV quotes a completed task title that embeds an owner home path; frozen historical evidence"
+    }
+    ,
+    {
+      "rule":  "machine-hostname",
+      "path":  ".harness/evidence/T444/report.md",
+      "reason":  "T444 project audit report lists project paths including laptop-handoff; frozen historical evidence containing owner machine identifiers"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  ".harness/evidence/T444/report.md",
+      "reason":  "T444 report quotes owner home paths for the Basalt-Ada install; frozen historical evidence"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  "docs/investigation/archive/861-capability-matrix-evidence.md",
+      "reason":  "archived capability-matrix investigation quotes owner config paths verbatim as evidence; frozen historical record"
+    }
+    ,
+    {
+      "rule":  "local-state-path",
+      "path":  "docs/investigation/archive/861-capability-matrix-evidence.md",
+      "reason":  "archived capability-matrix evidence cites local state paths of the owner machine; frozen historical record"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  "docs/investigation/archive/861-capability-matrix-rows.md",
+      "reason":  "archived capability-matrix rows quote owner local paths; frozen historical record"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  "modules/factory-tools/tools/hung-worker-scanner-tests.ps1",
+      "reason":  "scanner tests reference the owner-machine Python fallback interpreter path; pre-existing main-side content surfaced by the sync-merge first-parent diff"
+    }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  "modules/factory-tools/tools/hung-worker-scanner.ps1",
+      "reason":  "scanner carries a hardcoded owner-machine Python fallback path; pre-existing main-side content surfaced by the sync-merge first-parent diff"
+    }
+    ,
+    {
+      "rule":  "email",
+      "path":  "modules/factory-tools/tools/merge-train-tests.ps1",
+      "contains":  "test@example.invalid",
+      "reason":  "hermetic merge-train git fixture uses the .invalid fake-domain git email; not a real identity"
+    }
+    ,
+    {
+      "rule":  "password-assignment",
+      "path":  "tools/dispatch-gate-tests.ps1",
+      "contains":  "local model token",
+      "reason":  "assertion message mentions the phrase 'local model token'; token-assignment rule false-positives on the words; no secret value present; pre-existing main-side test"
+    }
+    ,
+    {
+      "rule":  "email",
+      "path":  "tools/merge-train-tests.ps1",
+      "contains":  "test@example.invalid",
+      "reason":  "hermetic merge-train git fixture uses the .invalid fake-domain git email; not a real identity"
+    }
+    ,
+    {
+      "rule":  "email",
+      "path":  "tools/min-tests-guard-tests.ps1",
+      "contains":  "guard@test.local",
+      "reason":  "hermetic min-tests-guard git fixture uses a .local-TLD fake-domain email; not a real identity"
+    }
+    ,
+    {
+      "rule":  "url-userinfo",
+      "path":  "docs/investigation/archive/worker-model-allocation-swap-retry-mechanics.md",
+      "reason":  "verbatim T332/#400 redaction mechanics cite the blocked https://user:pass@host shape as the example redacted in outputs; documentation example, not a credential (same posture as the push-pii-scrub-scan.md entry)"
+    }
+    ,
+    {
+      "rule":  "email",
+      "path":  "modules/factory-core/engine/harness-tests.ps1",
+      "contains":  "test@test.local",
+      "reason":  "T980(#945) linked-worktree guard hermetic git fixture sets user.email to a .local-TLD fake-domain email (same posture as the guard@test.local entry); not a real identity"
+    }
   ]
 }

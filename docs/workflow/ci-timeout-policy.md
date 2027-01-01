@@ -38,6 +38,9 @@ Rules:
   `tools/check.ps1` (`*-tests.ps1` glob) and run in the `targeted_tool_tests`
   CI job.
 - The gate is deterministic and 0-token (fixture + string scan).
+- `targeted_tool_tests` runs `tools/check.ps1` with `-FailFast -SuiteTimeoutSec 600`
+  so the first failing or hung suite aborts the run instead of grinding through
+  the remaining suites until the job timeout.
 
 ## Preflight step classification (D-255)
 

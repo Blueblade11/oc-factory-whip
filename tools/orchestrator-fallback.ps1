@@ -138,12 +138,24 @@ param(
     [string]$ProbeKeyFile,
     [int]$TimeoutSec = 10,
     [string]$BackupDir,
+    [string]$CooldownRegistryPath = '',
     [switch]$ProbeOnly,
     [switch]$Force,
     [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed (the
+# writer cannot prove its write target is cooldown-safe).
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 $script:AdapterKeys = @('schema', 'agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile', 'timeoutSec')
 
@@ -347,6 +359,22 @@ if ($ProbeOnly) {
 }
 
 $desired = $(if ($probe.Reachable) { $PrimaryModel } else { $FallbackModel })
+
+# Cooldown gate (T1147 / #1274): never re-pin a cooling/exhausted target
+# (reachability != quota; the #1274 429-loop came from re-pinning here).
+if ($script:CooldownGateLoadError) {
+    Write-Host "[orchestrator-fallback] ERROR: cooldown gate unavailable - refusing to write: $($script:CooldownGateLoadError)"
+    exit 1
+}
+$cooldownGate = Invoke-PinCooldownGate -Model $desired -RegistryPath $CooldownRegistryPath -ToolName 'orchestrator-fallback'
+if ($cooldownGate.Action -eq 'refuse') {
+    Write-Host "[orchestrator-fallback] ERROR: $($cooldownGate.Message)"
+    exit 1
+}
+if ($cooldownGate.Action -eq 'skip') {
+    Write-Host "[orchestrator-fallback] WARN: $($cooldownGate.Message)"
+    exit 0
+}
 
 # Read + parse (fail closed on corrupt JSON; never write a corrupt file).
 $bytes = [System.IO.File]::ReadAllBytes($ConfigPath)

@@ -371,12 +371,19 @@ function Write-StateFile {
 
 function Reap-Expired {
     param($State)
-    $now = (Get-Date).ToUniversalTime()
+    $now = [DateTime]::UtcNow   # T1158: tz-immune UTC (Get-Date shifts on corrupt tzdata)
     $kept = @()
     foreach ($s in @($State.slots)) {
         try {
-            $exp = [datetime]$s.lease_expires_at
-            if ($exp.Kind -ne 'Utc') { $exp = $exp.ToUniversalTime() }
+            # T1158: Kind-independent UTC parse - the [datetime] cast mislabels
+            # 'Z' stamps as Local on PS5.1 and ToUniversalTime() then shifts by
+            # the host offset, mis-reaping fresh leases on a skewed host.
+            $expRaw = $s.lease_expires_at
+            if ($expRaw -is [DateTime]) {
+                $exp = if ($expRaw.Kind -eq [DateTimeKind]::Utc) { $expRaw } else { $expRaw.ToUniversalTime() }
+            } else {
+                $exp = [DateTimeOffset]::Parse([string]$expRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+            }
             if ($exp -lt $now) { continue } # expired -> reap
         } catch { continue }
         $kept += $s
@@ -496,7 +503,7 @@ try {
         $renewReservationId = Invoke-DispatchGateCheck -Action 'renew'
         Release-GateReservationBestEffort -ReservationId ([string]$renewReservationId)
         $found = $false
-        $newExpiry = (Get-Date).ToUniversalTime().AddSeconds($LeaseSeconds).ToString('o')
+        $newExpiry = [DateTime]::UtcNow.AddSeconds($LeaseSeconds).ToString('o')   # T1158: tz-immune
         foreach ($s in @($state.slots)) {
             if ($s.slot_id -eq $Slot) {
                 $s.lease_expires_at = $newExpiry
@@ -596,7 +603,7 @@ try {
             }
 
             $slotId = New-SlotId
-            $now = (Get-Date).ToUniversalTime()
+            $now = [DateTime]::UtcNow   # T1158: tz-immune UTC
             $expiry = $now.AddSeconds($LeaseSeconds).ToString('o')
             $parentSlotVal = if ($Kind -eq 'child') { $ParentSlot } else { $null }
             $record = [ordered]@{
