@@ -58,5 +58,11 @@
       "contains": "noreply@example.com",
       "reason": "public synthetic noreply identity in historical Co-authored-by commit message 6ab4941 on origin/main ancestry"
     }
+    ,
+    {
+      "rule": "email",
+      "path": "tools/fork-first-guard-tests.ps1",
+      "reason": "hermetic fork-first guard test fixtures use SSH scp-form git URLs (git@github.com:..., ssh://git@...) that match the email shape; URL userinfo, not email identities (T1026 / #911)"
+    }
   ]
 }
