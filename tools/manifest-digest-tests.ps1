@@ -6,6 +6,9 @@
 #   entry shape, writes only when changed, and reports counts
 # - -CheckConvention passes after refresh and FAILS on raw-CRLF digest or stale digest
 # - helper rejects mismatched/missing src/dest shapes gracefully
+# - track-all policy (T1124): -CheckConvention FAILS on an untracked module file;
+#   -RefreshManifest APPENDS the missing entry (dest = src); state/* scratch and
+#   manifest.json are never flagged
 #
 # Hermetic: all fixtures are built in TEMP.
 #
@@ -224,13 +227,49 @@ try {
     Assert 'G2 refresh error mentions missing src' ((@($refreshBad.Errors) -join "`n") -match 'missing src') ((@($refreshBad.Errors) -join '; '))
 
     # ========================================================================
-    Write-Host 'H. Real repo manifests pass convention check'
+    Write-Host 'H. Track-all policy: untracked module file flagged, refresh adds entry'
+    $modRootH = Join-Path $work 'mods-h'
+    $modDirH = Join-Path $modRootH 'factory-testmod'
+    New-Item -ItemType Directory -Force -Path (Join-Path $modDirH 'tools') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $modDirH 'state') | Out-Null
+    $trackedH = Join-Path $modDirH 'tools\tracked.ps1'
+    $untrackedH = Join-Path $modDirH 'tools\untracked.ps1'
+    New-CrlfFile -Path $trackedH -Content "Write-Host 't'`n"
+    New-CrlfFile -Path $untrackedH -Content "Write-Host 'u'`n"
+    New-CrlfFile -Path (Join-Path $modDirH 'state\scratch.txt') -Content "runtime`n"
+    New-ManifestJson -Path (Join-Path $modDirH 'manifest.json') -Manifest ([ordered]@{
+        name='factory-testmod'; version='1.0.0'; schema=1; kind='tools'
+        install=[ordered]@{target='either'}; requires=@()
+        files=@([ordered]@{ src='tools/tracked.ps1'; dest='tools/tracked.ps1'; sha256=(Get-FactoryFileSha256 -Path $trackedH) })
+    })
+    $convH = Invoke-FactoryModuleCheckConvention -ModulesRoot $modRootH
+    Assert 'H1 convention FAILS on untracked module file' (-not $convH.Ok)
+    Assert 'H2 error names the untracked file' ((@($convH.Errors) -join "`n") -match "untracked module file 'tools/untracked\.ps1'") ((@($convH.Errors) -join '; '))
+    Assert 'H3 Untracked list populated' (@($convH.Untracked).Count -eq 1) "got $(@($convH.Untracked).Count)"
+    Assert 'H4 state/ scratch is not flagged' (-not ((@($convH.Errors) -join "`n") -match 'state/')) ((@($convH.Errors) -join '; '))
+    $refreshH = Invoke-FactoryModuleRefreshManifest -ModulesRoot $modRootH
+    Assert 'H5 refresh OK' ($refreshH.Ok) ((@($refreshH.Errors) -join '; '))
+    Assert 'H6 refresh added 1 entry' ($refreshH.EntriesAdded -eq 1) "got $($refreshH.EntriesAdded)"
+    $mH = Get-Content -LiteralPath (Join-Path $modDirH 'manifest.json') -Raw | ConvertFrom-Json
+    $addedH = @($mH.files | Where-Object { [string]$_.src -eq 'tools/untracked.ps1' })
+    Assert 'H7 untracked file now has an entry (dest = src)' ($addedH.Count -eq 1 -and [string]$addedH[0].dest -eq 'tools/untracked.ps1')
+    Assert 'H8 added entry sha256 is canonical LF-normalized' ($addedH.Count -eq 1 -and ([string]$addedH[0].sha256).ToUpperInvariant() -eq (Get-FactoryFileSha256 -Path $untrackedH))
+    Assert 'H9 state/ scratch was not added to the manifest' (@($mH.files).Count -eq 2) "got $(@($mH.files).Count)"
+    $convH2 = Invoke-FactoryModuleCheckConvention -ModulesRoot $modRootH
+    Assert 'H10 convention PASS after refresh added entry' ($convH2.Ok) ((@($convH2.Errors) -join '; '))
+    Assert 'H11 Untracked list empty after refresh' (@($convH2.Untracked).Count -eq 0) "got $(@($convH2.Untracked).Count)"
+    $refreshH2 = Invoke-FactoryModuleRefreshManifest -ModulesRoot $modRootH
+    Assert 'H12 second refresh adds 0 entries and writes nothing' ($refreshH2.Ok -and $refreshH2.EntriesAdded -eq 0 -and $refreshH2.ManifestsChanged -eq 0) "added=$($refreshH2.EntriesAdded) changed=$($refreshH2.ManifestsChanged)"
+
+    # ========================================================================
+    Write-Host 'I. Real repo manifests pass convention check'
     $realRoot = Join-Path $repoRoot 'modules'
     $realConv = Invoke-FactoryModuleCheckConvention -ModulesRoot $realRoot
-    Assert 'H1 real repo convention check PASS' ($realConv.Ok) ((@($realConv.Errors) -join '; '))
+    Assert 'I1 real repo convention check PASS' ($realConv.Ok) ((@($realConv.Errors) -join '; '))
     $expectedManifestCount = @($script:FactoryExpectedModules).Count
-    Assert 'H2 real repo scanned all expected manifests' ($realConv.ManifestsScanned -eq $expectedManifestCount) "got $($realConv.ManifestsScanned) expected $expectedManifestCount"
-    Assert 'H3 real repo checked entries > 0' ($realConv.EntriesChecked -gt 0) "got $($realConv.EntriesChecked)"
+    Assert 'I2 real repo scanned all expected manifests' ($realConv.ManifestsScanned -eq $expectedManifestCount) "got $($realConv.ManifestsScanned) expected $expectedManifestCount"
+    Assert 'I3 real repo checked entries > 0' ($realConv.EntriesChecked -gt 0) "got $($realConv.EntriesChecked)"
+    Assert 'I4 real repo has 0 untracked module files' (@($realConv.Untracked).Count -eq 0) (@($realConv.Untracked) -join '; ')
 }
 finally {
     try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue } catch { }

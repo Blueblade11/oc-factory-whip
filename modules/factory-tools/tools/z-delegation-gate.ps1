@@ -114,7 +114,7 @@ function Write-State {
     $obj = [ordered]@{
         enabled    = $Enabled
         reason     = $ReasonText
-        updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
+        updatedUtc = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')   # T1158: tz-immune UTC
     }
     $json = $obj | ConvertTo-Json -Compress
     $tmp = "$Path.z-delegation-$PID.tmp"

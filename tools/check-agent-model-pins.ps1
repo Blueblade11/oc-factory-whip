@@ -10,18 +10,34 @@
     opencode.json silently override dispatch-time model selection, so any pin
     that is not owner-approved is a violation.
 
+    Cooldown-aware (T1147 / #1274): every pin is also checked against the
+    worker cooldown registry (orchestration/state/worker-model-cooldown.json).
+    A pin naming a model with an ACTIVE hard cooldown (models.<pin>.
+    cool_off_until in the future) or a selection-blocking soft backoff
+    (soft_backoffs.<pin>.soft_backoff_until in the future, blocks_selection
+    default true) is a violation even when allow-listed: the pin would steer
+    dispatch back onto a cooling/exhausted model (the #1274 429-loop vector).
+    Registry ABSENT => no cooldown recorded anywhere => no cooldown violation
+    (fresh checkouts have no runtime state). Registry present but UNREADABLE
+    (malformed JSON / non-object root / read error) => fail closed: FAIL with
+    exit 1 and -Fix refuses to write.
+
     Deterministic, 0-inference, read-only by default:
-      * exit 0 = PASS (no pins, or every pin is allow-listed)
-      * exit 1 = FAIL (any non-allow-listed pin; malformed JSON; duplicate
-                       keys; non-string model; registry missing/malformed)
+      * exit 0 = PASS (no pins, or every pin is allow-listed and not cooling)
+      * exit 1 = FAIL (any non-allow-listed pin; any pin on a cooling/exhausted
+                       model; malformed JSON; duplicate keys; non-string model;
+                       allow-list registry missing/malformed; cooldown registry
+                       unreadable; cooldown helper missing)
       * exit 2 = usage / argument error
 
-    -Fix mode removes offending model keys from the config, with a timestamped
-    backup under <config dir>\backups\check-agent-model-pins\opencode.json.<stamp>.bak,
+    -Fix mode removes offending model keys from the config (non-allow-listed
+    pins AND pins on cooling models - removal defers to the cooldown-aware
+    dispatch-time selector), with a timestamped backup under
+    <config dir>\backups\check-agent-model-pins\opencode.json.<stamp>.bak,
     an atomic temp+move write and a read-back validation (parse + re-scan).
-    -Fix refuses to touch a config that fails closed (malformed/duplicate keys)
-    and exits 1 with the errors. -Fix is idempotent: a clean config is never
-    written and no backup is created.
+    -Fix refuses to touch a config that fails closed (malformed/duplicate keys,
+    unreadable cooldown registry) and exits 1 with the errors. -Fix is
+    idempotent: a clean config is never written and no backup is created.
 
     Never touches a server or basalt config; never writes unless -Fix is given.
 
@@ -33,9 +49,17 @@
     Allow-list registry JSON. Default: <repo>\docs\registries\agent-model-pins-allowlist.json
     (repo root = parent of the tools directory holding this script).
 
+.PARAMETER CooldownRegistryPath
+    Worker cooldown registry JSON (T1147 / #1274). Default:
+    <repo>\orchestration\state\worker-model-cooldown.json (gitignored runtime
+    state; absent in fresh checkouts => no cooldown state recorded => PASS).
+    Tests always pass a temp fixture registry. Also accepted as
+    --CooldownRegistryPath.
+
 .PARAMETER Fix
-    Remove non-allow-listed agents.*.model keys (backup first, atomic write,
-    read-back validation). Also accepted as --Fix.
+    Remove offending agents.*.model keys: non-allow-listed pins AND pins on
+    cooling/exhausted models (backup first, atomic write, read-back
+    validation). Also accepted as --Fix.
 
 .PARAMETER Json
     Emit machine-readable JSON on stdout; the human summary goes to stderr.
@@ -51,9 +75,10 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     $text = @(
-        'Usage: check-agent-model-pins.ps1 [-ConfigPath <opencode.json>] [-RegistryPath <allowlist.json>] [-Fix] [-Json]'
-        '  Deterministic 0-inference guard (T1115 / #1098). Exit 0 = PASS, 1 = FAIL, 2 = usage error.'
-        '  -Fix removes non-allow-listed agents.*.model keys after a timestamped backup + read-back validation.'
+        'Usage: check-agent-model-pins.ps1 [-ConfigPath <opencode.json>] [-RegistryPath <allowlist.json>] [-CooldownRegistryPath <cooldown.json>] [-Fix] [-Json]'
+        '  Deterministic 0-inference guard (T1115 / #1098; cooldown-aware T1147 / #1274). Exit 0 = PASS, 1 = FAIL, 2 = usage error.'
+        '  Fails when any agents.*.model pin is non-allow-listed OR names a model with an active cooldown/quota exhaustion.'
+        '  -Fix removes offending agents.*.model keys after a timestamped backup + read-back validation.'
     ) -join "`n"
     [Console]::Error.WriteLine($text)
 }
@@ -64,6 +89,7 @@ function Write-UsageError {
         verdict      = 'USAGE'
         configPath   = ''
         registryPath = ''
+        cooldown     = $null
         pinCount     = 0
         pins         = @()
         violations   = @()
@@ -85,6 +111,7 @@ function Write-UsageError {
 # -------------------------------------------------------------------------
 $ConfigPath = ''
 $RegistryPath = ''
+$CooldownRegistryPath = ''
 $FixMode = $false
 $AsJson = $false
 $i = 0
@@ -114,6 +141,14 @@ while ($i -lt $args.Count) {
                 $i += 2
             }
         }
+        { $_ -in '-CooldownRegistryPath', '--CooldownRegistryPath' } {
+            if ($null -ne $inlineValue) { $CooldownRegistryPath = $inlineValue; $i++ }
+            else {
+                if (($i + 1) -ge $args.Count) { Write-UsageError "$name requires a value" }
+                $CooldownRegistryPath = [string]$args[$i + 1]
+                $i += 2
+            }
+        }
         '-Fix' { $FixMode = $true; $i++ }
         '--Fix' { $FixMode = $true; $i++ }
         '-Json' { $AsJson = $true; $i++ }
@@ -123,6 +158,7 @@ while ($i -lt $args.Count) {
     }
 }
 
+$repoRoot = Split-Path -Parent $PSScriptRoot
 $configPathGiven = -not [string]::IsNullOrWhiteSpace($ConfigPath)
 if (-not $configPathGiven) {
     $homeDir = $HOME
@@ -130,9 +166,29 @@ if (-not $configPathGiven) {
     $ConfigPath = Join-Path $homeDir '.config/opencode/opencode.json'
 }
 if ([string]::IsNullOrWhiteSpace($RegistryPath)) {
-    $repoRoot = Split-Path -Parent $PSScriptRoot
     $RegistryPath = Join-Path $repoRoot 'docs/registries/agent-model-pins-allowlist.json'
 }
+if ([string]::IsNullOrWhiteSpace($CooldownRegistryPath)) {
+    $CooldownRegistryPath = Join-Path $repoRoot 'orchestration/state/worker-model-cooldown.json'
+}
+
+# -------------------------------------------------------------------------
+# Cooldown helper (T1147 / #1274): dot-source the canonical module copy.
+# Missing helper = fail closed (the guard cannot prove pins are cooldown-safe).
+# One fixed "now" for the whole run keeps the evaluation deterministic.
+# -------------------------------------------------------------------------
+$cooldownHelperPath = Join-Path $repoRoot 'modules/factory-tools/tools/model-pin-cooldown.ps1'
+$cooldownHelperError = ''
+try {
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) {
+        throw "cooldown helper not found: $cooldownHelperPath"
+    }
+    . $cooldownHelperPath
+}
+catch {
+    $cooldownHelperError = $_.Exception.Message
+}
+$script:GuardNowUtc = [datetime]::UtcNow
 
 # -------------------------------------------------------------------------
 # JSON text scanner: detects duplicate keys (ConvertFrom-Json collapses them
@@ -435,6 +491,41 @@ function Test-PinAllowListed {
     return $false
 }
 
+function Get-PinCooldownStateSafe {
+    # Cooldown state of one pin against the registry, normalized for the guard.
+    # Returns @{ States; Status; Active; Kind; Until; Reason }.
+    # A missing helper or an unreadable registry is reported, never swallowed
+    # (T1147 / #1274 fail-closed).
+    param([string]$ModelValue)
+    if ($cooldownHelperError) {
+        return [pscustomobject]@{
+            Status = 'helper-missing'
+            Active = $false
+            Kind   = ''
+            Until  = $null
+            Reason = $cooldownHelperError
+        }
+    }
+    $state = Get-ModelPinCooldownState -Pin $ModelValue -RegistryPath $CooldownRegistryPath -Now $script:GuardNowUtc
+    return [pscustomobject]@{
+        Status = [string]$state.Status
+        Active = [bool]$state.Active
+        Kind   = [string]$state.Kind
+        Until  = $state.Until
+        Reason = [string]$state.Reason
+    }
+}
+
+function Test-PinOffending {
+    # A pin must be removed by -Fix when it is non-allow-listed OR names a
+    # model with an active cooldown/quota exhaustion (removal defers to the
+    # cooldown-aware dispatch-time selector).
+    param([string]$AgentName, [string]$ModelValue, $Registry)
+    if (-not (Test-PinAllowListed -AgentName $AgentName -ModelValue $ModelValue -Registry $Registry)) { return $true }
+    $cd = Get-PinCooldownStateSafe -ModelValue $ModelValue
+    return [bool]$cd.Active
+}
+
 function Remove-PinMember {
     # Surgically removes the JSON member spanning KeyStart..ValueEnd from $Text,
     # handling the neighbouring comma, and returns the new text.
@@ -465,6 +556,7 @@ $rawText = ''
 $hasBom = $false
 
 foreach ($re in @($registry.Errors)) { $errors.Add([string]$re) | Out-Null }
+if ($cooldownHelperError) { $errors.Add("cooldown helper unavailable: $cooldownHelperError") | Out-Null }
 
 if ($configExists) {
     try {
@@ -492,15 +584,46 @@ elseif ($configPathGiven) {
 
 $pinsReport = New-Object System.Collections.Generic.List[object]
 $violations = New-Object System.Collections.Generic.List[object]
+$cooldownReports = New-Object System.Collections.Generic.List[object]
+$cooldownRegistryStatus = 'ok'
+if ($cooldownHelperError) { $cooldownRegistryStatus = 'helper-missing' }
+elseif (-not (Test-Path -LiteralPath $CooldownRegistryPath -PathType Leaf)) { $cooldownRegistryStatus = 'absent' }
+$cooldownErrorAdded = $false
 foreach ($pin in $pins) {
     $allowed = Test-PinAllowListed -AgentName $pin.Agent -ModelValue $pin.Model -Registry $registry
+    $cd = Get-PinCooldownStateSafe -ModelValue $pin.Model
+    if ($cd.Status -eq 'unreadable' -or $cd.Status -eq 'helper-missing') {
+        if (-not $cooldownErrorAdded) {
+            $errors.Add("cooldown registry check failed ($($cd.Status)): $($cd.Reason)") | Out-Null
+            $cooldownErrorAdded = $true
+        }
+        if ($cd.Status -eq 'unreadable') { $cooldownRegistryStatus = 'unreadable' }
+    }
+    $untilIso = if ($cd.Until) { $cd.Until.ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+    $cooldownReports.Add([ordered]@{
+        agent  = $pin.Agent
+        model  = $pin.Model
+        status = $cd.Status
+        active = [bool]$cd.Active
+        kind   = $cd.Kind
+        until  = $untilIso
+        reason = $cd.Reason
+    }) | Out-Null
     $pinsReport.Add([ordered]@{
         agent       = $pin.Agent
         model       = $pin.Model
         allowListed = [bool]$allowed
     }) | Out-Null
-    if (-not $allowed) {
-        $violations.Add([ordered]@{ agent = $pin.Agent; model = $pin.Model }) | Out-Null
+    if (-not $allowed -or $cd.Active) {
+        $violations.Add([ordered]@{
+            agent          = $pin.Agent
+            model          = $pin.Model
+            allowListed    = [bool]$allowed
+            cooldownActive = [bool]$cd.Active
+            cooldownKind   = $cd.Kind
+            cooldownUntil  = $untilIso
+            cooldownReason = $cd.Reason
+        }) | Out-Null
     }
 }
 
@@ -541,7 +664,7 @@ if ($FixMode -and $errors.Count -eq 0 -and $violations.Count -gt 0) {
             if (@($scanNow.Errors).Count -gt 0) { throw "re-scan errors: $(@($scanNow.Errors) -join '; ')" }
             $offending = $null
             foreach ($p in @($scanNow.Pins)) {
-                if (-not (Test-PinAllowListed -AgentName $p.Agent -ModelValue $p.Model -Registry $registry)) {
+                if (Test-PinOffending -AgentName $p.Agent -ModelValue $p.Model -Registry $registry) {
                     $offending = $p
                     break
                 }
@@ -564,7 +687,7 @@ if ($FixMode -and $errors.Count -eq 0 -and $violations.Count -gt 0) {
             $tempScan = Get-ConfigPins -Text $tempRead.Text
             if (@($tempScan.Errors).Count -gt 0) { throw "post-edit read-back errors: $(@($tempScan.Errors) -join '; ')" }
             foreach ($p in @($tempScan.Pins)) {
-                if (-not (Test-PinAllowListed -AgentName $p.Agent -ModelValue $p.Model -Registry $registry)) {
+                if (Test-PinOffending -AgentName $p.Agent -ModelValue $p.Model -Registry $registry) {
                     throw "post-edit read-back: offending pin still present (agents.$($p.Agent).model)"
                 }
             }
@@ -583,7 +706,7 @@ if ($FixMode -and $errors.Count -eq 0 -and $violations.Count -gt 0) {
             $finalOk = ($null -ne $finalParsed) -and (@($finalScan.Errors).Count -eq 0)
             if ($finalOk) {
                 foreach ($p in @($finalScan.Pins)) {
-                    if (-not (Test-PinAllowListed -AgentName $p.Agent -ModelValue $p.Model -Registry $registry)) { $finalOk = $false }
+                    if (Test-PinOffending -AgentName $p.Agent -ModelValue $p.Model -Registry $registry) { $finalOk = $false }
                 }
             }
         }
@@ -596,10 +719,22 @@ if ($FixMode -and $errors.Count -eq 0 -and $violations.Count -gt 0) {
         $pins = @()
         $pinsReport = New-Object System.Collections.Generic.List[object]
         $violations = New-Object System.Collections.Generic.List[object]
+        $cooldownReports = New-Object System.Collections.Generic.List[object]
         # refresh pins from the fixed config for the report
         $fixedScan = Get-ConfigPins -Text $finalRead.Text
         foreach ($pin in @($fixedScan.Pins)) {
             $allowed = Test-PinAllowListed -AgentName $pin.Agent -ModelValue $pin.Model -Registry $registry
+            $cd = Get-PinCooldownStateSafe -ModelValue $pin.Model
+            $untilIso = if ($cd.Until) { $cd.Until.ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+            $cooldownReports.Add([ordered]@{
+                agent  = $pin.Agent
+                model  = $pin.Model
+                status = $cd.Status
+                active = [bool]$cd.Active
+                kind   = $cd.Kind
+                until  = $untilIso
+                reason = $cd.Reason
+            }) | Out-Null
             $pinsReport.Add([ordered]@{
                 agent       = $pin.Agent
                 model       = $pin.Model
@@ -615,29 +750,48 @@ if ($FixMode -and $errors.Count -eq 0 -and $violations.Count -gt 0) {
 
 $verdict = if ($errors.Count -eq 0 -and $violations.Count -eq 0) { 'PASS' } else { 'FAIL' }
 $exitCode = if ($verdict -eq 'PASS') { 0 } else { 1 }
+$coolingCount = @($violations | Where-Object { $_.cooldownActive }).Count
 $reason = ''
 if ($errors.Count -gt 0) {
     $reason = ($errors.ToArray()) -join '; '
 }
 elseif ($violations.Count -gt 0) {
-    $parts = @()
-    foreach ($v in $violations) { $parts += "agents.$($v.agent).model='$($v.model)'" }
-    $reason = "non-allow-listed agent model pin(s): $($parts -join ', '); remediation: run tools/check-agent-model-pins.ps1 -Fix (removes offending pins after backup) or obtain owner approval and add the entry to docs/registries/agent-model-pins-allowlist.json"
+    $allowParts = @()
+    $cooldownParts = @()
+    foreach ($v in $violations) {
+        $label = "agents.$($v.agent).model='$($v.model)'"
+        if (-not $v.allowListed) { $allowParts += $label }
+        if ($v.cooldownActive) { $cooldownParts += "$label ($($v.cooldownKind) cooldown until $($v.cooldownUntil))" }
+    }
+    $reasonParts = @()
+    if ($allowParts.Count -gt 0) {
+        $reasonParts += "non-allow-listed agent model pin(s): $($allowParts -join ', '); remediation: run tools/check-agent-model-pins.ps1 -Fix (removes offending pins after backup) or obtain owner approval and add the entry to docs/registries/agent-model-pins-allowlist.json"
+    }
+    if ($cooldownParts.Count -gt 0) {
+        $reasonParts += "agent model pin(s) name a cooling/exhausted model: $($cooldownParts -join ', '); remediation: run tools/check-agent-model-pins.ps1 -Fix (removes the pins so dispatch-time selection picks a non-cooled model) or wait for the cooldown to expire"
+    }
+    $reason = $reasonParts -join '; '
 }
 elseif ($fixed) {
-    $reason = "removed non-allow-listed pins; backup at $backupPath"
+    $reason = "removed offending pins (non-allow-listed and/or cooling); backup at $backupPath"
 }
 elseif (-not $configExists) {
     $reason = 'config not found (no agent model pins to check)'
 }
 else {
-    $reason = "all $($pinsReport.Count) agent model pin(s) allow-listed"
+    $reason = "all $($pinsReport.Count) agent model pin(s) allow-listed and not cooling"
 }
 
 $result = [ordered]@{
     verdict      = $verdict
     configPath   = $ConfigPath
     registryPath = $RegistryPath
+    cooldown     = [ordered]@{
+        registryPath = $CooldownRegistryPath
+        status       = $cooldownRegistryStatus
+        activeCount  = $coolingCount
+        pins         = @($cooldownReports.ToArray())
+    }
     pinCount     = $pinsReport.Count
     pins         = @($pinsReport.ToArray())
     violations   = @($violations.ToArray())
@@ -647,7 +801,7 @@ $result = [ordered]@{
     reason       = $reason
 }
 $json = $result | ConvertTo-Json -Depth 6 -Compress
-$human = "[$verdict] check-agent-model-pins: pins=$($pinsReport.Count) violations=$($violations.Count) fixed=$($fixed) reason=$reason"
+$human = "[$verdict] check-agent-model-pins: pins=$($pinsReport.Count) violations=$($violations.Count) cooling=$coolingCount fixed=$($fixed) cooldown=$cooldownRegistryStatus reason=$reason"
 
 if ($AsJson) {
     [Console]::Error.WriteLine($human)
@@ -660,7 +814,12 @@ if ($AsJson) {
 else {
     Write-Output $human
     if ($violations.Count -gt 0) {
-        foreach ($v in $violations) { Write-Output "  VIOLATION agents.$($v.agent).model = $($v.model)" }
+        foreach ($v in $violations) {
+            $detail = ''
+            if (-not $v.allowListed) { $detail += ' [non-allow-listed]' }
+            if ($v.cooldownActive) { $detail += " [cooldown: $($v.cooldownKind) until $($v.cooldownUntil)]" }
+            Write-Output "  VIOLATION agents.$($v.agent).model = $($v.model)$detail"
+        }
     }
     if ($errors.Count -gt 0) {
         foreach ($e in $errors) { Write-Output "  ERROR $e" }

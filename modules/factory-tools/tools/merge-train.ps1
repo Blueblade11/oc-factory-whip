@@ -358,7 +358,7 @@ function Read-TrainState {
 
 function Save-TrainState {
     param($State, [string]$Path)
-    $State.updated_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $State.updated_at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     $json = ($State | ConvertTo-Json -Depth 10)
@@ -597,7 +597,7 @@ function Resolve-PreflightBatch {
         Write-Host ("EJECT: PR #{0} branch={1} head={2} reason={3}" -f $bad.number, $bad.branch, $bad.head, $reason)
         $ejected += [ordered]@{
             number = [int]$bad.number; head = [string]$bad.head; branch = [string]$bad.branch
-            reason = $reason; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            reason = $reason; at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
         }
         $next = @()
         for ($k = 0; $k -lt $remaining.Count; $k++) { if ($k -ne $badIdx) { $next += $remaining[$k] } }
@@ -708,7 +708,7 @@ function Resolve-PendingState {
     try { $mergedFlag = [bool](Get-ObjectProperty -Object $detail -Name 'merged' -Default $false) } catch { $mergedFlag = $false }
     if ($mergedFlag) {
         if (-not (Test-PrMerged -State $State -Number $pNum)) {
-            $State.merged = @($State.merged) + @([ordered]@{ number = $pNum; head = $pHead; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') })
+            $State.merged = @($State.merged) + @([ordered]@{ number = $pNum; head = $pHead; at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') })
         }
         Write-Host ("RECOVER: PR #{0} was already merged; recorded in state" -f $pNum)
     }
@@ -850,7 +850,7 @@ while ($true) {
         $headNow = [string]$wr.Head
         $State.pending = [ordered]@{
             number = [int]$cand.number; head = $headNow; branch = [string]$cand.branch
-            phase = 'merging'; started_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            phase = 'merging'; started_at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
         }
         Save-TrainState -State $State -Path $script:StatePath
         $mr = Invoke-MergePr -Number ([int]$cand.number)
@@ -866,7 +866,7 @@ while ($true) {
         }
         $script:MergedThisRun++
         $State.merged = @($State.merged) + @([ordered]@{
-            number = [int]$cand.number; head = $headNow; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            number = [int]$cand.number; head = $headNow; at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
         })
         $State.pending = $null
         Save-TrainState -State $State -Path $script:StatePath
