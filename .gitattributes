@@ -1,0 +1,2 @@
+# Keep the tracked pre-push hook LF-only so sh can execute it on Windows clones.
+.githooks/* text eol=lf

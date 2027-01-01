@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "description": "Owner-approved per-agent model pins for opencode.json agents.*. Enforcement: tools/check-agent-model-pins.ps1 (D-254 / T1115, deterministic 0-inference guard). Any agents.<name>.model pin not listed here fails closed (blocks dispatch-gate admission). Adding an entry requires explicit owner approval.",
+  "entries": [
+    {
+      "agent": "build",
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30)",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "plan",
+      "model": "vercel/deepseek/deepseek-v4.1-flash-1214",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30)",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "implementer",
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30)",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "orchestrator",
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30); Remote mode value written by skills/local-remote-toggle/toggle-local-remote.ps1",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "orchestrator",
+      "model": "basalt/qwen4-local",
+      "reason": "owner-managed Local model: skills/local-remote-toggle/toggle-local-remote.ps1 writes this canonical managed Local model (tools/model-drift-guard.ps1) into agents.orchestrator.model while in Local mode; intentional owner-selected state, not an accidental override",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "time-routed",
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30)",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    },
+    {
+      "agent": "title",
+      "model": "commandcode/recursive/flint-v1.1:free",
+      "reason": "owner-approved intentional pin (D-254, 2026-12-30)",
+      "owner_date": "2026-12-30",
+      "approved_by": "Blueblade11 (Blu)"
+    }
+  ]
+}

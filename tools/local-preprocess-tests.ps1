@@ -1,6 +1,7 @@
 ﻿#Requires -Version 7.0
 # Hermetic fixture tests for tools/local-preprocess.ps1 (T512, issue #668).
-# No network, no live Basalt, no global config edits.
+# No network, no live resident host service, no global config edits.
+# Host identity values come from tests/fixtures/host-adapter.json (T360 / #441).
 
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0
@@ -26,6 +27,10 @@ function Assert([string]$Name, [bool]$Cond, [string]$Detail = '') {
 }
 
 $tool = Join-Path $PSScriptRoot 'local-preprocess.ps1'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$residentModelId = ([string]$hostAdapter.models.resident -split '/')[-1]
 $never = Join-Path $PSScriptRoot 'context-never-compress.json'
 if (-not (Test-Path $never)) {
     $tmpNever = Join-Path ([System.IO.Path]::GetTempPath()) ("t512-never-" + [Guid]::NewGuid().ToString('N').Substring(0,8) + '.json')
@@ -119,7 +124,7 @@ try {
     [System.IO.File]::WriteAllText($statusNo, '{"loaded":false,"model":null}', (New-Object System.Text.UTF8Encoding($false)))
     # Fixture: status loaded=true
     $statusYes = Join-Path $tmp 'status-yes.json'
-    [System.IO.File]::WriteAllText($statusYes, '{"loaded":true,"model":"qwen4-local"}', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($statusYes, ('{"loaded":true,"model":"__MODEL__"}').Replace('__MODEL__', $residentModelId), (New-Object System.Text.UTF8Encoding($false)))
     # Chat response fixture (valid JSON content)
     $chatOk = Join-Path $tmp 'chat-ok.json'
     $chatPayload = @{
@@ -318,7 +323,7 @@ try {
 
     # --- T15: status loaded string "false" => fail-closed fallback ----------------
     $statusFalseStr = Join-Path $tmp 'status-false-str.json'
-    [System.IO.File]::WriteAllText($statusFalseStr, '{"loaded":"false","model":"qwen4-local"}', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($statusFalseStr, ('{"loaded":"false","model":"__MODEL__"}').Replace('__MODEL__', $residentModelId), (New-Object System.Text.UTF8Encoding($false)))
     $r15 = Invoke-Script $tool @('-Operation','summarize','-InFile',$srcFile,'-Id','T512SF','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusFalseStr,'-ChatResponsePath',$chatOk,'-OutDir',(Join-Path $tmp 'out15'),'-Json')
     $j15 = $null; try { $j15 = $r15.Out | ConvertFrom-Json } catch {}
     Assert 'T15 string false status exits 0' ($r15.Exit -eq 0) $r15.Out

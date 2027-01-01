@@ -290,6 +290,23 @@ $r = Invoke-Guard @('-Mode','guard','-Model','vercel/deepseek/deepseek-v4.1-flas
 $g = $r.Text | ConvertFrom-Json
 Assert 'T11 restricted paid model blocked by policy' ($r.ExitCode -eq 1 -and $g.allowed -eq $false -and $g.blocked_by -eq 'restricted_paid_route') "exit=$($r.ExitCode) blocked_by=$($g.blocked_by)"
 
+# --- T12: T1114 (#1097) hardening: shared helper + broadened lock-wait catch ---
+$guardText = [System.IO.File]::ReadAllText($guardScript)
+$selectText = [System.IO.File]::ReadAllText($selectScript)
+Assert 'T12 guard and selector share paid-spend-ledger-lib.ps1' ($guardText -match 'paid-spend-ledger-lib\.ps1' -and $selectText -match 'paid-spend-ledger-lib\.ps1')
+$helperPath = Join-Path $PSScriptRoot 'paid-spend-ledger-lib.ps1'
+# A directory at <ledger>.lock makes File.Open throw UnauthorizedAccessException
+# (not IOException) on Windows. The lock-wait must treat it as a busy lock and
+# surface the deterministic timeout error, never a raw ACL exception.
+$lockDirLedger = Join-Path $work 'ledger-lockdir.json'
+New-Item -ItemType Directory -Force -Path ($lockDirLedger + '.lock') | Out-Null
+$lockErr = $null
+try {
+    . $helperPath
+    $null = Invoke-PaidLedgerLocked -Path $lockDirLedger -Action { 'ok' } -TimeoutMs 120
+} catch { $lockErr = $_.Exception.Message }
+Assert 'T12 lock-wait catches UnauthorizedAccessException and times out deterministically' ($null -ne $lockErr -and $lockErr -match 'paid-spend ledger lock timeout after 120ms') "err=$lockErr"
+
 # cleanup
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 

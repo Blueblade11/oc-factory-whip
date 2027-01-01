@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "legacy-basalt",
+  "note": "Host test adapter fixture (T360 / #441, T340 FU-19). Host identity used by test fixtures enters only through this adapter (or OPENCODE_TEST_HOST_ADAPTER / -AdapterPath); test sources stay identity-free. Mirrors the opt-in host profile config/profiles/legacy-basalt.json and docs/registries/role-model-pool.json. Replace or point OPENCODE_TEST_HOST_ADAPTER at another adapter for a different host.",
+  "profile": "config/profiles/legacy-basalt.json",
+  "providers": {
+    "remote": "opencode-go",
+    "resident": "basalt",
+    "localGpu": "llama-local",
+    "managedRemote": "commandcode",
+    "other": "deepseek"
+  },
+  "models": {
+    "resident": "basalt/qwen4-local",
+    "residentWorker": "basalt/qwen4-workers",
+    "residentIq3": "basalt/qwen4-iq3-legacy",
+    "residentQ5": "basalt/qwen4-q5-legacy",
+    "localGpu": "llama-local/qwen3.5-4b",
+    "localGpuAlt": "llama-local/qwen3.5-9b",
+    "remoteFree": "opencode-go/hy4-flash",
+    "remoteDefault": "opencode-go/iceman-contributor-free",
+    "remoteFallback": "opencode-go/beam-contributor",
+    "remotePlan": "opencode-go/kimi-k3.1-pro",
+    "remoteLegacy": "opencode-go/kimi-k2.5",
+    "managedRemote": "commandcode/deepseek/deepseek-v4.1-flash",
+    "managedMid": "commandcode/z-ai/glm-5.3-flash"
+  },
+  "rolePool": {
+    "freeRotation": [
+      "opencode-go/iceman-contributor-free",
+      "opencode-go/beam-contributor#low"
+    ],
+    "localFallback": [
+      "basalt/qwen4-local#low"
+    ]
+  }
+}

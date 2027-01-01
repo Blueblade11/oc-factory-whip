@@ -7,8 +7,8 @@ The canonical harness implementation lives in `modules/factory-core/engine/` (th
 See `docs/workflow/harness-owner-lease.md` for the full preflight/stand-down workflow.
 
 - Lease file: `.harness/owner.json` `{sessionID, host, pid, acquiredAt, heartbeatAt}`
-- Command: `harness.ps1 owner -Project <p> -Action status|acquire|heartbeat|release|takeover -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-WorkerPid <pid>] [-Reason <why>]`
-- Default-on (T569): identity resolves from `-SessionID` or `$env:OPENCODE_SESSION_ID`; board mutations auto-acquire the lease when absent/stale and heartbeat it on later mutations. A different live session is refused with `OWNER-CONFLICT` before any state change; an unresolvable identity fails closed with `OWNER-LEASE REQUIRED`. Stale/dead owners expire safely; takeover requires `-Reason`.
+- Command: `harness.ps1 owner -Project <p> -Action status|acquire|heartbeat|release|takeover -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3] [-WorkerPid <pid>] [-Reason <why>]`
+- Default-on (T569): identity resolves from `-SessionID` or `$env:OPENCODE_SESSION_ID`; guarded board mutations (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue`, `sync|sync-from-github`, `merge-admission|restore|reap` — T1192/D4) auto-acquire the lease when absent/stale and heartbeat it on later guarded mutations. The lease is an idle TTL (T1208/#1208): it expires 3 minutes after the holder's last guarded write; journal/internal writes and read-only paths do not renew. A different live session is refused with `OWNER-CONFLICT` before any state change; an unresolvable identity fails closed with `OWNER-LEASE REQUIRED`. Stale/dead owners expire safely; takeover requires `-Reason`; a live lease is never force-handed off (D-248).
 - `claim` records `sessionID`/`host` on the task and in the journal (backward-compatible with legacy records) and refuses in-flight tasks owned by a different live session.
 - `tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) for a different live owner and `NO-OWNER` (exit 2, HOLD by design) when the lease is missing/stale; `-SessionID` defaults to `$env:OPENCODE_SESSION_ID`. `tools/dispatch-gate-exempt.ps1` honours both (never bypassed). Use `-OwnerStatePath` / `-SessionID` for hermetic checks.
 
@@ -17,7 +17,7 @@ See `docs/workflow/harness-owner-lease.md` for the full preflight/stand-down wor
 GitHub Issues are the source of truth for claim/assignment and task status; local `.harness/tasks.json` is a mirror/cache.
 
 - `claim` propagates to GitHub before local mutation (assignee + `harness:claimed`/`agent:*` labels + structured claim comment). Fail closed when GH is unavailable/fails or issue linkage is missing for an issue-backed task. Explicit offline bypass: `-LocalOnlyClaim` (warning, never default).
-- `start|verify|complete|fail|reopen|block|reap` propagate status/labels/comments to GitHub (idempotent). `complete` never auto-closes issues (merge proof owns closure). `reap` clears claim labels/comment.
+- `start|verify|complete|fail|reopen|block|reap` propagate status/labels/comments to GitHub (idempotent). `complete` closes the linked issue fail-soft AFTER the local mutation succeeds (evidence comment; any gh failure warns only - completion never blocked; skipped with a warning under `-LocalOnlyClaim`; already-closed is a no-op); `tools/issue-close-sweep.ps1` is the batch/backfill safety net for misses. `reap` clears claim labels/comment.
 - `sync-from-github` reconciles local mirror from GH labels/comments (conflict-safe; never regresses local Verified/Completed on stale GH state; reports divergences).
 - Auto-sync before `claim|next|list` when `-SyncFromGitHub` or `HARNESS_GH_AUTHORITATIVE=1`.
 - See `docs/workflow/github-source-of-truth.md`.

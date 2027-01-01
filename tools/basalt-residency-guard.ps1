@@ -112,7 +112,7 @@ Write-Output "[basalt-guard] WATCH start interval=${IntervalSec}s maxCycles=$Max
 while ($true) {
     $cycle++
     $e = Invoke-Evaluation
-    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $ts = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')   # T1158: tz-immune UTC
     if ($e.verdict -eq 'UNKNOWN') {
         Write-Warning "[$ts] [basalt-guard] UNKNOWN - no action (llama='$($e.llama.error)' basalt='$($e.basalt.error)')"
     } elseif ($e.conflict) {

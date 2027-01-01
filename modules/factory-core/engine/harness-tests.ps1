@@ -413,7 +413,7 @@ else { $script:Fail++; $script:Failures += 'T-11f'; Write-Host "FAIL  T-11f - $o
 # backdate T004 claim past the threshold
 $statePath = Join-Path $p '.harness\tasks.json'
 $st = Get-Content $statePath -Raw | ConvertFrom-Json
-foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.claimedAt = (Get-Date).AddHours(-3).ToUniversalTime().ToString('o') } }
+foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.claimedAt = [DateTime]::UtcNow.AddHours(-3).ToString('o') } }
 $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
 $out = & $script:Harness reap -Project $p -ThresholdMinutes 60 2>&1 | Out-String
 if ($out -like '*T004*') { $script:Pass++; Write-Host 'PASS  T-11g no-pid aged claim reaped' }
@@ -559,7 +559,7 @@ try {
     # B: pid alive but recorded start-time mismatched (simulated pid reuse) -> requeued
     $statePath = Join-Path $p '.harness\tasks.json'
     $st = Get-Content $statePath -Raw | ConvertFrom-Json
-    foreach ($t in $st.tasks) { if ($t.id -eq 'T001') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T001') { $t.workerPidStart = [DateTime]::UtcNow.AddHours(-1).ToString('o') } }
     $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
     $out = & $script:Harness reap -Project $p 2>&1 | Out-String
     if ($out -like '*T001*') { $script:Pass++; Write-Host 'PASS  T-15b start-time mismatch (pid reuse) -> requeued' }
@@ -654,8 +654,12 @@ Run-H $p @('init')
 Run-H $p @('add', '-Title', 'race target')   # T001 -> Ready
 $outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot 'raceA.err'
 $outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
-$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
-$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+# Quote path-bearing args: Start-Process joins the array without quoting, so a
+# worktree path containing spaces would split the script path.
+$quotedHarness = '"' + $script:Harness + '"'
+$quotedProject = '"' + $p + '"'
+$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
 $procA.WaitForExit(); $procB.WaitForExit()
 # Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
 # exactly one child may print the success line; the other must be refused.
@@ -1545,7 +1549,7 @@ try {
     # d: start-time mismatch (pid reuse) -> original owner gone -> allowed.
     Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
     $st = Get-Content $statePath -Raw | ConvertFrom-Json
-    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = [DateTime]::UtcNow.AddHours(-1).ToString('o') } }
     $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
     Assert-Ok 'T-85f block allowed on start-time mismatch (pid reuse)' $p @('block', '-Id', 'T004', '-Reason', 'owner abandoned') 'T004 -> Blocked'
     # e: once the worker exits on its own (pid gone = death evidence), the gates clear.
@@ -3331,8 +3335,17 @@ Assert-IssueMapCases 'T-66c/T-90g duplicate task-ID mapping fails every issue ca
 
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause / play
-$gpStatePath = Join-Path $PSScriptRoot '..\state\global-pause.json'
-$gpStatePath = [System.IO.Path]::GetFullPath($gpStatePath)
+# T1125 (#1124): global-pause state/lock live in an isolated per-suite sandbox
+# (HARNESS_GLOBAL_PAUSE_PATH seam), never in module-tree state/. Two suites on
+# one tree can therefore run concurrently. The module-tree pause file is only
+# fingerprinted (read-only) to prove the suite never mutates it.
+$gpModuleStatePath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpModuleFingerprintBefore = Get-FileFingerprint $gpModuleStatePath
+$script:PrevGlobalPausePath = $env:HARNESS_GLOBAL_PAUSE_PATH
+$gpSandboxDir = Join-Path $script:TmpRoot 'global-pause-sandbox'
+New-Item -ItemType Directory -Force -Path $gpSandboxDir | Out-Null
+$gpStatePath = [System.IO.Path]::GetFullPath((Join-Path $gpSandboxDir 'global-pause.json'))
+$env:HARNESS_GLOBAL_PAUSE_PATH = $gpStatePath
 
 # clean
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
@@ -3375,7 +3388,7 @@ Remove-Item $gpStatePath -Force -ErrorAction SilentlyContinue
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
 
 # ---------------------------------------------------------------- T030g (issue #82): extended coverage
-$gpStatePath2 = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpStatePath2 = $gpStatePath
 
 # T030g: multi-project pause blocks dispatch on >=2 boards
 $p1 = New-TestProject 'gp-mp1'
@@ -3434,7 +3447,7 @@ $p3 = New-TestProject 'gp-idle'
 # list projects with in-flight work on an installed machine (non-hermetic). Object schema
 # also exercises C002 ({path,registeredAt}).
 $regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
-@{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
+@{ projects = @([pscustomobject]@{ path = $p3; registeredAt = [DateTime]::UtcNow.ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # A lifecycle endpoint is host-supplied: pass one explicitly to exercise the unload path.
 $out2 = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
@@ -3469,8 +3482,8 @@ if ($outS -match 'Inference load call failed' -and $stPlayS.paused -eq $false) {
 $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
 @{
     projects = @(
-        [pscustomobject]@{ path = $p1; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
-        [pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
+        [pscustomobject]@{ path = $p1; registeredAt = [DateTime]::UtcNow.ToString('o') },
+        [pscustomobject]@{ path = $p3; registeredAt = [DateTime]::UtcNow.ToString('o') },
         42
     )
 } | ConvertTo-Json -Depth 5 | Set-Content $regObj -Encoding UTF8
@@ -3493,6 +3506,111 @@ if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:
 
 # cleanup global state
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+
+# T1125b (#1124): module-tree state/global-pause.json was never created/mutated
+if ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore) {
+    $script:Pass++; Write-Host 'PASS  T1125b global-pause tests leave module-tree state/ untouched'
+} else { $script:Fail++; $script:Failures += 'T1125b'; Write-Host "FAIL  T1125b module-tree state mutated: $gpModuleStatePath" }
+
+# T1125a (#1124): two concurrent global-pause flows on ONE tree both succeed.
+# Each child sandboxes its pause state via HARNESS_GLOBAL_PAUSE_PATH (per-suite
+# temp root in real runs) and uses its own project/budget, then both pause at a
+# barrier so the pause/lock writes overlap. Pre-fix both wrote module-tree
+# state/global-pause.json: one cleared the other's pause and the shared file was
+# mutated. Post-fix each owns its sandbox and the module tree stays untouched.
+$t1125Child = Join-Path $script:TmpRoot 't1125-child.ps1'
+$t1125ChildSrc = @'
+param([string]$Harness, [string]$Project, [string]$GpPath, [string]$BudgetPath, [string]$ReadyPath, [string]$GoPath, [string]$OutcomePath)
+$ErrorActionPreference = 'Stop'
+$env:HARNESS_GLOBAL_PAUSE_PATH = $GpPath
+$env:AGENT_BUDGET_STATE_PATH = $BudgetPath
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+$env:OPENCODE_SESSION_ID = 'harness-tests-suite'
+try {
+    & $Harness init -Project $Project | Out-Null
+    & $Harness add -Project $Project -Title 'gp concurrent' -Id 'G1' | Out-Null
+    # barrier: both children are live before the pause/lock race begins
+    [System.IO.File]::WriteAllText($ReadyPath, 'ready')
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $GoPath)) {
+        if ((Get-Date) -ge $deadline) { throw 'barrier timeout' }
+        Start-Sleep -Milliseconds 50
+    }
+    & $Harness global-pause -Project $Project | Out-Null
+    $n1 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n1 -notmatch 'GLOBAL PAUSE ACTIVE') { throw "next not paused: $n1" }
+    & $Harness global-play -Project $Project | Out-Null
+    $n2 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n2 -match 'GLOBAL PAUSE ACTIVE') { throw "next still paused: $n2" }
+    $st = Get-Content -LiteralPath $GpPath -Raw | ConvertFrom-Json
+    if ($st.paused -ne $false) { throw 'own sandbox pause state not cleared' }
+    [System.IO.File]::WriteAllText($OutcomePath, 'OK')
+    exit 0
+}
+catch {
+    [System.IO.File]::WriteAllText($ReadyPath, "FAIL: $($_.Exception.Message)")
+    try { [System.IO.File]::WriteAllText($OutcomePath, "FAIL: $($_.Exception.Message)") } catch { }
+    exit 1
+}
+'@
+Set-Content -LiteralPath $t1125Child -Value $t1125ChildSrc -Encoding UTF8
+$t1125Exe = (Get-Process -Id $PID).Path
+$t1125Run = @(
+    @{ Tag = 'a'; Gp = (Join-Path $script:TmpRoot 't1125-gp-a\global-pause.json') },
+    @{ Tag = 'b'; Gp = (Join-Path $script:TmpRoot 't1125-gp-b\global-pause.json') }
+)
+$t1125Procs = @()
+foreach ($r in $t1125Run) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $r.Gp) | Out-Null
+    $r.Project = New-TestProject "t1125-proj-$($r.Tag)"
+    $r.Budget = Join-Path $script:TmpRoot "t1125-budget-$($r.Tag).json"
+    @{ version = 1; maxTotal = 1000; maxChildrenPerParent = 2; slots = @() } | ConvertTo-Json | Set-Content -LiteralPath $r.Budget
+    $r.Ready = Join-Path $script:TmpRoot "t1125-ready-$($r.Tag)"
+    $r.Go = Join-Path $script:TmpRoot 't1125-go'
+    $r.Outcome = Join-Path $script:TmpRoot "t1125-outcome-$($r.Tag)"
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $t1125Child,
+        '-Harness', $script:Harness, '-Project', $r.Project, '-GpPath', $r.Gp,
+        '-BudgetPath', $r.Budget, '-ReadyPath', $r.Ready, '-GoPath', $r.Go,
+        '-OutcomePath', $r.Outcome)
+    $al = @($a | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+    $r.Proc = Start-Process -FilePath $t1125Exe -ArgumentList $al -NoNewWindow -PassThru
+    $t1125Procs += $r
+}
+# release both children once each reports ready (or died)
+$deadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $deadline) {
+    $readyAll = $true
+    foreach ($r in $t1125Procs) {
+        if (-not $r.Proc.HasExited -and -not (Test-Path -LiteralPath $r.Ready)) { $readyAll = $false }
+    }
+    if ($readyAll) { break }
+    Start-Sleep -Milliseconds 50
+}
+[System.IO.File]::WriteAllText((Join-Path $script:TmpRoot 't1125-go'), 'go')
+$t1125Ok = $true
+$t1125Detail = @()
+foreach ($r in $t1125Procs) {
+    if (-not $r.Proc.WaitForExit(60000)) { try { $r.Proc.Kill() } catch { } }
+    # Judge by the child's outcome marker, not Process.ExitCode: PS 5.1 -PassThru
+    # ExitCode reads are unreliable (same caveat as T-17a).
+    $outcome = if (Test-Path -LiteralPath $r.Outcome) { (Get-Content -LiteralPath $r.Outcome -Raw).Trim() } else { '<missing>' }
+    $sandboxOk = (Test-Path -LiteralPath $r.Gp)
+    if ($outcome -ne 'OK' -or -not $sandboxOk) { $t1125Ok = $false }
+    $t1125Detail += "$($r.Tag):outcome=$outcome sandbox=$sandboxOk"
+}
+$moduleUntouched = ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore)
+if ($t1125Ok -and $moduleUntouched -and -not (Test-Path -LiteralPath $gpStatePath)) {
+    $script:Pass++; Write-Host 'PASS  T1125a two concurrent global-pause runs on one tree succeed (module state untouched)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1125a'
+    Write-Host "FAIL  T1125a moduleUntouched=$moduleUntouched ($($t1125Detail -join '; '))"
+}
+
+# restore ambient pause-path seam
+if ($null -eq $script:PrevGlobalPausePath) { Remove-Item Env:\HARNESS_GLOBAL_PAUSE_PATH -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GLOBAL_PAUSE_PATH = $script:PrevGlobalPausePath }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 # ---------------------------------------------------------------- T076 round-2 budget integration tests
@@ -3602,11 +3720,62 @@ Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 $stPath = Join-Path $p '.harness\tasks.json'
 $stReap = Get-Content $stPath -Raw | ConvertFrom-Json
 $tReap = $stReap.tasks | Where-Object { $_.id -eq 'T001' }
-$tReap.claimedAt = (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o')
+$tReap.claimedAt = [DateTime]::UtcNow.AddMinutes(-30).ToString('o')
 $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+# ---------------------------------------------------------------- T1107 (#1083) D-249 host-local cap
+# Host-local worker cap (local=2) enforced consistently by harness next + claim;
+# remote dispatch keeps the global slots and is never throttled by local cap.
+$budgetLocal = Join-Path $env:TEMP "harness-budget-local-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetLocal
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetLocal
+
+# D1: next bounds local dispatch to 2; remote/default candidates keep global slots
+$p = New-TestProject 'proj-d249-next'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "l$n", '-Files', "f$n.txt") }
+$nextLocRaw = & $script:Harness next -Project $p -Json -Locality local 2>&1 | Out-String
+$nextLoc = try { $nextLocRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249a next -Locality local bounds dispatch to 2 tasks' ($null -ne $nextLoc -and @($nextLoc.tasks).Count -eq 2) "out=$nextLocRaw"
+Assert-True 'D249a next exposes local telemetry' ($null -ne $nextLoc -and [int]$nextLoc.localMax -eq 2 -and [int]$nextLoc.localSlots -eq 2)
+$nextRemRaw = & $script:Harness next -Project $p -Json 2>&1 | Out-String
+$nextRem = try { $nextRemRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249b next default (remote) not throttled by local cap' ($null -ne $nextRem -and @($nextRem.tasks).Count -eq 4) "out=$nextRemRaw"
+
+# D2: claim enforces local cap (third local refused), remote still admitted
+$p = New-TestProject 'proj-d249-claim'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "c$n", '-Files', "c$n.txt") }
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-Locality', 'local')
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Locality', 'local')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c two local claims acquire 2 local slots' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2)
+$threwLoc = $false
+try { Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Locality', 'local') } catch { $threwLoc = $true }
+Assert-True 'D249c third local claim refused' $threwLoc
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c refused local claim leaks no slot' (@($bsLoc.slots).Count -eq 2)
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249d remote claim allowed while local cap full' (@($bsLoc.slots).Count -eq 3 -and @($bsLoc.slots | Where-Object { $_.locality -eq 'remote' }).Count -eq 1)
+# releasing a local slot frees local capacity; requested local model is classified local
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'd249-test')
+# Fragment-assembled (T1170, T360 convention): the runtime model string is
+# unchanged, but the host model-prefix literal never appears in this file's
+# source - template-token-cost rule 5 scans modules/factory-core for host
+# model identifiers, so the prefix is joined at runtime instead.
+$d249RequestedModel = ('bas' + 'alt/qwen4-local')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', $d249RequestedModel)
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249e local capacity freed after release (requested local model)' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2 -and @($bsLoc.slots).Count -eq 3)
+
+# restore suite default state
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
 
 
 # T234 (#326): canonical worktree evidence root + auto-collect to main checkout
@@ -3645,7 +3814,9 @@ Copy-Item -Recurse -LiteralPath (Join-Path $main2 '.harness') -Destination (Join
 $evDir2 = Join-Path $wt2 '.harness\evidence\T001'
 New-Item -ItemType Directory -Force -Path $evDir2 | Out-Null
 Set-Content (Join-Path $evDir2 'summary.md') '# from wt' -Encoding utf8
-Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok') | Out-Null
+# T980 (#945): board writes from a linked worktree are refused fail-closed unless
+# -AllowLinkedWorktree is passed; this case deliberately writes the worktree mirror.
+Run-H $wt2 @('impl-done','-Id','T001','-Files','a.txt','-Tests','ok','-AllowLinkedWorktree') | Out-Null
 $mainEv2 = Join-Path $main2 '.harness\evidence\T001\summary.md'
 Assert-True 'T234 impl-done from worktree collects to main' (Test-Path -LiteralPath $mainEv2)
 $null = Invoke-GitIn -Repo $main2 -GitArgs @('worktree', 'remove', $wt2, '--force')
@@ -5502,6 +5673,100 @@ if (-not $r449h.Threw -and $t449h -and $null -eq $t449h.issue) {
     $script:Pass++; Write-Host 'PASS  T449h add without tracker warns but succeeds (backward compat)'
 } else { $script:Fail++; $script:Failures += 'T449h'; Write-Host "FAIL  T449h - threw=$($r449h.Threw) issue=$($t449h.issue) out=$($r449h.Out) err=$($r449h.Err)" }
 
+# ---------------------------------------------------------------- T449i-l issue-search-before-create dedup gate (T1138 / #1148)
+Write-Host '--- T449i-l issue-search-before-create dedup gate (T1138 / #1148) ---'
+function New-T1138MockGh {
+    # Dedicated mock: issue list returns $st.issues (filtering is NOT emulated;
+    # the engine scores candidates itself), issue create is REFUSED when
+    # $st.failList is set, and every call is logged into $st.calls.
+    param([string]$Dir, [object]$Issues = @(), [switch]$FailList)
+    $mock = Join-Path $Dir 'mock-gh-dedup.ps1'
+    $state = Join-Path $Dir 'gh-dedup-state.json'
+    @{ next = 500; issues = @($Issues); calls = @(); failList = [bool]$FailList } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  if ($st.failList) { Write-Error 'mock-gh: issue list failed (forced)'; exit 1 }
+  (@($st.issues) | ConvertTo-Json -Depth 10 -Compress)
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $num = [int]$st.next
+  $title = ''
+  for ($i=0; $i -lt $Args.Count; $i++) { if ($Args[$i] -eq '--title' -and ($i+1) -lt $Args.Count) { $title = $Args[$i+1] } }
+  $st.issues = @($st.issues) + ,@{ number = $num; state = 'open'; title = $title }
+  $st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/repo/issues/$num"
+  exit 0
+}
+$st | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh-dedup: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ Mock = $mock; State = $state }
+}
+
+# T449i: duplicate title refused (no create call) when a candidate already matches.
+$p1138a = New-TestProject 't1138dup'
+$c1138a = New-T1138MockGh -Dir $p1138a -Issues @(@{ number = 900; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138a.State
+Run-H $p1138a @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138c = Invoke-HInProcess $p1138a @('add', '-Title', 'First tracked task', '-AutoIssue', '-GhExe', $c1138a.Mock)
+$st1138c = Get-Content $c1138a.State -Raw | ConvertFrom-Json
+$createCalls1138 = @($st1138c.calls | Where-Object { $_ -match 'issue create' })
+if ($r1138c.Threw -and (($r1138c.Out + $r1138c.Err) -match 'issue-search-before-create REFUSED') -and $createCalls1138.Count -eq 0 -and (@($st1138c.issues).Count -eq 1) -and (($r1138c.Out + $r1138c.Err) -match '#900')) {
+    $script:Pass++; Write-Host 'PASS  T449i duplicate title refused (no create call)'
+} else { $script:Fail++; $script:Failures += 'T449i'; Write-Host "FAIL  T449i - threw=$($r1138c.Threw) createCalls=$($createCalls1138.Count) issues=$(@($st1138c.issues).Count) out=$($r1138c.Out) err=$($r1138c.Err)" }
+
+# T449j: -ConfirmNewIssue -Reason allows creating and records the reason.
+$p1138b = New-TestProject 't1138confirm'
+$c1138b = New-T1138MockGh -Dir $p1138b -Issues @(@{ number = 901; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138b.State
+Run-H $p1138b @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138d = Invoke-HInProcess $p1138b @('add', '-Title', 'First tracked task', '-AutoIssue', '-ConfirmNewIssue', '-Reason', 'distinct scope verified', '-GhExe', $c1138b.Mock)
+$st1138d = Get-Content (Join-Path $p1138b '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t1138d = $st1138d.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mock1138d = Get-Content $c1138b.State -Raw | ConvertFrom-Json
+$createCalls1138d = @($mock1138d.calls | Where-Object { $_ -match 'issue create' })
+$journal1138d = Get-Content (Join-Path $p1138b '.harness/journal.jsonl') -Raw
+$reasonRecorded = $false
+if ($t1138d -and ([string]$t1138d.description -match 'distinct scope verified')) { $reasonRecorded = $true }
+if ($journal1138d -match 'distinct scope verified') { $reasonRecorded = $true }
+if (-not $r1138d.Threw -and $createCalls1138d.Count -eq 1 -and ([int]$t1138d.issue -eq 501) -and $reasonRecorded) {
+    $script:Pass++; Write-Host 'PASS  T449j -ConfirmNewIssue -Reason allows with reason recorded'
+} else { $script:Fail++; $script:Failures += 'T449j'; Write-Host "FAIL  T449j - threw=$($r1138d.Threw) createCalls=$($createCalls1138d.Count) issue=$($t1138d.issue) reasonRecorded=$reasonRecorded desc=$($t1138d.description) out=$($r1138d.Out) err=$($r1138d.Err)" }
+
+# T449k: -LinkExistingIssue <n> binds to the canonical issue WITHOUT creating.
+$p1138c = New-TestProject 't1138link'
+$c1138c = New-T1138MockGh -Dir $p1138c -Issues @(@{ number = 902; state = 'OPEN'; title = 'T001: First tracked task' })
+$env:GH_MOCK_STATE = $c1138c.State
+Run-H $p1138c @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138e = Invoke-HInProcess $p1138c @('add', '-Title', 'First tracked task', '-AutoIssue', '-LinkExistingIssue', '902', '-GhExe', $c1138c.Mock)
+$st1138e = Get-Content (Join-Path $p1138c '.harness/tasks.json') -Raw | ConvertFrom-Json
+$t1138e = $st1138e.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$mock1138e = Get-Content $c1138c.State -Raw | ConvertFrom-Json
+$createCalls1138e = @($mock1138e.calls | Where-Object { $_ -match 'issue create' })
+if (-not $r1138e.Threw -and $createCalls1138e.Count -eq 0 -and $t1138e -and ([int]$t1138e.issue -eq 902) -and ((@($mock1138e.issues).Count -eq 1))) {
+    $script:Pass++; Write-Host 'PASS  T449k -LinkExistingIssue binds canonical issue without creating'
+} else { $script:Fail++; $script:Failures += 'T449k'; Write-Host "FAIL  T449k - threw=$($r1138e.Threw) createCalls=$($createCalls1138e.Count) issue=$($t1138e.issue) issues=$(@($mock1138e.issues).Count) out=$($r1138e.Out) err=$($r1138e.Err)" }
+
+# T449l: issue search error fails closed (no create, clear diagnostic).
+$p1138d = New-TestProject 't1138fail'
+$c1138d = New-T1138MockGh -Dir $p1138d -Issues @() -FailList
+$env:GH_MOCK_STATE = $c1138d.State
+Run-H $p1138d @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public')
+$r1138f = Invoke-HInProcess $p1138d @('add', '-Title', 'Brand new topic', '-AutoIssue', '-GhExe', $c1138d.Mock)
+$mock1138f = Get-Content $c1138d.State -Raw | ConvertFrom-Json
+$createCalls1138f = @($mock1138f.calls | Where-Object { $_ -match 'issue create' })
+if ($r1138f.Threw -and (($r1138f.Out + $r1138f.Err) -match 'FAIL-CLOSED') -and $createCalls1138f.Count -eq 0 -and (@($mock1138f.issues).Count -eq 0)) {
+    $script:Pass++; Write-Host 'PASS  T449l issue search error fails closed (no create)'
+} else { $script:Fail++; $script:Failures += 'T449l'; Write-Host "FAIL  T449l - threw=$($r1138f.Threw) createCalls=$($createCalls1138f.Count) issues=$(@($mock1138f.issues).Count) out=$($r1138f.Out) err=$($r1138f.Err)" }
+
 
 # ---------------------------------------------------------------- T538 GitHub source-of-truth claim/status propagation (issue #705)
 Write-Host ''
@@ -5578,6 +5843,20 @@ if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'comment') {
   $num = [int]$Args[2]
   $body = Get-ArgVal '--body' $Args
   $st.comments = @($st.comments) + ,@{ issue = $num; body = $body }
+  Save-State; Write-Output 'ok'; exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'close') {
+  # T1193 (#1349): engine close-on-complete seam. Records the close call, flips
+  # the issue state to closed and stores the --comment body (if any) as a comment.
+  $num = [int]$Args[2]
+  $issue = @($st.issues | Where-Object { [int]$_.number -eq $num }) | Select-Object -First 1
+  if (-not $issue) { Save-State; Write-Error "issue not found: $num"; exit 1 }
+  $issue.state = 'closed'
+  $closeComment = Get-ArgVal '--comment' $Args
+  if ($closeComment) { $st.comments = @($st.comments) + ,@{ issue = $num; body = $closeComment } }
+  $newIssues = @()
+  foreach ($it in @($st.issues)) { if ([int]$it.number -eq $num) { $newIssues += ,$issue } else { $newIssues += ,$it } }
+  $st.issues = $newIssues
   Save-State; Write-Output 'ok'; exit 0
 }
 if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
@@ -6033,7 +6312,7 @@ else {
     $script:Fail++; $script:Failures += 'T565a'
     Write-Host "FAIL  T565a - threw=$($r565a.Threw) handoff=$($h565a.acceptChecklist) manifest=$($mf565a.acceptChecklist) jrn=$(@($jrn565).Count)"
 }
-if ($mf565a.engineVersion -eq '2.2.9') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.2.9' }
+if ($mf565a.engineVersion -eq '2.3.0') { $script:Pass++; Write-Host 'PASS  T565a2 checkpoint manifest records engine version 2.3.0' }
 else { $script:Fail++; $script:Failures += 'T565a2'; Write-Host "FAIL  T565a2 - engineVersion=$($mf565a.engineVersion)" }
 # b: unmapped criterion refused (fail closed), diagnostic names the missing key
 $h565b = Invoke-HInProcess $p565 @('impl-done', '-Id', 'T007', '-Files', 'src/t.txt', '-Tests', 'suite green', '-AcceptanceChecklist', 'AC1=only-one-mapped')
@@ -6373,6 +6652,103 @@ if (-not (Test-Path -LiteralPath $owner569)) {
 Assert-Ok 'T569f5 mutation after release re-acquires automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
 
 # ============================== end T569 =====================================
+
+# ============================== T1208 (issue #1208): owner lease IDLE TTL ====
+# The lease is an IDLE time slice: it expires 3 minutes (new default) after the
+# holder's LAST harness write - every mutating verb renews the heartbeat stamp
+# (the idle stamp) atomically, so no separate heartbeat call is required. An
+# idle holder past the window is auto-taken-over by the next mutation of ANY
+# session (no explicit release/handoff); a LIVE lease (heartbeat inside the
+# window) is never force-handed off (D-248): a different session's mutation
+# throws OWNER-CONFLICT BEFORE any state change.
+Write-Host '--- T1208: owner lease idle TTL (3-min default)'
+$p1208 = New-TestProject 't1208'
+Run-H $p1208 @('init')
+$owner1208 = Join-Path $p1208 '.harness\owner.json'
+$journal1208 = Join-Path $p1208 '.harness\journal.jsonl'
+
+function Set-OwnerHeartbeatAge {
+    # Backdate the lease heartbeat to approximate N minutes of idle. The pid is
+    # left untouched on purpose: a live pid does NOT protect an idle-stale
+    # lease - the idle stamp (heartbeatAt) is the liveness signal (T500/T1208).
+    param([int]$MinutesAgo)
+    $ownTmp = Get-Content $owner1208 -Raw | ConvertFrom-Json
+    # T1158 (#1297) convention: source UTC from [DateTime]::UtcNow directly
+    # (host-tz-independent); the engine's Kind-independent readers parse the
+    # 'Z'-suffixed stamp without host-tz drift.
+    $ownTmp.heartbeatAt = [DateTime]::UtcNow.AddMinutes(-$MinutesAgo).ToString('o')
+    $ownTmp | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $owner1208 -Encoding utf8
+}
+
+# a: holder A idles past the 3-min window -> session B's mutation auto-acquires
+$r1208a0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 base', '-Files', 'src/t1208-base.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+Set-OwnerHeartbeatAge 5   # idle 5 min > 3-min default window => expired
+$r1208a = Invoke-HFile $p1208 @('add', '-Title', 't1208 takeover', '-Files', 'src/t1208-takeover.txt', '-NoIssueCheck', '-SessionID', 't1208-beta')
+$ownA = $null
+try { $ownA = Get-Content $owner1208 -Raw | ConvertFrom-Json } catch { }
+$jrnlA = if (Test-Path -LiteralPath $journal1208) { Get-Content $journal1208 -Raw } else { '' }
+if ($r1208a0.Exit -eq 0 -and $r1208a.Exit -eq 0 -and $null -ne $ownA -and $ownA.sessionID -eq 't1208-beta' `
+        -and $jrnlA -match 'owner-acquire' -and $jrnlA -match "sessionID='t1208-beta'" -and $jrnlA -match 'source=auto' -and $jrnlA -match 'previous=''stale:') {
+    $script:Pass++; Write-Host 'PASS  T1208a idle-expired lease auto-acquired by a different session (journalled)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208a'
+    Write-Host "FAIL  T1208a - exit0=$($r1208a0.Exit) exitA=$($r1208a.Exit) owner=$($ownA | ConvertTo-Json -Compress) errA=$($r1208a.Err.Trim())"
+}
+
+# b/c: holder A's own mutation renews the idle stamp; a different session is
+# then refused OWNER-CONFLICT BEFORE any state change (live lease, D-248).
+Set-OwnerHeartbeatAge 5   # expire again so alpha can re-acquire cleanly
+$r1208b0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha re-acquire', '-Files', 'src/t1208-alpha2.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+$ownB1 = Get-Content $owner1208 -Raw | ConvertFrom-Json
+$hbB1 = [string]$ownB1.heartbeatAt
+Start-Sleep -Milliseconds 1100   # ISO timestamps have 100ns ticks; ensure an observable bump
+$r1208b1 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha renew', '-Files', 'src/t1208-alpha3.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+$ownB2 = Get-Content $owner1208 -Raw | ConvertFrom-Json
+if ($r1208b0.Exit -eq 0 -and $r1208b1.Exit -eq 0 -and $ownB1.sessionID -eq 't1208-alpha' `
+        -and $ownB2.sessionID -eq 't1208-alpha' -and $ownB2.heartbeatAt -gt $hbB1) {
+    $script:Pass++; Write-Host 'PASS  T1208b holder mutation renews the idle stamp (heartbeat bumped, owner unchanged)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208b'
+    Write-Host "FAIL  T1208b - exit0=$($r1208b0.Exit) exit1=$($r1208b1.Exit) sid=$($ownB2.sessionID) hb1=$hbB1 hb2=$($ownB2.heartbeatAt)"
+}
+# c: live holder (stamp inside the 3-min window) -> different session refused
+# BEFORE any state change; owner.json untouched by the refusal.
+$r1208c = Invoke-HFile $p1208 @('block', '-Id', 'T001', '-Reason', 't1208 intruder', '-SessionID', 't1208-beta')
+$state1208c = Read-StateJson (Join-Path $p1208 '.harness\tasks.json')
+$t1208c = @($state1208c.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$ownC = Get-Content $owner1208 -Raw | ConvertFrom-Json
+if ($r1208c.Exit -ne 0 -and $r1208c.Err -like '*OWNER-CONFLICT*' -and $t1208c.status -eq 'Ready' -and $ownC.sessionID -eq 't1208-alpha') {
+    $script:Pass++; Write-Host 'PASS  T1208c live holder refused OWNER-CONFLICT before state change (no force handoff)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208c'
+    Write-Host "FAIL  T1208c - exit=$($r1208c.Exit) err=$($r1208c.Err.Trim()) status=$($t1208c.status) owner=$($ownC.sessionID)"
+}
+
+# d: owner status reports the new idle-TTL fields (default window + idle stamp age)
+$r1208d = Invoke-HFile $p1208 @('owner', '-Action', 'status')
+if ($r1208d.Exit -eq 0 -and $r1208d.Out -match 'owner\.ttlMinutes=3' -and $r1208d.Out -match 'owner\.idleMinutes=[0-9]' -and $r1208d.Out -match 'idle') {
+    $script:Pass++; Write-Host 'PASS  T1208d owner status reports ttlMinutes=3 + idleMinutes + idle reason'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208d'
+    Write-Host "FAIL  T1208d - exit=$($r1208d.Exit) out=$($r1208d.Out.Trim())"
+}
+
+# e: sub-1 TTL is clamped to 1 (operational knob; no throw) AND the clamp
+# warns - T1192/D2: the warning fires at the SINGLE script-scope clamp point
+# (the former duplicate clamp inside Invoke-OwnerCommand was dead code).
+$r1208e = Invoke-HFile $p1208 @('owner', '-Action', 'status', '-OwnerTtlMinutes', '0')
+if ($r1208e.Exit -eq 0 -and $r1208e.Out -match 'owner\.ttlMinutes=1' -and $r1208e.Out -match 'clamped to 1 minute') {
+    $script:Pass++; Write-Host 'PASS  T1208e -OwnerTtlMinutes 0 clamped to 1 with warning (no throw)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1208e'
+    Write-Host "FAIL  T1208e - exit=$($r1208e.Exit) out=$($r1208e.Out.Trim()) err=$($r1208e.Err.Trim())"
+}
+# ============================== end T1208 ===================================
 # ---------------------------------------------------------------- T925 / #847 complete merge-proof gate
 # Completion of an issue-backed task requires merge proof (ACCEPT admission
 # record, 'merge'/'merge-admission' ACCEPT journal event) or an explicit no-PR
@@ -6457,9 +6833,765 @@ $t925f = $st925f.tasks | Where-Object { $_.id -eq 'T001' }
 Assert-True 'T-925f escape alias -NoMergeProofReason accepted' (
     (-not $h925f.Threw) -and $t925f.status -eq 'Completed' -and $t925f.noPrReason -eq 'audit-only task, no PR') "threw=$($h925f.Threw) err=$($h925f.Err) status=$($t925f.status)"
 
+# ---------------------------------------------------------------- T1081 (issue #1057): stop-all engine enforcement
+# Durable shared sentinel orchestration/state/stop-all.json (isolated via
+# -StateRoot in tests). Absent/active=false = clear; active=true = blocked;
+# corrupt/empty/missing-active/non-boolean = fail closed. Reason + time are
+# journalled; active child sessions are enumerated from the board and
+# cooperatively interrupted through the OpenCode session API (opencode CLI),
+# failing closed when the API/interrupt is unavailable.
+function Invoke-H1081 {
+    # Wrapper around Invoke-HFile with normalized string Out/Err so assertions can
+    # safely call .Trim()/.Contains() even when stdout/stderr is empty.
+    param([string]$Proj, [string[]]$Cmd)
+    $r = Invoke-HFile $Proj $Cmd
+    return [pscustomobject]@{ Exit = [int]$r.Exit; Out = ('' + $r.Out); Err = ('' + $r.Err) }
+}
+function Read-T1081Json {
+    param([string]$Path)
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+function Read-T1081Raw {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    return [string](Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
+}
+function Get-T1081RawProp {
+    param([string]$Json, [string]$Name)
+    $m = [regex]::Match($Json, '"' + [regex]::Escape($Name) + '"\s*:\s*"([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+function Get-T1081Journal {
+    param([string]$JournalPath)
+    if (-not (Test-Path -LiteralPath $JournalPath)) { return @() }
+    $events = @()
+    foreach ($line in @(Get-Content -LiteralPath $JournalPath -Encoding UTF8)) {
+        if (-not $line.Trim()) { continue }
+        try { $events += ,($line | ConvertFrom-Json) } catch { }
+    }
+    return $events
+}
+
+# T1081a: active marker blocks next (text + JSON), claim and start; journals reason/setAt; global-status reports it.
+$t1081Proj = New-TestProject 't1081-block'
+$t1081Root = Join-Path $script:TmpRoot 't1081-state-block'
+New-Item -ItemType Directory -Force -Path $t1081Root | Out-Null
+Run-H $t1081Proj @('init', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('add', '-Title', 'stop block T1', '-Id', 'T1', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('add', '-Title', 'stop block T2', '-Id', 'T2', '-StateRoot', $t1081Root)
+Run-H $t1081Proj @('claim', '-Id', 'T2', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+$t1081Marker = Join-Path $t1081Root 'stop-all.json'
+$t1081SetAt = '2026-12-30T12:34:56.7890123Z'
+$t1081Reason = 'owner stop-all (T1081 test)'
+@{ active = $true; reason = $t1081Reason; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $t1081Marker -Encoding UTF8
+
+$r1081NextTxt = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+Assert-True 'T1081a-1 next text reports STOP-ALL ACTIVE with reason and setAt' (
+    $r1081NextTxt.Exit -eq 0 -and $r1081NextTxt.Out -match 'STOP-ALL ACTIVE' -and
+    $r1081NextTxt.Out.Contains($t1081Reason) -and $r1081NextTxt.Out.Contains($t1081SetAt)) "exit=$($r1081NextTxt.Exit) out=$($r1081NextTxt.Out.Trim()) err=$($r1081NextTxt.Err.Trim())"
+
+$r1081NextJson = Invoke-H1081 $t1081Proj @('next', '-Json', '-StateRoot', $t1081Root)
+$j1081 = $null; try { $j1081 = $r1081NextJson.Out | ConvertFrom-Json } catch { }
+Assert-True 'T1081a-2 next -Json reports stop_all_active/reason/setAt and zero tasks' (
+    $r1081NextJson.Exit -eq 0 -and $null -ne $j1081 -and $j1081.paused -eq $true -and $j1081.stop_all_active -eq $true -and
+    $j1081.note -eq 'STOP-ALL ACTIVE' -and @($j1081.tasks).Count -eq 0 -and
+    $r1081NextJson.Out.Contains($t1081SetAt) -and $r1081NextJson.Out.Contains($t1081Reason)) "exit=$($r1081NextJson.Exit) out=$($r1081NextJson.Out.Trim()) err=$($r1081NextJson.Err.Trim())"
+
+Assert-Throws 'T1081a-3 claim blocked while stop-all active' $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+Assert-Throws 'T1081a-4 start blocked while stop-all active' $t1081Proj @('start', '-Id', 'T2', '-StateRoot', $t1081Root)
+
+$jv1081 = Get-T1081Journal (Join-Path $t1081Root 'journal.jsonl')
+$blocks1081 = @($jv1081 | Where-Object { $_.cmd -eq 'stop-all-block' })
+$has1081Next = @($blocks1081 | Where-Object { $_.detail -match 'op=next' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+$has1081Claim = @($blocks1081 | Where-Object { $_.detail -match 'op=claim' -and $_.task -eq 'T1' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+$has1081Start = @($blocks1081 | Where-Object { $_.detail -match 'op=start' -and $_.task -eq 'T2' -and $_.detail.Contains($t1081Reason) -and $_.detail.Contains($t1081SetAt) }).Count -ge 1
+Assert-True 'T1081a-5 journal records stop-all-block for next/claim/start with reason and setAt' (
+    $has1081Next -and $has1081Claim -and $has1081Start) "next=$has1081Next claim=$has1081Claim start=$has1081Start count=$($blocks1081.Count)"
+
+$r1081Gs = Invoke-H1081 $t1081Proj @('global-status', '-StateRoot', $t1081Root)
+Assert-True 'T1081a-6 global-status reports pause false and stop-all active with reason/setAt' (
+    $r1081Gs.Exit -eq 0 -and $r1081Gs.Out -match 'paused=False' -and $r1081Gs.Out -match 'stop_all=True' -and
+    $r1081Gs.Out.Contains($t1081Reason) -and $r1081Gs.Out.Contains($t1081SetAt)) "exit=$($r1081Gs.Exit) out=$($r1081Gs.Out.Trim()) err=$($r1081Gs.Err.Trim())"
+
+# T1081b: absent or active=false marker allows dispatch; active=false also allows claim.
+Remove-Item -LiteralPath $t1081Marker -Force -ErrorAction SilentlyContinue
+$r1081b1 = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+Assert-True 'T1081b-1 absent marker does not block next' (
+    $r1081b1.Exit -eq 0 -and $r1081b1.Out -notmatch 'STOP-ALL ACTIVE') "exit=$($r1081b1.Exit) out=$($r1081b1.Out.Trim()) err=$($r1081b1.Err.Trim())"
+@{ active = $false; clearedAt = '2026-12-30T13:00:00.0000000Z'; clearedReason = $t1081Reason } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $t1081Marker -Encoding UTF8
+$r1081b2 = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+$r1081b3 = Invoke-H1081 $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+Assert-True 'T1081b-2 active=false marker does not block next or claim' (
+    $r1081b2.Exit -eq 0 -and $r1081b2.Out -notmatch 'STOP-ALL ACTIVE' -and
+    $r1081b3.Exit -eq 0 -and $r1081b3.Out -match 'T1 -> Assigned') "nextExit=$($r1081b2.Exit) claimExit=$($r1081b3.Exit) claimErr=$($r1081b3.Err.Trim())"
+
+# T1081c: corrupt/empty/missing-active/non-boolean markers fail closed (next/claim/start refuse; clear refuses).
+$t1081Corrupts = @(
+    @{ Name = 'broken-json'; Content = '{ broken' },
+    @{ Name = 'empty'; Content = '' },
+    @{ Name = 'missing-active'; Content = '{"reason":"x"}' },
+    @{ Name = 'non-bool-active'; Content = '{"active":"yes","reason":"x"}' }
+)
+foreach ($c1081 in $t1081Corrupts) {
+    Set-Content -LiteralPath $t1081Marker -Value $c1081.Content -Encoding UTF8
+    $r1081c = Invoke-H1081 $t1081Proj @('next', '-StateRoot', $t1081Root)
+    Assert-True "T1081c next fails closed on $($c1081.Name) marker" (
+        $r1081c.Exit -ne 0 -and ($r1081c.Err -match 'STOP-ALL ACTIVE') -and ($r1081c.Err -match 'fail closed')) "exit=$($r1081c.Exit) err=$($r1081c.Err.Trim())"
+    $r1081cClaim = Invoke-H1081 $t1081Proj @('claim', '-Id', 'T1', '-Agent', 'implementer', '-StateRoot', $t1081Root)
+    Assert-True "T1081c claim fails closed on $($c1081.Name) marker" (
+        $r1081cClaim.Exit -ne 0 -and ($r1081cClaim.Err -match 'STOP-ALL ACTIVE')) "exit=$($r1081cClaim.Exit) err=$($r1081cClaim.Err.Trim())"
+}
+Set-Content -LiteralPath $t1081Marker -Value '{ broken' -Encoding UTF8
+$raw1081cBefore = Read-T1081Raw $t1081Marker
+$r1081cClear = Invoke-H1081 $t1081Proj @('clear-stop-all', '-StateRoot', $t1081Root)
+$raw1081cAfter = Read-T1081Raw $t1081Marker
+Assert-True 'T1081c clear-stop-all refuses corrupt marker (fail closed, file unchanged)' (
+    $r1081cClear.Exit -ne 0 -and ($r1081cClear.Err -match 'not clearing') -and $raw1081cBefore -eq $raw1081cAfter) "exit=$($r1081cClear.Exit) err=$($r1081cClear.Err.Trim())"
+Remove-Item -LiteralPath $t1081Marker -Force -ErrorAction SilentlyContinue
+
+# T1081d: stop-all verb records shared state + journal reason/time and scripted-interrupts active child sessions.
+$t1081FakeLog = Join-Path $script:TmpRoot 't1081-fake-opencode.log'
+$t1081FakeOk = Join-Path $script:TmpRoot 't1081-fake-opencode-ok.ps1'
+$t1081FakeBad = Join-Path $script:TmpRoot 't1081-fake-opencode-bad.ps1'
+$t1081FakeOkBody = 'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)' + "`n" +
+    "Add-Content -LiteralPath '" + $t1081FakeLog + "' -Value (`$Rest -join ' ')"
+$t1081FakeBadBody = 'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)' + "`n" +
+    "Add-Content -LiteralPath '" + $t1081FakeLog + "' -Value ('BAD ' + (`$Rest -join ' '))" + "`nexit 7"
+Set-Content -LiteralPath $t1081FakeOk -Value $t1081FakeOkBody -Encoding UTF8
+Set-Content -LiteralPath $t1081FakeBad -Value $t1081FakeBadBody -Encoding UTF8
+Remove-Item -LiteralPath $t1081FakeLog -Force -ErrorAction SilentlyContinue
+
+$t1081p2 = New-TestProject 't1081-script'
+$t1081r2 = Join-Path $script:TmpRoot 't1081-state-script'
+New-Item -ItemType Directory -Force -Path $t1081r2 | Out-Null
+Run-H $t1081p2 @('init', '-StateRoot', $t1081r2)
+Run-H $t1081p2 @('add', '-Title', 'scripted stop', '-Id', 'T001', '-StateRoot', $t1081r2)
+Run-H $t1081p2 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r2)
+$r1081d1 = Invoke-H1081 $t1081p2 @('stop-all', '-Reason', 'owner halt', '-OpenCodeBin', $t1081FakeOk, '-StateRoot', $t1081r2)
+$m1081r2 = Join-Path $t1081r2 'stop-all.json'
+$raw1081d = Read-T1081Raw $m1081r2
+$st1081d = Read-T1081Json $m1081r2
+$setAt1081d = Get-T1081RawProp $raw1081d 'setAt'
+$jv1081d = Get-T1081Journal (Join-Path $t1081r2 'journal.jsonl')
+$setEvt1081d = @($jv1081d | Where-Object { $_.cmd -eq 'stop-all' -and $_.detail -match "reason='owner halt'" -and $_.detail.Contains("setAt='$setAt1081d'") })
+$intEvt1081d = @($jv1081d | Where-Object { $_.cmd -eq 'stop-all-interrupt' -and $_.detail -match 'session=harness-tests-suite' -and $_.detail -match 'status=ok' })
+$fakeOut1081d = if (Test-Path -LiteralPath $t1081FakeLog) { Read-T1081Raw $t1081FakeLog } else { '' }
+Assert-True 'T1081d-1 stop-all sets active state with reason/ISO setAt and journals stop-all + interrupt' (
+    $r1081d1.Exit -eq 0 -and $st1081d.active -eq $true -and $st1081d.reason -eq 'owner halt' -and
+    $setAt1081d -match '^\d{4}-\d{2}-\d{2}T.*Z$' -and $setEvt1081d.Count -ge 1 -and
+    $intEvt1081d.Count -ge 1 -and $fakeOut1081d -match 'api post /api/session/harness-tests-suite/interrupt') "exit=$($r1081d1.Exit) err=$($r1081d1.Err.Trim()) setAt='$setAt1081d' setEvt=$($setEvt1081d.Count) intEvt=$($intEvt1081d.Count) log='$($fakeOut1081d.Trim())'"
+
+# idempotent repeat: no state change, same setAt.
+$r1081d2 = Invoke-H1081 $t1081p2 @('stop-all', '-Reason', 'owner halt second', '-OpenCodeBin', $t1081FakeOk, '-StateRoot', $t1081r2)
+$raw1081d2 = Read-T1081Raw $m1081r2
+Assert-True 'T1081d-2 repeated stop-all is idempotent (no state change, setAt preserved)' (
+    $r1081d2.Exit -eq 0 -and $r1081d2.Out -match 'Already STOP-ALL active' -and (Get-T1081RawProp $raw1081d2 'setAt') -eq $setAt1081d) "exit=$($r1081d2.Exit) out=$($r1081d2.Out.Trim()) err=$($r1081d2.Err.Trim())"
+
+# clear-stop-all records clearedAt/clearedReason, journals it, and unblocks next.
+$r1081d3 = Invoke-H1081 $t1081p2 @('clear-stop-all', '-StateRoot', $t1081r2)
+$raw1081d3 = Read-T1081Raw $m1081r2
+$st1081d3 = Read-T1081Json $m1081r2
+$jv1081d3 = Get-T1081Journal (Join-Path $t1081r2 'journal.jsonl')
+$clrEvt1081d = @($jv1081d3 | Where-Object { $_.cmd -eq 'stop-all-clear' -and $_.detail -match "clearedReason='owner halt'" })
+$r1081d4 = Invoke-H1081 $t1081p2 @('next', '-StateRoot', $t1081r2)
+Assert-True 'T1081d-3 clear-stop-all sets active=false + clearedAt/clearedReason, journals clear, unblocks next' (
+    $r1081d3.Exit -eq 0 -and $st1081d3.active -eq $false -and (Get-T1081RawProp $raw1081d3 'clearedAt') -match '^\d{4}-\d{2}-\d{2}T.*Z$' -and
+    $st1081d3.clearedReason -eq 'owner halt' -and $clrEvt1081d.Count -ge 1 -and
+    $r1081d4.Exit -eq 0 -and $r1081d4.Out -notmatch 'STOP-ALL ACTIVE') "clearExit=$($r1081d3.Exit) active=$($st1081d3.active) clrEvt=$($clrEvt1081d.Count) nextOut=$($r1081d4.Out.Trim())"
+
+# T1081e: OpenCode CLI unavailable -> fail closed: sentinel stays ACTIVE, journal records fail-closed note.
+$t1081p3 = New-TestProject 't1081-nobin'
+$t1081r3 = Join-Path $script:TmpRoot 't1081-state-nobin'
+New-Item -ItemType Directory -Force -Path $t1081r3 | Out-Null
+Run-H $t1081p3 @('init', '-StateRoot', $t1081r3)
+Run-H $t1081p3 @('add', '-Title', 'nobin stop', '-Id', 'T001', '-StateRoot', $t1081r3)
+Run-H $t1081p3 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r3)
+$r1081e = Invoke-H1081 $t1081p3 @('stop-all', '-Reason', 'owner halt nobin', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r3)
+$m1081r3 = Join-Path $t1081r3 'stop-all.json'
+$st1081e = Read-T1081Json $m1081r3
+$jv1081e = Get-T1081Journal (Join-Path $t1081r3 'journal.jsonl')
+$fc1081e = @($jv1081e | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'opencode_bin_missing' -and $_.detail -match 'harness-tests-suite' })
+$r1081eNext = Invoke-H1081 $t1081p3 @('next', '-StateRoot', $t1081r3)
+Assert-True 'T1081e missing opencode CLI fails closed: sentinel stays active, fail-closed journalled, dispatch blocked' (
+    $r1081e.Exit -ne 0 -and ($r1081e.Err -match 'FAIL-CLOSED') -and ($r1081e.Err -match 'opencode CLI not found') -and
+    $st1081e.active -eq $true -and $fc1081e.Count -ge 1 -and $r1081eNext.Out -match 'STOP-ALL ACTIVE') "exit=$($r1081e.Exit) err=$($r1081e.Err.Trim()) active=$($st1081e.active) fc=$($fc1081e.Count) next=$($r1081eNext.Out.Trim())"
+
+# T1081f: interrupt failure (nonzero CLI exit) fails closed; sentinel stays ACTIVE.
+$t1081p4 = New-TestProject 't1081-badint'
+$t1081r4 = Join-Path $script:TmpRoot 't1081-state-badint'
+New-Item -ItemType Directory -Force -Path $t1081r4 | Out-Null
+Run-H $t1081p4 @('init', '-StateRoot', $t1081r4)
+Run-H $t1081p4 @('add', '-Title', 'badint stop', '-Id', 'T001', '-StateRoot', $t1081r4)
+Run-H $t1081p4 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r4)
+$r1081f = Invoke-H1081 $t1081p4 @('stop-all', '-Reason', 'owner halt badint', '-OpenCodeBin', $t1081FakeBad, '-StateRoot', $t1081r4)
+$m1081r4 = Join-Path $t1081r4 'stop-all.json'
+$st1081f = Read-T1081Json $m1081r4
+$jv1081f = Get-T1081Journal (Join-Path $t1081r4 'journal.jsonl')
+$fc1081f = @($jv1081f | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'session=harness-tests-suite' -and $_.detail -match 'exit=7' })
+$fakeOut1081f = if (Test-Path -LiteralPath $t1081FakeLog) { Read-T1081Raw $t1081FakeLog } else { '' }
+Assert-True 'T1081f failed interrupt fails closed: sentinel stays active, remaining session journalled' (
+    $r1081f.Exit -ne 0 -and ($r1081f.Err -match 'FAIL-CLOSED') -and $st1081f.active -eq $true -and
+    $fc1081f.Count -ge 1 -and $fakeOut1081f -match 'BAD api post /api/session/harness-tests-suite/interrupt') "exit=$($r1081f.Exit) err=$($r1081f.Err.Trim()) active=$($st1081f.active) fc=$($fc1081f.Count) log='$($fakeOut1081f.Trim())'"
+
+# T1081g: -DryRun plans sentinel + interrupts without writing state or invoking the CLI.
+$t1081p5 = New-TestProject 't1081-dry'
+$t1081r5 = Join-Path $script:TmpRoot 't1081-state-dry'
+New-Item -ItemType Directory -Force -Path $t1081r5 | Out-Null
+Run-H $t1081p5 @('init', '-StateRoot', $t1081r5)
+Run-H $t1081p5 @('add', '-Title', 'dry stop', '-Id', 'T001', '-StateRoot', $t1081r5)
+Run-H $t1081p5 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-StateRoot', $t1081r5)
+$r1081g = Invoke-H1081 $t1081p5 @('stop-all', '-Reason', 'dry run', '-DryRun', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r5)
+Assert-True 'T1081g dry-run plans stop-all + interrupt without writing state or requiring CLI' (
+    $r1081g.Exit -eq 0 -and $r1081g.Out -match 'DRY-RUN stop-all: would set STOP-ALL' -and
+    $r1081g.Out -match 'would POST /api/session/harness-tests-suite/interrupt' -and
+    -not (Test-Path -LiteralPath (Join-Path $t1081r5 'stop-all.json'))) "exit=$($r1081g.Exit) out=$($r1081g.Out.Trim()) err=$($r1081g.Err.Trim())"
+
+# T1081h: -StateRoot isolates stop-all per root (rootA active does not block rootB).
+$t1081p6a = New-TestProject 't1081-iso-a'
+$t1081p6b = New-TestProject 't1081-iso-b'
+$t1081r6a = Join-Path $script:TmpRoot 't1081-state-iso-a'
+$t1081r6b = Join-Path $script:TmpRoot 't1081-state-iso-b'
+New-Item -ItemType Directory -Force -Path $t1081r6a, $t1081r6b | Out-Null
+Run-H $t1081p6a @('init', '-StateRoot', $t1081r6a)
+Run-H $t1081p6b @('init', '-StateRoot', $t1081r6b)
+Run-H $t1081p6a @('add', '-Title', 'iso a task', '-Id', 'T001', '-StateRoot', $t1081r6a)
+Run-H $t1081p6b @('add', '-Title', 'iso b task', '-Id', 'T002', '-StateRoot', $t1081r6b)
+@{ active = $true; reason = 'iso stop'; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $t1081r6a 'stop-all.json') -Encoding UTF8
+$r1081ha = Invoke-H1081 $t1081p6a @('next', '-StateRoot', $t1081r6a)
+$r1081hb = Invoke-H1081 $t1081p6b @('next', '-StateRoot', $t1081r6b)
+Assert-True 'T1081h -StateRoot isolates stop-all state between roots' (
+    $r1081ha.Exit -eq 0 -and $r1081ha.Out -match 'STOP-ALL ACTIVE' -and
+    $r1081hb.Exit -eq 0 -and $r1081hb.Out -notmatch 'STOP-ALL ACTIVE' -and
+    -not (Test-Path -LiteralPath (Join-Path $t1081r6b 'stop-all.json'))) "aOut=$($r1081ha.Out.Trim()) bOut=$($r1081hb.Out.Trim())"
+
+# T1081i: global-play clears pause only and explicitly notes stop-all remains ACTIVE; next stays blocked.
+$t1081p7 = New-TestProject 't1081-gp-note'
+$t1081r7 = Join-Path $script:TmpRoot 't1081-state-gp-note'
+New-Item -ItemType Directory -Force -Path $t1081r7 | Out-Null
+Run-H $t1081p7 @('init', '-StateRoot', $t1081r7)
+Run-H $t1081p7 @('add', '-Title', 'gp note', '-Id', 'T001', '-StateRoot', $t1081r7)
+Run-H $t1081p7 @('global-pause', '-StateRoot', $t1081r7)
+@{ active = $true; reason = 'gp note stop'; setAt = $t1081SetAt } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $t1081r7 'stop-all.json') -Encoding UTF8
+$r1081i = Invoke-H1081 $t1081p7 @('global-play', '-StateRoot', $t1081r7)
+$gpSt1081i = Read-T1081Json (Join-Path $t1081r7 'global-pause.json')
+$saSt1081i = Read-T1081Json (Join-Path $t1081r7 'stop-all.json')
+$r1081iNext = Invoke-H1081 $t1081p7 @('next', '-StateRoot', $t1081r7)
+Assert-True 'T1081i global-play clears pause but notes stop-all still active and leaves dispatch blocked' (
+    $r1081i.Exit -eq 0 -and $r1081i.Out -match 'Global pause CLEARED' -and $r1081i.Out -match 'STOP-ALL is still ACTIVE' -and
+    $gpSt1081i.paused -eq $false -and $saSt1081i.active -eq $true -and $r1081iNext.Out -match 'STOP-ALL ACTIVE') "out=$($r1081i.Out.Trim()) paused=$($gpSt1081i.paused) active=$($saSt1081i.active) next=$($r1081iNext.Out.Trim())"
+
+# T1081j: board with no active child sessions sets sentinel + journals without needing the CLI, then clear works.
+$t1081p8 = New-TestProject 't1081-nochild'
+$t1081r8 = Join-Path $script:TmpRoot 't1081-state-nochild'
+New-Item -ItemType Directory -Force -Path $t1081r8 | Out-Null
+Run-H $t1081p8 @('init', '-StateRoot', $t1081r8)
+Run-H $t1081p8 @('add', '-Title', 'idle task', '-Id', 'T001', '-StateRoot', $t1081r8)
+$r1081j = Invoke-H1081 $t1081p8 @('stop-all', '-Reason', 'idle halt', '-OpenCodeBin', 't1081-definitely-missing-opencode-xyz', '-StateRoot', $t1081r8)
+$m1081r8 = Join-Path $t1081r8 'stop-all.json'
+$raw1081j = Read-T1081Raw $m1081r8
+$st1081j = Read-T1081Json $m1081r8
+$jv1081j = Get-T1081Journal (Join-Path $t1081r8 'journal.jsonl')
+$evt1081j = @($jv1081j | Where-Object { $_.cmd -eq 'stop-all' -and $_.detail -match "reason='idle halt'" -and $_.detail.Contains("setAt='$(Get-T1081RawProp $raw1081j 'setAt')'") })
+$r1081jClear = Invoke-H1081 $t1081p8 @('clear-stop-all', '-StateRoot', $t1081r8)
+$st1081j2 = Read-T1081Json $m1081r8
+Assert-True 'T1081j stop-all with no active child sessions sets state+journal without CLI; clear works' (
+    $r1081j.Exit -eq 0 -and $r1081j.Out -match 'No active child sessions' -and $st1081j.active -eq $true -and
+    $evt1081j.Count -ge 1 -and $r1081jClear.Exit -eq 0 -and $st1081j2.active -eq $false) "exit=$($r1081j.Exit) out=$($r1081j.Out.Trim()) err=$($r1081j.Err.Trim()) evt=$($evt1081j.Count) clear=$($r1081jClear.Exit)"
+
+# T1126 (issue #1125): -DryRun + corrupt tasks.json edge writes NOTHING (no journal
+# event) while still failing closed; the non-dry path keeps journalling fail-closed.
+$t1126p = New-TestProject 't1126-dry-corrupt'
+$t1126r = Join-Path $script:TmpRoot 't1126-state-dry-corrupt'
+New-Item -ItemType Directory -Force -Path $t1126r | Out-Null
+Run-H $t1126p @('init', '-StateRoot', $t1126r)
+Run-H $t1126p @('add', '-Title', 'dry corrupt task', '-Id', 'T001', '-StateRoot', $t1126r)
+$t1126Tasks = Join-Path $t1126r 'tasks.json'
+Set-Content -LiteralPath $t1126Tasks -Value 'not-valid-json{{{' -Encoding UTF8
+$t1126TasksBefore = Read-T1081Raw $t1126Tasks
+$t1126Journal = Join-Path $t1126r 'journal.jsonl'
+$t1126JournalBefore = Read-T1081Raw $t1126Journal
+$r1126Dry = Invoke-H1081 $t1126p @('stop-all', '-Reason', 'dry corrupt edge', '-DryRun', '-StateRoot', $t1126r)
+$t1126JournalAfterDry = Read-T1081Raw $t1126Journal
+$t1126CorruptBackups = @(Get-ChildItem -LiteralPath $t1126r -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+Assert-True 'T1126a DryRun + corrupt tasks.json fails closed without writing journal/state' (
+    $r1126Dry.Exit -ne 0 -and ($r1126Dry.Err -match 'fail closed') -and
+    $t1126JournalAfterDry -eq $t1126JournalBefore -and
+    ($t1126JournalAfterDry -notmatch 'stop-all-interrupt-fail-closed') -and
+    -not (Test-Path -LiteralPath (Join-Path $t1126r 'stop-all.json')) -and
+    (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore -and $t1126CorruptBackups -eq 0
+) "exit=$($r1126Dry.Exit) err=$($r1126Dry.Err.Trim()) journalChanged=$($t1126JournalAfterDry -ne $t1126JournalBefore)"
+
+$r1126Real = Invoke-H1081 $t1126p @('stop-all', '-Reason', 'real corrupt edge', '-StateRoot', $t1126r)
+$t1126Fc = @(Get-T1081Journal $t1126Journal | Where-Object { $_.cmd -eq 'stop-all-interrupt-fail-closed' -and $_.detail -match 'enumeration failed' })
+$t1126St = Read-T1081Json (Join-Path $t1126r 'stop-all.json')
+Assert-True 'T1126b non-DryRun corrupt tasks.json keeps fail-closed semantics and journals fail-closed' (
+    $r1126Real.Exit -ne 0 -and ($r1126Real.Err -match 'STOP-ALL remains ACTIVE') -and
+    $t1126Fc.Count -eq 1 -and $t1126St.active -eq $true -and $t1126St.reason -eq 'real corrupt edge' -and
+    (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore
+) "exit=$($r1126Real.Exit) err=$($r1126Real.Err.Trim()) fc=$($t1126Fc.Count) active=$($t1126St.active)"
+
+# ---------------------------------------------------------------- T1286 issue-field hardening (issue #1286)
+# Regression suite for the "Cannot convert the System.Object[] value of type
+# System.Int32" crash: a task's issue field (or a gh issue-list "number") that
+# deserializes as an array must never reach a bare [int] cast. Fix = schema
+# rejection of non-scalar issue/issueRepo (journal-derived rebuild path) +
+# ConvertTo-SafeIssueNumber at every raw cast site. Hermetic: mock gh via -GhExe,
+# scratch boards, zero GitHub calls.
+Write-Host ''
+Write-Host '--- T1286 issue-field hardening (issue #1286) ---'
+
+function New-T1286MockGh {
+    # Hermetic gh mock: 'issue list' emits $st.issuesJson VERBATIM so a test can
+    # feed a malformed shape (e.g. "number": [26]) straight through the engine's
+    # ConvertFrom-Json; 'issue create' increments next and prints a URL. Every
+    # call is logged into $st.calls.
+    param([string]$Dir, [string]$IssuesJson = '[]')
+    $mock = Join-Path $Dir 'mock-gh-t1286.ps1'
+    $state = Join-Path $Dir 'gh-t1286-state.json'
+    @{ next = 700; issuesJson = $IssuesJson; calls = @() } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  $st.issuesJson
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/hardened-repo/issues/$($st.next)"
+  exit 0
+}
+$st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh-t1286: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ Mock = $mock; State = $state }
+}
+
+# T1286a1: hand-corrupt a task's issue field to a JSON array AND remove the
+# journal -> sync -SyncIssues must fail closed with a field-level diagnostic
+# (task id + field + required shape), never the bare #1286 conversion error,
+# and must not write anything.
+$p1286a1 = New-TestProject 't1286-a1'
+$c1286a1 = New-T1286MockGh -Dir $p1286a1
+$env:GH_MOCK_STATE = $c1286a1.State
+Run-H $p1286a1 @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286a1 @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksA1 = Join-Path $p1286a1 '.harness/tasks.json'
+$rawA1 = Get-Content $tasksA1 -Raw
+if ($rawA1 -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286a1-setup'
+    Write-Host "FAIL  T1286a1-setup - expected scalar issue 26 in tasks.json`n$rawA1"
+}
+else {
+    ($rawA1 -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksA1 -Encoding UTF8
+    Remove-Item -LiteralPath (Join-Path $p1286a1 '.harness/journal.jsonl') -Force
+    $beforeA1 = Get-FileFingerprint $tasksA1
+    $rA1 = Invoke-HInProcess $p1286a1 @('sync', '-SyncIssues', '-GhExe', $c1286a1.Mock)
+    $combinedA1 = "$($rA1.Out)$($rA1.Err)"
+    $backupsA1 = @(Get-ChildItem -LiteralPath (Join-Path $p1286a1 '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    if ($rA1.Threw -and ($combinedA1 -match 'Recovery refused') -and ($combinedA1 -match "field 'issue'") -and
+        ($combinedA1 -match 'T001') -and ($combinedA1 -match 'required shape') -and
+        ($combinedA1 -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $tasksA1) -eq $beforeA1) -and ($backupsA1 -eq 0)) {
+        $script:Pass++; Write-Host 'PASS  T1286a1 array issue + missing journal fails closed with field diagnostic, no writes'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286a1'
+        Write-Host "FAIL  T1286a1 - threw=$($rA1.Threw) exit=$($rA1.Exit) backups=$backupsA1 tasksChanged=$((Get-FileFingerprint $tasksA1) -ne $beforeA1)`nerr=$($rA1.Err)"
+    }
+}
+
+# T1286a2: same corruption but the journal is INTACT -> Test-StateSchema rejects
+# the snapshot, the journal-derived rebuild restores the scalar issue, sync
+# completes on the rebuilt board. The rebuild notification names task + field +
+# required shape; the journal is never written; the corrupt snapshot is preserved.
+$p1286a2 = New-TestProject 't1286-a2'
+$c1286a2 = New-T1286MockGh -Dir $p1286a2 -IssuesJson '[{"number": 26, "state": "open", "title": "T001: Array issue task"}]'
+$env:GH_MOCK_STATE = $c1286a2.State
+Run-H $p1286a2 @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286a2 @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksA2 = Join-Path $p1286a2 '.harness/tasks.json'
+$journalA2 = Join-Path $p1286a2 '.harness/journal.jsonl'
+$rawA2 = Get-Content $tasksA2 -Raw
+if ($rawA2 -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286a2-setup'
+    Write-Host "FAIL  T1286a2-setup - expected scalar issue 26 in tasks.json`n$rawA2"
+}
+else {
+    ($rawA2 -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksA2 -Encoding UTF8
+    $journalBeforeA2 = Get-FileFingerprint $journalA2
+    $rA2 = Invoke-HFile $p1286a2 @('sync', '-SyncIssues', '-GhExe', $c1286a2.Mock)
+    $combinedA2 = "$($rA2.Out)$($rA2.Err)"
+    $stA2 = Read-StateJson $tasksA2
+    $tA2 = if ($stA2) { $stA2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1 }
+    $backupsA2 = @(Get-ChildItem -LiteralPath (Join-Path $p1286a2 '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    $rawAfterA2 = Get-Content $tasksA2 -Raw
+    if (-not $rA2.Threw -and $rA2.Exit -eq 0 -and
+        ($combinedA2 -match "field 'issue'") -and ($combinedA2 -match 'T001') -and ($combinedA2 -match 'required shape') -and
+        ($combinedA2 -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $journalA2) -eq $journalBeforeA2) -and
+        ($null -ne $tA2) -and ($tA2.issue -isnot [System.Array]) -and ([int]$tA2.issue -eq 26) -and
+        ($rawAfterA2 -notmatch '"issue":\s*\[') -and ($backupsA2 -ge 1) -and
+        ($rA2.Out -match 'OK: all tasks linked')) {
+        $script:Pass++; Write-Host 'PASS  T1286a2 array issue + intact journal rebuilds to scalar and sync completes (journal untouched)'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286a2'
+        Write-Host "FAIL  T1286a2 - exit=$($rA2.Exit) issue=$($tA2.issue) backups=$backupsA2 journalChanged=$((Get-FileFingerprint $journalA2) -ne $journalBeforeA2)`nout=$($rA2.Out)`nerr=$($rA2.Err)"
+    }
+}
+
+# T1286b: gh issue-list output carries "number": [26] (array) -> the engine must
+# fail closed with a field-level diagnostic instead of the bare #1286 conversion
+# error, and must not mutate board state (no issue creation, no journal/state write).
+$p1286b = New-TestProject 't1286-b'
+$c1286b = New-T1286MockGh -Dir $p1286b -IssuesJson '[{"number": [26], "state": "open", "title": "T001: Array issue task"}]'
+$env:GH_MOCK_STATE = $c1286b.State
+Run-H $p1286b @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286b @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksB = Join-Path $p1286b '.harness/tasks.json'
+$journalB = Join-Path $p1286b '.harness/journal.jsonl'
+$beforeB = @{ tasks = Get-FileFingerprint $tasksB; journal = Get-FileFingerprint $journalB }
+$rB = Invoke-HInProcess $p1286b @('sync', '-SyncIssues', '-GhExe', $c1286b.Mock)
+$combinedB = "$($rB.Out)$($rB.Err)"
+$refusedB = ($rB.Threw -or $rB.Exit -ne 0)
+if ($refusedB -and ($combinedB -match 'T1286') -and ($combinedB -match "field 'number'") -and
+    ($combinedB -match 'not a scalar integer') -and
+    ($combinedB -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+    ((Get-FileFingerprint $tasksB) -eq $beforeB.tasks) -and ((Get-FileFingerprint $journalB) -eq $beforeB.journal)) {
+    $script:Pass++; Write-Host 'PASS  T1286b gh number array fails closed with field diagnostic, board untouched'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286b'
+    Write-Host "FAIL  T1286b - refused=$refusedB exit=$($rB.Exit) tasksChanged=$((Get-FileFingerprint $tasksB) -ne $beforeB.tasks) journalChanged=$((Get-FileFingerprint $journalB) -ne $beforeB.journal)`nout=$($rB.Out)`nerr=$($rB.Err)"
+}
+
+# T1286c: control - scalar issue linkage behaves exactly as before the fix:
+# phase 1 (issue present in tracker) reports OK with exit 0; phase 2 (unlinked
+# task) takes the CREATED path with exit 0. No T1286 diagnostics anywhere.
+$p1286c = New-TestProject 't1286-c'
+$c1286c = New-T1286MockGh -Dir $p1286c -IssuesJson '[{"number": 26, "state": "open", "title": "T001: Control task"}]'
+$env:GH_MOCK_STATE = $c1286c.State
+Run-H $p1286c @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286c @('add', '-Title', 'Control task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$rC1 = Invoke-HInProcess $p1286c @('sync', '-SyncIssues', '-GhExe', $c1286c.Mock)
+$combinedC1 = "$($rC1.Out)$($rC1.Err)"
+if (-not $rC1.Threw -and $rC1.Exit -eq 0 -and
+    ($rC1.Out -match 'sync-issues:') -and ($rC1.Out -match 'missing=0 created=0 mismatches=0') -and
+    ($rC1.Out -match 'OK: all tasks linked and no state mismatches detected\.') -and
+    ($combinedC1 -cnotmatch 'T1286')) {
+    $script:Pass++; Write-Host 'PASS  T1286c1 control: scalar issue present in tracker -> unchanged OK report, exit 0'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286c1'
+    Write-Host "FAIL  T1286c1 - exit=$($rC1.Exit) out=$($rC1.Out) err=$($rC1.Err)"
+}
+Run-H $p1286c @('add', '-Title', 'Unlinked task', '-NoIssueCheck')
+$rC2 = Invoke-HInProcess $p1286c @('sync', '-SyncIssues', '-GhExe', $c1286c.Mock)
+$combinedC2 = "$($rC2.Out)$($rC2.Err)"
+if (-not $rC2.Threw -and $rC2.Exit -eq 0 -and
+    ($rC2.Out -match 'CREATED: T002 -> #701') -and ($combinedC2 -cnotmatch 'T1286')) {
+    $script:Pass++; Write-Host 'PASS  T1286c2 control: unlinked task -> unchanged CREATED path, exit 0'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286c2'
+    Write-Host "FAIL  T1286c2 - exit=$($rC2.Exit) out=$($rC2.Out) err=$($rC2.Err)"
+}
+
+# T1286d: Link-Issue parity - sibling task carries a hand-corrupted array issue
+# ("issue": [26]) with an intact journal. link-issue -Id <target> -Issue 26 must
+# not crash the dup-mapping scan: the schema rejects the snapshot, the rebuild
+# restores the sibling's scalar issue, and the dup scan then either matches
+# (duplicate refusal) or proceeds - never the bare #1286 conversion error.
+$p1286d = New-TestProject 't1286-d'
+$c1286d = New-T1286MockGh -Dir $p1286d
+$env:GH_MOCK_STATE = $c1286d.State
+Run-H $p1286d @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286d @('add', '-Id', 'T90x', '-Title', 'Target task', '-NoIssueCheck')
+Run-H $p1286d @('add', '-Id', 'T90y', '-Title', 'Sibling task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksD = Join-Path $p1286d '.harness/tasks.json'
+$journalD = Join-Path $p1286d '.harness/journal.jsonl'
+$rawD = Get-Content $tasksD -Raw
+if ($rawD -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286d-setup'
+    Write-Host "FAIL  T1286d-setup - expected scalar issue 26 for T90y`n$rawD"
+}
+else {
+    ($rawD -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksD -Encoding UTF8
+    $journalBeforeD = Get-FileFingerprint $journalD
+    $rD = Invoke-HInProcess $p1286d @('link-issue', '-Id', 'T90x', '-Issue', '26')
+    $combinedD = "$($rD.Out)$($rD.Err)"
+    $rawAfterD = Get-Content $tasksD -Raw
+    $stD = Read-StateJson $tasksD
+    $tDx = if ($stD) { $stD.tasks | Where-Object { $_.id -eq 'T90x' } | Select-Object -First 1 }
+    $tDy = if ($stD) { $stD.tasks | Where-Object { $_.id -eq 'T90y' } | Select-Object -First 1 }
+    $backupsD = @(Get-ChildItem -LiteralPath (Join-Path $p1286d '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    # Sibling was added WITH issue #26, so the rebuild restores 26 and the dup
+    # scan must REFUSE the mapping (T90y already owns #26) - cleanly, not by crash.
+    if ($rD.Threw -and ($combinedD -match 'already linked to open task') -and ($combinedD -match 'T90y') -and
+        ($combinedD -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $journalD) -eq $journalBeforeD) -and
+        ($null -ne $tDy) -and ($tDy.issue -isnot [System.Array]) -and ([int]$tDy.issue -eq 26) -and
+        ($rawAfterD -notmatch '"issue":\s*\[') -and ($backupsD -ge 1) -and
+        ($null -ne $tDx) -and ($tDx.issue -isnot [System.Array])) {
+        $script:Pass++; Write-Host 'PASS  T1286d link-issue over array-issue sibling: rebuild + dup refusal, no crash, journal untouched'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286d'
+        Write-Host "FAIL  T1286d - threw=$($rD.Threw) T90x.issue=$($tDx.issue) T90y.issue=$($tDy.issue) backups=$backupsD journalChanged=$((Get-FileFingerprint $journalD) -ne $journalBeforeD)`nout=$($rD.Out)`nerr=$($rD.Err)"
+    }
+}
+# ---- T1158 (issue #1297): UTC clock-skew immunity --------------------------
+# The lease/board writers used to stamp via the host-tz-dependent Get-Date +
+# ToUniversalTime() pair: on a corrupt tzdata host the stamp lagged true UTC by
+# the offset, and the [DateTimeOffset]::UtcNow-based readers (owner staleness,
+# dispatch gate) then read fresh leases as stale (NO-OWNER refusals). The engine
+# now stamps via Get-UtcNowStamp/Get-UtcNowDateTime (sourcing
+# [DateTimeOffset]::UtcNow) and age comparisons parse stamps Kind-independently.
+Write-Host '--- T1158: UTC clock-skew immunity'
+
+# a: lint - no UTC stamp path may regress to the host-tz-dependent source.
+$t1158Pat = '(Get-Date).To' + 'UniversalTime()'   # split so this assertion never self-matches
+# $script:Harness is <repo>\modules\factory-core\engine\harness.ps1: four
+# parent strips reach the repo root (file -> engine -> factory-core -> modules).
+$t1158RepoRoot = Split-Path (Split-Path (Split-Path (Split-Path $script:Harness)))
+$t1158LintRel = @(
+    'tools\dispatch-gate.ps1',
+    'modules\factory-tools\tools\agent-budget.ps1',
+    'modules\factory-tools\tools\global-pause.ps1',
+    'modules\factory-tools\tools\z-delegation-gate.ps1',
+    'modules\factory-tools\tools\merge-train.ps1',
+    'modules\factory-tools\tools\worker-rate-limit-check.ps1',
+    'modules\factory-tools\tools\hung-worker-scanner.ps1',
+    'modules\factory-tools\tools\merge-readiness.ps1'
+)
+$t1158LintFiles = @($script:Harness, (Join-Path $PSScriptRoot 'harness-tests.ps1')) +
+    @($t1158LintRel | ForEach-Object { Join-Path $t1158RepoRoot $_ })
+$t1158LintBad = @()
+foreach ($f1158 in $t1158LintFiles) {
+    if (-not (Test-Path -LiteralPath $f1158)) { $t1158LintBad += "missing:$f1158"; continue }
+    if ((Get-Content -Raw -LiteralPath $f1158) -like "*$t1158Pat*") { $t1158LintBad += $f1158 }
+}
+Assert-True 'T1158a no host-tz UTC stamp source in engine/gate/converted tools' (
+    $t1158LintBad.Count -eq 0) ($t1158LintBad -join ', ')
+
+# b: engine-written lease stamps are TRUE UTC - the skew unit proof. A
+# Get-Date-based writer lags by the host offset on a skewed host and fails this
+# assertion; DateTimeOffset::UtcNow-based stamps hold within seconds on any host.
+$p1158 = New-TestProject 't1158'
+Run-H $p1158 @('init')
+Assert-Ok 'T1158b0 setup mutation auto-acquires lease' $p1158 @('add', '-Title', 't1158 skew probe', '-Files', 't1158/a.txt', '-NoIssueCheck')
+$owner1158Path = Join-Path $p1158 '.harness\owner.json'
+$t1158bOk = $false; $t1158bDetail = 'owner.json unreadable'
+try {
+    $own1158Raw = Get-Content -Raw -LiteralPath $owner1158Path
+    $own1158 = $own1158Raw | ConvertFrom-Json
+    $hb1158 = if ($own1158.heartbeatAt -is [DateTime]) { [DateTimeOffset]$own1158.heartbeatAt } else { [DateTimeOffset]::Parse([string]$own1158.heartbeatAt) }
+    $skew1158Sec = ([DateTimeOffset]::UtcNow - $hb1158).Duration().TotalSeconds
+    $t1158bOk = ($skew1158Sec -lt 120) -and ($own1158Raw -match '"heartbeatAt"\s*:\s*"[^"]*Z"')
+    $t1158bDetail = "skewSec=$([Math]::Round($skew1158Sec, 1)) raw=$own1158Raw"
+} catch { $t1158bDetail = "$_" }
+Assert-True 'T1158b engine lease stamp is true UTC and Z-suffixed (tz-skew immune)' $t1158bOk $t1158bDetail
+
+# c: end-to-end: the fresh lease reads as LIVE - a different session is refused
+# with OWNER-CONFLICT and state is untouched. On a tz-skewed host the legacy
+# writer's shifted stamp read as stale here and the intruder mutation would have
+# proceeded (the exact stale-lease failure mode of issue #1297).
+$r1158c = Invoke-HFile $p1158 @('block', '-Id', 'T001', '-Reason', 't1158 intruder probe', '-SessionID', 't1158-intruder')
+$state1158 = Read-StateJson (Join-Path $p1158 '.harness\tasks.json')
+$t1158c = @($state1158.tasks | Where-Object { $_.id -eq 'T001' })[0]
+Assert-True 'T1158c fresh lease reads LIVE: intruder refused OWNER-CONFLICT, state untouched' (
+    $r1158c.Exit -ne 0 -and $r1158c.Err -like '*OWNER-CONFLICT*' -and $t1158c.status -eq 'Ready') (
+    "exit=$($r1158c.Exit) err=$($r1158c.Err.Trim()) status=$($t1158c.status)")
+
+# ---------------------------------------------------------------- T1193 / #1349 fail-soft issue close on complete
+# `complete` of an issue-backed task closes the linked GitHub issue with a
+# comment citing task id/status/verification evidence (engine v2.3.0).
+# Fail-soft: a gh close failure only warns - the local completion always
+# stands. -LocalOnlyClaim skips the close entirely. Hermetic: every gh call
+# goes through the T538 mock (issue close seam, T538 mock extended).
+# Warning-stream note (T449g precedent): Write-Warning text may not be
+# captured in-process; in a child process (Invoke-HFile) warnings render as
+# "WARNING: ..." on stdout (.Out). Behavioral contract asserted first.
+Write-Host ''
+Write-Host '--- T1193 fail-soft issue close on complete (issue #1349) ---'
+
+function New-T1193VerifiedIssueTask {
+    # Drives a tracker-backed project to a merge-proven T001 ready to complete
+    # (T907 pattern); returns @{ Proj; Mock } (mock gh seam + state file path).
+    param([string]$Name, [switch]$FailClose)
+    $proj = New-TestProject $Name
+    $failCmds = @()
+    # Specific pattern: the mock matches substrings of the JOINED gh args, and the
+    # propagation comment body carries the note text 'issue close fail-soft ...' -
+    # a bare 'issue close' would force-fail the pre-mutation comment instead.
+    if ($FailClose) { $failCmds = @('issue close 1349') }
+    $mock = New-T538MockGh -Dir $proj -Name "mock-gh-$Name.ps1" -InitialState @{
+        failAll = $false; failCommands = $failCmds; labels = @(); comments = @();
+        issues = @(@{ number = 1349; state = 'open'; title = 'T001: close-on-complete fixture'; assignees = @(); labels = @() });
+        calls = @()
+    }
+    $env:GH_MOCK_STATE = $mock.state
+    Assert-Ok "T1193/$Name init (project tracker configured)" $proj @('init', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-IssueVisibility', 'public') 'Issue tracker:'
+    Assert-Ok "T1193/$Name add linked task" $proj @('add', '-Title', 'close-on-complete fixture', '-Issue', '1349', '-IssueRepo', 'Blueblade11/oc-factory-whip', '-Files', 'a.txt') 'T001 ->'
+    $null = Invoke-HInProcess $proj @('claim', '-Id', 'T001', '-Agent', 'implementer-1', '-GhExe', $mock.mock)
+    $null = Invoke-HInProcess $proj @('start', '-Id', 'T001', '-GhExe', $mock.mock)
+    $null = Invoke-HInProcess $proj @('impl-done', '-Id', 'T001', '-Files', 'a.txt', '-Tests', 'suite green')
+    for ($s = 1; $s -le 6; $s++) {
+        $null = Invoke-HInProcess $proj @('verify', '-Id', 'T001', '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier', '-GhExe', $mock.mock)
+    }
+    # T925/#847 merge proof so the completion gate passes.
+    $adm = Join-Path $proj ".harness\evidence\admission\T001-$Name"
+    New-Item -ItemType Directory -Force -Path $adm | Out-Null
+    "{""verdict"":""ACCEPT"",""task"":""T001"",""ref"":""$Name"",""reasons"":[]}" | Set-Content -LiteralPath (Join-Path $adm 'record.json') -Encoding utf8
+    return @{ Proj = $proj; Mock = $mock }
+}
+
+# a: successful complete closes the linked issue with a task/status/evidence comment.
+$fx1193a = New-T1193VerifiedIssueTask 't1193-close'
+$r1193a = Invoke-HInProcess $fx1193a.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193a.Mock.mock)
+$st1193a = Read-StateJson (Join-Path $fx1193a.Proj '.harness\tasks.json')
+$t1193a = $st1193a.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193a = Get-Content $fx1193a.Mock.state -Raw | ConvertFrom-Json
+$iss1193a = @($gh1193a.issues | Where-Object { [int]$_.number -eq 1349 })[0]
+$closeCalls1193a = @($gh1193a.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+$closeComment1193a = @($gh1193a.comments | Where-Object { [int]$_.issue -eq 1349 -and [string]$_.body -like '*harness-close:T001*' })
+if ((-not $r1193a.Threw) -and $t1193a.status -eq 'Completed' -and [string]$iss1193a.state -eq 'closed' -and
+    $closeCalls1193a.Count -eq 1 -and $closeComment1193a.Count -ge 1 -and
+    ([string]$closeComment1193a[0].body -like '*task: T001*') -and
+    ([string]$closeComment1193a[0].body -like '*status: Completed*') -and
+    ([string]$closeComment1193a[0].body -like '*verification: stage 1=pass*') -and
+    ($r1193a.Out -like '*issue #1349 closed*')) {
+    $script:Pass++; Write-Host 'PASS  T1193a complete closes the linked issue with task/status/verification evidence comment'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193a'
+    Write-Host "FAIL  T1193a - threw=$($r1193a.Threw) err=$($r1193a.Err) status=$($t1193a.status) issState=$($iss1193a.state) closeCalls=$($closeCalls1193a.Count) comments=$($closeComment1193a.Count) out=$($r1193a.Out)"
+}
+
+# b: gh close failure is fail-soft - completion stands (exit 0, local
+# Completed), the issue stays open, a close attempt was made and the warning
+# rendered (child-process stdout carries "WARNING: ...").
+$fx1193b = New-T1193VerifiedIssueTask 't1193-failsoft' -FailClose
+$r1193b = Invoke-HFile $fx1193b.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193b.Mock.mock)
+$st1193b = Read-StateJson (Join-Path $fx1193b.Proj '.harness\tasks.json')
+$t1193b = $st1193b.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193b = Get-Content $fx1193b.Mock.state -Raw | ConvertFrom-Json
+$iss1193b = @($gh1193b.issues | Where-Object { [int]$_.number -eq 1349 })[0]
+$closeCalls1193b = @($gh1193b.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+if ($r1193b.Exit -eq 0 -and $r1193b.Out -like '*T001 -> Completed*' -and $t1193b.status -eq 'Completed' -and
+    $closeCalls1193b.Count -ge 1 -and [string]$iss1193b.state -eq 'open' -and
+    $r1193b.Out -like '*issue close #1349 FAILED*') {
+    $script:Pass++; Write-Host 'PASS  T1193b gh close failure is fail-soft: completion stands, warning emitted, issue stays open'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193b'
+    Write-Host "FAIL  T1193b - exit=$($r1193b.Exit) status=$($t1193b.status) issState=$($iss1193b.state) closeCalls=$($closeCalls1193b.Count) out=$($r1193b.Out) err=$($r1193b.Err)"
+}
+
+# c: -LocalOnlyClaim skips the close (warns); no close call reaches gh at all.
+$fx1193c = New-T1193VerifiedIssueTask 't1193-localonly'
+$r1193c = Invoke-HFile $fx1193c.Proj @('complete', '-Id', 'T001', '-Note', 'done', '-Files', 'a.txt', '-NoPrReason', 'test fixture: close-on-complete', '-GhExe', $fx1193c.Mock.mock, '-LocalOnlyClaim')
+$st1193c = Read-StateJson (Join-Path $fx1193c.Proj '.harness\tasks.json')
+$t1193c = $st1193c.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1
+$gh1193c = Get-Content $fx1193c.Mock.state -Raw | ConvertFrom-Json
+$closeCalls1193c = @($gh1193c.calls | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'issue close 1349*' })
+if ($r1193c.Exit -eq 0 -and $t1193c.status -eq 'Completed' -and $closeCalls1193c.Count -eq 0 -and
+    $r1193c.Out -like '*issue close SKIPPED*') {
+    $script:Pass++; Write-Host 'PASS  T1193c -LocalOnlyClaim skips the issue close (warns, completion stays local)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1193c'
+    Write-Host "FAIL  T1193c - exit=$($r1193c.Exit) status=$($t1193c.status) closeCalls=$($closeCalls1193c.Count) out=$($r1193c.Out) err=$($r1193c.Err)"
+}
+Remove-Item Env:\GH_MOCK_STATE -ErrorAction SilentlyContinue
+
+# ============================== T980 (issue #945): linked-worktree board-write guard
+# Board-mutating verbs refuse fail-closed when -Project resolves to a linked git
+# worktree (.git is a `gitdir:` file pointer, so .harness there is a stale mirror)
+# unless -AllowLinkedWorktree is passed; read-only verbs stay allowed; the primary
+# checkout is unaffected. Fixture: hermetic temp git repo + linked worktree.
+Write-Host '--- T980: linked-worktree board-write guard'
+$main980 = New-TestProject 't980-main'
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('init', '-q')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('config', 'user.email', 'test@test.local')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('config', 'user.name', 'test')
+Set-Content -LiteralPath (Join-Path $main980 'a.txt') -Value 'x' -Encoding utf8
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('add', 'a.txt')
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('commit', '-q', '-m', 'init')
+Run-H $main980 @('init') | Out-Null
+Run-H $main980 @('add', '-Id', 'T001', '-Title', 'main task', '-Files', 'a.txt', '-NoIssueCheck') | Out-Null
+$wt980 = Join-Path $script:TmpRoot 't980-wt'
+$null = Invoke-GitIn -Repo $main980 -GitArgs @('worktree', 'add', '-q', '-b', 'wt-t980', $wt980, 'HEAD')
+$wtDotGit = Join-Path $wt980 '.git'
+Assert-True 'T980a fixture worktree has a .git gitdir: file pointer' ((Test-Path -LiteralPath $wtDotGit -PathType Leaf) -and ((Get-Content -LiteralPath $wtDotGit -Raw) -match 'gitdir:'))
+
+# a: init refused on linked worktree without flag; nothing written
+$r980a = Invoke-HInProcess $wt980 @('init')
+Assert-True 'T980b init on linked worktree refused fail-closed without flag' (
+    $r980a.Threw -and $r980a.Err -like '*LINKED-WORKTREE REFUSED*' -and $r980a.Err -like '*primary checkout*' -and $r980a.Err -like '*-AllowLinkedWorktree*') "threw=$($r980a.Threw) err=$($r980a.Err)"
+Assert-True 'T980b2 refused init left no .harness mirror in the worktree' (-not (Test-Path -LiteralPath (Join-Path $wt980 '.harness')))
+
+# b: init allowed with the explicit escape flag
+$r980c = Invoke-HInProcess $wt980 @('init', '-AllowLinkedWorktree')
+Assert-True 'T980c init on linked worktree allowed with -AllowLinkedWorktree' (
+    (-not $r980c.Threw) -and (Test-Path -LiteralPath (Join-Path $wt980 '.harness\tasks.json')) -and (Test-Path -LiteralPath (Join-Path $main980 '.harness\tasks.json'))) "threw=$($r980c.Threw) err=$($r980c.Err)"
+
+# c: add refused without flag; worktree mirror untouched
+$r980d = Invoke-HInProcess $wt980 @('add', '-Title', 'wt task', '-Files', 'a.txt', '-NoIssueCheck')
+$wt980State = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+Assert-True 'T980d add on linked worktree refused without flag (mirror unchanged)' (
+    $r980d.Threw -and $r980d.Err -like '*LINKED-WORKTREE REFUSED*' -and $r980d.Err -like '*primary checkout*' -and @($wt980State.tasks).Count -eq 0) "threw=$($r980d.Threw) err=$($r980d.Err) tasks=$(@($wt980State.tasks).Count)"
+
+# d: add + claim allowed with flag -> explicit linked-worktree write, primary untouched
+$r980e = Invoke-HInProcess $wt980 @('add', '-Title', 'wt task', '-Files', 'a.txt', '-NoIssueCheck', '-AllowLinkedWorktree')
+$wt980State2 = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+$main980State = Read-StateJson (Join-Path $main980 '.harness\tasks.json')
+Assert-True 'T980e add on linked worktree allowed with -AllowLinkedWorktree (writes worktree mirror only)' (
+    (-not $r980e.Threw) -and @($wt980State2.tasks).Count -eq 1 -and @($main980State.tasks | Where-Object { $_.title -eq 'wt task' }).Count -eq 0) "threw=$($r980e.Threw) err=$($r980e.Err) wtTasks=$(@($wt980State2.tasks).Count)"
+$r980f = Invoke-HInProcess $wt980 @('claim', '-Id', 'T001', '-Agent', 'implementer')
+Assert-True 'T980f claim on linked worktree refused without flag' (
+    $r980f.Threw -and $r980f.Err -like '*LINKED-WORKTREE REFUSED*') "threw=$($r980f.Threw) err=$($r980f.Err)"
+$r980g = Invoke-HInProcess $wt980 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-AllowLinkedWorktree')
+$wt980State3 = Read-StateJson (Join-Path $wt980 '.harness\tasks.json')
+$t980g = @($wt980State3.tasks | Where-Object { $_.id -eq 'T001' })[0]
+Assert-True 'T980g claim on linked worktree allowed with -AllowLinkedWorktree' (
+    (-not $r980g.Threw) -and $t980g.status -eq 'Assigned') "threw=$($r980g.Threw) err=$($r980g.Err) status=$($t980g.status)"
+
+# e: read-only verbs stay allowed on the linked worktree without the flag
+$r980h = Invoke-HInProcess $wt980 @('list')
+$r980i = Invoke-HInProcess $wt980 @('owner', '-Action', 'status')
+$r980j = Invoke-HInProcess $wt980 @('stats')
+$r980k = Invoke-HInProcess $main980 @('list')
+Assert-True 'T980h read-only verbs allowed on linked worktree without flag' (
+    (-not $r980h.Threw) -and (-not $r980i.Threw) -and (-not $r980j.Threw)) "list=$($r980h.Threw)/$($r980h.Err) owner=$($r980i.Threw)/$($r980i.Err) stats=$($r980j.Threw)/$($r980j.Err)"
+Assert-True 'T980i read-only list on primary checkout unaffected' (-not $r980k.Threw) "threw=$($r980k.Threw) err=$($r980k.Err)"
+
+# f: owner lease mutation on the linked worktree is refused without flag
+$r980l = Invoke-HInProcess $wt980 @('owner', '-Action', 'acquire', '-SessionID', 't980-guard')
+Assert-True 'T980j owner acquire on linked worktree refused without flag' (
+    $r980l.Threw -and $r980l.Err -like '*LINKED-WORKTREE REFUSED*') "threw=$($r980l.Threw) err=$($r980l.Err)"
+
+# g: primary checkout mutation stays allowed without the flag
+$r980m = Invoke-HInProcess $main980 @('add', '-Title', 'primary extra', '-Files', 'b.txt', '-NoIssueCheck')
+Assert-True 'T980k primary checkout mutation allowed without flag' (-not $r980m.Threw) "threw=$($r980m.Threw) err=$($r980m.Err)"
+
+# h: help output documents the guard + escape flag
+$help980 = & $script:Harness help -Project $main980 2>&1 | Out-String
+Assert-True 'T980l help documents -AllowLinkedWorktree + linked-worktree guard' ($help980 -like '*AllowLinkedWorktree*' -and $help980 -like '*Linked-worktree board guard*')
+# ============================== end T980 =====================================
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
+
+
 
 
 

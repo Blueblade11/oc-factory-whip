@@ -134,6 +134,11 @@
     Never logs API keys or config contents containing secrets; this tool reads
     opencode.json, an optional adapter and an optional key file, and performs
     at most one GET.
+    Cooldown gate (T1147 / #1274): the desired pin is checked against the
+    worker cooldown registry before writing (gateway reachability is not quota
+    state). A cooling/exhausted target is skipped (WARN + exit 0, deliberate
+    no-op for cron callers); an unreadable registry or missing helper refuses
+    the write (exit 1, fail closed).
 #>
 [CmdletBinding()]
 param(
@@ -147,6 +152,7 @@ param(
     [string]$ProbeKeyFile,
     [int]$TimeoutSec = 10,
     [string]$BackupDir,
+    [string]$CooldownRegistryPath = '',
     [switch]$ProbeOnly,
     [switch]$HoldFallback,
     [switch]$Force,
@@ -154,6 +160,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed (the
+# writer cannot prove its write target is cooldown-safe).
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot 'model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 $script:AdapterKeys = @('schema', 'agent', 'primaryModel', 'fallbackModel', 'probeUrl', 'probeKeyFile', 'timeoutSec')
 
@@ -357,6 +374,22 @@ if ($ProbeOnly) {
 }
 
 $desired = $(if ($probe.Reachable) { $ExternalModel } else { $FallbackModel })
+
+# Cooldown gate (T1147 / #1274): never re-pin a cooling/exhausted target
+# (reachability != quota; the #1274 429-loop came from re-pinning here).
+if ($script:CooldownGateLoadError) {
+    Write-Host "[perry-fallback] ERROR: cooldown gate unavailable - refusing to write: $($script:CooldownGateLoadError)"
+    exit 1
+}
+$cooldownGate = Invoke-PinCooldownGate -Model $desired -RegistryPath $CooldownRegistryPath -ToolName 'perry-fallback'
+if ($cooldownGate.Action -eq 'refuse') {
+    Write-Host "[perry-fallback] ERROR: $($cooldownGate.Message)"
+    exit 1
+}
+if ($cooldownGate.Action -eq 'skip') {
+    Write-Host "[perry-fallback] WARN: $($cooldownGate.Message)"
+    exit 0
+}
 
 # Read + parse (fail closed on corrupt JSON; never write a corrupt file).
 $bytes = [System.IO.File]::ReadAllBytes($ConfigPath)

@@ -398,7 +398,7 @@
                                         ],
                         "evidence":  "cost.text.input.price=0, cost.text.output.price=0, go.monthly_usage=null (unlimited/free tier)",
                         "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
+                        "last_verified_at":  "2027-01-01T09:23:53Z",
                         "caveats":  [
                                         "training may use request data",
                                         "not zero-data-retention"
@@ -715,7 +715,7 @@
                                         ],
                         "evidence":  "cost.text.input.price=0, cost.text.output.price=0, go.monthly_usage=null (unlimited/free tier)",
                         "retrieved_at":  "2026-12-18T00:02:10Z",
-                        "last_verified_at":  "2026-12-18T00:02:10Z",
+                        "last_verified_at":  "2027-01-01T09:23:53Z",
                         "caveats":  [
                                         "training may use request data",
                                         "not zero-data-retention",
@@ -859,8 +859,8 @@
                                             "https://api.commandcode.ai/provider/v1/models"
                                         ],
                         "evidence":  "free tier (:free id) - $0 per request",
-                        "retrieved_at":  "2026-12-26T02:45:00Z",
-                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "retrieved_at":  "2027-01-01T09:23:47Z",
+                        "last_verified_at":  "2027-01-01T09:23:47Z",
                         "caveats":  [
                                     ],
                         "docs_corroboration":  "Command Code public provider catalog: Flint 1.1, ctx 262144 (T584/#775)"
@@ -877,8 +877,8 @@
                                             "https://api.commandcode.ai/provider/v1/models"
                                         ],
                         "evidence":  "free tier (:free id) - $0 per request",
-                        "retrieved_at":  "2026-12-26T02:45:00Z",
-                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "retrieved_at":  "2027-01-01T09:23:47Z",
+                        "last_verified_at":  "2027-01-01T09:23:47Z",
                         "caveats":  [
                                     ],
                         "docs_corroboration":  "Command Code public provider catalog: Beam 1.0 Contributor, ctx 1048576 (T584/#775)"
@@ -895,8 +895,8 @@
                                             "https://api.commandcode.ai/provider/v1/models"
                                         ],
                         "evidence":  "free tier (:free id) - $0 per request",
-                        "retrieved_at":  "2026-12-26T02:45:00Z",
-                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "retrieved_at":  "2027-01-01T09:23:47Z",
+                        "last_verified_at":  "2027-01-01T09:23:47Z",
                         "caveats":  [
                                     ],
                         "docs_corroboration":  "Command Code public provider catalog: Glyph Cluster, ctx 256000 (T584/#775)"
@@ -913,8 +913,8 @@
                                             "https://api.commandcode.ai/provider/v1/models"
                                         ],
                         "evidence":  "free tier (:free id) - $0 per request",
-                        "retrieved_at":  "2026-12-26T02:45:00Z",
-                        "last_verified_at":  "2026-12-26T02:45:00Z",
+                        "retrieved_at":  "2027-01-01T09:23:47Z",
+                        "last_verified_at":  "2027-01-01T09:23:47Z",
                         "caveats":  [
                                         "free only until 00:00 UTC 2026-01-05"
                                     ],

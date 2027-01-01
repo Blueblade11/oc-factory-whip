@@ -45,6 +45,17 @@
     their meaning. Detect -> refuse -> report only; never stops/restarts the
     resident server and never calls its load/unload API.
 
+    Agent-pin override guard (T1115 / #1098, D-254): optional
+    -AgentPinConfigPath / -AgentPinRegistryPath / -AgentPinGuardPath run
+    tools/check-agent-model-pins.ps1 BEFORE owner-lease/exempt/turbo admission
+    (defaults: <home>/.config/opencode/opencode.json and
+    docs/registries/agent-model-pins-allowlist.json). Any non-allow-listed
+    agents.*.model pin, malformed config/registry or missing guard is a hard
+    BLOCK: exit 3, verdict BLOCK, with remediation. An allow-listed pin on the
+    dispatched agent (-Agent) whose model differs from the requested dispatch
+    model (-SelectedModel / -RequestedModel) is advisory only (agentPinAdvisory
+    in -Json, non-blocking). Read-only: the gate never edits the config.
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
@@ -169,6 +180,22 @@
     T588 (#785): read-only resident server probe configuration. Defaults match
     the local Basalt-Ada endpoint and key file; the fixture path is for hermetic
     tests (no network).
+
+.PARAMETER RemoteWave / RemoteWaveMaxWaveProcs
+    T1176: deterministic admission for remote/vercel-routed lightweight waves.
+    -RemoteWave declares the wave is remote-routed lightweight work. It is
+    APPLIED only when no local/GPU/heavy signal is present (task weight not
+    heavy/local, no -LocalModel/-GpuLocal/-ResidentConflict, no heavy child
+    kind) and there is remote-routing evidence (light task weight, or a remote
+    provider/category/locality in the model locality metadata) - otherwise it
+    is INERT and the legacy host-load safety applies unchanged. When applied,
+    the fast-preset limits take effect for parameters the caller did not bind
+    (MaxLoadPercent 95, MaxWaveProcs RemoteWaveMaxWaveProcs=40, StaggerSec 2,
+    HoldDelaySec 8, RampWindowSec 45, RampCpuDelta 25, RampThreadsDelta 40) and
+    the wave is evaluated with the light-class path (wave-procs/ratio/sustained/
+    ramp/cooldown HOLDs ignored; memory-thrash, extreme-CPU >= 95% and free-RAM
+    floor backstops stay armed). JSON reports remoteWave / remoteWaveApplied /
+    remoteWaveReason and the effective thresholds.
 #>
 [CmdletBinding()]
 param(
@@ -236,10 +263,16 @@ param(
     # session identity is compared against the lease without an explicit flag.
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default (3 min since last harness write)
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
     [string]$ModelDriftConfigPath = '',
+    # T1115 (#1098): agent-pin override guard (D-254) - fail-closed BLOCK (exit 3)
+    # while any non-allow-listed agents.*.model pin exists; advisory WARN when
+    # the dispatched agent's allow-listed pin differs from the requested model.
+    [string]$AgentPinGuardPath = '',
+    [string]$AgentPinConfigPath = '',
+    [string]$AgentPinRegistryPath = '',
     # ---- T541 / #695: sustained-HOLD pathology fixes ----
     [int]$IdleSampleSec = 1,
     [int]$IdleCpuFloorPercent = 1,
@@ -281,9 +314,25 @@ param(
     [int]$LightSafetyFreeMB = 1024,
     [double]$LightSafetyFreePercent = 5,
     [int]$LightStaggerSec = 1,
-    [int]$LockTimeoutMs = 5000
+    [int]$LockTimeoutMs = 5000,
+    # ---- T1176: remote/vercel-routed lightweight wave (fast-preset eligible) ----
+    # Declares the wave being dispatched is remote/vercel-routed lightweight work:
+    # when the task metadata/locality agree (no heavy/local signal and either a
+    # light task weight or remote-routing evidence) the gate evaluates the wave
+    # with the tools/dispatch-gate-fast.ps1 preset values and the light-class
+    # path, so a 40-way fan-out is not capped below MaxParallel=40. Local-heavy
+    # work keeps the full legacy host-load safety (-RemoteWave stays inert).
+    [switch]$RemoteWave,
+    [int]$RemoteWaveMaxWaveProcs = 40
 )
 $ErrorActionPreference = 'Stop'
+# T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
+# identically) and warn on sub-1 input - a zero/negative window would make every
+# holder look instantly stale.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    $OwnerTtlMinutes = 1
+}
 # T947 / #874: reservation release mode runs first (before residency/owner/
 # exempt/turbo guards and host probing): a caller or agent-budget slot release
 # must always be able to free its heavy reservation. Atomic (lock + TTL).
@@ -357,6 +406,15 @@ function Write-ModelDriftWarn {
     if (-not [string]::IsNullOrEmpty($script:modelDriftWarn)) {
         if ($Json) { [Console]::Error.WriteLine("[WARN] $script:modelDriftWarn") }
         else { Write-Host "[WARN] $script:modelDriftWarn" -ForegroundColor Yellow }
+    }
+}
+# T1115 (#1098): advisory for an allow-listed agent pin that differs from the
+# requested dispatch model (non-blocking; the pin silently wins at runtime).
+$script:agentPinAdvisory = ''
+function Write-AgentPinAdvisory {
+    if (-not [string]::IsNullOrEmpty($script:agentPinAdvisory)) {
+        if ($Json) { [Console]::Error.WriteLine("[WARN] $script:agentPinAdvisory") }
+        else { Write-Host "[WARN] $script:agentPinAdvisory" -ForegroundColor Yellow }
     }
 }
 # =========================================================================
@@ -566,8 +624,126 @@ if ($residencyTarget.Kind -ne 'none') {
             "[BLOCK] $residencyBlockReason"
         }
         Write-ModelDriftWarn
+        Write-AgentPinAdvisory
         exit 3
     }
+}
+
+# =========================================================================
+# T1115 (#1098): agent-pin override guard (D-254). opencode.json per-agent
+# `model` pins silently override dispatch-time model selection. Runs BEFORE
+# owner-lease/exempt/turbo short-circuits: a non-allow-listed pin is a hard
+# BLOCK (exit 3, fail closed) with remediation; an allow-listed pin on the
+# dispatched agent (-Agent) that differs from the requested dispatch model
+# (-SelectedModel / -RequestedModel) is an advisory WARN only (non-blocking).
+# Read-only: the gate never edits the config; remediation is -Fix.
+# =========================================================================
+$agentPinGuardResolved = $AgentPinGuardPath
+if ([string]::IsNullOrWhiteSpace($agentPinGuardResolved)) {
+    $agentPinGuardResolved = Join-Path $PSScriptRoot 'check-agent-model-pins.ps1'
+}
+$agentPinConfigExplicit = -not [string]::IsNullOrWhiteSpace($AgentPinConfigPath)
+$agentPinConfigResolved = $AgentPinConfigPath
+if (-not $agentPinConfigExplicit) {
+    $pinHome = $HOME
+    if ([string]::IsNullOrEmpty($pinHome)) { $pinHome = [Environment]::GetFolderPath('UserProfile') }
+    $agentPinConfigResolved = Join-Path $pinHome '.config/opencode/opencode.json'
+}
+# The guard treats an explicitly supplied config path that does not exist as a
+# caller error (fail closed), but a missing DEFAULT config means "no agents =>
+# no pins => PASS". Pass -ConfigPath only when the caller supplied it, or when
+# the default config actually exists; otherwise let the guard resolve its own
+# default so a machine without opencode.json is not blocked.
+$agentPinConfigPassArg = $agentPinConfigExplicit -or (Test-Path -LiteralPath $agentPinConfigResolved -PathType Leaf)
+$agentPinRegistryResolved = $AgentPinRegistryPath
+if ([string]::IsNullOrWhiteSpace($agentPinRegistryResolved)) {
+    $agentPinRegistryResolved = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs/registries/agent-model-pins-allowlist.json'
+}
+$agentPinBlockReason = ''
+$agentPinResult = $null
+$agentPinRemediation = 'Remediation: run tools/check-agent-model-pins.ps1 -Fix (removes offending pins after a timestamped backup) or obtain owner approval and add the entry to docs/registries/agent-model-pins-allowlist.json'
+if (-not (Test-Path -LiteralPath $agentPinGuardResolved -PathType Leaf)) {
+    $agentPinBlockReason = "agent-pin override guard missing: $agentPinGuardResolved (fail closed)"
+}
+else {
+    try {
+        $pinGuardExe = (Get-Process -Id $PID).Path
+        if ([string]::IsNullOrWhiteSpace($pinGuardExe)) { throw 'powershell host executable unavailable' }
+        $pinGuardEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $pinGuardArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $agentPinGuardResolved)
+            if ($agentPinConfigPassArg) { $pinGuardArgs += @('-ConfigPath', $agentPinConfigResolved) }
+            $pinGuardArgs += @('-RegistryPath', $agentPinRegistryResolved, '-Json')
+            $pinGuardOut = & $pinGuardExe @pinGuardArgs 2>$null | Out-String
+            $pinGuardCode = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = $pinGuardEap }
+        try { $agentPinResult = $pinGuardOut | ConvertFrom-Json -ErrorAction Stop } catch { $agentPinResult = $null }
+        if ($pinGuardCode -ne 0) {
+            $pinReason = if ($null -ne $agentPinResult -and $agentPinResult.reason) { [string]$agentPinResult.reason } else { "guard exit $pinGuardCode" }
+            if ($pinReason -match 'remediation') { $agentPinBlockReason = "AGENT-PIN-OVERRIDE: $pinReason" }
+            else { $agentPinBlockReason = "AGENT-PIN-OVERRIDE: $pinReason. $agentPinRemediation" }
+        }
+        elseif ($null -eq $agentPinResult -or [string]$agentPinResult.verdict -ne 'PASS') {
+            $agentPinBlockReason = 'AGENT-PIN-OVERRIDE: agent-pin guard output unreadable or inconclusive (fail closed)'
+        }
+    }
+    catch {
+        $agentPinBlockReason = "AGENT-PIN-OVERRIDE: agent-pin guard error: $($_.Exception.Message) (fail closed)"
+    }
+}
+if ($agentPinBlockReason -eq '' -and $null -ne $agentPinResult) {
+    # Advisory (non-blocking): dispatched agent type carries an allow-listed pin
+    # whose model differs from the requested dispatch model. The pin silently
+    # wins at runtime, so surface it before dispatch.
+    $dispatchAgentName = ''
+    if ($Agent) { $dispatchAgentName = $Agent.Trim() }
+    $requestedDispatchModel = ''
+    if ($SelectedModel) { $requestedDispatchModel = $SelectedModel.Trim() }
+    elseif ($residencyModel) { $requestedDispatchModel = $residencyModel.Trim() }
+    if ($dispatchAgentName -ne '' -and $requestedDispatchModel -ne '') {
+        $agentPinForAgent = $null
+        foreach ($pinEntry in @($agentPinResult.pins)) {
+            if ($null -eq $pinEntry) { continue }
+            if (([string]$pinEntry.agent) -ieq $dispatchAgentName -and [bool]$pinEntry.allowListed) {
+                $agentPinForAgent = [string]$pinEntry.model
+                break
+            }
+        }
+        if ($null -ne $agentPinForAgent -and ($agentPinForAgent -ine $requestedDispatchModel)) {
+            $script:agentPinAdvisory = "AGENT-PIN-ADVISORY: dispatched agent '$dispatchAgentName' is pinned to '$agentPinForAgent' (owner-approved allow-listed pin); requested dispatch model '$requestedDispatchModel' differs - the pin overrides dispatch-time model selection"
+        }
+    }
+}
+if ($agentPinBlockReason -ne '') {
+    if ($Json) {
+        [ordered]@{
+            verdict             = 'BLOCK'
+            recommendedDelaySec = 0
+            reason              = $agentPinBlockReason
+            agentPinStatus      = 'BLOCK'
+            agentPinAdvisory    = $script:agentPinAdvisory
+            agentPinGuard       = $agentPinGuardResolved
+            agentPinConfig      = $agentPinConfigResolved
+            agentPinRegistry    = $agentPinRegistryResolved
+            cpuPercent          = 0
+            waveThreads         = 0
+            waveProcessTrees    = 0
+            logicalCpus         = 0
+            baselinePids        = @()
+            waveProcesses       = @()
+            cooldownRemainingSec = 0
+            taskAgnostic        = $false
+            modelDriftWarn      = $script:modelDriftWarn
+        } | ConvertTo-Json -Depth 6
+    }
+    else {
+        "[BLOCK] $agentPinBlockReason"
+    }
+    Write-ModelDriftWarn
+    Write-AgentPinAdvisory
+    exit 3
 }
 
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
@@ -622,7 +798,7 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
         } else {
             $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
                 elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
-                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+                else { "owner heartbeat is idle-stale ($([Math]::Round([double]$hbAgeMin,2))m since last harness write > ${OwnerTtlMinutes}m idle TTL)" }
             $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }
@@ -630,7 +806,12 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
     $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
-    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
+    # T1028 / #991 + T1192/D5 (#1208): the stand-down message carries the
+    # zero-token-idle rule so the mechanical verdict itself enforces the owner
+    # directive (2026-12-30): the lease is an IDLE TTL - an idle holder's lease
+    # auto-expires after the window, so no release announcement is required; a
+    # LIVE lease is still never force-handed off (D-248).
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle (no re-poll, no dispatches; DECISION-REQUIRED). The board lease is an idle TTL: it expires ${OwnerTtlMinutes}m after the holder's last board write, so an idle holder's lease auto-expires and the next mutation auto-acquires - no release announcement is required. A LIVE lease is never force-handed off (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
     if ($Json) {
         [ordered]@{
             verdict             = 'OWNER-CONFLICT'
@@ -651,6 +832,7 @@ if ($null -ne $ownerConflict) {
         "[OWNER-CONFLICT] $ownerReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 2
 }
 if ($null -ne $ownerNoOwner) {
@@ -675,9 +857,11 @@ if ($null -ne $ownerNoOwner) {
         "[NO-OWNER] $ownerReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 2
 }
-# D-238 / T394: deterministic, task-agnostic always-GO short-circuit.
+# D-238 / T394: deterministic, task-agnostic always-GO short-circuit, scoped
+# to deterministic-test dispatches (2026-12-27 owner decision, T949/#876).
 # Evaluated BEFORE any dot-sourcing, CIM/host probing, baseline/queue reads,
 # or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
 # tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
@@ -692,7 +876,7 @@ if (Test-Path -LiteralPath $exemptPolicyPath) {
     } catch { $exemptPolicyOn = $false }
 }
 if ($DispatchExempt -or $exemptPolicyOn) {
-    $exemptReason = 'dispatch-exempt: D-236 remote inference (host load ignored; task-agnostic)'
+    $exemptReason = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap 20 via agent-budget; 2026-12-27 policy; host load ignored)'
     if ($Json) {
         [ordered]@{
             verdict             = 'GO'
@@ -712,6 +896,7 @@ if ($DispatchExempt -or $exemptPolicyOn) {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 0
 }
 
@@ -755,6 +940,7 @@ if ($turboPolicyOn) {
         "[GO] TURBO cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $turboReason"
     }
     Write-ModelDriftWarn
+    Write-AgentPinAdvisory
     exit 0
 }
 
@@ -793,6 +979,22 @@ function ConvertFrom-GateMetadataArg {
     $t = $Text.Trim()
     if (Test-Path -LiteralPath $t -PathType Leaf) { return (Get-Content -LiteralPath $t -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) }
     return ($t | ConvertFrom-Json -ErrorAction Stop)
+}
+function Test-DispatchRemoteRoutingText {
+    # T1176: deterministic remote-routing evidence for -RemoteWave. True only when
+    # the text names a remote provider/category/locality and carries NO local/GPU
+    # model token (local tokens always win -> false, fail closed). Same provider
+    # vocabulary as the T947 task-weight classifier.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.Trim().ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)') { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident') -contains $s) { return $false }
+    if (@('remote', 'cloud', 'api', 'hosted', 'free', 'cheap', 'paid') -contains $s) { return $true }
+    foreach ($prov in @('opencode-go', 'commandcode', 'vercel', 'deepseek', 'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'groq', 'mistral', 'fireworks', 'together', 'xai')) {
+        if ($s -match ('(^|[\s/:#])' + [regex]::Escape($prov) + '([/\s:#]|$)')) { return $true }
+    }
+    return $false
 }
 $taskMetadataObj = $null
 if ($TaskJson) {
@@ -974,6 +1176,96 @@ if (($dequeueMode -or $queueStatusMode) -and @($queueState.Tickets).Count -gt 0)
 }
 if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('standard') }
 
+# =========================================================================
+# T1176: deterministic -RemoteWave admission for remote/vercel-routed
+# lightweight waves. -RemoteWave declares the wave is remote-routed lightweight
+# work (remote/vercel inference, no local build/GUI/GPU work). Applied ONLY
+# when every signal agrees: no heavy child kind, no local/GPU flag or heavy/
+# local task weight, and remote-routing evidence (light task weight, or a
+# remote provider/category/locality in the locality inputs). When applied the
+# gate uses the fast-preset limits (same values as dispatch-gate-fast.ps1) and
+# the light-class path, so a 40-way fan-out (MaxParallel=40) is not capped at
+# MaxWaveProcs 6/12, ratio 3.5 threads/CPU, sustained or cooldown HOLDs. The
+# light-class emergency backstops stay armed (memory thrash, extreme CPU >=
+# LightExtremeCpuPercent, free-RAM floor). FAIL CLOSED: anything else leaves
+# -RemoteWave INERT and the legacy host-load safety applies unchanged.
+# =========================================================================
+$remoteWaveApplied = $false
+$remoteWaveReason = ''
+if ($RemoteWave) {
+    $rwBlock = ''
+    # 1) heavy child kind never gets the remote-wave path.
+    foreach ($k in @($gateChildKind)) {
+        $kk = ([string]$k).Trim().ToLowerInvariant()
+        if (-not $kk -or $kk -eq 'light' -or $kk -eq 'standard') { continue }
+        if ($kk -match '^\d+$') {
+            if ([int]$kk -ge 8) { $rwBlock = "heavy child kind '$kk' (>= 8 threads)"; break }
+            continue
+        }
+        if (@('godot', 'harness', 'serve', 'heavy', 'localmodel', 'local-model', 'gpu', 'gpu-local', 'local') -contains $kk) { $rwBlock = "heavy child kind '$kk'"; break }
+        $kp = Get-DispatchChildCostProfile -ChildKind @($k)
+        if ($kp.CostClass -eq 'heavy' -or [int]$kp.Threads -ge 8) { $rwBlock = "heavy child kind '$kk'"; break }
+    }
+    # 2) local/GPU model flags and heavy/local task weight keep legacy safety.
+    if (-not $rwBlock -and ($LocalModel -or $GpuLocal -or $ResidentConflict)) { $rwBlock = 'local/GPU model flag set' }
+    if (-not $rwBlock -and ($taskWeight.class -eq 'heavy' -or [bool]$taskWeight.gpuLocal -or [bool]$taskWeight.localModel)) {
+        $rwBlock = "task weight is $($taskWeight.class)$(if ([bool]$taskWeight.localModel) { '/local-model' } else { '' })"
+    }
+    # 3) remote-routing evidence: light weight, or remote provider/locality text.
+    $rwEvidence = ''
+    if (-not $rwBlock) {
+        if ($taskWeight.class -eq 'light') {
+            $rwEvidence = 'task weight light'
+        } else {
+            $rwTexts = @([string]$SelectedModel, [string]$ModelProvider, [string]$SelectedCategory, [string]$Locality, [string]$RequestedModel, [string]$RequestedProvider)
+            if ($null -ne $modelLocalityObj) {
+                foreach ($rn in @('selected_model', 'model', 'requested_model', 'requestedModel', 'provider', 'selected_provider', 'selected_category', 'category', 'locality', 'modelLocality', 'localityKind')) {
+                    $rv = Get-DispatchWeightField $modelLocalityObj @($rn)
+                    if ($null -ne $rv -and -not [string]::IsNullOrWhiteSpace([string]$rv)) { $rwTexts += [string]$rv }
+                }
+            }
+            foreach ($rt in $rwTexts) {
+                if (Test-DispatchRemoteRoutingText $rt) { $rwEvidence = "remote-routing '$($rt.Trim())'"; break }
+            }
+            if (-not $rwEvidence) { $rwBlock = 'no remote-routing evidence (standard/unknown locality)' }
+        }
+    }
+    if (-not $rwBlock) {
+        $remoteWaveApplied = $true
+        $remoteWaveReason = "remote/vercel-routed lightweight wave ($rwEvidence): fast-preset eligible"
+    } else {
+        $remoteWaveReason = "ineligible: $rwBlock; legacy host-load safety retained"
+    }
+}
+
+# Effective thresholds: explicit caller parameters always win; with an applied
+# -RemoteWave the fast-preset values (dispatch-gate-fast.ps1) fill the rest.
+$effectiveMaxLoadPercent = $MaxLoadPercent
+$effectiveMaxWaveProcs = $MaxWaveProcs
+$effectiveStaggerSec = $StaggerSec
+$effectiveHoldDelaySec = $HoldDelaySec
+$effectiveRampWindowSec = $RampWindowSec
+$effectiveRampCpuDelta = $RampCpuDelta
+$effectiveRampThreadsDelta = $RampThreadsDelta
+$effectiveTaskWeight = $taskWeight
+if ($remoteWaveApplied) {
+    if (-not $PSBoundParameters.ContainsKey('MaxLoadPercent')) { $effectiveMaxLoadPercent = 95 }
+    if (-not $PSBoundParameters.ContainsKey('MaxWaveProcs')) { $effectiveMaxWaveProcs = [Math]::Max(1, $RemoteWaveMaxWaveProcs) }
+    if (-not $PSBoundParameters.ContainsKey('StaggerSec')) { $effectiveStaggerSec = 2 }
+    if (-not $PSBoundParameters.ContainsKey('HoldDelaySec')) { $effectiveHoldDelaySec = 8 }
+    if (-not $PSBoundParameters.ContainsKey('RampWindowSec')) { $effectiveRampWindowSec = 45 }
+    if (-not $PSBoundParameters.ContainsKey('RampCpuDelta')) { $effectiveRampCpuDelta = 25 }
+    if (-not $PSBoundParameters.ContainsKey('RampThreadsDelta')) { $effectiveRampThreadsDelta = 40 }
+    $effectiveTaskWeight = [pscustomobject][ordered]@{
+        class               = 'light'
+        predictedCpuThreads = 2
+        predictedRamMB      = 128
+        gpuLocal            = $false
+        localModel          = $false
+        source              = "$($taskWeight.source); remoteWave=fast-preset(light)"
+    }
+}
+
 $baseline = Read-DispatchBaseline -Path $BaselinePath
 
 # Live probes are skipped only for the samples supplied as overrides / snapshot.
@@ -1109,15 +1401,15 @@ if ($RefreshBaseline) {
 
 if ($Lightweight -and $ChildKind -and (($ChildKind -join ',') -ne 'light')) { throw '-Lightweight requires -ChildKind light (no heavy-child exemption)' }
 $decision = Invoke-DispatchThrottleDecision -CpuPercent $cpu -WaveProcs $waveCount -WaveThreads $waveThreads `
-    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $MaxLoadPercent -MaxWaveProcs $MaxWaveProcs `
-    -StaggerSec $StaggerSec -HoldDelaySec $HoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $RampWindowSec `
-    -RampCpuDelta $RampCpuDelta -RampThreadsDelta $RampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
+    -LogicalCpus $cores -ChildKind $gateChildKind -MaxLoadPercent $effectiveMaxLoadPercent -MaxWaveProcs $effectiveMaxWaveProcs `
+    -StaggerSec $effectiveStaggerSec -HoldDelaySec $effectiveHoldDelaySec -Lightweight:$Lightweight -DispatchExempt:$DispatchExempt -RampWindowSec $effectiveRampWindowSec `
+    -RampCpuDelta $effectiveRampCpuDelta -RampThreadsDelta $effectiveRampThreadsDelta -StatePath $StatePath -Now $nowT -NoRecord:$NoRecord `
     -PagesInputPerSec $pagesIn -AvailableMB $availMB -TotalMB $totalMB -MemoryCompressionMB $compMB `
     -ThrashPageInPerSec $ThrashPageInPerSec -ThrashFreePercent $ThrashFreePercent -ThrashFreeMB $ThrashFreeMB `
     -ThrashCompressionMB $ThrashCompressionMB -ThrashHoldDelaySec $ThrashHoldDelaySec `
     -SustainedSamples $SustainedSamples -SustainedCpuPercent $SustainedCpuPercent -SustainedWindowSec $SustainedWindowSec `
     -MaxThreadsPerCpu $MaxThreadsPerCpu -SustainedHoldDelaySec $SustainedHoldDelaySec -RatioHoldDelaySec $RatioHoldDelaySec `
-    -TaskWeight $taskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
+    -TaskWeight $effectiveTaskWeight -ReservationId $ReservationId -ReservationTtlSec $ReservationTtlSec `
     -HeavyReserveRamMB $HeavyReserveRamMB -HeavyThreadFactor $HeavyThreadFactor -HeavyThreadHardFactor $HeavyThreadHardFactor `
     -LightExtremeCpuPercent $LightExtremeCpuPercent -LightSafetyFreeMB $LightSafetyFreeMB -LightSafetyFreePercent $LightSafetyFreePercent `
     -LightStaggerSec $LightStaggerSec -LockTimeoutMs $LockTimeoutMs
@@ -1151,6 +1443,18 @@ $result = [ordered]@{
     predictedRamMB        = $decision.PredictedRamMB
     gpuLocal              = [bool]$decision.GpuLocal
     taskWeightSource      = $decision.TaskWeightSource
+    remoteWave            = [bool]$RemoteWave
+    remoteWaveApplied     = [bool]$remoteWaveApplied
+    remoteWaveReason      = $remoteWaveReason
+    thresholds            = [ordered]@{
+        maxLoadPercent   = [int]$effectiveMaxLoadPercent
+        maxWaveProcs     = [int]$effectiveMaxWaveProcs
+        staggerSec       = [int]$effectiveStaggerSec
+        holdDelaySec     = [int]$effectiveHoldDelaySec
+        rampWindowSec    = [int]$effectiveRampWindowSec
+        rampCpuDelta     = [int]$effectiveRampCpuDelta
+        rampThreadsDelta = [int]$effectiveRampThreadsDelta
+    }
     reservationId         = $decision.ReservationId
     reservationExpiresAt  = $decision.ReservationExpiresAt
     activeHeavyReservations = $decision.ActiveHeavyReservations
@@ -1177,6 +1481,8 @@ $result = [ordered]@{
     stateWriteError       = $decision.StateWriteError
     reason                = $decision.Reason
     modelDriftWarn        = $script:modelDriftWarn
+    agentPinStatus        = $(if ($script:agentPinAdvisory) { 'ADVISORY' } else { 'PASS' })
+    agentPinAdvisory      = $script:agentPinAdvisory
     topWave               = @($topWave)
 }
 
@@ -1318,6 +1624,7 @@ elseif ($Enqueue) {
 }
 
 Write-ModelDriftWarn
+Write-AgentPinAdvisory
 
 if ($Json) {
     $jsonText = ConvertTo-DispatchCanonicalJson -Object $result -Depth 6

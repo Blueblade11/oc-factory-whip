@@ -65,6 +65,17 @@ Never bypass the gate with `-DispatchExempt` or `-MaxWaveProcs` overrides to
 force a dispatch: the exempt wrapper is scoped to deterministic test dispatches
 (D-238) and `tools/dispatch-exempt.json` stays `false` by policy.
 
+## OWNER-CONFLICT holds are not a sustained-HOLD pathology (T1028 / #991)
+
+Fix 4 above applies to resource-saturation HOLDs only. When the gate returns
+`OWNER-CONFLICT` (exit 2) because a different live session owns the board
+lease, the waiting session must NOT escalate, re-poll in-turn, or re-acquire:
+go **zero-token idle** until wake-up — the holder's explicit release
+announcement OR the lease's idle expiry (an idle holder's lease auto-expires;
+D-248: never take over a live lease). The wait runs through
+`tools/dispatch-gate-watch.ps1 -Once` / a `type: shell` automation so no LLM
+turns are spent. See `docs/workflow/harness-owner-lease.md`.
+
 ## Standard companion: atomic drain-waiter
 
 Poll the gate, and on GO run `-Dequeue` **in the same script**, verify the

@@ -38,8 +38,24 @@ param(
     # Script-mode only: extra {{VAR}} overrides.
     [hashtable]$RenderVar = @{},
     # Script-mode only: legacy placeholder aliases.
-    [hashtable]$RenderLegacyAliases = @{}
+    [hashtable]$RenderLegacyAliases = @{},
+    # Script-mode only: worker cooldown registry for the pin cooldown gate
+    # (T1147 / #1274). Empty => canonical <repo>/orchestration/state/
+    # worker-model-cooldown.json. Tests pass a fixture registry.
+    [string]$CooldownRegistryPath = ''
 )
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed on the
+# script-mode write path (the renderer cannot prove its pinned targets are
+# cooldown-safe). Dot-source-only consumers (library use) are unaffected.
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot 'model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 # ---------------------------------------------------------------------------
 # Object helpers - one shape for JSON objects regardless of how they were built
@@ -703,6 +719,38 @@ function Convert-TemplateToConfig {
 if ($MyInvocation.InvocationName -ne '.') {
     if ([string]::IsNullOrWhiteSpace($RenderProfile)) {
         throw 'profile render: no host profile provided - pass -RenderProfile <host-profile.json>. Host identity enters only via a host profile, live user config, or an explicitly installed adapter; shipped defaults are provider-neutral.'
+    }
+    # Cooldown gate (T1147 / #1274): never render a config that pins a
+    # cooling/exhausted model (the dispatch pin guard would reject it later).
+    # Skip = WARN + exit 0 (deliberate no-op; nothing is written). Unreadable
+    # registry or missing helper refuses the render (fail closed, throw).
+    if ($script:CooldownGateLoadError) { throw "profile render: cooldown gate unavailable - refusing to render: $($script:CooldownGateLoadError)" }
+    $profilePins = @()
+    try {
+        $profileDoc = Read-JsonDocument -Path $RenderProfile
+        $topModel = Get-ObjectMember $profileDoc 'model'
+        if (($topModel -is [string]) -and $topModel -and ($topModel -ne '@none') -and $topModel.Contains('/')) { $profilePins += [string]$topModel }
+        $profileAgents = Get-ObjectMember $profileDoc 'agents'
+        if ($profileAgents -and ((Get-ValueKind $profileAgents) -eq 'object')) {
+            # Shape-aware iteration: Read-JsonDocument yields ordered dictionaries,
+            # whose .PSObject.Properties are metadata (Keys/Values/Count), not entries.
+            foreach ($agentName in (Get-ObjectMemberNames $profileAgents)) {
+                $agentModel = Get-ObjectMember (Get-ObjectMember $profileAgents $agentName) 'model'
+                if (($agentModel -is [string]) -and $agentModel -and ($agentModel -ne '@none') -and $agentModel.Contains('/')) { $profilePins += [string]$agentModel }
+            }
+        }
+    }
+    catch {
+        # Profile unreadable/unparseable: the renderer fails closed on it a
+        # few lines below; do not double-report here.
+    }
+    foreach ($pin in $profilePins) {
+        $pinGate = Invoke-PinCooldownGate -Model $pin -RegistryPath $CooldownRegistryPath -ToolName 'profile-render'
+        if ($pinGate.Action -eq 'refuse') { throw $pinGate.Message }
+        if ($pinGate.Action -eq 'skip') {
+            Write-Warning "[profile-render] WARN: $($pinGate.Message)"
+            exit 0
+        }
     }
     $baseDoc = $null
     if ($RenderBaseConfigPath) { $baseDoc = Read-JsonDocument -Path $RenderBaseConfigPath }
