@@ -456,10 +456,14 @@ Gate 'G6 protection' $protOk $protDetail
 # --- G3/G7: diff-scope containment + human-approval path whitelist ----------------------
 $paths = @($prData.files.nodes | ForEach-Object { $_.path } | Where-Object { $_ })
 $filesTotal = $paths.Count
-if ($prData.files -and $prData.files.PSObject.Properties['totalCount'] -and $null -ne $prData.files.totalCount) {
+$filesHasTotal = ($prData.files -and $prData.files.PSObject.Properties['totalCount'] -and $null -ne $prData.files.totalCount)
+if ($filesHasTotal) {
     $filesTotal = [int]$prData.files.totalCount
 }
-$filesTruncated = ($filesTotal -gt $paths.Count)
+# Fail closed on truncation: prefer totalCount (live GitHub GraphQL always returns it);
+# when totalCount is absent (older/partial responses), keep the T1084 heuristic that a
+# full first page of 100 nodes means the list may be truncated.
+$filesTruncated = ($filesTotal -gt $paths.Count) -or ((-not $filesHasTotal) -and ($paths.Count -ge 100))
 if ($filesTruncated) { Write-Host "WARN  G3/G7 - file list truncated ($($paths.Count)/$filesTotal)" }
 
 if ($ExpectedFiles) {

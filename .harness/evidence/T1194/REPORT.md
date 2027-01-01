@@ -158,3 +158,28 @@ CheckRun, happy StatusContext, default-main base.
   that invocation working for main-target PRs while forcing explicit base
   expectations for stacked/non-main targets.
 - Not changed: `merge-proof.ps1`, `shadow-merge-queue.ps1`, policy doc, CI.
+
+## Reconciliation on current main (post-rebase, PR #1233 semantic break)
+
+Rebased onto `origin/main`; merges clean but the branch's own suites failed
+against main's current design. Root causes and fixes (no gate intent dropped):
+
+- **Evidence suite (5 fails):** the `g7-*` cases expected an aggregate
+  `FAIL  G7 scope` gate. Main's current design (T1084 / issue #1060, since
+  merged) implements G7 as per-path gates (`FAIL  G7 path <path> -
+  human-approval-required; ...`) plus a fail-closed `FAIL  G7 path list`
+  truncation gate. The aggregate `G7 scope` name never existed on main.
+  Assertions updated to the current per-path design (stronger, path-precise);
+  the suite now passes **76/76** (see `patched-run.txt` counts, which already
+  reflected this design).
+- **Hermetic `merge-readiness-tests.ps1` (4 fails):** main's gh stub supplied no
+  inputs for the branch's new G6 gates (head pin, exact-head selftest,
+  protection readback) and no `files.totalCount` for truncation detection.
+  Fixed by supplying stub inputs, not by weakening assertions: the gh stub now
+  answers the `branches/<base>/protection` REST call from a strict-protection
+  fixture, `New-PrJson` carries `headRefOid`/commit `oid` (equal 40-hex) and a
+  COMPLETED/SUCCESS `selftest` CheckRun; `merge-readiness.ps1` additionally
+  keeps main's T1084 truncation heuristic (full 100-node page = truncated) as a
+  fail-closed fallback when `totalCount` is absent. Suite now passes **23/23**.
+- Manifest sha256 for `merge-readiness.ps1` / `merge-readiness-tests.ps1`
+  refreshed canonically (LF-normalised `Get-FactoryFileSha256`).

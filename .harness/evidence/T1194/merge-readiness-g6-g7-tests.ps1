@@ -250,13 +250,16 @@ Test-Case -Name 'g4-unresolved-thread' -ExpectPass $false -Scenario @{ ThreadsTo
 Test-Case -Name 'g4-threads-truncated' -ExpectPass $false -Scenario @{ ThreadsTotal = 101; ThreadsShown = 100; Unresolved = 0 } -ExpectOut 'FAIL  G4 threads resolved'
 
 # --- G7 human-approval path whitelist
-Test-Case -Name 'g7-github-workflow' -ExpectPass $false -Scenario @{ Files = @('.github/workflows/ci.yml') } -ExpectedFiles '.github/workflows/ci.yml' -ExpectOut 'FAIL  G7 scope'
-Test-Case -Name 'g7-bootstrap' -ExpectPass $false -Scenario @{ Files = @('tools/bootstrap.ps1') } -ExpectedFiles 'tools/bootstrap.ps1' -ExpectOut 'FAIL  G7 scope'
-Test-Case -Name 'g7-agents' -ExpectPass $false -Scenario @{ Files = @('agents/x.md') } -ExpectedFiles 'agents/x.md' -ExpectOut 'FAIL  G7 scope'
-Test-Case -Name 'g7-config-template' -ExpectPass $false -Scenario @{ Files = @('config/opencode.json.template') } -ExpectedFiles 'config/opencode.json.template' -ExpectOut 'FAIL  G7 scope'
+# Current design (T1084, main): G7 emits a per-path gate `G7 path <path>` (or the
+# fail-closed `G7 path list` gate on truncation), not a single aggregate `G7 scope`
+# gate. Assertions target the per-path FAIL lines.
+Test-Case -Name 'g7-github-workflow' -ExpectPass $false -Scenario @{ Files = @('.github/workflows/ci.yml') } -ExpectedFiles '.github/workflows/ci.yml' -ExpectOut 'FAIL  G7 path .github/workflows/ci.yml - human-approval-required'
+Test-Case -Name 'g7-bootstrap' -ExpectPass $false -Scenario @{ Files = @('tools/bootstrap.ps1') } -ExpectedFiles 'tools/bootstrap.ps1' -ExpectOut 'FAIL  G7 path tools/bootstrap.ps1 - human-approval-required'
+Test-Case -Name 'g7-agents' -ExpectPass $false -Scenario @{ Files = @('agents/x.md') } -ExpectedFiles 'agents/x.md' -ExpectOut 'FAIL  G7 path agents/x.md - human-approval-required'
+Test-Case -Name 'g7-config-template' -ExpectPass $false -Scenario @{ Files = @('config/opencode.json.template') } -ExpectedFiles 'config/opencode.json.template' -ExpectOut 'FAIL  G7 path config/opencode.json.template - human-approval-required'
 Test-Case -Name 'g7-files-truncated' -ExpectPass $false -Scenario @{
     Files = @(1..100 | ForEach-Object { "docs/f$_.md" }); FilesTotal = 101
-} -ExpectedFiles (@(1..100 | ForEach-Object { "docs/f$_.md" }) -join ',') -ExpectOut 'FAIL  G7 scope'
+} -ExpectedFiles (@(1..100 | ForEach-Object { "docs/f$_.md" }) -join ',') -ExpectOut 'FAIL  G7 path list - PR file list truncated at 100'
 
 # --- G3 containment (unchanged behavior + fail closed on truncation)
 Test-Case -Name 'g3-outside-scope' -ExpectPass $false -Scenario @{ Files = @('docs/a.md', 'docs/b.md') } -ExpectedFiles 'docs/a.md' -ExpectOut 'FAIL  G3 scope'
