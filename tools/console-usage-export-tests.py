@@ -183,7 +183,7 @@ def main():
             check("empty" in str(e).lower(), "empty body classified")
 
         def ok_json(*a, **k):
-            return FakeResp(json.dumps({"rows": [{"date": "2026-12-21", "model": "opencode-go/beam-contributor", "cost": 1.23, "inputTokens": 100, "outputTokens": 20, "requests": 2}]}).encode("utf-8"), "application/json")
+            return FakeResp(json.dumps({"rows": [{"date": "2026-12-21", "model": "opencode-go/demo-model-a", "cost": 1.23, "inputTokens": 100, "outputTokens": 20, "requests": 2}]}).encode("utf-8"), "application/json")
         urllib.request.urlopen = ok_json
         payload = mod.fetch_export("https://opencode.ai/console/api/v2/usage/export?range=7d", secret)
         check(isinstance(payload, dict) and "rows" in payload, "fetch_export parses JSON")
@@ -192,17 +192,17 @@ def main():
 
     # 5. normalize + mapping + billing boundary
     records = mod.normalize_records({"rows": [
-        {"date": "2026-12-21", "model": "opencode-go/beam-contributor", "cost": 1.23, "inputTokens": 100, "outputTokens": 20, "requests": 2},
-        {"day": "2026-12-20", "provider": "opencode-go", "model": "hy4-flash", "usd": 0.5, "total_tokens": 999},
+        {"date": "2026-12-21", "model": "opencode-go/demo-model-a", "cost": 1.23, "inputTokens": 100, "outputTokens": 20, "requests": 2},
+        {"day": "2026-12-20", "provider": "opencode-go", "model": "demo-model-b", "usd": 0.5, "total_tokens": 999},
     ]})
     check(len(records) == 2, "normalize_records count")
-    check(records[0]["provider"] == "opencode-go" and records[0]["model"] == "beam-contributor", "normalize splits provider/model")
+    check(records[0]["provider"] == "opencode-go" and records[0]["model"] == "demo-model-a", "normalize splits provider/model")
     check(records[0]["day"] == "2026-12-21" and records[0]["cost_usd"] == 1.23, "normalize fields")
     check(records[1]["provider"] == "opencode-go" and records[1]["day"] == "2026-12-20", "normalize explicit provider/day")
 
     local = {
         "aggregates": [
-            {"day": "2026-12-21", "provider": "opencode-go", "model": "beam-contributor", "requests": 5,
+            {"day": "2026-12-21", "provider": "opencode-go", "model": "demo-model-a", "requests": 5,
              "input_tokens": 1000, "output_tokens": 200, "reasoning_tokens": 0,
              "cache_read_tokens": 0, "cache_write_tokens": 0, "total_tokens": 1200,
              "reported_cost_usd": 0.0, "local_cost_known": False},
@@ -214,7 +214,7 @@ def main():
     m0 = mapping["mapped_records"][0]
     check(m0["match_quality"] == "day_provider_model", "mapping quality")
     check(m0["local"]["total_tokens"] == 1200, "mapping carries local tokens")
-    check(m0["billing_boundary_note"] is not None and "authoritative billing source" in m0["billing_boundary_note"], "billing boundary note present for opencode-go")
+    check(m0["billing_boundary_note"] is not None and "authoritative billing source" in m0["billing_boundary_note"], "billing boundary note present for provider")
     check(mapping["billing_boundary"]["gateway_console_export_authoritative_for_billing"] is True, "boundary marks gateway authoritative")
     check(mapping["billing_boundary"]["opencode_go_local_cost_authoritative"] is False, "boundary marks local non-authoritative")
 
@@ -245,7 +245,7 @@ def main():
     try:
         export_path = os.path.join(tmp, "export.json")
         with open(export_path, "w", encoding="utf-8") as f:
-            json.dump({"rows": [{"date": "2026-12-21", "model": "opencode-go/beam-contributor", "cost": 2.0, "inputTokens": 10, "outputTokens": 5}]}, f)
+            json.dump({"rows": [{"date": "2026-12-21", "model": "opencode-go/demo-model-a", "cost": 2.0, "inputTokens": 10, "outputTokens": 5}]}, f)
         # build tiny sqlite DB
         db = os.path.join(tmp, "opencode.db")
         import sqlite3
@@ -253,7 +253,7 @@ def main():
         con.execute("create table session_message (id text primary key, session_id text, time_created integer, type text, data text)")
         msg = {
             "time": {"created": 1766275200000},  # 2026-12-21 UTC
-            "model": {"providerID": "opencode-go", "id": "beam-contributor"},
+            "model": {"providerID": "opencode-go", "id": "demo-model-a"},
             "tokens": {"input": 10, "output": 5, "reasoning": 1, "cache": {"read": 100, "write": 0}},
             "cost": 0.0,
         }

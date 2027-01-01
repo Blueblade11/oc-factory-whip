@@ -1,0 +1,194 @@
+ACTIVE: 4
+KEPT: 70
+ORPHANED: 146
+
+-- local-only / non-worktree-* branch worktrees: 13
+  feat/T329-dispatch-gate | F:/Opencode Projects/oc-factory-whip
+  fix/issue293-start-proxy-pwsh7 | F:/Opencode Projects/oc-factory-whip-wt-293
+  docs/d248-lease-handover-proc | F:/Opencode Projects/oc-factory-whip.worktrees/docs-d248-lease
+  doc/T372 | F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t372
+  doc/T385-dep-graph | F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t385
+  doc/T386 | F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t386
+  doc/T406-hung-worker | F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t406
+  doc/T413 | F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t413
+  integration/batch-20261230 | F:/Opencode Projects/oc-factory-whip.worktrees/general-0ex3mz
+  task/T583-t345-recovery | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ad5m49
+  fix-t1129-manifest | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-kbjf5w
+  integration/factory-tools-cluster | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wnh5j9
+  verify-t1129 | F:/Opencode Projects/oc-factory-whip.worktrees/verify-t1129
+
+-- duplicate branch registrations: 0
+
+-- weird worktree metadata entries: 5
+  C:/Users/Blu/AppData/Local/Temp/t986-verify-scratch | head=a0194bf955edec528fa86c42d830a35ba93c0ccd | branch= | detached=True
+  F:/Opencode Projects/oc-factory-whip/.git/worktrees/t242-merge | head=0000000000000000000000000000000000000000 | branch= | detached=False
+  F:/Opencode Projects/oc-factory-whip.worktrees/origin-main | head=ec7fcfd8483275026c7c63954f86c08ea46302ec | branch= | detached=True
+  F:/Opencode Projects/oc-factory-whip.worktrees/origin-main/origin/worktree-implementer-abzyb0 | head=6f374737ffa4a57d4b705cf30596fef54d7c4897 | branch= | detached=True
+  F:/Opencode Projects/oc-factory-whip.worktrees/verifier-t1130 | head=f8a1fc35f87a16859fa466957a86e2574979bb4e | branch= | detached=True
+
+-- locked worktrees: 31
+  worktree-general-0dmrf0 | opencode-worktrees:ses_d33d3b58effe9iRcuHdDjpc9x7 | F:/Opencode Projects/oc-factory-whip.worktrees/general-0dmrf0
+  worktree-implementer-1oksep | opencode-worktrees:ses_d33c47c3cffey0j4Vk7R3wjGsW | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1oksep
+  worktree-implementer-21dqj1 | opencode-worktrees:ses_d3467c3f7ffeHfb5RIWiCpdwAZ | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-21dqj1
+  worktree-implementer-22bxjh | opencode-worktrees:ses_d33c47cc7ffeK1yk0my7FCiO4r | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-22bxjh
+  worktree-implementer-3e2m67 | opencode-worktrees:ses_d3467c5a5ffeitX1w9SYc7pdmv | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3e2m67
+  worktree-implementer-3zcxhi | opencode-worktrees:ses_d33bc2e31ffeefOyGSHpiEk9sb | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3zcxhi
+  worktree-implementer-55xoz5 | opencode-worktrees:ses_d33c364c3ffeghBEr1QfvnbHJ3 | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-55xoz5
+  worktree-implementer-64k9lg | opencode-worktrees:ses_d33c47b9dffeB3Tz4WcrZJr1tA | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-64k9lg
+  worktree-implementer-890qd8 | opencode-worktrees:ses_d33c47b87ffemuQk2MemnEfUKO | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-890qd8
+  worktree-implementer-93i9g8 | opencode-worktrees:ses_d33bb14bcffeHzDYLa4iQyv5tD | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-93i9g8
+  worktree-implementer-9ms7xt | opencode-worktrees:ses_d33bc3108ffeGnakRkFekYZoY0 | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9ms7xt
+  worktree-implementer-9s8dai | opencode-worktrees:ses_d37ae6670ffei0a11I1P8ch7uM | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9s8dai
+  worktree-implementer-adb9i7 | opencode-worktrees:ses_d37ae6683ffeSpO4jNj2TLLifR | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-adb9i7
+  worktree-implementer-apxk9l | opencode-worktrees:ses_d33bc312dffeodYDKKAdnJgkNH | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-apxk9l
+  worktree-implementer-cklojp | opencode-worktrees:ses_d3467c33cffeImMRUJmLoKsHAN | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cklojp
+  worktree-implementer-dvt6o1 | opencode-worktrees:ses_d33bc3109ffeQItRRlWib7ziED | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dvt6o1
+  worktree-implementer-jlftqs | opencode-worktrees:ses_d33c47cbfffeHvgCgw07u7lv1i | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jlftqs
+  worktree-implementer-mlan5g | opencode-worktrees:ses_d33c363d3ffe9qljXyKLETh5pZ | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mlan5g
+  worktree-implementer-mp37ee | opencode-worktrees:ses_d33bc3561ffeEZIM7C8b75sSAY | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mp37ee
+  worktree-implementer-n43acw | opencode-worktrees:ses_d33bc3197ffeWsFDLNLT6xVcUN | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-n43acw
+  worktree-implementer-pnpbmu | opencode-worktrees:ses_d33bb1091ffe2q6c6JHdjobBrk | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pnpbmu
+  worktree-implementer-r2xhvm | opencode-worktrees:ses_d33bb0ae8ffe5kZca44quU89eb | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-r2xhvm
+  worktree-implementer-rcl6gi | opencode-worktrees:ses_d33c47c14ffegk7zr54QoSuDy6 | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rcl6gi
+  worktree-implementer-rln47j | opencode-worktrees:ses_d33c47b9cffdcq3MoPcvenJzub | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rln47j
+  worktree-implementer-t5qgyr | opencode-worktrees:ses_d33c363bdffdNUt81U0FOAUe3S | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t5qgyr
+  worktree-implementer-tnkrw6 | opencode-worktrees:ses_d33bc3240ffeMGa3uFDK9O56s5 | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tnkrw6
+  worktree-implementer-v3bi5w | opencode-worktrees:ses_d3469240bffeYAEwlq0hKVL38t | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-v3bi5w
+  worktree-implementer-x2i1ey | opencode-worktrees:ses_d3467c33cffdFPZ0mHtRdpEynF | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-x2i1ey
+  worktree-implementer-xn5ktx | opencode-worktrees:ses_d33c47b9cffcV995WyY4aLAhGR | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xn5ktx
+  worktree-implementer-z1fbqf | opencode-worktrees:ses_d33c7ee08ffeJAhQPek8oHTOWj | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-z1fbqf
+  worktree-implementer-zb5i55 | opencode-worktrees:ses_d33bc312cffeIIka9PfKX8jr3d | F:/Opencode Projects/oc-factory-whip.worktrees/implementer-zb5i55
+
+-- other worktree-* branches on origin but missing local branch ref:
+worktree-ci-flake-788
+worktree-general-7s8m3e
+worktree-general-gaqkv3
+worktree-general-jakdzy
+worktree-implementer-031e1i
+worktree-implementer-0d3pqy
+worktree-implementer-0kmdyt
+worktree-implementer-0wfiyg
+worktree-implementer-1d9qx8
+worktree-implementer-2535pf
+worktree-implementer-2z7olm
+worktree-implementer-30cwoj
+worktree-implementer-387xyp
+worktree-implementer-3k6vnz
+worktree-implementer-3rdocb
+worktree-implementer-43mdcy
+worktree-implementer-6fonfz
+worktree-implementer-6iuu2i
+worktree-implementer-6qn7x4
+worktree-implementer-6qnk7o
+worktree-implementer-7q7vol
+worktree-implementer-7wl7p9
+worktree-implementer-8v92q9
+worktree-implementer-90pwfc
+worktree-implementer-91hb09
+worktree-implementer-995twq
+worktree-implementer-9m898s
+worktree-implementer-9os8ew
+worktree-implementer-abzyb0
+worktree-implementer-afezv8
+worktree-implementer-ayngrb
+worktree-implementer-bjx3xf
+worktree-implementer-c0kdfo
+worktree-implementer-c9kjuz
+worktree-implementer-ce2zfq
+worktree-implementer-ctp998
+worktree-implementer-dkrpyq
+worktree-implementer-dp8whd
+worktree-implementer-e8de1j
+worktree-implementer-eowufi
+worktree-implementer-epzz2l
+worktree-implementer-f0nn1x
+worktree-implementer-f6h3fs
+worktree-implementer-f7c6gn
+worktree-implementer-f7cvd6
+worktree-implementer-fjzxr0
+worktree-implementer-fwgzq5
+worktree-implementer-g26ri1
+worktree-implementer-g4e22y
+worktree-implementer-g5eg25
+worktree-implementer-gepyzr
+worktree-implementer-gt17fy
+worktree-implementer-h2rbex
+worktree-implementer-hv3mue
+worktree-implementer-i2huw3
+worktree-implementer-ih0wyz
+worktree-implementer-infows
+worktree-implementer-iuxsbg
+worktree-implementer-iwjxq2
+worktree-implementer-izqywq
+worktree-implementer-j5wn5d
+worktree-implementer-ji26hq
+worktree-implementer-jnxlyc
+worktree-implementer-jojtd7
+worktree-implementer-jxb0vb
+worktree-implementer-jxsfd7
+worktree-implementer-k051es
+worktree-implementer-k7755a
+worktree-implementer-kxu67y
+worktree-implementer-liu8kc
+worktree-implementer-lsf86g
+worktree-implementer-mft67e
+worktree-implementer-mubnzm
+worktree-implementer-ni9cx3
+worktree-implementer-npuy59
+worktree-implementer-ofavak
+worktree-implementer-ofudnp
+worktree-implementer-og0gs4
+worktree-implementer-ogzgo9
+worktree-implementer-pl4h0m
+worktree-implementer-q8t5gb
+worktree-implementer-qbqpmr
+worktree-implementer-r6h728
+worktree-implementer-sp0rup
+worktree-implementer-tmuhhf
+worktree-implementer-u3lyjw
+worktree-implementer-uncdnu
+worktree-implementer-uo6ty5
+worktree-implementer-uo6ty5-v2
+worktree-implementer-vhhbgo
+worktree-implementer-vzn1ex
+worktree-implementer-w38mym
+worktree-implementer-w495sx
+worktree-implementer-w8z6rh
+worktree-implementer-wlqms5
+worktree-implementer-woodx2
+worktree-implementer-x48xks
+worktree-implementer-xjkana
+worktree-implementer-xljfhm
+worktree-implementer-y0s71n
+worktree-implementer-ybsve0
+worktree-implementer-yk7q06
+worktree-t302
+worktree-t328
+worktree-t331
+worktree-t332
+worktree-t333
+worktree-t334
+worktree-t335
+worktree-t595-authoritative
+
+-- origin branches whose local branch sha differs:
+worktree-general-5ar8ab origin=442f5c7 local=d5f4819
+worktree-implementer-0a2mx1 origin=aee72b8 local=27c7b1c
+worktree-implementer-2c5wvv origin=e828796 local=30fe3a0
+worktree-implementer-52pk78 origin=208e760 local=86fd627
+worktree-implementer-6seg5g origin=3266cda local=b6d63ec
+worktree-implementer-bowwyw origin=7f06205 local=c16d60d
+worktree-implementer-gycg83 origin=3284a5f local=06573f6
+worktree-implementer-hbgx1l origin=c7829db local=2671c32
+worktree-implementer-i35vdr origin=45a1a38 local=deecd99
+worktree-implementer-lzk7dc origin=3d2f33b local=500aa4c
+worktree-implementer-ot19dl origin=1914855 local=1cb1655
+worktree-implementer-prdqn0 origin=52e8a55 local=3bcf799
+worktree-implementer-q6ip2j origin=4d9d1f3 local=a44a460
+worktree-implementer-q8q1jp origin=b7a524d local=7a1d8cb
+worktree-implementer-t1yjlb origin=15a7ee3 local=2d4ce45
+worktree-implementer-vfs7hn origin=55c1f4d local=06b61af
+worktree-implementer-w1fppl origin=3be5546 local=7bcbba9
+worktree-implementer-x1xo9d origin=9c1dba8 local=9e1e12c
+worktree-implementer-x5s7mx origin=8504e6f local=6b59b34
+worktree-implementer-zgxrm3 origin=1554674 local=025b79a

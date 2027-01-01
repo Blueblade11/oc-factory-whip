@@ -17,6 +17,12 @@
 #                     resolved relative to the repo root of this script)
 #   -MaxTotal         global cap (default 20)
 #   -MaxChildrenPerParent  per-parent child cap (default 2)
+#   -MaxLocal         host-local worker cap (default 2, D-249 / T1107 #1083).
+#                     Counts acquired slots classified local (explicit -Locality
+#                     local/resident/gpu-local, local -RequestedModel/-RequestedProvider
+#                     such as basalt/* or llama-local/*, or local fields in
+#                     -ModelLocalityJson/-TaskJson). Remote/unknown dispatch is
+#                     never throttled by this cap; only the global cap applies.
 #   -LeaseSeconds     lease TTL (default 3600)
 #   -RequestedModel / -RequestedProvider  T588/T900 (#785): requested dispatch
 #                     model/provider forwarded verbatim to dispatch-gate.ps1
@@ -43,6 +49,7 @@ param(
     [string]$StatePath,
     [int]$MaxTotal = 20,
     [int]$MaxChildrenPerParent = 2,
+    [int]$MaxLocal = 2,
     [int]$LeaseSeconds = 3600,
     [switch]$DispatchExempt,
     [string]$GateScriptPath,
@@ -78,6 +85,121 @@ if (-not $StatePath) {
 
 $lockPath = "$StatePath.lock"
 
+# T1107 (#1083) / D-249: host-local worker cap classification.
+# Local dispatch = a worker served by the local host (resident Basalt server or
+# a GPU-local llama-server model). Remote/unknown dispatch is never throttled
+# by the local cap; the global -MaxTotal cap remains separate (D-230).
+function Get-AgentBudgetFieldValue {
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) { if ([string]$k -ieq $n) { return $Object[$k] } }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) { if ($p.Name -ieq $n) { return $p.Value } }
+        }
+    }
+    return $null
+}
+
+function Test-AgentBudgetTruthy {
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return -not (@('false', '0', 'no', 'none', 'null') -contains $s)
+    }
+    return [bool]$Value
+}
+
+function Test-AgentBudgetLocalModelText {
+    # Same local-model token contract as tools/dispatch-throttle.ps1.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-AgentBudgetLocalLocalityValue {
+    param([string]$Locality)
+    $l = ([string]$Locality).Trim().ToLowerInvariant()
+    if (-not $l) { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident', 'resident-server', 'llama-local') -contains $l) { return $true }
+    if ($l -match 'local|resident|on-prem|onprem') { return $true }
+    return $false
+}
+
+function ConvertFrom-AgentBudgetJsonArg {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $t = $Text.Trim()
+    try { return ($t | ConvertFrom-Json -ErrorAction Stop) } catch {}
+    if (Test-Path -LiteralPath $t -PathType Leaf) {
+        try { return ((Get-Content -LiteralPath $t -Raw -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop) } catch {}
+    }
+    return $null
+}
+
+function Resolve-AgentBudgetLocality {
+    # Returns [ordered]@{ locality = 'local'|'remote'; source = '<signals>' }.
+    # Any local signal wins; no local signal = 'remote' (default: never throttled).
+    param(
+        [string]$Locality,
+        [string]$RequestedModel,
+        [string]$RequestedProvider,
+        [string]$ModelLocalityJson,
+        [string]$TaskJson
+    )
+    $sources = New-Object 'System.Collections.Generic.List[string]'
+    if (Test-AgentBudgetLocalLocalityValue $Locality) { $sources.Add('locality') }
+    if (Test-AgentBudgetLocalModelText (([string]$RequestedModel) + ' ' + ([string]$RequestedProvider))) { $sources.Add('requested-model') }
+
+    $ml = ConvertFrom-AgentBudgetJsonArg $ModelLocalityJson
+    if ($null -ne $ml) {
+        if (Test-AgentBudgetLocalLocalityValue ([string](Get-AgentBudgetFieldValue $ml @('locality', 'modelLocality', 'localityKind')))) { $sources.Add('model-locality') }
+        $mlModel = [string](Get-AgentBudgetFieldValue $ml @('selected_model', 'model', 'requested_model', 'requestedModel', 'modelHint'))
+        $mlProv = [string](Get-AgentBudgetFieldValue $ml @('provider', 'selected_provider', 'modelProvider'))
+        if (Test-AgentBudgetLocalModelText ($mlModel + ' ' + $mlProv)) { $sources.Add('model-locality-json') }
+        $mlCat = ([string](Get-AgentBudgetFieldValue $ml @('selected_category', 'category'))).Trim().ToLowerInvariant()
+        if (@('local', 'gpu-local', 'gpu') -contains $mlCat) { $sources.Add('model-locality-category') }
+        foreach ($flagName in @('localModel', 'local_model', 'is_local', 'isLocal', 'local', 'gpu_local', 'gpuLocal')) {
+            if (Test-AgentBudgetTruthy (Get-AgentBudgetFieldValue $ml @($flagName))) { $sources.Add("model-locality-flag=$flagName"); break }
+        }
+        $rc = Get-AgentBudgetFieldValue $ml @('resident_conflict', 'residentConflict')
+        if ($null -ne $rc) {
+            if ($rc -is [string] -or $rc -is [ValueType]) {
+                if (Test-AgentBudgetTruthy $rc) { $sources.Add('resident-conflict') }
+            } elseif ($rc -is [bool]) {
+                if ($rc) { $sources.Add('resident-conflict') }
+            } else {
+                foreach ($n in @('conflict', 'blocked', 'active', 'selected_local', 'local_fallback', 'fallback_to_local')) {
+                    if (Test-AgentBudgetTruthy (Get-AgentBudgetFieldValue $rc @($n))) { $sources.Add('resident-conflict'); break }
+                }
+            }
+        }
+    }
+
+    $tj = ConvertFrom-AgentBudgetJsonArg $TaskJson
+    if ($null -ne $tj) {
+        if (Test-AgentBudgetLocalLocalityValue ([string](Get-AgentBudgetFieldValue $tj @('locality', 'modelLocality', 'localityKind')))) { $sources.Add('task-locality') }
+        $tModel = [string](Get-AgentBudgetFieldValue $tj @('requestedModel', 'requested_model', 'model', 'modelHint', 'model_hint', 'selected_model'))
+        $tProv = [string](Get-AgentBudgetFieldValue $tj @('provider', 'modelProvider', 'selected_provider'))
+        if (Test-AgentBudgetLocalModelText ($tModel + ' ' + $tProv)) { $sources.Add('task-model') }
+        foreach ($flagName in @('localModel', 'local_model', 'is_local', 'isLocal', 'gpu_local', 'gpuLocal')) {
+            if (Test-AgentBudgetTruthy (Get-AgentBudgetFieldValue $tj @($flagName))) { $sources.Add("task-flag=$flagName"); break }
+        }
+    }
+
+    if ($sources.Count -gt 0) {
+        return [ordered]@{ locality = 'local'; source = (@($sources.ToArray()) -join '+') }
+    }
+    return [ordered]@{ locality = 'remote'; source = 'non-local-default' }
+}
+
 # Hermetic test hooks (T503 / #650): env fallbacks let harness selftests and
 # CI fixtures override the gate without plumbing params through harness.ps1.
 # Explicit params win over env; env wins over the default gate script path.
@@ -96,7 +218,7 @@ function Invoke-DispatchGateCheck {
     param(
         [string]$Action
     )
-    # Explicit passthrough exemption (D-236/D-238): deterministic, task-agnostic.
+    # Explicit passthrough exemption (D-238 deterministic-test): task-agnostic.
     # Honored locally so missing gate script cannot block an exempt caller.
     # T588/T900 (#785): exemption does NOT skip the gate when a requested
     # model/provider is supplied - the gate runs with -DispatchExempt and its
@@ -217,7 +339,7 @@ function Acquire-Lock {
 function Read-StateFile {
     param([string]$Path)
     if (-not (Test-Path $Path)) {
-        return [ordered]@{ version = 1; maxTotal = $MaxTotal; maxChildrenPerParent = $MaxChildrenPerParent; slots = @() }
+        return [ordered]@{ version = 1; maxTotal = $MaxTotal; maxChildrenPerParent = $MaxChildrenPerParent; maxLocal = $MaxLocal; slots = @() }
     }
     $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace($raw)) { throw "corrupt agent-budget state: empty file" }
@@ -229,8 +351,10 @@ function Read-StateFile {
     if ($obj.slots) { foreach ($s in @($obj.slots)) { $slots += $s } }
     $mt = if ($obj.maxTotal) { [int]$obj.maxTotal } else { $MaxTotal }
     $mc = if ($obj.maxChildrenPerParent) { [int]$obj.maxChildrenPerParent } else { $MaxChildrenPerParent }
+    $ml = $MaxLocal
+    if (($obj.PSObject.Properties.Name -contains 'maxLocal') -and $null -ne $obj.maxLocal) { $ml = [int]$obj.maxLocal }
     $ver = if ($obj.version) { [int]$obj.version } else { 1 }
-    return [ordered]@{ version = $ver; maxTotal = $mt; maxChildrenPerParent = $mc; slots = $slots }
+    return [ordered]@{ version = $ver; maxTotal = $mt; maxChildrenPerParent = $mc; maxLocal = $ml; slots = $slots }
 }
 
 function Write-StateFile {
@@ -274,19 +398,25 @@ try {
     # (params act as defaults; persisted values win for consistency)
     if (-not $state.maxTotal) { $state.maxTotal = $MaxTotal }
     if (-not $state.maxChildrenPerParent) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
+    if ($null -eq $state.maxLocal) { $state.maxLocal = $MaxLocal }
     # allow explicit override via param when differs? Keep persisted authoritative to avoid drift;
     # but if caller passes non-default, apply.
     if ($MaxTotal -ne 20) { $state.maxTotal = $MaxTotal }
     if ($MaxChildrenPerParent -ne 2) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
+    if ($MaxLocal -ne 2) { $state.maxLocal = $MaxLocal }
 
     if ($Status) {
         $state = Reap-Expired $state
         Write-StateFile -Path $StatePath -State $state
+        $localActiveCount = @($state.slots | Where-Object { ([string](Get-AgentBudgetFieldValue $_ @('locality'))).Trim().ToLowerInvariant() -eq 'local' }).Count
         $out = [ordered]@{
             statePath = $StatePath
             maxTotal = $state.maxTotal
             maxChildrenPerParent = $state.maxChildrenPerParent
+            maxLocal = $state.maxLocal
             activeCount = @($state.slots).Count
+            localActiveCount = $localActiveCount
+            localCapRemaining = [Math]::Max(0, [int]$state.maxLocal - $localActiveCount)
             slots = @($state.slots)
         }
         $out | ConvertTo-Json -Depth 10
@@ -386,9 +516,14 @@ try {
         # reap expired first
         $state = Reap-Expired $state
 
+        # T1107 (#1083) / D-249: classify this acquire once; any local signal
+        # consumes a host-local slot, everything else is remote/untracked.
+        $locInfo = Resolve-AgentBudgetLocality -Locality $Locality -RequestedModel $RequestedModel -RequestedProvider $RequestedProvider -ModelLocalityJson $ModelLocalityJson -TaskJson $TaskJson
+        $acquireLocality = [string]$locInfo.locality
+
         # Fail-closed dispatch gate precondition (T446 / #540): refuse new
         # acquisition on HOLD. Exemptions: -DispatchExempt passthrough and the
-        # gate's own dispatch-exempt.json policy (D-236/D-238).
+        # gate's own dispatch-exempt.json policy (D-238 deterministic-test).
         # T948/#875: capture heavy reservation id (if any) so Release can free it.
         $gateReservationId = Invoke-DispatchGateCheck -Action 'acquire'
         $slotPersisted = $false
@@ -417,6 +552,19 @@ try {
                 Write-StateFile -Path $StatePath -State $state
                 Write-Error "capacity exhausted: global active-agent budget ($($state.maxTotal)) full"
                 exit 1
+            }
+
+            # T1107 (#1083) / D-249: host-local worker cap (default 2). Remote/unknown
+            # acquires never hit this branch; only clearly local dispatches count.
+            if ($acquireLocality -eq 'local') {
+                $localCount = @($state.slots | Where-Object { ([string](Get-AgentBudgetFieldValue $_ @('locality'))).Trim().ToLowerInvariant() -eq 'local' }).Count
+                if ($localCount -ge [int]$state.maxLocal) {
+                    # T948 corrective: release reservation before failing the local cap.
+                    Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
+                    Write-StateFile -Path $StatePath -State $state
+                    Write-Error "capacity exhausted: local worker cap D-249 (max $($state.maxLocal)) full - remote/light dispatch is not throttled by this cap"
+                    exit 1
+                }
             }
 
             # child rules
@@ -460,6 +608,8 @@ try {
                 task_id = $TaskId
                 acquired_at = $now.ToString('o')
                 lease_expires_at = $expiry
+                locality = $acquireLocality
+                locality_source = [string]$locInfo.source
             }
             # T948/#875: persist heavy admission reservation id for deterministic release.
             if (-not [string]::IsNullOrWhiteSpace([string]$gateReservationId)) {

@@ -18,6 +18,16 @@ function Assert([string]$name,[bool]$cond,[string]$detail = '') {
 }
 $work = Join-Path $env:TEMP ('dispatch-exempt-tests-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+# T1160 (#665): hermetic home. The agent-pin override guard (D-254) resolves a
+# DEFAULT config at <home>/.config/opencode/opencode.json when the caller passes
+# no -AgentPinConfigPath; on a host with a local-model pin that hard-BLOCKS every
+# gate CLI call. Point USERPROFILE at an empty temp home so the default config is
+# absent -> "no agents => no pins => PASS" regardless of host pins (env restored
+# in the finally block).
+$prevUserProfile = $env:USERPROFILE
+$fakeHome = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $fakeHome | Out-Null
+$env:USERPROFILE = $fakeHome
 # T569 (#748): default-on owner lease - pin a hermetic live owner fixture so
 # the exempt-path CLI smoke assertions still exercise their branches.
 $prevOwnerStatePath = $env:HARNESS_OWNER_STATE_PATH
@@ -47,7 +57,8 @@ try {
     }
     Assert 'E2 task-agnostic: identical GO/0 reason across all child kinds' (@($sigs | Select-Object -Unique).Count -eq 1) "sigs=$($sigs -join ';')"
 
-    # E3: policy file false/absent -> normal D-232/D-234 behavior (HOLD under extreme load)
+    # E3: policy file false/absent -> normal D-232 host-load policy (D-234
+    # Lightweight qualified 2026-12-27) behavior (HOLD under extreme load)
     $sp3 = Join-Path $work 'state-e3.json'
     $r3 = Invoke-DispatchThrottleDecision -CpuPercent 99 -WaveProcs 100 -WaveThreads 9000 -LogicalCpus 8 -ChildKind @('godot') -StatePath $sp3 -Now $now
     Assert 'E3 policy absent -> normal HOLD under saturation' ($r3.Verdict -eq 'HOLD') "verdict=$($r3.Verdict)"
@@ -60,17 +71,48 @@ try {
         [System.IO.File]::WriteAllText($pol, "{`"dispatch_exempt`": true}`n", (New-Object System.Text.UTF8Encoding($false)))
         $sp4 = Join-Path $work 'state-e4.json'
         $r4 = Invoke-DispatchThrottleDecision -CpuPercent 99 -WaveProcs 200 -WaveThreads 9000 -LogicalCpus 4 -ChildKind @('godot') -StatePath $sp4 -Now $now
-        Assert 'E4 policy true -> GO/0, no lease/state writes' (
-            $r4.Verdict -eq 'GO' -and $r4.RecommendedDelaySec -eq 0 -and -not (Test-Path -LiteralPath $sp4)) "verdict=$($r4.Verdict)"
+        Assert 'E4 policy true -> GO/0, no lease/state writes, D-238 label' (
+            $r4.Verdict -eq 'GO' -and $r4.RecommendedDelaySec -eq 0 -and -not (Test-Path -LiteralPath $sp4) -and
+            $r4.Reason -match 'D-238 deterministic-test exemption' -and $r4.Reason -match 'task-agnostic' -and
+            $r4.Reason -match 'cap 20 via agent-budget' -and $r4.Reason -notmatch 'D-236') "verdict=$($r4.Verdict) reason=$($r4.Reason)"
     }
     finally {
         if ($null -ne $orig) { [System.IO.File]::WriteAllText($pol,$orig,(New-Object System.Text.UTF8Encoding($false))) }
     }
 
+    # T1109 / #1085: table-driven admission label paths (2026-12-27 policy:
+    # light/remote free in parallel, local-heavy queued, D-238 deterministic-test
+    # task-agnostic exemption with agent-budget cap 20; no D-236 label drift).
+    $lightW = [pscustomobject]@{ class = 'light'; predictedCpuThreads = 2; predictedRamMB = 128; gpuLocal = $false; localModel = $false; source = 'test:light' }
+    $heavyW = [pscustomobject]@{ class = 'heavy'; predictedCpuThreads = 12; predictedRamMB = 2048; gpuLocal = $false; localModel = $false; source = 'test:heavy' }
+    $labelCases = @(
+        @{ Name = 'exempt switch'; Weight = $null; Cpu = 99; Exempt = $true; Verdict = 'GO'; Must = @('D-238 deterministic-test exemption', 'task-agnostic', 'cap 20 via agent-budget', '2026-12-27 policy'); MustNot = @('D-236') },
+        @{ Name = 'remote/light free in parallel'; Weight = $lightW; Cpu = 88; Exempt = $false; Verdict = 'GO'; Must = @('light/remote free in parallel', '2026-12-27 policy', 'light class'); MustNot = @('D-236') },
+        @{ Name = 'local-heavy queued by headroom GO'; Weight = $heavyW; Cpu = 10; Exempt = $false; Verdict = 'GO'; Must = @('local-heavy queued by headroom', '2026-12-27 policy', 'heavy admission ok'); MustNot = @('D-236') },
+        @{ Name = 'local-heavy queued on saturation HOLD'; Weight = $heavyW; Cpu = 80; Exempt = $false; Verdict = 'HOLD'; Must = @('CPU load 80%'); MustNot = @('D-236') }
+    )
+    foreach ($c in $labelCases) {
+        $r = Invoke-DispatchThrottleDecision -CpuPercent $c.Cpu -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $c.Weight -DispatchExempt:$c.Exempt -NoRecord -Now $now -PagesInputPerSec 0 -AvailableMB 16384 -TotalMB 32768 -MemoryCompressionMB 0
+        $ok = ($r.Verdict -eq $c.Verdict)
+        foreach ($m in $c.Must) { if ($r.Reason -notlike "*$m*") { $ok = $false } }
+        foreach ($m in $c.MustNot) { if ($r.Reason -like "*$m*") { $ok = $false } }
+        Assert "L($($c.Name)) label path -> $($c.Verdict)" $ok "verdict=$($r.Verdict) reason=$($r.Reason)"
+    }
+    $gateText = [System.IO.File]::ReadAllText($GatePath)
+    $throttleText = [System.IO.File]::ReadAllText((Join-Path $scriptDir 'dispatch-throttle.ps1'))
+    $fastText = [System.IO.File]::ReadAllText((Join-Path $scriptDir 'dispatch-gate-fast.ps1'))
+    Assert 'L(static) gate/throttle carry no D-236 remote-inference exemption label' (
+        ($gateText -notmatch 'D-236 remote inference') -and ($throttleText -notmatch 'D-236 remote inference') -and
+        ($gateText -notmatch 'dispatch-exempt: D-236') -and ($throttleText -notmatch 'dispatch-exempt: D-236'))
+    Assert 'L(static) fast preset attributed to D-236 (not D-234)' (
+        $fastText -match '\(D-236' -and $fastText -notmatch '\(D-234')
+
     # E5: existing gate tests preserved via direct CLI smoke with -DispatchExempt
     $exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
     $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -Json -CpuPercent 99 -WaveProcs 200 -WaveThreads 9000 -LogicalCpus 4 2>&1 | Out-String
     Assert 'E5 CLI -DispatchExempt -Json -> verdict GO and delay 0' ($out -match '"verdict"\s*:\s*"GO"' -and $out -match '"recommendedDelaySec"\s*:\s*0' -and $out -match '"taskAgnostic"\s*:\s*true') $out
+    Assert 'E5b CLI exempt reason cites D-238 deterministic-test (not D-236)' (
+        $out -match 'D-238 deterministic-test exemption' -and $out -match 'cap 20 via agent-budget' -and $out -notmatch 'D-236') $out
 
     # E6: no queue/state mutation on exempt + -Dequeue / -CancelTicket (Defect A regression)
     $q6 = Join-Path $work 'queue-e6.json'
@@ -88,6 +130,7 @@ try {
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Output ''

@@ -1,15 +1,20 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Deterministic D-224 same-session 429 model-swap ledger (#513 / T409).
+    Deterministic D-224 same-session model-swap ledger (#513 / T409).
 
 .DESCRIPTION
-    On HTTP 429 / quota exhaustion, the orchestrator swaps the model INSIDE the
-    same subagent session (resume via subagent with sessionID + next fallback_chain
-    model + identical brief) instead of spawning a duplicate worker for the same
-    task. Canonical LF/UTF-8-no-BOM JSON at
+    On HTTP 429 / quota exhaustion OR explicit owner-directed model cutover,
+    the orchestrator swaps the model INSIDE the same subagent session (resume via
+    subagent with sessionID + chosen model + identical brief) instead of spawning
+    a duplicate worker for the same task. Canonical LF/UTF-8-no-BOM JSON at
     orchestration/state/agent-fallback-ledger.json. Never kills processes or
-    mutates the task board. Verbs: record, swap, close, audit.
+    mutates the task board. Verbs: record, swap, force-swap, close, audit.
+
+    'swap' advances to the next untried entry of fallback_chain (429 behavior).
+    'force-swap' requires -Model and jumps directly to that exact model (owner
+    cutover / session-scoped reroute), recording the override in the swap history.
+    Both emit the exact resume line: sessionID, agent role, model, brief.
 
     D-224 audit trail (#1064): every record/swap appends to the entry's `swaps`
     history ({at, action, fromModel, toModel, reason, sessionId}) so each swap
@@ -17,10 +22,11 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('record','swap','close','audit')][string]$Action = 'audit',
+    [ValidateSet('record','swap','force-swap','close','audit')][string]$Action = 'audit',
     [string]$TaskId = '',
     [string]$SessionId = '',
     [string]$Model = '',
+    [string]$Agent = '',
     [string[]]$FallbackChain = @(),
     [string]$Reason = '',
     [string]$LedgerPath = '',
@@ -130,18 +136,30 @@ switch ($Action) {
         Save-Ledger $LedgerPath $entries $stamp
         Write-Output "recorded $TaskId -> $SessionId (model=$first, chain=$($chain -join ','))"
     }
-    'swap' {
-        if (-not $TaskId) { throw "swap requires -TaskId" }
+    { $_ -in @('swap','force-swap') } {
+        if (-not $TaskId) { throw "$Action requires -TaskId" }
         if (-not $entries.ContainsKey($TaskId)) { throw "D-224 refusal: no active ledger entry for '$TaskId'; record the original session first." }
         $e = $entries[$TaskId]
         if ($e.status -notin @('active','swapped')) { throw "D-224 refusal: task '$TaskId' ledger status is '$($e.status)' (closed)." }
+        if ($SessionId -and $e.sessionId -ne $SessionId) {
+            throw "D-224 refusal: ledger session '$($e.sessionId)' != requested '$SessionId' for '$TaskId'."
+        }
         $attempted = @($e.attemptedModels | Where-Object { $_ })
         $chain = @($e.fallbackChain | Where-Object { $_ })
-        $next = $null
-        foreach ($m in $chain) { if ($attempted -notcontains $m) { $next = $m; break } }
-        if (-not $next) {
-            Write-Output "ESCALATION REQUIRED: D-224 fallback_chain exhausted for task '$TaskId' ($($attempted -join ',')). Do NOT spawn a duplicate worker - ask owner or reopen with explicit escalation."
-            exit 3
+        if ($Action -eq 'force-swap') {
+            if (-not $Model) { throw "force-swap requires -Model (owner-directed explicit target)" }
+            $next = $Model
+            if (-not $Reason) { throw "force-swap requires -Reason (owner-directed cutover)" }
+        } elseif ($Model) {
+            # Explicit -Model override wins over chain walk (avoids silent route to a quota-exhausted candidate).
+            $next = $Model
+        } else {
+            $next = $null
+            foreach ($m in $chain) { if ($attempted -notcontains $m) { $next = $m; break } }
+            if (-not $next) {
+                Write-Output "ESCALATION REQUIRED: D-224 fallback_chain exhausted for task '$TaskId' ($($attempted -join ',')). Do NOT spawn a duplicate worker - ask owner or reopen with explicit escalation."
+                exit 3
+            }
         }
         $prevModel = ''
         if (@($attempted).Count -gt 0) { $prevModel = [string]@($attempted)[@($attempted).Count - 1] }
@@ -155,12 +173,15 @@ switch ($Action) {
         if ($Reason) { $e.lastReason = $Reason }
         $history = New-Object System.Collections.Generic.List[object]
         foreach ($sw in @($e.swaps)) { if ($null -ne $sw) { $history.Add($sw) } }
-        $history.Add(@{ at = $stamp; action = 'swap'; fromModel = $prevModel; toModel = $next; reason = $swapReason; sessionId = [string]$e.sessionId })
+        $history.Add(@{ at = $stamp; action = $Action; fromModel = $prevModel; toModel = $next; reason = $swapReason; sessionId = [string]$e.sessionId })
         $e.swaps = $history.ToArray()
         $entries[$TaskId] = $e
         Save-Ledger $LedgerPath $entries $stamp
+        $agentRole = if ($Agent) { $Agent } else { 'implementer|verifier (from task board)' }
+        $variant = if ($next -match '#') { '' } else { '#none' }
         Write-Output "D-224 SAME-SESSION SWAP (no new worker):"
-        Write-Output "subagent(sessionID='$($e.sessionId)', model='$next', brief=<identical original brief for $TaskId>)"
+        Write-Output "1. tools.opencode.session.interrupt(sessionID='$($e.sessionId)')"
+        Write-Output "2. subagent(agent='$agentRole', sessionID='$($e.sessionId)', model='$next$variant', brief=<identical original brief for $TaskId>)"
     }
     'close' {
         if (-not $TaskId) { throw "close requires -TaskId" }

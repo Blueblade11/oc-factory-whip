@@ -236,8 +236,14 @@ try {
             try { $o19 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $toolRoot -Title 'self-root probe' 2>&1 | Out-String }
             catch { $o19 = $_.Exception.Message }
         } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue }
+        # T1160 (#665): PowerShell's exception formatter wraps long messages
+        # mid-phrase and prefixes each continuation line with '|', so on long
+        # (e.g. worktree) paths the refusal text can split 'engine repo board'
+        # across lines and break a raw -match. The refusal behaviour itself is
+        # unchanged; strip the formatting prefixes, flatten whitespace, match.
+        $o19Flat = (($o19 -split '\r?\n' | ForEach-Object { $_ -replace '^\s*\|?\s?', '' }) -join ' ') -replace '\s+', ' '
         Assert 'P19 engine self-root refuses non-factory caller (registry-independent)' (
-            ($o19 -match 'BOARD ISOLATION REFUSAL') -and ($o19 -match 'engine repo board') -and
+            ($o19Flat -match 'BOARD ISOLATION REFUSAL') -and ($o19Flat -match 'engine repo board') -and
             ([System.IO.File]::ReadAllText((Join-Path $toolRoot '.harness\tasks.json')) -eq $beforeTasks19)) $o19
 
         # P20: audit flags a registered non-factory workspace whose git origin points

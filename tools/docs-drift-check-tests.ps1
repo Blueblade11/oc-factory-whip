@@ -28,6 +28,14 @@ if (-not (Test-Path -LiteralPath $checker -PathType Leaf)) {
     exit 2
 }
 
+$repoRoot = Split-Path -Parent $scriptDir
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$residentModel = [string]$hostAdapter.models.resident
+$freeModel = [string]$hostAdapter.models.remoteFree
+$remoteFallback = [string]$hostAdapter.models.remoteFallback
+$unknownModel = ([string]$hostAdapter.providers.resident) + '/unknown-model'
+
 $script:Pass = 0
 $script:Fail = 0
 function Assert {
@@ -65,16 +73,16 @@ function New-Fixture {
     Write-File (Join-Path $root 'modules\factory-core\manifest.json') '{"name":"factory-core","version":"1.0.0","schema":1,"kind":"core"}'
     Write-File (Join-Path $root 'modules\factory-core\engine\harness.ps1') $engineStub
     Write-File (Join-Path $root 'modules\factory-agents\manifest.json') '{"name":"factory-agents","version":"1.0.0","schema":1,"kind":"agents"}'
-    Write-File (Join-Path $root 'modules\factory-agents\agents\writer.md') "---`nmodel: basalt/qwen4-local`n---`n"
-    Write-File (Join-Path $root 'modules\factory-config\template\opencode.json.template') '{"model":"basalt/qwen4-local"}'
-    Write-File (Join-Path $root 'modules\factory-tools\tools\worker-model-select.ps1') ("# rotation: basalt/qwen4-local, opencode-go/hy4-flash`n" + $ExtraSelector)
+    Write-File (Join-Path $root 'modules\factory-agents\agents\writer.md') "---`nmodel: $residentModel`n---`n"
+    Write-File (Join-Path $root 'modules\factory-config\template\opencode.json.template') ('{"model":"' + $residentModel + '"}')
+    Write-File (Join-Path $root 'modules\factory-tools\tools\worker-model-select.ps1') ("# rotation: $residentModel, $freeModel`n" + $ExtraSelector)
     if ($null -eq $ReadmeOverride) {
         $readme = @"
 # Fixture README
 
 Canonical paths: modules/factory-core/engine, modules/factory-agents.
 Live agent: writer. Engine version 1.2.3; verbs init, add, list, report.
-Model: basalt/qwen4-local.
+Model: $residentModel.
 $ExtraReadme
 "@
     }
@@ -108,30 +116,30 @@ try {
     Assert 'A3 baseline has no model-pin-drift' ((Get-Kinds $r.Json) -notcontains 'model-pin-drift') $r.Output
 
     # --- B. D2: trailing punctuation on README and catalog sides ---
-    $dash = New-Fixture 'trailing-dash' -ExtraReadme 'Fallback: opencode-go/hy4-flash-'
+    $dash = New-Fixture 'trailing-dash' -ExtraReadme ("Fallback: $freeModel-")
     $r = Invoke-Checker $dash
     Assert 'B1 trailing dash not swallowed from README model ID' ($r.Code -eq 0 -and (Get-Kinds $r.Json) -notcontains 'model-pin-drift') $r.Output
 
     $catPunct = New-Fixture 'catalog-punct' `
-        -ExtraSelector '# historical note: opencode-go/deepseek-v4.1-flash.' `
-        -ExtraReadme 'Escalation uses `opencode-go/deepseek-v4.1-flash` only.'
+        -ExtraSelector ("# historical note: $remoteFallback.") `
+        -ExtraReadme ('Escalation uses `' + $remoteFallback + '` only.')
     $r = Invoke-Checker $catPunct
     Assert 'B2 trailing period not swallowed from catalog model ID' ($r.Code -eq 0 -and (Get-Kinds $r.Json) -notcontains 'model-pin-drift') $r.Output
 
-    $unknown = New-Fixture 'unknown-model' -ExtraReadme 'Legacy pin: basalt/unknown-model. Retired.'
+    $unknown = New-Fixture 'unknown-model' -ExtraReadme ("Legacy pin: $unknownModel. Retired.")
     $r = Invoke-Checker $unknown
     $msg = @($r.Json.findings | Where-Object { $_.kind -eq 'model-pin-drift' } | ForEach-Object { $_.message }) -join '; '
-    Assert 'B3 genuinely unknown model still flagged' ($r.Code -eq 1 -and $msg -match 'basalt/unknown-model' -and $msg -notmatch 'unknown-model\.') $r.Output
+    Assert 'B3 genuinely unknown model still flagged' ($r.Code -eq 1 -and $msg -match [regex]::Escape($unknownModel) -and $msg -notmatch 'unknown-model\.') $r.Output
 
     # --- C. D3: verb name inside a hyphenated word is not a verb mention ---
-    $hyphenReadme = @'
+    $hyphenReadme = @"
 # Fixture README
 
 Canonical paths: modules/factory-core/engine, modules/factory-agents.
 Live agent: writer. Engine version 1.2.3.
 Hyphenated only: pre-init-check, docs-drift-report.json, re-add-note, task-list-view.
-Model: basalt/qwen4-local.
-'@
+Model: $residentModel.
+"@
     $hyph = New-Fixture 'hyphen-verbs' -ReadmeOverride $hyphenReadme
     $r = Invoke-Checker $hyph
     $verbMsgs = @($r.Json.findings | Where-Object { $_.kind -eq 'verb-list' } | ForEach-Object { $_.message }) -join '; '

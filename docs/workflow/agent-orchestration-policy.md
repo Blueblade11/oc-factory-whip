@@ -66,6 +66,35 @@ Full policy: `docs/workflow/worker-model-allocation.md`.
   `tools/role-model-pool-tests.ps1` (PS5.1 + PS7); variant-suffixed entries keep
   base-model-id cooldown/exclusion/config matching.
 
+## Clarify vs decide (T1152 / #1285)
+
+Two resident rules live in `agents/orchestrator.md` (concise there; rationale and
+worked example here):
+
+- **Ambiguous owner directive → ask before acting.** A short owner directive with
+  two plausible readings that map to different actions is clarified with the
+  `question` tool (one question, 2–3 options) — never by enacting the biggest
+  reading on a guess. The owner boundary "ask only on irreversible/spend/
+  permissions/vision" (2026-12-25) governs *decisions*; this rule governs
+  *misreading an instruction*, and both apply.
+- **Owner-named model → `subagent` `model` param.** When the owner says a specific
+  agent/task should run on a named model, the orchestrator sets the `model`
+  parameter of that `subagent` dispatch (e.g.
+  `vercel/deepseek/deepseek-v4.1-flash-1214`). The default worker pin (selector
+  chain — `docs/workflow/worker-model-allocation.md`) is unchanged; `model` is
+  only ever set when the owner asks, never via config re-pin, session rename or
+  re-briefing unrelated sessions.
+
+**Worked example (2026-12-31, T1151).** Owner directive: "@T1151 Nathan
+supervisor role fast track this session specifically onto vercel deepseek".
+Correct reading: run the T1151 subagent on `vercel/deepseek/deepseek-v4.1-flash-1214`
+via the dispatch `model` param. Instead the orchestrator enacted a bigger guess —
+renamed the live supervisor session, re-briefed it into a new role and split the
+task — costing a correction round-trip and briefly telling a live session to change
+identity. Correct behaviour: one `question` (run T1151's subagent on vercel
+deepseek via the model param / re-role the supervisor session / something else),
+then act on the answer.
+
 ## Per-worker child budget
 
 Each top-level worker may sponsor at most 2 children; a third acquire is rejected by `tools/agent-budget.ps1` (`capacity exhausted: parent <slot> already has 2 child(ren) (max 2)`). A child slot cannot act as a parent (depth rule → no grandchildren).
@@ -102,6 +131,7 @@ Path: `orchestration/state/agent-budget.json` (beside the engine; override `AGEN
 - Recursive spawning prevented: OpenCode depth 2 + budget depth rule (child cannot parent).
 - Infinite retries bounded by attempt limits (harness).
 - Stale reservations reaped via lease TTL + `reap`; orphaned sessions recovered via lease expiry + reap.
+- Report-only detection of suspected hung workers: [`hung-worker-scanner.md`](hung-worker-scanner.md) (T406; no kill/interrupt; `reap` remains a separate audited decision).
 - Capacity accounting survives interrupted/recovered orchestration sessions via durable on-disk state + rebuild-restored `agentSlot`.
 
 ## Enforcement boundary

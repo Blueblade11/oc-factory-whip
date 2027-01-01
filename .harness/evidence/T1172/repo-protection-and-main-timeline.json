@@ -1,0 +1,75 @@
+{
+  "captured_at_utc": "2026-12-31T14:15:52Z",
+  "branch_protection_main": {
+    "required_status_checks": {
+      "strict": true,
+      "contexts": [
+        "selftest"
+      ],
+      "checks": [
+        {
+          "app_id": 15368,
+          "context": "selftest"
+        }
+      ]
+    },
+    "enforce_admins": true,
+    "required_pull_request_reviews": true
+  },
+  "main_tip": {
+    "sha": "20a28d3d78e25eecc7d60d234a7cef4893069686",
+    "committed": "2026-12-31T13:17:54Z"
+  },
+  "main_recent_commits": [
+    {
+      "sha": "20a28d3d78e25eecc7d60d234a7cef4893069686",
+      "date": "2026-12-31T13:17:54Z",
+      "subject": "Merge pull request #1210 from Blueblade11/worktree-implementer-qccgxd"
+    },
+    {
+      "sha": "6229ee7e22067b1cbfbd7f46aeb357525a2d7ec2",
+      "date": "2026-12-31T12:57:45Z",
+      "subject": "Merge remote-tracking branch 'origin/main' into worktree-implementer-qccgxd"
+    },
+    {
+      "sha": "d6bbd2dbf734b087740efe50a941e38c03ab3f6a",
+      "date": "2026-12-31T12:55:09Z",
+      "subject": "Merge pull request #1211 from Blueblade11/worktree-implementer-wmi736"
+    },
+    {
+      "sha": "62c0322e9bb6291e31f59cd662a0c082a2afa87e",
+      "date": "2026-12-31T12:50:15Z",
+      "subject": "Merge remote-tracking branch 'origin/main' into worktree-implementer-qccgxd"
+    },
+    {
+      "sha": "eb6926e8bba94abc7d71f61444d83ea2b6a6e635",
+      "date": "2026-12-31T12:50:09Z",
+      "subject": "Merge remote-tracking branch 'origin/main' into worktree-implementer-wmi736"
+    },
+    {
+      "sha": "f000fe31875012c7b8c02be9463fcb5866c27905",
+      "date": "2026-12-31T12:45:11Z",
+      "subject": "Merge pull request #1202 from Blueblade11/worktree-implementer-mpfkr2"
+    },
+    {
+      "sha": "1cc93cab87913b0becbd2b090e36115fbf8de07a",
+      "date": "2026-12-31T12:43:33Z",
+      "subject": "T1141(#1161): close residual opaque gaps (switch/try/do blocks, &&/|| chains, here-strings)"
+    },
+    {
+      "sha": "45516dbafcd7c658d29aea79dc119dfe45323739",
+      "date": "2026-12-31T12:42:14Z",
+      "subject": "T1133(#1140): baseline freshness audit - add D-248 to known_ids + audit note"
+    }
+  ],
+  "test_merge_commits_check_runs": {
+    "pr1156_merge_commit_8c44ed2b": {
+      "total_check_runs": 0,
+      "note": "GET /commits/<merge_commit_sha>/check-runs returned total_count 0"
+    },
+    "pr1192_merge_commit_4c170166": {
+      "total_check_runs": 0,
+      "note": "GET /commits/<merge_commit_sha>/check-runs returned total_count 0"
+    }
+  }
+}

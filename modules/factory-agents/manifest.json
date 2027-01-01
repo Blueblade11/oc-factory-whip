@@ -23,7 +23,7 @@
     {
       "src": "agents/orchestrator.md",
       "dest": "agents/orchestrator.md",
-      "sha256": "EE0A9F633FBE801876138FC41C0F1318F62573D4EAB08C745D06F67142001E71"
+      "sha256": "04E8DA25735A5C3CA28650BE80EA9D2114B7E79248C8749EFD652CF768AA83CC"
     },
     {
       "src": "agents/time-routed.md",

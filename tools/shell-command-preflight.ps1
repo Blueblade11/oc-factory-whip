@@ -502,8 +502,12 @@ function Get-ShellDenyHint {
         'gh pr merge*' { return 'sanctioned replacement: gh api repos/<owner>/<repo>/pulls/<n>/merge -X PUT' }
         'remove-item -recurse -force *' { return 'sanctioned replacement: [System.IO.Directory]::Delete(''<path>'', $true)' }
         'rm -rf *' { return 'sanctioned replacement: [System.IO.Directory]::Delete(''<path>'', $true)' }
-        '*deploy*' { return 'sanctioned rewrite: keep the literal ''deploy'' substring out of command text (write files with the write/edit tools or a body file)' }
-        '*publish*' { return 'sanctioned rewrite: keep the literal ''publish'' substring out of command text (write files with the write/edit tools or a body file)' }
+        'deploy *' { return 'not sanctioned: deploy commands require the owner-approved deploy path; never run them from a worker shell' }
+        'deploy-*' { return 'not sanctioned: deploy commands require the owner-approved deploy path; never run them from a worker shell' }
+        'publish *' { return 'not sanctioned: publish/release commands require owner approval; never run them from a worker shell' }
+        'publish-*' { return 'not sanctioned: publish/release commands require owner approval; never run them from a worker shell' }
+        'npm publish' { return 'not sanctioned: npm publish requires owner approval; never run it from a worker shell' }
+        'npm publish *' { return 'not sanctioned: npm publish requires owner approval; never run it from a worker shell' }
         'git reset --hard *' { return 'not sanctioned: commit or stash first and work in a worktree; never hard-reset in place' }
         'git clean -f*' { return 'not sanctioned: delete explicit paths with [System.IO.Directory]::Delete or targeted single-file removals' }
         'git push --force*' { return 'not sanctioned: use --force-with-lease only with owner approval' }

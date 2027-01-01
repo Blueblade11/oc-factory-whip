@@ -1,0 +1,19 @@
+  PASS  V1 valid fixture registry passes
+  PASS  V2 missing statement fails
+  PASS  V3 invalid status fails
+  PASS  V4 non-boolean fail_closed fails
+  PASS  V5 missing consumer fails
+  PASS  V5b SkipPathChecks skips path checks
+  PASS  V6 duplicate policy_id fails
+  PASS  V7 invalid decision_ref fails
+  PASS  V8 ratchet passes identical baseline
+  PASS  V8b ratchet fails on removed policy
+  PASS  V9 ratchet fails on mode downgrade
+  PASS  V10 ratchet fails on fail_closed cleared
+  PASS  V11 ratchet fails on dropped consumer
+  PASS  V12 ratchet fails on unapproved statement change
+  PASS  V13 advisory default exits 0 on findings
+  PASS  V14 missing root exits 2
+  PASS  V15 real repo registry passes
+  PASS  V16 plain output summary
+RESULT: 18 passed, 0 failed

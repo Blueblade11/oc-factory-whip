@@ -25,6 +25,17 @@
     worker pid, expired/invalid budget leases, board<->budget slot mismatches,
     orphan/duplicate/child-parent slot defects and journal activity age.
 
+    Optional read-only enrichment (both off by default, always labelled
+    heuristic):
+      * -IncludeProcessSnapshot: OS process metadata for the recorded worker pid
+        (pid, start time, cpu seconds, thread count, command name only - never
+        the command line / arguments).
+      * -IncludeOpenCodeSessionMeta: non-secret OpenCode session_v2 metadata
+        (id, parent_id, agent, model, title, time_updated, time_busy, time_idle),
+        correlated only by an explicit task.sessionID. No session_message /
+        session_part payload reads, no token/cost columns, no credential tables.
+        Opened with sqlite URI mode=ro (never written).
+
     Exit codes: 0 = no findings above info, 1 = warning/critical findings,
     2 = input error (a required input is missing/corrupt; the scan still reports
     everything it could read).
@@ -59,8 +70,24 @@
     Age threshold for "no journal activity" (default 120).
 
 .PARAMETER IncludeProcessSnapshot
-    Opt-in read-only process enrichment (pid running / start-time identity).
+    Opt-in read-only process enrichment (pid running / start-time identity plus
+    cpu seconds, thread count and command name; never command-line arguments).
     Off by default so tests and reports never depend on live PIDs.
+
+.PARAMETER IncludeOpenCodeSessionMeta
+    Opt-in read-only OpenCode session_v2 metadata enrichment (non-secret
+    columns only; correlated by explicit task.sessionID; heuristic confidence).
+    Off by default.
+
+.PARAMETER SessionDbPath
+    Explicit opencode.db path for session metadata (fixtures/tests). Default:
+    $env:OPENCODE_SESSION_DB_PATH, else
+    $env:USERPROFILE\.local\share\opencode\opencode.db.
+
+.PARAMETER PythonPath
+    Explicit python executable used for read-only sqlite3 access (fixtures /
+    hosts without python on PATH). Default: python/python3 on PATH, else the
+    known Basalt-Ada Python 3.12 install path.
 
 .PARAMETER Json
     Emit the structured JSON report instead of the text summary.
@@ -93,6 +120,9 @@ param(
     [int]$InProgressStaleMinutes = 180,
     [int]$JournalStaleMinutes = 120,
     [switch]$IncludeProcessSnapshot,
+    [switch]$IncludeOpenCodeSessionMeta,
+    [string]$SessionDbPath = '',
+    [string]$PythonPath = '',
     [switch]$Json,
     [string]$ReportPath = ''
 )
@@ -134,6 +164,18 @@ function Format-HungScannerTime {
     $dt = ConvertTo-HungScannerUtcDateTime $Value
     if ($null -eq $dt) { return $null }
     return $dt.ToString('o')
+}
+
+function ConvertFrom-HungScannerUnixMs {
+    # OpenCode DB timestamps are unix epoch milliseconds; returns UTC [datetime]
+    # or $null for null/zero/unparseable values. Deterministic across cultures.
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    $n = 0.0
+    try { $n = [double]$Value } catch { return $null }
+    if ($n -le 0) { return $null }
+    $epoch = [DateTime]::SpecifyKind([DateTime]'1970-01-01T00:00:00', [DateTimeKind]::Utc)
+    return $epoch.AddMilliseconds($n)
 }
 
 function Get-HungScannerAgeMinutes {
@@ -273,15 +315,115 @@ function Read-HungScannerJournal {
     return $result
 }
 
+function Resolve-HungScannerPython {
+    # Resolves the python executable used for read-only sqlite3 access.
+    param([string]$Explicit = '')
+    if ($Explicit) {
+        if (Test-Path -LiteralPath $Explicit -PathType Leaf) { return $Explicit }
+        $cmd = Get-Command $Explicit -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) { return $cmd.Source }
+        return $null
+    }
+    foreach ($name in @('python', 'python3')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) { return $cmd.Source }
+    }
+    $fallback = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe'
+    if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
+    return $null
+}
+
+function Read-HungScannerSessionMeta {
+    # Read-only session_v2 metadata reader (opt-in). Uses python's stdlib sqlite3
+    # in URI mode=ro and selects ONLY non-secret metadata columns:
+    #   id, parent_id, agent, model, title, time_updated, time_busy, time_idle
+    # Never reads session_message / session_part payloads, token/cost columns or
+    # credential tables. Never throws and never writes the database.
+    param([string]$DbPath, [string]$PythonPath = '', [AllowEmptyCollection()][object[]]$SessionIds = @())
+    $result = [ordered]@{
+        path     = $DbPath
+        present  = $false
+        readable = $false
+        error    = $null
+        records  = 0
+        rows     = @()
+    }
+    if (-not $DbPath) { $result.error = 'no session database path'; return $result }
+    if (-not (Test-Path -LiteralPath $DbPath -PathType Leaf)) {
+        $result.error = 'file not found'
+        return $result
+    }
+    $result.present = $true
+    $py = Resolve-HungScannerPython -Explicit $PythonPath
+    if (-not $py) {
+        $result.error = 'python not found for read-only sqlite session metadata'
+        return $result
+    }
+    $ids = @()
+    foreach ($s in @($SessionIds)) {
+        $v = [string]$s
+        if ($v -and ($ids -notcontains $v)) { $ids += $v }
+    }
+    $tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) ("hws-session-meta-" + [guid]::NewGuid().ToString('N') + '.py')
+    $scriptText = @'
+import json, sqlite3, sys
+db = sys.argv[1]
+ids = [x for x in sys.argv[2:] if x]
+cols = "id, parent_id, agent, model, title, time_updated, time_busy, time_idle"
+con = sqlite3.connect('file:' + db + '?mode=ro', uri=True)
+try:
+    if ids:
+        placeholders = ','.join('?' for _ in ids)
+        cur = con.execute("SELECT " + cols + " FROM session_v2 WHERE id IN (" + placeholders + ")", ids)
+    else:
+        cur = con.execute("SELECT " + cols + " FROM session_v2 WHERE 0")
+    rows = cur.fetchall()
+finally:
+    con.close()
+out = [{"id": r[0], "parent_id": r[1], "agent": r[2], "model": r[3], "title": r[4],
+        "time_updated": r[5], "time_busy": r[6], "time_idle": r[7]} for r in rows]
+print(json.dumps(out))
+'@
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    try {
+        [System.IO.File]::WriteAllText($tmpPy, $scriptText, $utf8NoBom)
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $rawOut = & $py $tmpPy $DbPath @ids 2>&1 }
+        finally { $ErrorActionPreference = $prevEap }
+        $exitCode = $LASTEXITCODE
+        $text = ((@($rawOut) | ForEach-Object { [string]$_ }) -join "`n").Trim()
+        if ($exitCode -ne 0 -or -not $text) {
+            $result.error = 'session metadata read error: ' + $text
+            return $result
+        }
+        # Assign first, then wrap: PS 5.1 emits an empty JSON array as an empty
+        # object[] pipeline item, so @(pipeline) would count 1 phantom row.
+        $parsedRaw = $text | ConvertFrom-Json
+        $parsed = @($parsedRaw)
+        $result.rows = $parsed
+        $result.records = $parsed.Count
+        $result.readable = $true
+    }
+    catch { $result.error = 'session metadata read error: ' + $_.Exception.Message }
+    finally { Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue }
+    return $result
+}
+
 function Get-HungScannerProcessState {
     # Read-only process snapshot (opt-in). Mirrors the engine's pid + start-time
-    # identity check; never terminates or signals anything.
+    # identity check; never terminates or signals anything. Exposes metadata
+    # only (pid, start, cpu seconds, thread count, command name); never the
+    # command line / arguments (those may carry secrets).
     param([int]$ProcessId, [string]$RecordedStart)
     $state = [ordered]@{
         pid          = $ProcessId
         running      = $false
         process_name = $null
+        command_name = $null
         start_time   = $null
+        cpu_seconds  = $null
+        threads      = $null
         identity     = 'none'
         detail       = ''
     }
@@ -297,6 +439,9 @@ function Get-HungScannerProcessState {
     }
     $state.running = $true
     $state.process_name = [string]$proc.ProcessName
+    $state.command_name = [string]$proc.ProcessName
+    try { $state.cpu_seconds = [math]::Round($proc.TotalProcessorTime.TotalSeconds, 2) } catch { $state.cpu_seconds = $null }
+    try { $state.threads = [int]@($proc.Threads).Count } catch { $state.threads = $null }
     try { $procStart = $proc.StartTime.ToUniversalTime() }
     catch {
         $state.identity = 'unknown'
@@ -360,7 +505,10 @@ function Get-HungWorkerScan {
         [int]$AssignedStaleMinutes = 60,
         [int]$InProgressStaleMinutes = 180,
         [int]$JournalStaleMinutes = 120,
-        [switch]$IncludeProcessSnapshot
+        [switch]$IncludeProcessSnapshot,
+        [switch]$IncludeOpenCodeSessionMeta,
+        [string]$SessionDbPath = '',
+        [string]$PythonPath = ''
     )
 
     $nowUtc = ConvertTo-HungScannerUtcDateTime $Now
@@ -433,6 +581,44 @@ function Get-HungWorkerScan {
         }
     }
 
+    # ---- optional OpenCode session metadata (read-only, opt-in)
+    $sessionMeta = [ordered]@{
+        enabled       = [bool]$IncludeOpenCodeSessionMeta
+        path          = $null
+        present       = $false
+        readable      = $false
+        error         = $null
+        records       = 0
+        matched_tasks = 0
+        by_id         = [ordered]@{}
+    }
+    if ($IncludeOpenCodeSessionMeta) {
+        $sessionDb = ''
+        if ($SessionDbPath) { $sessionDb = $SessionDbPath }
+        elseif ($env:OPENCODE_SESSION_DB_PATH) { $sessionDb = [string]$env:OPENCODE_SESSION_DB_PATH }
+        else { $sessionDb = Join-Path $env:USERPROFILE '.local\share\opencode\opencode.db' }
+        $wantedSessions = @()
+        foreach ($t in $boardTasks) {
+            if ($null -eq $t) { continue }
+            if (([string]$t.status) -notin @('Assigned', 'InProgress')) { continue }
+            $sid0 = [string]$t.sessionID
+            if ($sid0 -and ($wantedSessions -notcontains $sid0)) { $wantedSessions += $sid0 }
+        }
+        $sm = Read-HungScannerSessionMeta -DbPath $sessionDb -PythonPath $PythonPath -SessionIds $wantedSessions
+        $sessionMeta.path = $sm.path
+        $sessionMeta.present = $sm.present
+        $sessionMeta.readable = $sm.readable
+        $sessionMeta.error = $sm.error
+        $sessionMeta.records = $sm.records
+        if ($sm.readable) {
+            foreach ($srow in @($sm.rows)) {
+                if ($null -eq $srow) { continue }
+                $rid = [string]$srow.id
+                if ($rid) { $sessionMeta.by_id[$rid] = $srow }
+            }
+        }
+    }
+
     # ---- board-level findings
     if ($duplicateTaskIds.Count -gt 0) {
         foreach ($dup in (Sort-HungScannerStrings @($duplicateTaskIds | Select-Object -Unique))) {
@@ -473,7 +659,7 @@ function Get-HungWorkerScan {
         $journalAgeMin = $null
         if ($null -ne $journalTask) { $journalAgeMin = Get-HungScannerAgeMinutes -From $journalTask.last_at -To $nowUtc }
 
-        $taskRows.Add([ordered]@{
+        $row = [ordered]@{
             id                 = $id
             status             = $status
             paused             = $paused
@@ -486,7 +672,10 @@ function Get-HungWorkerScan {
             journal_last_at    = $(if ($journalTask) { Format-HungScannerTime $journalTask.last_at } else { $null })
             journal_age_minutes = $(if ($null -ne $journalAgeMin) { [math]::Round([double]$journalAgeMin, 1) } else { $null })
             suspect            = $false
-        }) | Out-Null
+            process            = $null
+            session            = $null
+        }
+        $taskRows.Add($row) | Out-Null
 
         if ($status -and $status -notin $knownStatuses) {
             $findings.Add((New-HungScannerFinding -Code 'board-unknown-status' -Severity 'info' `
@@ -505,6 +694,63 @@ function Get-HungWorkerScan {
         }
 
         $threshold = if ($status -eq 'Assigned') { $AssignedStaleMinutes } else { $InProgressStaleMinutes }
+
+        # ---- optional OpenCode session metadata (heuristic enrichment)
+        $taskSessionId = [string]$t.sessionID
+        if ($IncludeOpenCodeSessionMeta -and $taskSessionId -and $sessionMeta.readable) {
+            if ($sessionMeta.by_id.Contains($taskSessionId)) {
+                $srow = $sessionMeta.by_id[$taskSessionId]
+                $sUpd = ConvertFrom-HungScannerUnixMs $srow.time_updated
+                $sBusy = ConvertFrom-HungScannerUnixMs $srow.time_busy
+                $sIdle = ConvertFrom-HungScannerUnixMs $srow.time_idle
+                $sState = 'unknown'
+                if ($null -ne $sBusy -and ($null -eq $sIdle -or $sBusy -ge $sIdle)) { $sState = 'busy' }
+                elseif ($null -ne $sIdle -and ($null -eq $sBusy -or $sIdle -gt $sBusy)) { $sState = 'idle' }
+                $updAge = if ($null -ne $sUpd) { Get-HungScannerAgeMinutes -From $sUpd -To $nowUtc } else { $null }
+                $busyAge = if ($null -ne $sBusy) { Get-HungScannerAgeMinutes -From $sBusy -To $nowUtc } else { $null }
+                $idleAge = if ($null -ne $sIdle) { Get-HungScannerAgeMinutes -From $sIdle -To $nowUtc } else { $null }
+                $row.session = [ordered]@{
+                    id                 = [string]$srow.id
+                    parent_id          = $(if ($srow.parent_id) { [string]$srow.parent_id } else { $null })
+                    agent              = $(if ($srow.agent) { [string]$srow.agent } else { $null })
+                    model              = $(if ($srow.model) { [string]$srow.model } else { $null })
+                    title              = $(if ($srow.title) { [string]$srow.title } else { $null })
+                    state              = $sState
+                    time_updated       = (Format-HungScannerTime $sUpd)
+                    time_busy          = (Format-HungScannerTime $sBusy)
+                    time_idle          = (Format-HungScannerTime $sIdle)
+                    update_age_minutes = $(if ($null -ne $updAge) { [math]::Round([double]$updAge, 1) } else { $null })
+                    busy_age_minutes   = $(if ($null -ne $busyAge) { [math]::Round([double]$busyAge, 1) } else { $null })
+                    idle_age_minutes   = $(if ($null -ne $idleAge) { [math]::Round([double]$idleAge, 1) } else { $null })
+                }
+                $sessionMeta.matched_tasks = [int]$sessionMeta.matched_tasks + 1
+                $sEv = [ordered]@{
+                    session_id         = [string]$srow.id
+                    state              = $sState
+                    update_age_minutes = $row.session.update_age_minutes
+                    busy_age_minutes   = $row.session.busy_age_minutes
+                    idle_age_minutes   = $row.session.idle_age_minutes
+                }
+                if ($sState -eq 'busy' -and $null -ne $updAge -and $updAge -gt $threshold) {
+                    $findings.Add((New-HungScannerFinding -Code 'task-session-busy-stale' -Severity 'warning' `
+                        -Confidence 'heuristic' -Subject "task:$id" -TaskId $id `
+                        -Message ("opencode session '{0}' is busy with no update for {1} while task is {2} (threshold {3}m)" -f [string]$srow.id, (Format-HungScannerAge $updAge), $status, $threshold) `
+                        -Evidence $sEv)) | Out-Null
+                }
+                elseif ($sState -eq 'idle' -and $null -ne $idleAge -and $idleAge -gt $threshold) {
+                    $findings.Add((New-HungScannerFinding -Code 'task-session-idle' -Severity 'warning' `
+                        -Confidence 'heuristic' -Subject "task:$id" -TaskId $id `
+                        -Message ("opencode session '{0}' is idle for {1} while task is still {2} (threshold {3}m)" -f [string]$srow.id, (Format-HungScannerAge $idleAge), $status, $threshold) `
+                        -Evidence $sEv)) | Out-Null
+                }
+            }
+            else {
+                $findings.Add((New-HungScannerFinding -Code 'task-session-missing' -Severity 'info' `
+                    -Confidence 'heuristic' -Subject "task:$id" -TaskId $id `
+                    -Message ("task sessionID '{0}' was not found in session_v2 metadata (cannot correlate)" -f $taskSessionId) `
+                    -Evidence ([ordered]@{ session_id = $taskSessionId }))) | Out-Null
+            }
+        }
 
         # ---- claim age
         if ($null -eq $refAt) {
@@ -541,7 +787,25 @@ function Get-HungWorkerScan {
         }
         elseif ($IncludeProcessSnapshot) {
             $procState = Get-HungScannerProcessState -ProcessId $pid0 -RecordedStart ([string]$t.workerPidStart)
-            $procEvidence = [ordered]@{ pid = $pid0; identity = $procState.identity; running = $procState.running; process_name = $procState.process_name }
+            $row.process = [ordered]@{
+                pid          = $pid0
+                running      = $procState.running
+                command_name = $procState.command_name
+                start_time   = $procState.start_time
+                cpu_seconds  = $procState.cpu_seconds
+                threads      = $procState.threads
+                identity     = $procState.identity
+            }
+            $procEvidence = [ordered]@{
+                pid          = $pid0
+                identity     = $procState.identity
+                running      = $procState.running
+                process_name = $procState.process_name
+                command_name = $procState.command_name
+                start_time   = $procState.start_time
+                cpu_seconds  = $procState.cpu_seconds
+                threads      = $procState.threads
+            }
             if ($procState.identity -eq 'dead') {
                 $findings.Add((New-HungScannerFinding -Code 'task-worker-pid-dead' -Severity 'warning' `
                     -Confidence 'heuristic' -Subject "task:$id" -TaskId $id `
@@ -744,6 +1008,9 @@ function Get-HungWorkerScan {
     if (-not $tasksFile.readable) { $inputErrors += ('tasks: ' + [string]$tasksFile.error) }
     if (-not $budgetFile.readable) { $inputErrors += ('budget: ' + [string]$budgetFile.error) }
     if (-not $journal.readable) { $inputErrors += ('journal: ' + [string]$journal.error) }
+    if ($IncludeOpenCodeSessionMeta -and -not $sessionMeta.readable) {
+        $inputErrors += ('session_meta: ' + [string]$sessionMeta.error)
+    }
 
     # ---- suspect aggregation (per active board task)
     $findingsArray = $findings.ToArray()
@@ -767,6 +1034,8 @@ function Get-HungWorkerScan {
         'task-worker-pid-dead',
         'task-worker-pid-reused',
         'task-worker-alive-stale',
+        'task-session-busy-stale',
+        'task-session-idle',
         'task-slot-mismatch',
         'task-slot-missing'
     )
@@ -821,6 +1090,7 @@ function Get-HungWorkerScan {
             in_progress_stale_minutes = $InProgressStaleMinutes
             journal_stale_minutes     = $JournalStaleMinutes
             process_snapshot          = [bool]$IncludeProcessSnapshot
+            session_meta              = [bool]$IncludeOpenCodeSessionMeta
         }
         inputs = [ordered]@{
             tasks = [ordered]@{
@@ -848,6 +1118,15 @@ function Get-HungWorkerScan {
                 last_event_cmd  = $journal.last_event_cmd
                 last_event_task = $journal.last_event_task
             }
+            session_meta = [ordered]@{
+                enabled       = [bool]$IncludeOpenCodeSessionMeta
+                path          = $(if ($IncludeOpenCodeSessionMeta) { $sessionMeta.path } else { $null })
+                present       = [bool]$sessionMeta.present
+                readable      = [bool]$sessionMeta.readable
+                error         = $sessionMeta.error
+                records       = [int]$sessionMeta.records
+                matched_tasks = [int]$sessionMeta.matched_tasks
+            }
         }
         summary = [ordered]@{
             verdict                = $verdict
@@ -873,6 +1152,9 @@ function Get-HungWorkerScan {
             journal_mutation    = $false
             session_interrupt   = $false
             process_termination = $false
+            session_db_mutation = $false
+            session_payload_read = $false
+            credential_read      = $false
         }
     }
 }
@@ -902,6 +1184,11 @@ function Format-HungWorkerScanReport {
             $last = if ($i.last_event_at) { $i.last_event_at } else { 'n/a' }
             $lines.Add(('- journal.jsonl: {0} ({1} event(s), {2} bad line(s), last {3}, {4})' -f $i.path, $i.events, $i.bad_lines, $last, $state)) | Out-Null
         }
+    }
+    if ($Report.settings.session_meta) {
+        $sm = $Report.inputs.session_meta
+        $smState = if ($sm.readable) { 'readable' } else { 'ERROR: ' + [string]$sm.error }
+        $lines.Add(('- opencode session meta: {0} ({1} record(s), {2} matched task(s), {3})' -f $sm.path, $sm.records, $sm.matched_tasks, $smState)) | Out-Null
     }
     $lines.Add('') | Out-Null
 
@@ -955,7 +1242,10 @@ if ($MyInvocation.InvocationName -ne '.') {
         -AssignedStaleMinutes $AssignedStaleMinutes `
         -InProgressStaleMinutes $InProgressStaleMinutes `
         -JournalStaleMinutes $JournalStaleMinutes `
-        -IncludeProcessSnapshot:$IncludeProcessSnapshot
+        -IncludeProcessSnapshot:$IncludeProcessSnapshot `
+        -IncludeOpenCodeSessionMeta:$IncludeOpenCodeSessionMeta `
+        -SessionDbPath $SessionDbPath `
+        -PythonPath $PythonPath
 
     if ($Json) { $out = $report | ConvertTo-Json -Depth 12 }
     else { $out = Format-HungWorkerScanReport -Report $report }

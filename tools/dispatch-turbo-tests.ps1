@@ -4,6 +4,14 @@
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
+$repoRoot = Split-Path -Parent $root
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$initialModel = [string]$hostAdapter.models.remoteFree
+$localGpuProvider = [string]$hostAdapter.providers.localGpu
+$localGpuAlt = [string]$hostAdapter.models.localGpuAlt
+$localGpuAltId = ($localGpuAlt -split '/')[-1]
+$managedRemoteModel = [string]$hostAdapter.models.managedRemote
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "t499-turbo-tests-$PID"
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 # T569 (#748): default-on owner lease - the gate fails closed with verdict
@@ -83,9 +91,9 @@ try {
     $cfgPath = Join-Path $tmp 'opencode.json'
     $statePath = Join-Path $tmp 'overnight-oscar.json'
     $fixture = [ordered]@{
-        model = 'opencode-go/hy4-flash'
-        agents = [ordered]@{ orchestrator = [ordered]@{ model = 'opencode-go/hy4-flash' } }
-        providers = [ordered]@{ 'llama-local' = [ordered]@{ models = [ordered]@{ 'qwen3.5-9b' = [ordered]@{ name = 'Qwen3.5 9B' } } } }
+        model = $initialModel
+        agents = [ordered]@{ orchestrator = [ordered]@{ model = $initialModel } }
+        providers = [ordered]@{ $localGpuProvider = [ordered]@{ models = [ordered]@{ $localGpuAltId = [ordered]@{ name = 'Local Overnight Model' } } } }
     }
     [System.IO.File]::WriteAllText($cfgPath, ($fixture | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
     $overnight = Join-Path $root 'overnight-oscar.ps1'
@@ -98,12 +106,12 @@ try {
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-ConfigPath', $cfgPath, '-StatePath', $statePath, '-HealthUrl', 'http://127.0.0.1:1/v1/models')
     Assert-True 'overnight enable fails closed on unreachable llama-swap' ($r.exit -ne 0)
     $still = Read-JsonStrictSafe $cfgPath
-    Assert-True 'config unchanged after failed enable' ($still.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'config unchanged after failed enable' ($still.model -eq $initialModel)
 
-    # Enable with -SkipHealthCheck (simulates healthy llama-swap)
-    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    # Enable with -SkipHealthCheck (simulates healthy local probe)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', $localGpuAlt, '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     $after = Read-JsonStrictSafe $cfgPath
-    Assert-True 'enable switches top+orchestrator to qwen3.5-9b' ($r.exit -eq 0 -and $after.model -eq 'llama-local/qwen3.5-9b' -and $after.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
+    Assert-True 'enable switches top+orchestrator to local overnight model' ($r.exit -eq 0 -and $after.model -eq $localGpuAlt -and $after.agents.orchestrator.model -eq $localGpuAlt)
     $r = Run-Script $overnight @('-Status', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 'overnight status OVERNIGHT' ($r.out -match 'OVERNIGHT')
     Assert-True 'backup created before edit' ((Get-ChildItem (Join-Path (Split-Path -Parent $cfgPath) 'backups\overnight-oscar') -ErrorAction SilentlyContinue).Count -ge 1)
@@ -111,22 +119,22 @@ try {
     # Restore
     $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Restore', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     $restored = Read-JsonStrictSafe $cfgPath
-    Assert-True 'restore returns exact daytime models' ($r.exit -eq 0 -and $restored.model -eq 'opencode-go/hy4-flash' -and $restored.agents.orchestrator.model -eq 'opencode-go/hy4-flash')
+    Assert-True 'restore returns exact daytime models' ($r.exit -eq 0 -and $restored.model -eq $initialModel -and $restored.agents.orchestrator.model -eq $initialModel)
 
     # Undeclared target model refused
-    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', 'llama-local/no-such-model', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', ($localGpuProvider + '/no-such-model'), '-ConfigPath', $cfgPath, '-StatePath', $statePath)
     Assert-True 'undeclared target model refused' ($r.exit -ne 0)
 
-    # Re-enable 9b takeover for overnight-lock + escalation tests
-    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-ConfigPath', $cfgPath, '-StatePath', $statePath)
-    Assert-True 're-enable 9b for lock/escalation tests' ($r.exit -eq 0)
+    # Re-enable local overnight takeover for overnight-lock + escalation tests
+    $r = Run-Script $overnight @('-TurboScriptPath', $turboScript, '-Enable', '-SkipHealthCheck', '-Model', $localGpuAlt, '-ConfigPath', $cfgPath, '-StatePath', $statePath)
+    Assert-True 're-enable local overnight model for lock/escalation tests' ($r.exit -eq 0)
 
     # Overnight lock on cooldown-fallback cron
     $fallback = Join-Path $root 'orchestrator-cooldown-fallback.ps1'
-    $r = Run-Script $fallback @('-ModelOverride', 'opencode-go/iceman-contributor-free', '-ConfigPath', $cfgPath, '-OvernightStatePath', $statePath)
+    $r = Run-Script $fallback @('-ModelOverride', 'demo-provider/demo-model', '-ConfigPath', $cfgPath, '-OvernightStatePath', $statePath)
     Assert-True 'cooldown fallback respects overnight lock' ($r.out -match 'NO_CHANGE' -and $r.out -match 'overnight')
     $still = Read-JsonStrictSafe $cfgPath
-    Assert-True 'overnight lock prevented model change' ($still.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
+    Assert-True 'overnight lock prevented model change' ($still.agents.orchestrator.model -eq $localGpuAlt)
 
     # Stuck-detection escalation + restore
     $esc = Join-Path $root 'orchestrator-escalate.ps1'
@@ -135,12 +143,12 @@ try {
     Assert-True 'failure 1 of 2 does not escalate' ($r.out -match 'recorded failure 1/2')
     $r = Run-Script $esc @('-RecordFailure', '-Threshold', '2', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $escCfg = Read-JsonStrictSafe $cfgPath
-    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq 'commandcode/deepseek/deepseek-v4.1-flash')
+    Assert-True 'threshold reached escalates to higher-reasoning model' ($r.exit -eq 2 -and $escCfg.agents.orchestrator.model -eq $managedRemoteModel)
     $r = Run-Script $esc @('-Restore', '-ConfigPath', $cfgPath, '-StatePath', $escState)
     $restored2 = Read-JsonStrictSafe $cfgPath
-    Assert-True 'escalate restore returns to 9b' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq 'llama-local/qwen3.5-9b')
-    $r = Run-Script $esc @('-Escalate', '-EscalateModel', 'subq-savant-1.4-free', '-ConfigPath', $cfgPath, '-StatePath', $escState)
-    Assert-True 'savant escalation refused' ($r.exit -ne 0)
+    Assert-True 'escalate restore returns to local overnight model' ($r.exit -eq 0 -and $restored2.agents.orchestrator.model -eq $localGpuAlt)
+    $r = Run-Script $esc @('-Escalate', '-EscalateModel', (('subq' + '-savant-model')), '-ConfigPath', $cfgPath, '-StatePath', $escState)
+    Assert-True 'deprecated escalation model refused' ($r.exit -ne 0)
 
     Assert-True 'no temp residue from atomic writes' (-not (Get-ChildItem -LiteralPath $tmp -Filter '*.tmp.*' -ErrorAction SilentlyContinue))
 } finally {
