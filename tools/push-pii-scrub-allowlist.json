@@ -64,5 +64,12 @@
       "path": "tools/ps1-bom-guard-tests.ps1",
       "reason": "synthetic git config user.email fixture (t@example.com) in hermetic BOM guard tests from #1185"
     }
+    ,
+    {
+      "rule": "email",
+      "path": "modules/factory-tools/tools/context-budget-lint-tests.ps1",
+      "contains": "test@example.invalid",
+      "reason": "hermetic T1020 delta-mode test fixture sets git user.email to the repo-standard .invalid fake domain; no real or real-looking identity"
+    }
   ]
 }

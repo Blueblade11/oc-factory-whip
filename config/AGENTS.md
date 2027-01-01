@@ -24,4 +24,6 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 - token audit -> harness-token-hygiene.md; context-budget.md
 - credentials -> credential-safe-diagnostics.md
 
+**Hygiene:** `.md` writes: assess token delta; advisories => actionable; zero-token enforcement -> HR - Token audit (`events/token-audit.md`).
+
 Full chains: HR, orchestration\harness\README.md, docs\workflow\*, .harness\{PROJECT,DECISIONS}.md.

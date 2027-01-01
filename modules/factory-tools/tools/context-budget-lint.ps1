@@ -53,7 +53,12 @@ param(
     [int]$ProjectStateMaxBytes = 12288,
     [int]$DocMaxBytes = 40960,
     [switch]$SkipGlobalAgents,
-    [switch]$Json
+    [switch]$Json,
+    # T1020/#992: report token delta for changed *.md vs a base ref (zero-token).
+    # When set, only changed markdown files are delta-reported; budget status is
+    # still evaluated (FAIL on always-loaded breach, WARN on on-demand docs).
+    [switch]$ChangedOnly,
+    [string]$BaseRef = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -161,6 +166,78 @@ function Get-ShortPath {
     return $Path
 }
 
+function Get-MdTokenCount {
+    param([string]$Text)
+    if ($null -eq $Text) { return 0 }
+    return [int][math]::Round(([double]$Text.Length) / 4.0)
+}
+
+function Get-GitTextAtRef {
+    param([string]$RootFull, [string]$Ref, [string]$RelPath)
+    # Returns $null when file did not exist at ref.
+    $rel = ($RelPath -replace '\\', '/')
+    $spec = "${Ref}:$rel"
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & git -C $RootFull show $spec 2>$null
+        $gitExit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    if ($gitExit -ne 0) { return $null }
+    # git show returns lines; rejoin preserving content
+    if ($null -eq $out) { return '' }
+    if ($out -is [string]) { return $out }
+    return ($out -join "`n")
+}
+
+function Resolve-EffectiveBase {
+    # Prefer the merge-base so a base branch that advanced does not add
+    # unrelated files; fall back to the given ref (e.g. an empty tree object).
+    param([string]$RootFull, [string]$BaseRef)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & git -C $RootFull merge-base $BaseRef HEAD 2>$null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    if ($code -eq 0 -and $out) {
+        $sha = ('' + @($out)[0]).Trim()
+        if ($sha) { return $sha }
+    }
+    return $BaseRef
+}
+
+function Get-ChangedMdFiles {
+    param([string]$RootFull, [string]$BaseRef)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & git -C $RootFull diff --name-only --diff-filter=ACMR $BaseRef -- '*.md' 2>$null
+        $gitExit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    if ($gitExit -ne 0) { throw "git diff failed for base ref '$BaseRef' (exit $gitExit)" }
+    $files = @()
+    foreach ($line in @($out)) {
+        $p = ('' + $line).Trim()
+        if ($p) { $files += ($p -replace '\\', '/') }
+    }
+    return @($files | Sort-Object -Unique)
+}
+
+function Test-AlwaysLoadedMd {
+    param([string]$RelPath)
+    $rel = ($RelPath -replace '\\', '/')
+    $name = [System.IO.Path]::GetFileName($rel)
+    if ($name -ieq 'AGENTS.md') { return $true }
+    if ($rel -ieq '.harness/DECISIONS.md') { return $true }
+    if ($rel -ieq '.harness/PROJECT_STATE.md') { return $true }
+    if ($rel -ieq 'skills/harness-rules/SKILL.md') { return $true }
+    # config AGENTS and harness-rules event chunks are instruction-bearing / near-always-loaded
+    if ($rel -match '(?i)(^|/)config/AGENTS\.md$') { return $true }
+    if ($rel -match '(?i)^skills/harness-rules/') { return $true }
+    return $false
+}
+
 # --- validation ------------------------------------------------------------------
 
 foreach ($t in @(
@@ -233,6 +310,73 @@ try { Add-DocsTarget -Target $docsTarget -RootFull $rootFull -Limit $DocMaxBytes
 catch { Write-Host "context-budget-lint: ERROR: $($_.Exception.Message)"; exit 2 }
 $targets.Add($docsTarget)
 
+# --- changed-only markdown delta (T1020/#992) -----------------------------------
+$changedMdRows = @()
+$changedMdHasAlwaysLoadedBreach = $false
+if ($ChangedOnly) {
+    if (-not $BaseRef) {
+        Write-Host 'context-budget-lint: ERROR: -ChangedOnly requires -BaseRef <sha>'
+        exit 2
+    }
+    # Resolve once: changed-file diff and base text must use the same commit.
+    $effectiveBase = Resolve-EffectiveBase -RootFull $rootFull -BaseRef $BaseRef
+    $changedList = @()
+    try { $changedList = @(Get-ChangedMdFiles -RootFull $rootFull -BaseRef $effectiveBase) }
+    catch { Write-Host "context-budget-lint: ERROR: $($_.Exception.Message)"; exit 2 }
+
+    foreach ($rel in $changedList) {
+        $abs = Join-Path $rootFull ($rel -replace '/', '\')
+        $workText = $null
+        $workBytes = 0
+        $existsNow = Test-Path -LiteralPath $abs -PathType Leaf
+        if ($existsNow) {
+            $workText = [System.IO.File]::ReadAllText($abs)
+            $workBytes = (Get-Item -LiteralPath $abs).Length
+        }
+        $baseText = Get-GitTextAtRef -RootFull $rootFull -Ref $effectiveBase -RelPath $rel
+        $baseBytes = 0
+        if ($null -ne $baseText) { $baseBytes = [System.Text.Encoding]::UTF8.GetByteCount($baseText) }
+        $workTokens = Get-MdTokenCount -Text $workText
+        $baseTokens = Get-MdTokenCount -Text $baseText
+        $deltaBytes = [long]$workBytes - [long]$baseBytes
+        $deltaTokens = [int]$workTokens - [int]$baseTokens
+        $isAlwaysLoaded = Test-AlwaysLoadedMd -RelPath $rel
+        $kind = if ($isAlwaysLoaded) { 'always-loaded' } else { 'on-demand' }
+
+        # Budget evaluation for this file (size gate)
+        $limit = $DocMaxBytes
+        if ($rel -ieq '.harness/DECISIONS.md') { $limit = $DecisionsMaxBytes }
+        elseif ($rel -ieq '.harness/PROJECT_STATE.md') { $limit = $ProjectStateMaxBytes }
+        elseif ($isAlwaysLoaded -and ([System.IO.Path]::GetFileName($rel) -ieq 'AGENTS.md' -or $rel -ieq 'skills/harness-rules/SKILL.md')) { $limit = $GlobalAgentsMaxBytes }
+        $breach = ($existsNow -and $workBytes -gt $limit)
+        $status = 'OK'
+        if ($breach -and $isAlwaysLoaded) { $status = 'FAIL'; $changedMdHasAlwaysLoadedBreach = $true }
+        elseif ($breach) { $status = 'WARN' }
+        elseif (-not $existsNow) { $status = 'DELETED' }
+
+        $changedMdRows += [pscustomobject]@{
+            path = $rel
+            kind = $kind
+            base_bytes = [long]$baseBytes
+            bytes = [long]$workBytes
+            delta_bytes = [long]$deltaBytes
+            base_tokens = [int]$baseTokens
+            tokens = [int]$workTokens
+            delta_tokens = [int]$deltaTokens
+            limit = [int]$limit
+            status = $status
+        }
+    }
+
+    # In ChangedOnly mode: on-demand doc budget breaches are WARN (not FAIL) per #992.
+    # Always-loaded breaches remain FAIL (handled via $changedMdHasAlwaysLoadedBreach).
+    if ($docsTarget.Status -eq 'FAIL') {
+        $docsTarget.Status = 'WARN'
+        $docsTarget.Detail = 'on-demand doc(s) over budget (warn in -ChangedOnly mode)'
+        $warnings.Add('on-demand docs over budget (warn-only in -ChangedOnly mode); see delta report')
+    }
+}
+
 # --- decision-id duplicates ------------------------------------------------------
 
 $dupStatus = 'PASS'
@@ -277,6 +421,7 @@ elseif ($crossFile.Count -gt 0) {
 # --- output ----------------------------------------------------------------------
 
 $hasViolation = (@($targets | Where-Object { $_.Status -eq 'FAIL' }).Count -gt 0) -or ($dupStatus -eq 'FAIL')
+if ($ChangedOnly -and $changedMdHasAlwaysLoadedBreach) { $hasViolation = $true }
 $status = 'PASS'
 if ($hasViolation) { $status = 'FAIL' }
 
@@ -286,13 +431,14 @@ function Format-TargetLine {
     if ($Target.Status -ne 'SKIP') { $ratio = "$($Target.Passed)/$($Target.Checked) within $($Target.Limit) bytes" }
     if ($Target.Status -eq 'SKIP') { return ('SKIP  {0,-24} {1}' -f $Target.Name, $(if ($Target.Detail) { $Target.Detail } else { 'not found' })) }
     $line = '{0}  {1,-24} {2}' -f $Target.Status, $Target.Name, $ratio
-    if ($Target.Status -eq 'FAIL') {
+    if ($Target.Status -eq 'FAIL' -or $Target.Status -eq 'WARN') {
         $over = @($Target.Violations)
         $shown = @($over | Select-Object -First 3 | ForEach-Object { "$(Get-ShortPath -Path $_.Path -RootFull $rootFull) $($_.Bytes)B" })
-        $line += '; over: ' + ($shown -join ', ')
+        if ($shown.Count -gt 0) { $line += '; over: ' + ($shown -join ', ') }
         if ($over.Count -gt 3) { $line += " (+$($over.Count - 3) more)" }
-        if ($Target.Name -eq '.harness/DECISIONS.md') { $line += ' -> run context-budget-compact.ps1 -Apply' }
-        elseif ($over.Count -gt 0) { $line += " -> edit $(Get-ShortPath -Path $over[0].Path -RootFull $rootFull)" }
+        if ($Target.Status -eq 'FAIL' -and $Target.Name -eq '.harness/DECISIONS.md') { $line += ' -> run context-budget-compact.ps1 -Apply' }
+        elseif ($Target.Status -eq 'FAIL' -and $over.Count -gt 0) { $line += " -> edit $(Get-ShortPath -Path $over[0].Path -RootFull $rootFull)" }
+        if ($Target.Detail) { $line += " ($($Target.Detail))" }
     }
     return $line
 }
@@ -303,6 +449,19 @@ if (-not $Json) {
     foreach ($t in $targets) { Write-Host (Format-TargetLine -Target $t) }
     Write-Host ('{0}  decision ids           {1}' -f $dupStatus, $dupDetail)
     foreach ($w in $warnings) { Write-Host "WARN  $w" }
+    if ($ChangedOnly) {
+        Write-Host ''
+        Write-Host ("[context-budget] changed markdown delta vs {0} (chars/4 tokens)" -f $BaseRef)
+        if ($changedMdRows.Count -eq 0) {
+            Write-Host '  (no changed *.md files)'
+        } else {
+            foreach ($r in $changedMdRows) {
+                $signB = if ($r.delta_bytes -ge 0) { '+' } else { '' }
+                $signT = if ($r.delta_tokens -ge 0) { '+' } else { '' }
+                Write-Host ("  {0,-6} {1,-13} bytes={2} ({3}{4}) tokens={5} ({6}{7})  {8}" -f $r.status, $r.kind, $r.bytes, $signB, $r.delta_bytes, $r.tokens, $signT, $r.delta_tokens, $r.path)
+            }
+        }
+    }
     Write-Host ''
     if ($status -eq 'PASS') { Write-Host 'context-budget-lint: PASS' }
     else { Write-Host 'context-budget-lint: FAIL (context over budget or duplicate decision ids)' }
@@ -324,6 +483,12 @@ else {
             })
         decisionIds = [ordered]@{ status = $dupStatus; crossFile = @($crossFile); duplicates = @($trueDuplicates) }
         warnings   = @($warnings)
+        changedMarkdown = @($changedMdRows | ForEach-Object {
+                [ordered]@{
+                    path = $_.path; kind = $_.kind; base_bytes = $_.base_bytes; bytes = $_.bytes; delta_bytes = $_.delta_bytes;
+                    base_tokens = $_.base_tokens; tokens = $_.tokens; delta_tokens = $_.delta_tokens; limit = $_.limit; status = $_.status
+                }
+            })
     }
     Write-Output ($jsonOut | ConvertTo-Json -Depth 8)
 }
