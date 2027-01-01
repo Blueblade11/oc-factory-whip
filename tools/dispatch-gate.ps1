@@ -263,7 +263,7 @@ param(
     # session identity is compared against the lease without an explicit flag.
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default (3 min since last harness write)
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
     [string]$ModelDriftConfigPath = '',
@@ -791,7 +791,7 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
         } else {
             $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
                 elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
-                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+                else { "owner heartbeat is idle-stale ($([Math]::Round([double]$hbAgeMin,2))m since last harness write > ${OwnerTtlMinutes}m idle TTL)" }
             $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }

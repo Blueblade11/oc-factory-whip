@@ -50,7 +50,8 @@
     Caller session identity (default: $env:OPENCODE_SESSION_ID).
 
 .PARAMETER OwnerTtlMinutes
-    Owner lease TTL in minutes (default 15, same as the engine).
+    Owner lease idle-TTL in minutes (default 3, same as the engine: the lease
+    expires this many minutes after the holder's last harness write; T1208/#1208).
 
 .PARAMETER MaxParallel
     Optional cap on the board maxParallel (0 = board value).
@@ -96,7 +97,7 @@ param(
     [string]$OwnerStatePath = '',
     [string]$BudgetStatePath = '',
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default
     [int]$MaxParallel = 0,
     [int]$MaxItems = 0,
     [string]$Now = '',
@@ -275,7 +276,7 @@ function Get-SwarmOwnerLease {
     else {
         if ($null -eq $ageMin) { $stale = 'owner heartbeat is missing or unparseable' }
         elseif (-not $pidAlive) { $stale = "owner PID $ownerPid is not alive (stale)" }
-        else { $stale = "owner heartbeat is stale ($([Math]::Round([double]$ageMin, 2))m > ${TtlMinutes}m TTL)" }
+        else { $stale = "owner heartbeat is idle-stale ($([Math]::Round([double]$ageMin, 2))m since last harness write > ${TtlMinutes}m idle TTL)" }
         $r.status = 'NO-OWNER'
         $r.reason = "owner lease is stale/not live: $stale"
     }

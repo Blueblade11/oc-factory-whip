@@ -153,9 +153,12 @@ param(
     # tasks.json or 'owner/repo') for the task-scope isolation guard.
     [string]$CanonicalSource,
     # T500 (#645): deterministic single-session project-board owner lease.
+    # T1208 (#1208): the lease is an IDLE TTL - it expires this many minutes
+    # after the holder's LAST harness write (every mutating verb renews the
+    # heartbeat stamp atomically); clamped to >= 1 minute.
     [string]$SessionID,       # caller session identity (owner lease + claim records)
     [string]$OwnerHost,       # host override (default: local machine name)
-    [int]$OwnerTtlMinutes = 15, # stale-owner TTL (heartbeat age or dead PID)
+    [int]$OwnerTtlMinutes = 3, # owner-lease idle-TTL window in minutes (idle-stamp age; clamped >= 1)
     [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover
     # T449 (#558): issue-first enforcement (tracker config + auto-issue + sync --issues)
     [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
@@ -225,6 +228,19 @@ $script:CallerSessionID = ''
 if (-not [string]::IsNullOrWhiteSpace($SessionID)) { $script:CallerSessionID = $SessionID.Trim() }
 elseif (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SESSION_ID)) { $script:CallerSessionID = ([string]$env:OPENCODE_SESSION_ID).Trim() }
 if ([string]::IsNullOrWhiteSpace($SessionID)) { $SessionID = $script:CallerSessionID }
+
+# T1208 (#1208): owner-lease idle-TTL window, resolved ONCE here into script
+# scope (clamped >= 1) so every consumer - owner verbs, Assert-HarnessOwner,
+# Invoke-OwnerAutoLease, claim guards - sees the SAME window regardless of
+# invocation mode (& / -File / dot-source). The lease is a time slice, not a
+# token: it expires $script:OwnerIdleTtlDefaultMinutes minutes after the holder's
+# LAST harness write - every mutating verb renews the stamp atomically (no
+# separate heartbeat call), so an idle holder never blocks another session's
+# mutation beyond the idle window and the next mutation auto-acquires with no
+# release/handoff. Takeover policy unchanged (D-248): a LIVE lease is never
+# force-handed off; idle expiry is the only path.
+$script:OwnerIdleTtlDefaultMinutes = 3
+$script:OwnerTtlMinutes = [Math]::Max(1, [int]$OwnerTtlMinutes)
 
 # ---------------------------------------------------------------- utilities
 
@@ -329,9 +345,14 @@ function Test-OwnerPidAlive {
 }
 
 function Get-OwnerStaleness {
-    # Returns @{ stale=[bool]; reason=[string] }.
-    param($OwnerObj, [int]$TtlMinutes = 15)
-    if ($null -eq $OwnerObj) { return @{ stale = $true; reason = 'no-owner' } }
+    # Returns @{ stale=[bool]; reason=[string]; idleMinutes=[double|$null] }.
+    # T1208 (#1208): IDLE TTL - "stale" means the holder's last harness write
+    # (heartbeatAt, the idle stamp) is older than the window. Every mutating verb
+    # renews the stamp atomically, so an idle holder expires automatically and
+    # the next mutation by any session auto-acquires (D-248 unchanged: a LIVE
+    # lease is never force-handed off; idle expiry is the only takeover path).
+    param($OwnerObj, [int]$TtlMinutes = 3)
+    if ($null -eq $OwnerObj) { return @{ stale = $true; reason = 'no-owner'; idleMinutes = $null } }
     $ownerPid = 0
     try { $ownerPid = [int](Get-OwnerField $OwnerObj 'pid') } catch { $ownerPid = 0 }
     $heartbeatAt = [string](Get-OwnerField $OwnerObj 'heartbeatAt')
@@ -346,17 +367,18 @@ function Get-OwnerStaleness {
     if ($ownerPid -gt 0) {
         $pidAlive = Test-OwnerPidAlive -OwnerPid $ownerPid
         if (-not $pidAlive) {
-            return @{ stale = $true; reason = "owner PID $ownerPid is not alive (stale)" }
+            return @{ stale = $true; reason = "owner PID $ownerPid is not alive (stale)"; idleMinutes = $hbAgeMin }
         }
     }
     if ($null -eq $hbAgeMin) {
-        return @{ stale = $true; reason = 'owner heartbeat is missing or unparseable' }
+        return @{ stale = $true; reason = 'owner heartbeat is missing or unparseable'; idleMinutes = $null }
     }
     if ($hbAgeMin -gt $TtlMinutes) {
         $age = [Math]::Round($hbAgeMin, 2)
-        return @{ stale = $true; reason = "owner heartbeat is stale (${age}m > ${TtlMinutes}m TTL)" }
+        return @{ stale = $true; reason = "owner heartbeat is idle-stale (${age}m since last harness write > ${TtlMinutes}m idle TTL)"; idleMinutes = $hbAgeMin }
     }
-    return @{ stale = $false; reason = 'owner is live' }
+    $idle = [Math]::Round($hbAgeMin, 2)
+    return @{ stale = $false; reason = "owner is live (idle ${idle}m <= ${TtlMinutes}m idle TTL)"; idleMinutes = $hbAgeMin }
 }
 
 function Format-OwnerLabel {
@@ -379,7 +401,7 @@ function Assert-HarnessOwner {
     param(
         [string]$HarnessDir,
         [string]$CallerSessionID,
-        [int]$TtlMinutes = 15,
+        [int]$TtlMinutes = 3, # T1208 (#1208): idle-TTL window (callers pass the resolved script-scope value)
         [string]$Operation = 'mutate'
     )
     $owner = Read-OwnerState -HarnessDir $HarnessDir
@@ -414,6 +436,11 @@ function Invoke-OwnerAutoLease {
     # (defence in depth: Assert-HarnessOwner already checked, but the re-check
     # guards against callers that skip it). Silent on success: mutating verbs
     # own their output streams (some emit -Json).
+    # T1208 (#1208): IDLE TTL - this call IS the renewal. Every mutating verb
+    # re-stamps heartbeatAt (the idle stamp) atomically with the lease write -
+    # no separate heartbeat call is required - so an idle holder expires after
+    # the idle window without a further write, and a different session's next
+    # mutation auto-acquires (idle expiry only; D-248: no force handoff).
     param([string]$HarnessDir, [string]$SessionID, [string]$Operation)
     $owner = Read-OwnerState -HarnessDir $HarnessDir
     $ttl = $script:OwnerTtlMinutes
@@ -4860,8 +4887,12 @@ function Invoke-OwnerCommand {
     $act = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action.Trim().ToLowerInvariant() }
     $sid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
     $hostName = Resolve-OwnerHost -ExplicitHost $OwnerHost
-    $ttl = [int]$OwnerTtlMinutes
-    if ($ttl -lt 1) { throw "OwnerTtlMinutes must be >= 1 (got $ttl)." }
+    # T1208 (#1208): clamp instead of throwing - the idle-TTL window is an
+    # operational knob; a sub-1 value is clamped to 1 with a warning.
+    $ttl = [Math]::Max(1, [int]$OwnerTtlMinutes)
+    if ([int]$OwnerTtlMinutes -lt 1) {
+        Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    }
     $owner = Read-OwnerState -HarnessDir $harnessDir
     $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
     $label = Format-OwnerLabel $owner
@@ -4875,6 +4906,14 @@ function Invoke-OwnerCommand {
             Write-Output "owner.live=$live"
             Write-Output "owner.reason=$reason"
             Write-Output "owner.ttlMinutes=$ttl"
+            # T1208 (#1208): idle-window telemetry - minutes since the holder's
+            # last harness write (the idle stamp); $null when unmeasurable.
+            if ($null -ne $owner -and $null -ne $staleness.idleMinutes) {
+                Write-Output "owner.idleMinutes=$([Math]::Round([double]$staleness.idleMinutes, 2))"
+            }
+            else {
+                Write-Output "owner.idleMinutes="
+            }
             if ($null -ne $owner) {
                 Write-Output "owner.sessionID=$([string](Get-OwnerField $owner 'sessionID'))"
                 Write-Output "owner.host=$([string](Get-OwnerField $owner 'host'))"
@@ -5035,7 +5074,7 @@ function Claim-Task {
     $ownerSid = ''
     if ($null -ne $ownerState) {
         $ownerSid = [string](Get-OwnerField $ownerState 'sessionID')
-        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $OwnerTtlMinutes
+        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $script:OwnerTtlMinutes
         $ownerLive = -not $st.stale
     }
     if ($t.status -in @('Assigned', 'InProgress', 'AwaitingVerification') -and -not [string]::IsNullOrWhiteSpace($taskSid) -and $taskSid -ne $callerSid) {
@@ -8358,8 +8397,10 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
             T449/#558: records issue tracker in .harness/PROJECT.md (issue-first enforcement)
   owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
-            -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-Reason <why>]
-            T500/#645: single-session project-board owner lease (cross-session guard)
+            -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3 (idle TTL)] [-Reason <why>]
+            T500/#645: single-session project-board owner lease (cross-session guard);
+            T1208/#1208: IDLE TTL - lease expires 3 min after the holder's LAST harness
+            write (every mutating verb renews the stamp); next mutation auto-acquires
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
             registry (default <engine>/../state/projects.json) for update discovery
