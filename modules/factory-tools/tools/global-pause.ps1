@@ -81,7 +81,7 @@ function Get-StopAllTimestamp {
             return [DateTimeOffset]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
         } catch { throw "invalid -Now '$Now': $($_.Exception.Message)" }
     }
-    return (Get-Date).ToUniversalTime().ToString('o')
+    return [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
 }
 
 function Write-StopAllState {
@@ -231,7 +231,7 @@ try {
     } else {
         $obj = [ordered]@{
             paused = $true
-            pausedAt = (Get-Date).ToUniversalTime().ToString('o')
+            pausedAt = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
             reason = $Reason
         }
         $tmp = "$StatePath.tmp-$([Guid]::NewGuid().ToString('N'))"

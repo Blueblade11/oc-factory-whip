@@ -114,7 +114,7 @@ if ($Enable) {
     # Backup-first before any mutation.
     $backupDir = Join-Path (Split-Path -Parent $ConfigPath) 'backups\overnight-oscar'
     if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
-    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
+    $stamp = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyyMMdd-HHmmss')   # T1158: tz-immune UTC
     $backupPath = Join-Path $backupDir "opencode.json.$stamp.bak"
     Copy-Item -LiteralPath $ConfigPath -Destination $backupPath -Force
 
@@ -128,7 +128,7 @@ if ($Enable) {
         target_model                    = $Model
         previous_model                  = $prevTop
         previous_orchestrator_model     = $prevOrch
-        enabled_at                      = (Get-Date).ToUniversalTime().ToString('o')
+        enabled_at                      = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
         backup_path                     = $backupPath
     }
     Write-JsonAtomic -Path $StatePath -JsonText ($st | ConvertTo-Json -Depth 6)
@@ -148,7 +148,7 @@ if ($Restore) {
     $cfg.model = [string]$state.previous_model
     $cfg.agents.orchestrator.model = [string]$state.previous_orchestrator_model
     Write-JsonAtomic -Path $ConfigPath -JsonText ($cfg | ConvertTo-Json -Depth 40)
-    $st = [ordered]@{ active = $false; target_model = $null; previous_model = $state.previous_model; previous_orchestrator_model = $state.previous_orchestrator_model; restored_at = (Get-Date).ToUniversalTime().ToString('o') }
+    $st = [ordered]@{ active = $false; target_model = $null; previous_model = $state.previous_model; previous_orchestrator_model = $state.previous_orchestrator_model; restored_at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o') }
     Write-JsonAtomic -Path $StatePath -JsonText ($st | ConvertTo-Json -Depth 6)
     if (Test-Path -LiteralPath $TurboScriptPath) { & $TurboScriptPath -Disable | Out-Null }
     Write-Output "[overnight-oscar] RESTORED top='$($cfg.model)' orchestrator='$($cfg.agents.orchestrator.model)'"

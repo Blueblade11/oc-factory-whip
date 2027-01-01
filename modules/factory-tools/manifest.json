@@ -19,7 +19,7 @@
                   {
                       "src":  "tools/agent-budget.ps1",
                       "dest":  "tools/agent-budget.ps1",
-                      "sha256":  "64302E80F7F4D9DDB1833754FD6A22DCEC869B40477AB6BF322CF1F572BB6C38"
+                      "sha256":  "706242CB9732609EFB6939AB5CD70BE6136BD4037520F8D9FFE6885C88BBCED2"
                   },
                   {
                       "src":  "tools/agent-session-gc-tests.py",
@@ -164,7 +164,7 @@
                   {
                       "src":  "tools/global-pause.ps1",
                       "dest":  "tools/global-pause.ps1",
-                      "sha256":  "745502387955703F76A5FD1D02F094F27D434F20FA9EEF8F385E524834B46D64"
+                      "sha256":  "4CEB5CFC761DA4CCAAF858199EE6BF0930BF9CEF52AF0275D293DA61B48AF58A"
                   },
                   {
                       "src":  "tools/global-play.ps1",
@@ -214,7 +214,7 @@
                   {
                       "src":  "tools/hung-worker-scanner.ps1",
                       "dest":  "tools/hung-worker-scanner.ps1",
-                      "sha256":  "B117BCBC95D8B95097D8CAC4753F2A30C147E6389619C3630717A294533BBF27"
+                      "sha256":  "1AC5C803399E59EE9D4D82C457DC54B1443110C53044EC40923D3CE3BEE8DF7D"
                   },
                   {
                       "src":  "tools/idle-batch-reencode-tests.ps1",
@@ -269,7 +269,7 @@
                   {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "5A985CE9B7DDD699C2B97F08DCEEA886A630D16DBC47039B1D2DD1B03EFE0F96"
+                      "sha256":  "BA797BCF4B9349FD829CFD3EE18E67661D7AA7981C21B01C7A5116F35D505384"
                   },
                   {
                       "src":  "tools/merge-train-tests.ps1",
@@ -279,7 +279,7 @@
                   {
                       "src":  "tools/merge-train.ps1",
                       "dest":  "tools/merge-train.ps1",
-                      "sha256":  "B36AE4E6FF68E41605D8750B7C918601633FBC2DB1167E0ED3EB6098CDA6F21C"
+                      "sha256":  "2E3F4853B51CC942445881BA0653C4CD211F389D5122AE0AE4F5E7C31710FE7E"
                   },
                   {
                       "src":  "tools/model-drift-guard-tests.ps1",
@@ -585,7 +585,7 @@
                   {
                       "src":  "tools/z-delegation-gate.ps1",
                       "dest":  "tools/z-delegation-gate.ps1",
-                      "sha256":  "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
+                      "sha256":  "B09193988BFD8904A88578966FD4FC140FC51A6C0318B58649E3A867C131471A"
                   }
               ]
 }
