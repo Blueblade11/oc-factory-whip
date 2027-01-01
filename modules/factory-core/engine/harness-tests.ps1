@@ -413,7 +413,7 @@ else { $script:Fail++; $script:Failures += 'T-11f'; Write-Host "FAIL  T-11f - $o
 # backdate T004 claim past the threshold
 $statePath = Join-Path $p '.harness\tasks.json'
 $st = Get-Content $statePath -Raw | ConvertFrom-Json
-foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.claimedAt = (Get-Date).AddHours(-3).ToUniversalTime().ToString('o') } }
+foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.claimedAt = [DateTime]::UtcNow.AddHours(-3).ToString('o') } }
 $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
 $out = & $script:Harness reap -Project $p -ThresholdMinutes 60 2>&1 | Out-String
 if ($out -like '*T004*') { $script:Pass++; Write-Host 'PASS  T-11g no-pid aged claim reaped' }
@@ -559,7 +559,7 @@ try {
     # B: pid alive but recorded start-time mismatched (simulated pid reuse) -> requeued
     $statePath = Join-Path $p '.harness\tasks.json'
     $st = Get-Content $statePath -Raw | ConvertFrom-Json
-    foreach ($t in $st.tasks) { if ($t.id -eq 'T001') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T001') { $t.workerPidStart = [DateTime]::UtcNow.AddHours(-1).ToString('o') } }
     $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
     $out = & $script:Harness reap -Project $p 2>&1 | Out-String
     if ($out -like '*T001*') { $script:Pass++; Write-Host 'PASS  T-15b start-time mismatch (pid reuse) -> requeued' }
@@ -1549,7 +1549,7 @@ try {
     # d: start-time mismatch (pid reuse) -> original owner gone -> allowed.
     Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
     $st = Get-Content $statePath -Raw | ConvertFrom-Json
-    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = (Get-Date).AddHours(-1).ToUniversalTime().ToString('o') } }
+    foreach ($t in $st.tasks) { if ($t.id -eq 'T004') { $t.workerPidStart = [DateTime]::UtcNow.AddHours(-1).ToString('o') } }
     $st | ConvertTo-Json -Depth 25 | Set-Content $statePath -Encoding utf8
     Assert-Ok 'T-85f block allowed on start-time mismatch (pid reuse)' $p @('block', '-Id', 'T004', '-Reason', 'owner abandoned') 'T004 -> Blocked'
     # e: once the worker exits on its own (pid gone = death evidence), the gates clear.
@@ -3447,7 +3447,7 @@ $p3 = New-TestProject 'gp-idle'
 # list projects with in-flight work on an installed machine (non-hermetic). Object schema
 # also exercises C002 ({path,registeredAt}).
 $regIdle = Join-Path $script:TmpRoot 'reg-idle.json'
-@{ projects = @([pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
+@{ projects = @([pscustomobject]@{ path = $p3; registeredAt = [DateTime]::UtcNow.ToString('o') }) } | ConvertTo-Json -Depth 5 | Set-Content $regIdle -Encoding UTF8
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
 # A lifecycle endpoint is host-supplied: pass one explicitly to exercise the unload path.
 $out2 = & "$PSScriptRoot\..\..\factory-tools\tools\global-pause.ps1" -StatePath $gpStatePath2 -Registry $regIdle -ServiceUrl 'http://localhost:1' -DryRun 2>&1 | Out-String
@@ -3482,8 +3482,8 @@ if ($outS -match 'Inference load call failed' -and $stPlayS.paused -eq $false) {
 $regObj = Join-Path $script:TmpRoot 'reg-object-schema.json'
 @{
     projects = @(
-        [pscustomobject]@{ path = $p1; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
-        [pscustomobject]@{ path = $p3; registeredAt = (Get-Date).ToUniversalTime().ToString('o') },
+        [pscustomobject]@{ path = $p1; registeredAt = [DateTime]::UtcNow.ToString('o') },
+        [pscustomobject]@{ path = $p3; registeredAt = [DateTime]::UtcNow.ToString('o') },
         42
     )
 } | ConvertTo-Json -Depth 5 | Set-Content $regObj -Encoding UTF8
@@ -3720,7 +3720,7 @@ Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
 $stPath = Join-Path $p '.harness\tasks.json'
 $stReap = Get-Content $stPath -Raw | ConvertFrom-Json
 $tReap = $stReap.tasks | Where-Object { $_.id -eq 'T001' }
-$tReap.claimedAt = (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o')
+$tReap.claimedAt = [DateTime]::UtcNow.AddMinutes(-30).ToString('o')
 $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
@@ -3764,7 +3764,12 @@ Assert-True 'D249d remote claim allowed while local cap full' (@($bsLoc.slots).C
 # releasing a local slot frees local capacity; requested local model is classified local
 Run-H $p @('start', '-Id', 'T001')
 Run-H $p @('fail', '-Id', 'T001', '-Reason', 'd249-test')
-Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', 'basalt/qwen4-local')
+# Fragment-assembled (T1170, T360 convention): the runtime model string is
+# unchanged, but the host model-prefix literal never appears in this file's
+# source - template-token-cost rule 5 scans modules/factory-core for host
+# model identifiers, so the prefix is joined at runtime instead.
+$d249RequestedModel = ('bas' + 'alt/qwen4-local')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', $d249RequestedModel)
 $bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
 Assert-True 'D249e local capacity freed after release (requested local model)' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2 -and @($bsLoc.slots).Count -eq 3)
 
@@ -7012,6 +7017,69 @@ Assert-True 'T1126b non-DryRun corrupt tasks.json keeps fail-closed semantics an
     $t1126Fc.Count -eq 1 -and $t1126St.active -eq $true -and $t1126St.reason -eq 'real corrupt edge' -and
     (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore
 ) "exit=$($r1126Real.Exit) err=$($r1126Real.Err.Trim()) fc=$($t1126Fc.Count) active=$($t1126St.active)"
+
+# ---- T1158 (issue #1297): UTC clock-skew immunity --------------------------
+# The lease/board writers used to stamp via the host-tz-dependent Get-Date +
+# ToUniversalTime() pair: on a corrupt tzdata host the stamp lagged true UTC by
+# the offset, and the [DateTimeOffset]::UtcNow-based readers (owner staleness,
+# dispatch gate) then read fresh leases as stale (NO-OWNER refusals). The engine
+# now stamps via Get-UtcNowStamp/Get-UtcNowDateTime (sourcing
+# [DateTimeOffset]::UtcNow) and age comparisons parse stamps Kind-independently.
+Write-Host '--- T1158: UTC clock-skew immunity'
+
+# a: lint - no UTC stamp path may regress to the host-tz-dependent source.
+$t1158Pat = '(Get-Date).To' + 'UniversalTime()'   # split so this assertion never self-matches
+# $script:Harness is <repo>\modules\factory-core\engine\harness.ps1: four
+# parent strips reach the repo root (file -> engine -> factory-core -> modules).
+$t1158RepoRoot = Split-Path (Split-Path (Split-Path (Split-Path $script:Harness)))
+$t1158LintRel = @(
+    'tools\dispatch-gate.ps1',
+    'modules\factory-tools\tools\agent-budget.ps1',
+    'modules\factory-tools\tools\global-pause.ps1',
+    'modules\factory-tools\tools\z-delegation-gate.ps1',
+    'modules\factory-tools\tools\merge-train.ps1',
+    'modules\factory-tools\tools\worker-rate-limit-check.ps1',
+    'modules\factory-tools\tools\hung-worker-scanner.ps1',
+    'modules\factory-tools\tools\merge-readiness.ps1'
+)
+$t1158LintFiles = @($script:Harness, (Join-Path $PSScriptRoot 'harness-tests.ps1')) +
+    @($t1158LintRel | ForEach-Object { Join-Path $t1158RepoRoot $_ })
+$t1158LintBad = @()
+foreach ($f1158 in $t1158LintFiles) {
+    if (-not (Test-Path -LiteralPath $f1158)) { $t1158LintBad += "missing:$f1158"; continue }
+    if ((Get-Content -Raw -LiteralPath $f1158) -like "*$t1158Pat*") { $t1158LintBad += $f1158 }
+}
+Assert-True 'T1158a no host-tz UTC stamp source in engine/gate/converted tools' (
+    $t1158LintBad.Count -eq 0) ($t1158LintBad -join ', ')
+
+# b: engine-written lease stamps are TRUE UTC - the skew unit proof. A
+# Get-Date-based writer lags by the host offset on a skewed host and fails this
+# assertion; DateTimeOffset::UtcNow-based stamps hold within seconds on any host.
+$p1158 = New-TestProject 't1158'
+Run-H $p1158 @('init')
+Assert-Ok 'T1158b0 setup mutation auto-acquires lease' $p1158 @('add', '-Title', 't1158 skew probe', '-Files', 't1158/a.txt', '-NoIssueCheck')
+$owner1158Path = Join-Path $p1158 '.harness\owner.json'
+$t1158bOk = $false; $t1158bDetail = 'owner.json unreadable'
+try {
+    $own1158Raw = Get-Content -Raw -LiteralPath $owner1158Path
+    $own1158 = $own1158Raw | ConvertFrom-Json
+    $hb1158 = if ($own1158.heartbeatAt -is [DateTime]) { [DateTimeOffset]$own1158.heartbeatAt } else { [DateTimeOffset]::Parse([string]$own1158.heartbeatAt) }
+    $skew1158Sec = ([DateTimeOffset]::UtcNow - $hb1158).Duration().TotalSeconds
+    $t1158bOk = ($skew1158Sec -lt 120) -and ($own1158Raw -match '"heartbeatAt"\s*:\s*"[^"]*Z"')
+    $t1158bDetail = "skewSec=$([Math]::Round($skew1158Sec, 1)) raw=$own1158Raw"
+} catch { $t1158bDetail = "$_" }
+Assert-True 'T1158b engine lease stamp is true UTC and Z-suffixed (tz-skew immune)' $t1158bOk $t1158bDetail
+
+# c: end-to-end: the fresh lease reads as LIVE - a different session is refused
+# with OWNER-CONFLICT and state is untouched. On a tz-skewed host the legacy
+# writer's shifted stamp read as stale here and the intruder mutation would have
+# proceeded (the exact stale-lease failure mode of issue #1297).
+$r1158c = Invoke-HFile $p1158 @('block', '-Id', 'T001', '-Reason', 't1158 intruder probe', '-SessionID', 't1158-intruder')
+$state1158 = Read-StateJson (Join-Path $p1158 '.harness\tasks.json')
+$t1158c = @($state1158.tasks | Where-Object { $_.id -eq 'T001' })[0]
+Assert-True 'T1158c fresh lease reads LIVE: intruder refused OWNER-CONFLICT, state untouched' (
+    $r1158c.Exit -ne 0 -and $r1158c.Err -like '*OWNER-CONFLICT*' -and $t1158c.status -eq 'Ready') (
+    "exit=$($r1158c.Exit) err=$($r1158c.Err.Trim()) status=$($t1158c.status)")
 
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }

@@ -83,6 +83,16 @@ $forbiddenPatterns = @($hostModelPrefixes) + @(
     '\{\{UVX_PATH\}\}'
 )
 
+# Owner-pinned vendored opencode-d224-autoswap plugin URL (T1090 / #1066). It is
+# the one allowed host-path token in the shipped template: every scan removes
+# only this exact string before checking the generic host-marker rules, so any
+# other C:/Users/ path still fails.
+$allowedVendoredPluginUrl = 'file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap'
+function Remove-AllowedVendoredPluginUrl {
+    param([string]$Text)
+    return [regex]::Replace($Text, [regex]::Escape($allowedVendoredPluginUrl), '')
+}
+
 $renders = @{}
 foreach ($entry in $templatePaths) {
     $label = $entry.Label
@@ -122,17 +132,23 @@ foreach ($entry in $templatePaths) {
     if ($plugins -is [System.Array] -and $plugins.Length -eq 1 -and $plugins[0] -is [System.Array]) { $plugins = $plugins[0] }
     $plugins = @($plugins)
     $hasWorktrees = $false
+    $hasD224Autoswap = $false
+    $d224AutoswapPackage = ''
     foreach ($p in $plugins) {
         $pkg = Get-ObjectMember $p 'package'
         if ($pkg -is [System.Array] -and $pkg.Length -eq 1) { $pkg = $pkg[0] }
         $pkg = [string]$pkg
         if ($pkg -match 'opencode-worktrees') { $hasWorktrees = $true }
+        if ($pkg -match 'opencode-d224-autoswap') { $hasD224Autoswap = $true; $d224AutoswapPackage = $pkg }
     }
     Assert "$label keeps portable worktrees plugin" $hasWorktrees
+    Assert "$label keeps vendored d224 autoswap plugin" $hasD224Autoswap
+    Assert "$label pins vendored d224 autoswap plugin URL" ($d224AutoswapPackage -eq $allowedVendoredPluginUrl) $d224AutoswapPackage
 
     # Rule 3: no host-identity marker leaks into the raw template text.
+    $rawScannable = Remove-AllowedVendoredPluginUrl $raw
     foreach ($pat in $forbiddenPatterns) {
-        Assert "$label has no host marker ($pat)" (-not ($raw -match $pat)) $pat
+        Assert "$label has no host marker ($pat)" (-not ($rawScannable -match $pat)) $pat
     }
 
     # Rule 4: template still bootstraps through the legacy renderer with no
@@ -142,8 +158,9 @@ foreach ($entry in $templatePaths) {
     $text = ConvertTo-CanonicalJson $cfg
     $left = [regex]::Matches($text, '\{\{[A-Za-z_][A-Za-z0-9_]*\}\}')
     Assert "$label renders with no placeholder left" ($left.Count -eq 0) (($left | ForEach-Object { $_.Value }) -join ',')
+    $textScannable = Remove-AllowedVendoredPluginUrl $text
     foreach ($pat in $forbiddenPatterns) {
-        Assert "$label rendered has no host marker ($pat)" (-not ($text -match $pat)) $pat
+        Assert "$label rendered has no host marker ($pat)" (-not ($textScannable -match $pat)) $pat
     }
 }
 

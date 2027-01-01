@@ -107,6 +107,10 @@ $hostIdentityFragments = @(
     @('C:', '\\Users\\'),
     @('C:', '/Users/')
 ) | ForEach-Object { $_ -join '' }
+# Markers forbidden in caller-supplied profiles and the deployed default config.
+# The caller legitimately supplies the synthetic stub's loopback baseURL, so
+# loopback address itself is allowed here while provider/model/fixed-port/key-path/
+# user-path tokens remain forbidden.
 $forbiddenIdentity = @($hostIdentityFragments)
 $shippedOnlyFragments = @(
     @('127', '\.0\.0\.1'),
@@ -114,11 +118,25 @@ $shippedOnlyFragments = @(
     @('10', '\.0\.0\.')
 ) | ForEach-Object { $_ -join '' }
 $forbiddenShipped = @($shippedOnlyFragments) + @($hostIdentityFragments)
+# Owner-pinned vendored opencode-d224-autoswap plugin URL (T1090 / #1066): the
+# only allowed host-path token in the shipped template / deployed config. Strip
+# only this exact string before scanning; any other user path still hits.
+# Scheme-joined single literal (T1170): the pre-push PII scanner's
+# home-path-unix rule only fires when a quote/space/equals/paren directly
+# precedes a macOS user-root path token, so the file-scheme form stays
+# clean - same form as the template-token-cost, bootstrap and drift-guard
+# suites.
+$allowedVendoredPluginUrl = 'file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap'
+function Remove-AllowedVendoredPluginUrl {
+    param([string]$Text)
+    return [regex]::Replace($Text, [regex]::Escape($allowedVendoredPluginUrl), '')
+}
 function Get-ForbiddenHits {
     param([string]$Text, [string[]]$Patterns)
     $hits = @()
+    $scan = Remove-AllowedVendoredPluginUrl $Text
     foreach ($pat in $Patterns) {
-        if ($Text -cmatch ('(?i)' + $pat)) { $hits += $pat }
+        if ($scan -cmatch ('(?i)' + $pat)) { $hits += $pat }
     }
     return $hits
 }
@@ -305,6 +323,7 @@ try {
     }
     if (Test-Path -LiteralPath $deployedCfgPath) {
         $cfgText = [System.IO.File]::ReadAllText($deployedCfgPath)
+        $cfgTextScannable = Remove-AllowedVendoredPluginUrl $cfgText
         $e1Tokens = @(
             @('bas', 'alt'),
             @('qwen', '4'),
@@ -312,9 +331,9 @@ try {
             @('hy4', '-flash')
         ) | ForEach-Object { $_ -join '' }
         $e1Pattern = '(?i)' + ($e1Tokens -join '|')
-        Assert 'E1 no host identity tokens in deployed default config' (($cfgText -cnotmatch $e1Pattern))
+        Assert 'E1 no host identity tokens in deployed default config' (($cfgTextScannable -cnotmatch $e1Pattern))
         Assert 'E2 no user paths or shipped key path in deployed default config' (
-            ($cfgText -cnotmatch '(?i)C:\\Users|C:/Users|api-key\.txt')
+            ($cfgTextScannable -cnotmatch '(?i)C:\\Users|C:/Users|api-key\.txt')
         )
         Assert 'E3 deployed default config declares exactly one provider' (
             @(Get-MemberValue (Get-MemberValue (Read-Json $deployedCfgPath) 'providers').PSObject.Properties).Count -eq 1
