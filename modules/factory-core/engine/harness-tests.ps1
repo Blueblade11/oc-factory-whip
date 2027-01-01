@@ -654,8 +654,12 @@ Run-H $p @('init')
 Run-H $p @('add', '-Title', 'race target')   # T001 -> Ready
 $outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot 'raceA.err'
 $outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
-$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
-$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+# Quote path-bearing args: Start-Process joins the array without quoting, so a
+# worktree path containing spaces would split the script path.
+$quotedHarness = '"' + $script:Harness + '"'
+$quotedProject = '"' + $p + '"'
+$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
 $procA.WaitForExit(); $procB.WaitForExit()
 # Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
 # exactly one child may print the success line; the other must be refused.
@@ -3331,8 +3335,17 @@ Assert-IssueMapCases 'T-66c/T-90g duplicate task-ID mapping fails every issue ca
 
 
 # ---------------------------------------------------------------- T030 (issue #82): global pause / play
-$gpStatePath = Join-Path $PSScriptRoot '..\state\global-pause.json'
-$gpStatePath = [System.IO.Path]::GetFullPath($gpStatePath)
+# T1125 (#1124): global-pause state/lock live in an isolated per-suite sandbox
+# (HARNESS_GLOBAL_PAUSE_PATH seam), never in module-tree state/. Two suites on
+# one tree can therefore run concurrently. The module-tree pause file is only
+# fingerprinted (read-only) to prove the suite never mutates it.
+$gpModuleStatePath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpModuleFingerprintBefore = Get-FileFingerprint $gpModuleStatePath
+$script:PrevGlobalPausePath = $env:HARNESS_GLOBAL_PAUSE_PATH
+$gpSandboxDir = Join-Path $script:TmpRoot 'global-pause-sandbox'
+New-Item -ItemType Directory -Force -Path $gpSandboxDir | Out-Null
+$gpStatePath = [System.IO.Path]::GetFullPath((Join-Path $gpSandboxDir 'global-pause.json'))
+$env:HARNESS_GLOBAL_PAUSE_PATH = $gpStatePath
 
 # clean
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
@@ -3375,7 +3388,7 @@ Remove-Item $gpStatePath -Force -ErrorAction SilentlyContinue
 if (Test-Path $gpStatePath) { Remove-Item $gpStatePath -Force }
 
 # ---------------------------------------------------------------- T030g (issue #82): extended coverage
-$gpStatePath2 = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\state\global-pause.json'))
+$gpStatePath2 = $gpStatePath
 
 # T030g: multi-project pause blocks dispatch on >=2 boards
 $p1 = New-TestProject 'gp-mp1'
@@ -3493,6 +3506,111 @@ if ($st.paused -eq $true -and $outN -match 'Inference unload failed') { $script:
 
 # cleanup global state
 if (Test-Path $gpStatePath2) { Remove-Item $gpStatePath2 -Force }
+
+# T1125b (#1124): module-tree state/global-pause.json was never created/mutated
+if ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore) {
+    $script:Pass++; Write-Host 'PASS  T1125b global-pause tests leave module-tree state/ untouched'
+} else { $script:Fail++; $script:Failures += 'T1125b'; Write-Host "FAIL  T1125b module-tree state mutated: $gpModuleStatePath" }
+
+# T1125a (#1124): two concurrent global-pause flows on ONE tree both succeed.
+# Each child sandboxes its pause state via HARNESS_GLOBAL_PAUSE_PATH (per-suite
+# temp root in real runs) and uses its own project/budget, then both pause at a
+# barrier so the pause/lock writes overlap. Pre-fix both wrote module-tree
+# state/global-pause.json: one cleared the other's pause and the shared file was
+# mutated. Post-fix each owns its sandbox and the module tree stays untouched.
+$t1125Child = Join-Path $script:TmpRoot 't1125-child.ps1'
+$t1125ChildSrc = @'
+param([string]$Harness, [string]$Project, [string]$GpPath, [string]$BudgetPath, [string]$ReadyPath, [string]$GoPath, [string]$OutcomePath)
+$ErrorActionPreference = 'Stop'
+$env:HARNESS_GLOBAL_PAUSE_PATH = $GpPath
+$env:AGENT_BUDGET_STATE_PATH = $BudgetPath
+Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+$env:OPENCODE_SESSION_ID = 'harness-tests-suite'
+try {
+    & $Harness init -Project $Project | Out-Null
+    & $Harness add -Project $Project -Title 'gp concurrent' -Id 'G1' | Out-Null
+    # barrier: both children are live before the pause/lock race begins
+    [System.IO.File]::WriteAllText($ReadyPath, 'ready')
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $GoPath)) {
+        if ((Get-Date) -ge $deadline) { throw 'barrier timeout' }
+        Start-Sleep -Milliseconds 50
+    }
+    & $Harness global-pause -Project $Project | Out-Null
+    $n1 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n1 -notmatch 'GLOBAL PAUSE ACTIVE') { throw "next not paused: $n1" }
+    & $Harness global-play -Project $Project | Out-Null
+    $n2 = (& $Harness next -Project $Project 2>&1 | Out-String)
+    if ($n2 -match 'GLOBAL PAUSE ACTIVE') { throw "next still paused: $n2" }
+    $st = Get-Content -LiteralPath $GpPath -Raw | ConvertFrom-Json
+    if ($st.paused -ne $false) { throw 'own sandbox pause state not cleared' }
+    [System.IO.File]::WriteAllText($OutcomePath, 'OK')
+    exit 0
+}
+catch {
+    [System.IO.File]::WriteAllText($ReadyPath, "FAIL: $($_.Exception.Message)")
+    try { [System.IO.File]::WriteAllText($OutcomePath, "FAIL: $($_.Exception.Message)") } catch { }
+    exit 1
+}
+'@
+Set-Content -LiteralPath $t1125Child -Value $t1125ChildSrc -Encoding UTF8
+$t1125Exe = (Get-Process -Id $PID).Path
+$t1125Run = @(
+    @{ Tag = 'a'; Gp = (Join-Path $script:TmpRoot 't1125-gp-a\global-pause.json') },
+    @{ Tag = 'b'; Gp = (Join-Path $script:TmpRoot 't1125-gp-b\global-pause.json') }
+)
+$t1125Procs = @()
+foreach ($r in $t1125Run) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $r.Gp) | Out-Null
+    $r.Project = New-TestProject "t1125-proj-$($r.Tag)"
+    $r.Budget = Join-Path $script:TmpRoot "t1125-budget-$($r.Tag).json"
+    @{ version = 1; maxTotal = 1000; maxChildrenPerParent = 2; slots = @() } | ConvertTo-Json | Set-Content -LiteralPath $r.Budget
+    $r.Ready = Join-Path $script:TmpRoot "t1125-ready-$($r.Tag)"
+    $r.Go = Join-Path $script:TmpRoot 't1125-go'
+    $r.Outcome = Join-Path $script:TmpRoot "t1125-outcome-$($r.Tag)"
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $t1125Child,
+        '-Harness', $script:Harness, '-Project', $r.Project, '-GpPath', $r.Gp,
+        '-BudgetPath', $r.Budget, '-ReadyPath', $r.Ready, '-GoPath', $r.Go,
+        '-OutcomePath', $r.Outcome)
+    $al = @($a | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
+    $r.Proc = Start-Process -FilePath $t1125Exe -ArgumentList $al -NoNewWindow -PassThru
+    $t1125Procs += $r
+}
+# release both children once each reports ready (or died)
+$deadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $deadline) {
+    $readyAll = $true
+    foreach ($r in $t1125Procs) {
+        if (-not $r.Proc.HasExited -and -not (Test-Path -LiteralPath $r.Ready)) { $readyAll = $false }
+    }
+    if ($readyAll) { break }
+    Start-Sleep -Milliseconds 50
+}
+[System.IO.File]::WriteAllText((Join-Path $script:TmpRoot 't1125-go'), 'go')
+$t1125Ok = $true
+$t1125Detail = @()
+foreach ($r in $t1125Procs) {
+    if (-not $r.Proc.WaitForExit(60000)) { try { $r.Proc.Kill() } catch { } }
+    # Judge by the child's outcome marker, not Process.ExitCode: PS 5.1 -PassThru
+    # ExitCode reads are unreliable (same caveat as T-17a).
+    $outcome = if (Test-Path -LiteralPath $r.Outcome) { (Get-Content -LiteralPath $r.Outcome -Raw).Trim() } else { '<missing>' }
+    $sandboxOk = (Test-Path -LiteralPath $r.Gp)
+    if ($outcome -ne 'OK' -or -not $sandboxOk) { $t1125Ok = $false }
+    $t1125Detail += "$($r.Tag):outcome=$outcome sandbox=$sandboxOk"
+}
+$moduleUntouched = ((Get-FileFingerprint $gpModuleStatePath) -eq $gpModuleFingerprintBefore)
+if ($t1125Ok -and $moduleUntouched -and -not (Test-Path -LiteralPath $gpStatePath)) {
+    $script:Pass++; Write-Host 'PASS  T1125a two concurrent global-pause runs on one tree succeed (module state untouched)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1125a'
+    Write-Host "FAIL  T1125a moduleUntouched=$moduleUntouched ($($t1125Detail -join '; '))"
+}
+
+# restore ambient pause-path seam
+if ($null -eq $script:PrevGlobalPausePath) { Remove-Item Env:\HARNESS_GLOBAL_PAUSE_PATH -ErrorAction SilentlyContinue }
+else { $env:HARNESS_GLOBAL_PAUSE_PATH = $script:PrevGlobalPausePath }
+
 # ---------------------------------------------------------------- summary
 Write-Host ''
 # ---------------------------------------------------------------- T076 round-2 budget integration tests
@@ -3607,6 +3725,52 @@ $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+# ---------------------------------------------------------------- T1107 (#1083) D-249 host-local cap
+# Host-local worker cap (local=2) enforced consistently by harness next + claim;
+# remote dispatch keeps the global slots and is never throttled by local cap.
+$budgetLocal = Join-Path $env:TEMP "harness-budget-local-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetLocal
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetLocal
+
+# D1: next bounds local dispatch to 2; remote/default candidates keep global slots
+$p = New-TestProject 'proj-d249-next'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "l$n", '-Files', "f$n.txt") }
+$nextLocRaw = & $script:Harness next -Project $p -Json -Locality local 2>&1 | Out-String
+$nextLoc = try { $nextLocRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249a next -Locality local bounds dispatch to 2 tasks' ($null -ne $nextLoc -and @($nextLoc.tasks).Count -eq 2) "out=$nextLocRaw"
+Assert-True 'D249a next exposes local telemetry' ($null -ne $nextLoc -and [int]$nextLoc.localMax -eq 2 -and [int]$nextLoc.localSlots -eq 2)
+$nextRemRaw = & $script:Harness next -Project $p -Json 2>&1 | Out-String
+$nextRem = try { $nextRemRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249b next default (remote) not throttled by local cap' ($null -ne $nextRem -and @($nextRem.tasks).Count -eq 4) "out=$nextRemRaw"
+
+# D2: claim enforces local cap (third local refused), remote still admitted
+$p = New-TestProject 'proj-d249-claim'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "c$n", '-Files', "c$n.txt") }
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-Locality', 'local')
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Locality', 'local')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c two local claims acquire 2 local slots' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2)
+$threwLoc = $false
+try { Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Locality', 'local') } catch { $threwLoc = $true }
+Assert-True 'D249c third local claim refused' $threwLoc
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c refused local claim leaks no slot' (@($bsLoc.slots).Count -eq 2)
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249d remote claim allowed while local cap full' (@($bsLoc.slots).Count -eq 3 -and @($bsLoc.slots | Where-Object { $_.locality -eq 'remote' }).Count -eq 1)
+# releasing a local slot frees local capacity; requested local model is classified local
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'd249-test')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', 'basalt/qwen4-local')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249e local capacity freed after release (requested local model)' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2 -and @($bsLoc.slots).Count -eq 3)
+
+# restore suite default state
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
 
 
 # T234 (#326): canonical worktree evidence root + auto-collect to main checkout
