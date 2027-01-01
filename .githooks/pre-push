@@ -1,10 +1,53 @@
 #!/bin/sh
-# pre-push hook: deterministic secret + PII diff scan (T986 / #953).
-# Install with: git config core.hooksPath .githooks (bootstrap wires this).
-# Blocks the push (exit non-zero) on any non-allowlisted finding.
-# Override (recorded): PUSH_PII_SCRUB_OVERRIDE="reason (8+ chars)" git push
+# .githooks/pre-push — shared local hook entrypoint (T1020/#992, #953/#990).
+#
+# Sections (run in order):
+#   1. Markdown token-delta gate (T1020/#992) — WARN-ONLY, never blocks.
+#   2. Secret + PII diff scan (T986/#953) — BLOCKING on non-allowlisted findings.
+# Install contract: `git config core.hooksPath .githooks` (one-time per clone/worktree;
+# bootstrap also wires this). Add future warn-only checks as new sections above the
+# scanner block; keep each warn-only unless/until explicitly graduated.
 set -u
 
+remote="$1"
+url="$2"
+
+# --- Markdown token-delta gate (warn-only, T1020/#992) ----------------------
+# Reports per-file bytes + chars/4 token delta vs base for changed *.md.
+# FAIL on always-loaded budget breach is reported but DOES NOT block (warn-only).
+run_md_token_gate() {
+  base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse --verify HEAD~1 2>/dev/null || echo "")
+  if [ -z "$base" ]; then
+    echo "[pre-push/md-token] skip: no base ref found"
+    return 0
+  fi
+  changed_md=$(git diff --name-only "$base"...HEAD -- '*.md' 2>/dev/null)
+  if [ -z "$changed_md" ]; then
+    return 0
+  fi
+  echo "[pre-push/md-token] changed markdown detected; reporting token delta (warn-only)..."
+  # Prefer pwsh, fall back to powershell
+  if command -v pwsh >/dev/null 2>&1; then
+    PS=pwsh
+  elif command -v powershell >/dev/null 2>&1; then
+    PS=powershell
+  else
+    echo "[pre-push/md-token] WARN: no PowerShell found; skipping"
+    return 0
+  fi
+  "$PS" -NoProfile -ExecutionPolicy Bypass -File "tools/context-budget-lint.ps1" -Root "." -SkipGlobalAgents -ChangedOnly -BaseRef "$base" || \
+    echo "[pre-push/md-token] WARN: budget/delta check reported issues (warn-only, not blocking)"
+  return 0
+}
+
+run_md_token_gate || true
+
+# --- Future gates (#990 clot advisory) go here ------------------------------
+# Keep each section warn-only unless/until explicitly graduated.
+
+# --- Secret + PII diff scan (T986/#953, blocking) ---------------------------
+# Blocks the push (exit non-zero) on any non-allowlisted finding.
+# Override (recorded): PUSH_PII_SCRUB_OVERRIDE="reason (8+ chars)" git push
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
   echo "pre-push: cannot resolve repository root" >&2
   exit 2

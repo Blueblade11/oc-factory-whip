@@ -572,6 +572,62 @@ Assert-True 'regression #1126 gate parsed quoted phrase intact' ($null -ne $argP
 Assert-True 'regression #1126 gate parsed backslash path intact' ($null -ne $argParsed -and $argParsed.target -eq 'C:\Users\path')
 Remove-Item -LiteralPath $argGate,$argLog,$argDriver,$argCfg,$argRes,$sp -Force -ErrorAction SilentlyContinue
 
+# T1107 (#1083) / D-249: host-local worker cap (local=2, remote untouched)
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l1','-TaskId','TL1','-StatePath',$sp,'-Locality','local')
+$l1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 local acquire 1 ok' ($r.Code -eq 0 -and $l1 -match '^slot-')
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l2','-TaskId','TL2','-StatePath',$sp,'-RequestedModel','basalt/qwen4-local')
+$l2 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 local acquire 2 ok (requested local model)' ($r.Code -eq 0 -and $l2 -match '^slot-')
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 third local acquire refused' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+# remote dispatch is NOT throttled by the local cap
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','r1','-TaskId','TR1','-StatePath',$sp,'-RequestedModel','vercel/deepseek/deepseek-v4.1-flash-1214')
+$r1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 remote acquire allowed while local cap full' ($r.Code -eq 0 -and $r1 -match '^slot-')
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+$st = $bs.Out | ConvertFrom-Json
+$localSlots = @($st.slots | Where-Object { $_.locality -eq 'local' })
+$remoteSlots = @($st.slots | Where-Object { $_.locality -eq 'remote' })
+Assert-True 'D249 status telemetry maxLocal=2 localActiveCount=2 activeCount=3' ([int]$st.maxLocal -eq 2 -and [int]$st.localActiveCount -eq 2 -and [int]$st.activeCount -eq 3)
+Assert-True 'D249 slot locality recorded (2 local, 1 remote)' ($localSlots.Count -eq 2 -and $remoteSlots.Count -eq 1)
+# releasing a local slot frees local capacity; remote slot release does not
+$r = Invoke-Budget @('-Release','-Slot',$r1,'-StatePath',$sp)
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 releasing remote slot does not free local cap' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+$r = Invoke-Budget @('-Release','-Slot',$l1,'-StatePath',$sp)
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 releasing local slot frees local cap' ($r.Code -eq 0 -and ($r.Out -join ' ') -match 'slot-')
+
+# D249: model locality JSON classifies local and is capped
+$sp = New-TempState
+$locLocalFile = Join-Path $env:TEMP "ab-loc-local-$([guid]::NewGuid()).json"
+$locRemoteFile = Join-Path $env:TEMP "ab-loc-remote-$([guid]::NewGuid()).json"
+Set-Content -LiteralPath $locLocalFile -Value '{"selected_model":"basalt/qwen4-local"}' -Encoding UTF8
+Set-Content -LiteralPath $locRemoteFile -Value '{"selected_model":"vercel/deepseek/deepseek-v4.1-flash-1214"}' -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m1','-TaskId','TM1','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+$m1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m2','-TaskId','TM2','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+$m2 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m3','-TaskId','TM3','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+Assert-True 'D249 model-locality JSON local acquire capped at 2' ($m1 -match '^slot-' -and $m2 -match '^slot-' -and $r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+# remote model-locality JSON stays allowed
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m4','-TaskId','TM4','-StatePath',$sp,'-ModelLocalityJson',$locRemoteFile)
+Assert-True 'D249 remote model-locality JSON not throttled' ($r.Code -eq 0 -and ($r.Out -join ' ') -match 'slot-')
+Remove-Item -LiteralPath $locLocalFile,$locRemoteFile -Force -ErrorAction SilentlyContinue
+
+# D249: explicit -MaxLocal override (persisted cap honoured)
+$sp = New-TempState
+$ok3 = $true
+for ($i=0;$i -lt 3;$i++) {
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner',"x$i",'-TaskId',"TX$i",'-StatePath',$sp,'-Locality','local','-MaxLocal','3')
+    if ($r.Code -ne 0) { $ok3 = $false }
+}
+Assert-True 'D249 -MaxLocal 3 allows three local acquires' $ok3
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','x3','-TaskId','TX3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 persisted maxLocal=3 refuses fourth local acquire' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
 

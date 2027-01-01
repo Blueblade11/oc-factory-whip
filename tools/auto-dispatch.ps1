@@ -254,6 +254,95 @@ function Get-AdAgentBudgetMax {
     return $max
 }
 
+function Get-AdAgentBudgetLocalActive {
+    # T1107 (#1083) / D-249: count active slots classified host-local.
+    $p = Get-AdAgentBudgetStatePath
+    if (-not (Test-Path -LiteralPath $p)) { return 0 }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
+        $o = $raw | ConvertFrom-Json
+        if (-not $o.slots) { return 0 }
+        return @($o.slots | Where-Object { ([string](Get-AdFieldValue $_ @('locality'))).Trim().ToLowerInvariant() -eq 'local' }).Count
+    } catch { return 0 }
+}
+
+function Get-AdAgentBudgetLocalMax {
+    # T1107 (#1083) / D-249: local cap from budget state (default 2).
+    $max = 2
+    $p = Get-AdAgentBudgetStatePath
+    if (Test-Path -LiteralPath $p) {
+        try {
+            $o = (Get-Content -LiteralPath $p -Raw -Encoding UTF8) | ConvertFrom-Json
+            if ($null -ne $o.maxLocal -and [int]$o.maxLocal -ge 0) { $max = [int]$o.maxLocal }
+        } catch {}
+    }
+    return $max
+}
+
+function Get-AdFieldValue {
+    # Case-insensitive field read over hashtable/IDictionary/PSCustomObject.
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) { if ([string]$k -ieq $n) { return $Object[$k] } }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) { if ($p.Name -ieq $n) { return $p.Value } }
+        }
+    }
+    return $null
+}
+
+function Test-AdTruthy {
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return -not (@('false', '0', 'no', 'none', 'null') -contains $s)
+    }
+    return [bool]$Value
+}
+
+function Test-AdLocalModelText {
+    # Same local-model token contract as tools/dispatch-throttle.ps1 / agent-budget.ps1.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-AdLocalLocalityValue {
+    param([string]$Locality)
+    $l = ([string]$Locality).Trim().ToLowerInvariant()
+    if (-not $l) { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident', 'resident-server', 'llama-local') -contains $l) { return $true }
+    if ($l -match 'local|resident|on-prem|onprem') { return $true }
+    return $false
+}
+
+function Get-AdTaskDispatchLocality {
+    # T1107 (#1083) / D-249: 'local' when the model hint or task pin/locality
+    # resolves to the local host; otherwise 'remote' (never throttled).
+    param($Task, [string]$ModelHint = '')
+    $isLocal = $false
+    if (Test-AdLocalModelText $ModelHint) { $isLocal = $true }
+    if ($null -ne $Task) {
+        if (Test-AdLocalLocalityValue ([string](Get-AdFieldValue $Task @('locality', 'modelLocality', 'localityKind')))) { $isLocal = $true }
+        $tm = [string](Get-AdFieldValue $Task @('requestedModel', 'requested_model', 'model', 'modelHint', 'model_hint'))
+        $tp = [string](Get-AdFieldValue $Task @('provider', 'modelProvider'))
+        if (Test-AdLocalModelText ($tm + ' ' + $tp)) { $isLocal = $true }
+        foreach ($flagName in @('localModel', 'local_model', 'is_local', 'isLocal', 'gpu_local', 'gpuLocal')) {
+            if (Test-AdTruthy (Get-AdFieldValue $Task @($flagName))) { $isLocal = $true; break }
+        }
+    }
+    if ($isLocal) { return 'local' }
+    return 'remote'
+}
+
 function Invoke-AdWorkerModelSelect {
     # Depth-1 model hint from worker-model-select.ps1. Read-only (-NoRotationAdvance)
     # so repeated plan computations are idempotent. Returns $null fail-soft.
@@ -574,10 +663,13 @@ function Get-AutoDispatchPlan {
     <#
     Dot-sourceable core. Returns an ordered hashtable:
       generated_at / paused / pin_violation / health_refuse / health_note /
-      in_flight / max_parallel / slots / gate_verdict / dispatch_gate /
-      dispatch_gate_verdict / tasks[] (id, title, agent, priority, deps,
-      file_claims, model_hint, gate_verdict, weight_class, weight) /
+      in_flight / max_parallel / slots / local_max / local_active / local_slots /
+      gate_verdict / dispatch_gate / dispatch_gate_verdict /
+      tasks[] (id, title, agent, priority, deps, file_claims, model_hint,
+      locality, gate_verdict, weight_class, weight) /
       hung_worker_preflight (report-only advisory, T407/#499).
+    T1107 (#1083) / D-249: local-slot bound for host-local dispatch (local cap
+    default 2, remote never throttled by it).
     Never mutates State or writes files.
     #>
     [CmdletBinding()]
@@ -624,6 +716,12 @@ function Get-AutoDispatchPlan {
     $slots = [Math]::Min($slots, [Math]::Max(0, $budgetMax - $budgetActive))
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
+    # T1107 (#1083) / D-249: host-local worker cap (default 2). Only local
+    # tickets consume local slots; remote/light tickets keep the global slots.
+    $localActive = Get-AdAgentBudgetLocalActive
+    $localMax = Get-AdAgentBudgetLocalMax
+    $localSlots = [Math]::Max(0, $localMax - $localActive)
+
     $candidates = @()
     if (-not $paused -and -not $pinViolation -and -not $healthRefuse) {
         # Same deterministic order as harness Get-NextTasks (priority then id),
@@ -633,16 +731,21 @@ function Get-AutoDispatchPlan {
             Sort-Object k | ForEach-Object { $_.t })
     }
 
+    # Read-only model hint needed before selection so the local cap can bound it.
+    $modelHint = Invoke-AdWorkerModelSelect -RepoRoot $repoRoot
+    Import-AdDispatchThrottle -RepoRoot $repoRoot | Out-Null
+
     $selected = @()
+    $selectedLocal = 0
     foreach ($t in $candidates) {
         if ($selected.Count -ge $slots) { break }
+        $candidateLocality = Get-AdTaskDispatchLocality -Task $t -ModelHint $modelHint
+        if ($candidateLocality -eq 'local' -and $selectedLocal -ge $localSlots) { continue }
         $conflicts = Test-AdFileConflict -State $State -Task $t -Selected $selected
         if ($conflicts.Count -gt 0) { continue }
         $selected += $t
+        if ($candidateLocality -eq 'local') { $selectedLocal++ }
     }
-
-    $modelHint = Invoke-AdWorkerModelSelect -RepoRoot $repoRoot
-    Import-AdDispatchThrottle -RepoRoot $repoRoot | Out-Null
 
     $globalHoldReason = $null
     if ($stopAllActive) { $globalHoldReason = 'stop-all' }
@@ -654,6 +757,7 @@ function Get-AutoDispatchPlan {
     $dispatchable = @()
     foreach ($t in $selected) {
         $weight = Get-AdTaskWeight -Task $t -ModelHint $modelHint
+        $entryLocality = Get-AdTaskDispatchLocality -Task $t -ModelHint $modelHint
         $taskJson = ''
         try { $taskJson = ($t | ConvertTo-Json -Depth 20 -Compress) } catch { $taskJson = '' }
         $modelLocJson = ''
@@ -697,6 +801,7 @@ function Get-AutoDispatchPlan {
             deps         = @(if ($t.deps) { @($t.deps) } else { @() })
             file_claims  = @(if ($t.files) { @($t.files) } else { @() })
             model_hint   = $modelHint
+            locality     = $entryLocality
             gate_verdict = $ticketVerdict
             weight_class = [string]$weight.class
             weight       = [ordered]@{
@@ -722,7 +827,7 @@ function Get-AutoDispatchPlan {
     elseif ($entries.Count -gt 0) { $gateVerdict = 'HOLD' }
     else { $gateVerdict = 'GO' }
 
-    if (-not $Now) { $Now = (Get-Date).ToUniversalTime().ToString('o') }
+    if (-not $Now) { $Now = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o') }   # T1158: tz-immune UTC
 
     # T407 (#499): advisory/report-only hung-worker preflight. Recorded in the
     # plan so the orchestrator can review deterministic stuck-risk evidence and
@@ -748,6 +853,9 @@ function Get-AutoDispatchPlan {
         in_flight             = $inFlight.Count
         max_parallel          = $maxParallel
         slots                 = $slots
+        local_max             = $localMax
+        local_active          = $localActive
+        local_slots           = $localSlots
         gate_verdict          = $gateVerdict
         dispatch_gate         = $gateVerdict
         dispatch_gate_verdict = $gateVerdict

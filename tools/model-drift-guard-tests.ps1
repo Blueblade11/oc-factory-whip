@@ -42,7 +42,16 @@ if (-not (Test-Path -LiteralPath $guard -PathType Leaf)) { throw "guard not foun
 $hostExe = (Get-Process -Id $PID).Path
 if ([string]::IsNullOrWhiteSpace($hostExe)) { throw 'cannot determine current PowerShell host executable' }
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
+# T1123 follow-up (PR #1256): layout-independent fixture resolution. This file
+# ships twice, byte-identical (root tools\ and modules\factory-tools\tools\),
+# but tests\fixtures\host-adapter.ps1 is root-only. Walk up to the marker so
+# both copies load the same fixture (a bare Split-Path -Parent $PSScriptRoot
+# resolves to modules\factory-tools in the module copy).
+$repoRoot = $PSScriptRoot
+while ($repoRoot -and -not (Test-Path -LiteralPath (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1') -PathType Leaf)) {
+    $repoRoot = Split-Path -Parent $repoRoot
+}
+if (-not $repoRoot) { throw 'repo root not found (tests\fixtures\host-adapter.ps1)' }
 . (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
 $hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
 $remoteModel = [string]$hostAdapter.models.managedRemote

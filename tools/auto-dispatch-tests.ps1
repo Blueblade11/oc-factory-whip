@@ -374,6 +374,59 @@ try {
     $plan12f = (Invoke-AD $b12 -Json) | ConvertFrom-Json
     Assert 'T12 corrupt global-pause: fail closed HOLD' ($plan12f.tasks.Count -eq 0 -and $plan12f.gate_verdict -eq 'HOLD' -and $plan12f.paused -eq $true)
     Remove-Item -LiteralPath $gpFile -Force
+
+    # --- T12 (T1107/#1083, D-249): host-local cap bounds local dispatch only
+    # Distinct board dir: the T1085 T12 block above already owns $work\t12 and
+    # inits it with -MaxParallel 3; reusing the path would keep max_parallel=3
+    # (engine init does not reset it) and starve the local-cap assertions.
+    $b12 = Join-Path $work 't12-local-cap'
+    New-Item -ItemType Directory -Force -Path $b12 | Out-Null
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $engine init -Project $b12 -MaxParallel 20 2>&1 | Out-Null
+    Add-Task $b12 'R1' 'remote 1' @() @('r1.txt') 1
+    Add-Task $b12 'R2' 'remote 2' @() @('r2.txt') 2
+    Add-Task $b12 'L1' 'local 1' @() @('l1.txt') 3
+    Add-Task $b12 'L2' 'local 2' @() @('l2.txt') 4
+    Add-Task $b12 'L3' 'local 3' @() @('l3.txt') 5
+    # Pin the local tasks to a local model; remote tasks stay unpinned (hint remote).
+    $p12 = Join-Path $b12 '.harness\tasks.json'
+    $st12 = Get-Content -LiteralPath $p12 -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($t in $st12.tasks) {
+        if ($t.id -match '^L') { $t | Add-Member -NotePropertyName model -NotePropertyValue 'basalt/qwen4-local' -Force }
+    }
+    $st12 | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $p12 -Encoding UTF8
+    $budget12 = Join-Path $work 'agent-budget-t12.json'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($budget12, '{"version":1,"maxTotal":20,"maxChildrenPerParent":2,"maxLocal":2,"slots":[]}', $utf8NoBom)
+    $env:AGENT_BUDGET_STATE_PATH = $budget12
+    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'opencode-go/kimi-k2.5' }
+    function Invoke-AdDispatchGateFast {
+        param([string]$RepoRoot,[string]$RequestedModel='',[string]$RequestedProvider='',[string]$TaskJson='',[string]$ModelLocalityJson='',[string]$Agent='',[string]$TaskKind='',[string]$Locality='')
+        return 'GO'
+    }
+    $state12 = Read-AdState -HDir (Join-Path $b12 '.harness')
+    $plan12 = Get-AutoDispatchPlan -State $state12 -HarnessDir (Join-Path $b12 '.harness') -Now $frozen -SkipHungPreflight
+    $ids12 = @($plan12.tasks | ForEach-Object { $_.id })
+    $localIds12 = @($plan12.tasks | Where-Object { $_.locality -eq 'local' } | ForEach-Object { $_.id })
+    Assert 'T12 local cap telemetry max/active/slots' ([int]$plan12.local_max -eq 2 -and [int]$plan12.local_active -eq 0 -and [int]$plan12.local_slots -eq 2) "max=$($plan12.local_max) active=$($plan12.local_active) slots=$($plan12.local_slots)"
+    Assert 'T12 local dispatch bounded to 2 local tickets' ($localIds12.Count -eq 2) "local=$($localIds12 -join ',')"
+    Assert 'T12 remote tickets are never throttled by local cap' (@($ids12 | Where-Object { $_ -match '^R' }).Count -eq 2) "ids=$($ids12 -join ',')"
+    Assert 'T12 selected local ids are highest priority L1,L2' (($localIds12 -join ',') -eq 'L1,L2') "local=$($localIds12 -join ',')"
+    Assert 'T12 entry locality carried' (@($plan12.tasks | Where-Object { $_.id -eq 'R1' -and $_.locality -eq 'remote' }).Count -eq 1)
+    # active local slots consume the local cap: 1 active -> only 1 local ticket
+    [System.IO.File]::WriteAllText($budget12, '{"version":1,"maxTotal":20,"maxChildrenPerParent":2,"maxLocal":2,"slots":[{"slot_id":"slot-a","kind":"top-level","owner":"w","task_id":"X","locality":"local","lease_expires_at":"2099-01-01T00:00:00.0000000Z"}]}', $utf8NoBom)
+    $state12b = Read-AdState -HDir (Join-Path $b12 '.harness')
+    $plan12b = Get-AutoDispatchPlan -State $state12b -HarnessDir (Join-Path $b12 '.harness') -Now $frozen -SkipHungPreflight
+    $localIds12b = @($plan12b.tasks | Where-Object { $_.locality -eq 'local' } | ForEach-Object { $_.id })
+    Assert 'T12 active local slot reduces local dispatch to 1' ($plan12b.local_active -eq 1 -and $localIds12b.Count -eq 1 -and $localIds12b[0] -eq 'L1') "active=$($plan12b.local_active) local=$($localIds12b -join ',')"
+    # local model hint makes ALL dispatch local and bounded to 2, even unpinned tasks
+    [System.IO.File]::WriteAllText($budget12, '{"version":1,"maxTotal":20,"maxChildrenPerParent":2,"maxLocal":2,"slots":[]}', $utf8NoBom)
+    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'basalt/qwen4-local' }
+    $state12c = Read-AdState -HDir (Join-Path $b12 '.harness')
+    $plan12c = Get-AutoDispatchPlan -State $state12c -HarnessDir (Join-Path $b12 '.harness') -Now $frozen -SkipHungPreflight
+    Assert 'T12 local model hint bounds all dispatch to 2' (@($plan12c.tasks).Count -eq 2 -and @($plan12c.tasks | Where-Object { $_.locality -eq 'local' }).Count -eq 2) "count=$(@($plan12c.tasks).Count)"
+    # restore remote hint mock + fixture budget for any later code
+    function Invoke-AdWorkerModelSelect { param([string]$RepoRoot) return 'opencode-go/kimi-k2.5' }
+    $env:AGENT_BUDGET_STATE_PATH = $budgetFixture
 }
 finally {
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId

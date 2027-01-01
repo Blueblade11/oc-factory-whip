@@ -163,6 +163,12 @@ try {
     $goObj = $null; try { $goObj = ($go -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F1 no owner => NO-OWNER verdict (T569 default-on lease)' ($goCode -eq 2 -and $null -ne $goObj -and $goObj.verdict -eq 'NO-OWNER') "code=$goCode verdict=$($goObj.verdict)"
     Assert 'F1b NO-OWNER reason names the missing lease path' (($goObj.reason -match 'NO-OWNER') -and ($goObj.reason -match 'owner\.json'))
+    # T1192/D7 (#1208): sub-1 OwnerTtlMinutes is clamped to 1 with a warning
+    # (a zero/negative staleness window would make every holder look instantly
+    # stale), not silently accepted.
+    $clamp = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') -OwnerTtlMinutes 0 -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $clampText = $clamp -join "`n"
+    Assert 'F1c sub-1 OwnerTtlMinutes clamped to 1 with warning (T1192/D7)' (($clampText -match 'clamped to 1 minute') -and ($clampText -match 'NO-OWNER'))
 
     # live owner, different caller => OWNER-CONFLICT
     $now = (Get-Date).ToUniversalTime().ToString('o')
@@ -174,6 +180,11 @@ try {
     $confObj = $null; try { $confObj = ($conf -join "`n") | ConvertFrom-Json } catch {}
     Assert 'F2 different session => OWNER-CONFLICT verdict' ($confCode -eq 2 -and $null -ne $confObj -and $confObj.verdict -eq 'OWNER-CONFLICT')
     Assert 'F3 conflict reason names owner session/host' (($confObj.reason -match 'ses-owner') -and ($confObj.reason -match 'host-a'))
+    # T1028 / #991 + T1192/D5 (#1208): the stand-down verdict must carry the
+    # zero-token-idle rule AND the idle-TTL semantics: an idle holder's lease
+    # auto-expires (no release announcement required); a LIVE lease is never
+    # force-handed off (D-248).
+    Assert 'F3b conflict reason carries stand-down zero-token-idle + idle-TTL wording' (($confObj.reason -match 'zero-token idle') -and ($confObj.reason -match 'idle TTL') -and ($confObj.reason -match 'auto-expires') -and ($confObj.reason -match 'D-248'))
 
     # same session => GO
     $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }

@@ -61,6 +61,14 @@ param(
     [string]$CorrectiveOf,  # corrective link to another task ID (NO hard dep edge; records relationship only)
     [string]$TaskKind,      # task kind preset (e.g. doc-only) - presets verify stages at add time
     [int]$MaxParallel = 20,
+    # T1107 (#1083) / D-249: host-local worker cap scope. -Locality local|remote
+    # and -RequestedModel/-RequestedProvider declare the dispatch locality for
+    # next/claim; task metadata pins/locality are also classified. Local
+    # dispatches are admitted against the budget local cap (default 2); remote
+    # dispatch is never throttled by it.
+    [string]$Locality = '',
+    [string]$RequestedModel = '',
+    [string]$RequestedProvider = '',
     [int]$Count = 0,
     [string]$Status,
     [int]$Stage = 0,
@@ -146,9 +154,13 @@ param(
     # tasks.json or 'owner/repo') for the task-scope isolation guard.
     [string]$CanonicalSource,
     # T500 (#645): deterministic single-session project-board owner lease.
+    # T1208 (#1208): the lease is an IDLE TTL - it expires this many minutes
+    # after the holder's LAST guarded board-state mutation (those renew the
+    # heartbeat stamp atomically; journal/internal writes do not renew - see
+    # T1192/D4); clamped to >= 1 minute.
     [string]$SessionID,       # caller session identity (owner lease + claim records)
     [string]$OwnerHost,       # host override (default: local machine name)
-    [int]$OwnerTtlMinutes = 15, # stale-owner TTL (heartbeat age or dead PID)
+    [int]$OwnerTtlMinutes = 3, # owner-lease idle-TTL window in minutes (idle-stamp age; clamped >= 1)
     [string]$Action,          # owner subcommand: status|acquire|heartbeat|release|takeover
     # T449 (#558): issue-first enforcement (tracker config + auto-issue + sync --issues)
     [string]$IssueVisibility, # init: tracker visibility recorded in PROJECT.md (public|private|internal)
@@ -164,7 +176,12 @@ param(
     [switch]$LocalOnlyClaim,  # claim: explicit offline/maintenance bypass (logs warning); NEVER default
     [switch]$SyncFromGitHub,   # claim/next/list: reconcile local mirror from GitHub before acting (or HARNESS_GH_AUTHORITATIVE=1)
     [string]$StateRoot = '',     # T563 (#674): per-suite/per-verifier isolated state root override (default: <Project>\.harness)
-    [string]$OpenCodeBin = 'opencode'  # T1081 (#1057): opencode CLI seam for stop-all child-session interrupt (fail closed when unavailable)
+    [string]$OpenCodeBin = 'opencode',  # T1081 (#1057): opencode CLI seam for stop-all child-session interrupt (fail closed when unavailable)
+    # T980 (issue #945): escape flag for the fail-closed linked-worktree board-write
+    # guard. Board-mutating verbs refuse when -Project resolves to a linked git
+    # worktree (.git is a `gitdir:` file pointer): .harness there is a stale mirror
+    # that splits board state. Pass this switch only when that write is deliberate.
+    [switch]$AllowLinkedWorktree
 )
 
 $ErrorActionPreference = 'Stop'
@@ -202,6 +219,8 @@ $script:GhExe = if ($GhExe) { $GhExe } else { 'gh' }
 # T538 (#705): GitHub source-of-truth mode. Local board is a mirror/cache.
 $script:LocalOnlyClaim = [bool]$LocalOnlyClaim
 $script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIVE -eq '1')
+# T980 (issue #945): linked-worktree board-write guard escape flag (script-scope copy).
+$script:AllowLinkedWorktree = [bool]$AllowLinkedWorktree
 
 # T569 (#748): default-on owner lease - session identity resolution.
 # -SessionID wins; $env:OPENCODE_SESSION_ID is the fallback so mutating verbs
@@ -219,6 +238,32 @@ if (-not [string]::IsNullOrWhiteSpace($SessionID)) { $script:CallerSessionID = $
 elseif (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SESSION_ID)) { $script:CallerSessionID = ([string]$env:OPENCODE_SESSION_ID).Trim() }
 if ([string]::IsNullOrWhiteSpace($SessionID)) { $SessionID = $script:CallerSessionID }
 
+# T1208 (#1208): owner-lease idle-TTL window, resolved ONCE here into script
+# scope (clamped >= 1) so every consumer - owner verbs, Assert-HarnessOwner,
+# Invoke-OwnerAutoLease, claim guards - sees the SAME window regardless of
+# invocation mode (& / -File / dot-source). The lease is a time slice, not a
+# token: it expires OwnerTtlMinutes (default 3) after the holder's LAST harness
+# write - every GUARDED board-state mutation renews the stamp atomically (no
+# separate heartbeat call), so an idle holder never blocks another session's
+# mutation beyond the idle window and the next mutation auto-acquires with no
+# release/handoff. Guarded verbs: add/claim/start/impl-done/doc-fix/verify/
+# verify-batch/complete/fail/reopen/reassign/block/unblock/pause/resume/retitle/
+# link-issue (inside their functions) plus sync/sync-from-github (dispatcher
+# cases) and merge-admission/restore/reap (function guards, T1192/D4).
+# Journal/internal writes deliberately do NOT renew - they never mutate board
+# state: event (journal-only telemetry), receipt (journal-first evidence
+# store), checkpoint (manifest artifact), report (derived REPORT.md), and the
+# read-only paths (list/next/claims-check/auto-dispatch forwarder).
+# Takeover policy unchanged (D-248): a LIVE lease is never force-handed off;
+# idle expiry is the only path.
+# T1192/D2: THIS is the single clamp point - the sub-1 warning fires here. The
+# former duplicate clamp inside Invoke-OwnerCommand was dead code because this
+# script-scope variable is already clamped by the time any verb runs.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+}
+$script:OwnerTtlMinutes = [Math]::Max(1, [int]$OwnerTtlMinutes)
+
 # ---------------------------------------------------------------- utilities
 
 function Resolve-HarnessDir {
@@ -235,9 +280,113 @@ function Resolve-HarnessDir {
     return (Join-Path $item.FullName '.harness')
 }
 
+# ------------------------------------------------ T980 (#945) linked-worktree guard
+
+function Test-LinkedGitWorktree {
+    # T980 (issue #945): a linked git worktree has a `.git` FILE containing a
+    # `gitdir:` pointer (the primary checkout has a `.git` DIRECTORY). Pure
+    # filesystem probe: deterministic, no git subprocess.
+    param([string]$ProjectPath)
+    if ([string]::IsNullOrWhiteSpace($ProjectPath)) { return $false }
+    $root = $null
+    try { $root = (Get-Item -LiteralPath $ProjectPath -ErrorAction Stop).FullName } catch { return $false }
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $false }
+    $dotGit = Join-Path $root '.git'
+    if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { return $false }
+    $raw = ''
+    try { $raw = Get-Content -LiteralPath $dotGit -Raw -ErrorAction Stop } catch { return $false }
+    if ($null -eq $raw) { return $false }
+    return [bool]($raw -match '(?im)^\s*gitdir:\s*\S')
+}
+
+function Get-LinkedWorktreePrimaryCheckout {
+    # T980 (issue #945): best-effort primary-checkout hint from the `.git`
+    # gitdir pointer (`<primary>/.git/worktrees/<name>`). Returns $null when the
+    # pointer does not have the standard linked-worktree shape.
+    param([string]$ProjectPath)
+    $root = $null
+    try { $root = (Get-Item -LiteralPath $ProjectPath -ErrorAction Stop).FullName } catch { return $null }
+    $dotGit = Join-Path $root '.git'
+    if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { return $null }
+    $raw = ''
+    try { $raw = Get-Content -LiteralPath $dotGit -Raw -ErrorAction Stop } catch { return $null }
+    if ($null -eq $raw) { return $null }
+    $m = [regex]::Match($raw, '(?im)^\s*gitdir:\s*(.+?)\s*$')
+    if (-not $m.Success) { return $null }
+    $gitDir = $m.Groups[1].Value.Trim()
+    if (-not [System.IO.Path]::IsPathRooted($gitDir)) {
+        try { $gitDir = [System.IO.Path]::GetFullPath((Join-Path $root $gitDir)) } catch { return $null }
+    }
+    $m2 = [regex]::Match($gitDir, '^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$')
+    if (-not $m2.Success) { return $null }
+    $primary = $m2.Groups[1].Value
+    if (-not $primary) { return $null }
+    return $primary
+}
+
+function Test-HarnessBoardMutatingCommand {
+    # T980 (issue #945): which invocations mutate board state and therefore must
+    # not silently target a linked-worktree `.harness` mirror. Read-only verbs
+    # (list/next/stats/digest/report/issue-map/issue-comments/claims-check/help),
+    # `owner -Action status` and read-only `migrate` modes (-Check/-VerifyMirror)
+    # stay allowed; global-pause/play write global state outside the project board.
+    param([string]$CommandName, [string]$OwnerAction = '', [switch]$CheckMode, [switch]$VerifyMirrorMode)
+    if ([string]::IsNullOrWhiteSpace($CommandName)) { return $false }
+    $cmd = $CommandName.Trim().ToLowerInvariant()
+    if ($cmd -eq 'owner') {
+        $act = if ([string]::IsNullOrWhiteSpace($OwnerAction)) { 'status' } else { $OwnerAction.Trim().ToLowerInvariant() }
+        return ($act -ne 'status')
+    }
+    if ($cmd -eq 'migrate') { return (-not ($CheckMode -or $VerifyMirrorMode)) }
+    return ($cmd -in @(
+        'init', 'add', 'sync', 'sync-from-github', 'claim', 'start', 'impl-done', 'doc-fix',
+        'verify', 'verify-batch', 'complete', 'auto-dispatch', 'fail', 'reopen', 'reassign',
+        'block', 'unblock', 'pause', 'resume', 'retitle', 'link-issue', 'checkpoint', 'event',
+        'receipt', 'merge-admission', 'restore', 'reap', 'state-index', 'compact'
+    ))
+}
+
+function Assert-LinkedWorktreeWriteAllowed {
+    # T980 (issue #945): fail-closed board-write guard. A linked git worktree
+    # carries its own `.harness/` copy (e.g. the origin-main mirror used for
+    # dispatch-gate cwd resolution); a board mutation targeting it would write a
+    # stale mirror and silently split board state. Refuse unless the caller
+    # explicitly opts in with -AllowLinkedWorktree.
+    param([string]$ProjectPath, [string]$Operation)
+    if ($script:AllowLinkedWorktree) { return }
+    if (-not (Test-LinkedGitWorktree -ProjectPath $ProjectPath)) { return }
+    $resolved = $ProjectPath
+    try { $resolved = (Get-Item -LiteralPath $ProjectPath).FullName } catch { }
+    $primary = Get-LinkedWorktreePrimaryCheckout -ProjectPath $ProjectPath
+    $primaryHint = 'the primary checkout (its .git is a directory, e.g. C:\op\oc-factory-whip or the F: junction)'
+    if ($primary) { $primaryHint = "the primary checkout '$primary'" }
+    throw "LINKED-WORKTREE REFUSED: cannot ${Operation}: -Project '$resolved' is a linked git worktree (its .git is a 'gitdir:' file pointer), so .harness there is a stale mirror that would split board state. Run against $primaryHint instead, or pass -AllowLinkedWorktree to deliberately write the linked-worktree mirror."
+}
+
 function Get-StatePath { param([string]$HarnessDir) Join-Path $HarnessDir 'tasks.json' }
 function Get-JournalPath { param([string]$HarnessDir) Join-Path $HarnessDir 'journal.jsonl' }
 function Get-OwnerPath { param([string]$HarnessDir) Join-Path $HarnessDir 'owner.json' }
+
+function Get-UtcNowDateTime {
+    # T1158 (issue #1297): timezone-immune UTC now as a Kind=Utc DateTime.
+    # Sources [DateTimeOffset]::UtcNow directly. Get-Date inherits the HOST
+    # timezone, so a corrupt tzdata registry shifted the legacy Get-Date +
+    # ToUniversalTime() stamp away from true UTC and made fresh leases read as
+    # stale to the [DateTimeOffset]::UtcNow-based readers (NO-OWNER refusals).
+    # Never use Get-Date as a UTC source; use this helper instead.
+    return [DateTimeOffset]::UtcNow.UtcDateTime
+}
+
+function Get-UtcNowStamp {
+    # T1158 (issue #1297): timezone-immune UTC now as an ISO-8601 string.
+    # Formats via .UtcDateTime so the wire format keeps the round-trip 'Z'
+    # suffix (byte-identical to the legacy Get-Date + ToUniversalTime() writer
+    # on a healthy host). +00:00 offsets are deliberately NOT used: PS7
+    # ConvertFrom-Json materialises them as Kind=Local DateTimes, which would
+    # reintroduce a host-tz-dependent read path.
+    param([string]$Format = 'o')
+    return [DateTimeOffset]::UtcNow.UtcDateTime.ToString($Format, [System.Globalization.CultureInfo]::InvariantCulture)
+}
 
 function Resolve-OwnerHost {
     param([string]$ExplicitHost)
@@ -322,9 +471,15 @@ function Test-OwnerPidAlive {
 }
 
 function Get-OwnerStaleness {
-    # Returns @{ stale=[bool]; reason=[string] }.
-    param($OwnerObj, [int]$TtlMinutes = 15)
-    if ($null -eq $OwnerObj) { return @{ stale = $true; reason = 'no-owner' } }
+    # Returns @{ stale=[bool]; reason=[string]; idleMinutes=[double|$null] }.
+    # T1208 (#1208): IDLE TTL - "stale" means the holder's last harness write
+    # (heartbeatAt, the idle stamp) is older than the window. Every GUARDED
+    # board-state mutation renews the stamp atomically (journal/internal writes
+    # do not renew - T1192/D4), so an idle holder expires automatically and
+    # the next mutation by any session auto-acquires (D-248 unchanged: a LIVE
+    # lease is never force-handed off; idle expiry is the only takeover path).
+    param($OwnerObj, [int]$TtlMinutes = 3)
+    if ($null -eq $OwnerObj) { return @{ stale = $true; reason = 'no-owner'; idleMinutes = $null } }
     $ownerPid = 0
     try { $ownerPid = [int](Get-OwnerField $OwnerObj 'pid') } catch { $ownerPid = 0 }
     $heartbeatAt = [string](Get-OwnerField $OwnerObj 'heartbeatAt')
@@ -339,17 +494,18 @@ function Get-OwnerStaleness {
     if ($ownerPid -gt 0) {
         $pidAlive = Test-OwnerPidAlive -OwnerPid $ownerPid
         if (-not $pidAlive) {
-            return @{ stale = $true; reason = "owner PID $ownerPid is not alive (stale)" }
+            return @{ stale = $true; reason = "owner PID $ownerPid is not alive (stale)"; idleMinutes = $hbAgeMin }
         }
     }
     if ($null -eq $hbAgeMin) {
-        return @{ stale = $true; reason = 'owner heartbeat is missing or unparseable' }
+        return @{ stale = $true; reason = 'owner heartbeat is missing or unparseable'; idleMinutes = $null }
     }
     if ($hbAgeMin -gt $TtlMinutes) {
         $age = [Math]::Round($hbAgeMin, 2)
-        return @{ stale = $true; reason = "owner heartbeat is stale (${age}m > ${TtlMinutes}m TTL)" }
+        return @{ stale = $true; reason = "owner heartbeat is idle-stale (${age}m since last harness write > ${TtlMinutes}m idle TTL)"; idleMinutes = $hbAgeMin }
     }
-    return @{ stale = $false; reason = 'owner is live' }
+    $idle = [Math]::Round($hbAgeMin, 2)
+    return @{ stale = $false; reason = "owner is live (idle ${idle}m <= ${TtlMinutes}m idle TTL)"; idleMinutes = $hbAgeMin }
 }
 
 function Format-OwnerLabel {
@@ -372,7 +528,7 @@ function Assert-HarnessOwner {
     param(
         [string]$HarnessDir,
         [string]$CallerSessionID,
-        [int]$TtlMinutes = 15,
+        [int]$TtlMinutes = 3, # T1208 (#1208): idle-TTL window (callers pass the resolved script-scope value)
         [string]$Operation = 'mutate'
     )
     $owner = Read-OwnerState -HarnessDir $HarnessDir
@@ -407,10 +563,16 @@ function Invoke-OwnerAutoLease {
     # (defence in depth: Assert-HarnessOwner already checked, but the re-check
     # guards against callers that skip it). Silent on success: mutating verbs
     # own their output streams (some emit -Json).
+    # T1208 (#1208): IDLE TTL - this call IS the renewal. Every GUARDED
+    # board-state mutation re-stamps heartbeatAt (the idle stamp) atomically with
+    # the lease write -
+    # no separate heartbeat call is required - so an idle holder expires after
+    # the idle window without a further write, and a different session's next
+    # mutation auto-acquires (idle expiry only; D-248: no force handoff).
     param([string]$HarnessDir, [string]$SessionID, [string]$Operation)
     $owner = Read-OwnerState -HarnessDir $HarnessDir
     $ttl = $script:OwnerTtlMinutes
-    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $now = Get-UtcNowStamp
     $hostName = Resolve-OwnerHost -ExplicitHost $script:OwnerHost
     $ownerSid = if ($null -ne $owner) { [string](Get-OwnerField $owner 'sessionID') } else { '' }
     $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
@@ -554,6 +716,31 @@ function Test-StateSchema {
         foreach ($k in @('deps', 'files', 'verify', 'verification', 'deliverables')) {
             if (-not $t.Contains($k)) { return "task '$($t['id'])' is missing required field '$k'" }
             if (-not ($t[$k] -is [System.Array])) { return "task '$($t['id'])' field '$k' is not a JSON array" }
+        }
+        # T1286 (#1286): issue/issueRepo must be scalars. A JSON array here
+        # (e.g. a hand-edited "issue": [26]) deserializes to System.Object[],
+        # passes every check above, and reaches the raw [int] casts in
+        # Sync-Issues/Link-Issue, crashing with #1286's bare conversion error.
+        # Reject non-scalar values so the snapshot takes the journal-derived
+        # rebuild path (IMP-005) instead; the reason names the task, the field
+        # and the required shape (same style as the integer checks above).
+        foreach ($k in @('issue', 'issueRepo')) {
+            if (-not $t.Contains($k)) { continue }
+            $v = $t[$k]
+            if ($null -eq $v) { continue }
+            if ($k -eq 'issueRepo') {
+                if ($v -isnot [string]) {
+                    $got = if ($v -is [System.Array]) { 'Object[]' } else { $v.GetType().Name }
+                    return "task '$($t['id'])' field 'issueRepo' is not a scalar string (got $got); required shape: string or null"
+                }
+                continue
+            }
+            $isScalarInt = ($v -is [int]) -or ($v -is [long]) -or ($v -is [string])
+            $n = 0
+            if (-not $isScalarInt -or -not [int]::TryParse([string]$v, [ref]$n)) {
+                $got = if ($v -is [System.Array]) { 'Object[]' } else { $v.GetType().Name }
+                return "task '$($t['id'])' field 'issue' is not a scalar integer (got $got); required shape: integer or null"
+            }
         }
     }
     return $null
@@ -741,7 +928,7 @@ function Repair-StateFromJournal {
         project     = $projectRoot
         maxParallel = $maxParallel
         createdAt   = (Get-JournalEventTime $initEvent.at)
-        updatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+        updatedAt   = Get-UtcNowStamp
         tasks       = @()
     }
     $tasks = @()
@@ -1142,7 +1329,7 @@ function Repair-StateFromJournal {
     $state['tasks'] = @($tasks)
 
     # ---- 5. Preserve the corrupt snapshot BEFORE replacing it.
-    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
+    $stamp = Get-UtcNowStamp -Format 'yyyyMMdd-HHmmss'
     $backupPath = "$statePath.corrupt-$stamp"
     if (Test-Path $backupPath) { $backupPath = "$statePath.corrupt-$stamp-$PID" }
     try { Copy-Item -LiteralPath $statePath -Destination $backupPath -ErrorAction Stop }
@@ -1165,7 +1352,7 @@ function Write-State {
     # hashes BEFORE the write so the sync can prove the mirror was in step.
     $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
     $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
-    $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $State.updatedAt = Get-UtcNowStamp
     $json = $State | ConvertTo-Json -Depth 25
     $final = Get-StatePath $HarnessDir
     # Atomic write: serialize to a temp file, then rename over the target.
@@ -1193,7 +1380,7 @@ function Write-Journal {
     $mirrorActive = Test-StateMirrorActive -HarnessDir $HarnessDir
     $mirrorPre = if ($mirrorActive) { Get-LegacyFileHashes -HarnessDir $HarnessDir } else { $null }
     $entry = [ordered]@{
-        at   = (Get-Date).ToUniversalTime().ToString('o')
+        at   = Get-UtcNowStamp
         cmd  = $Cmd
         task = $TaskId
         detail = $Detail
@@ -1336,7 +1523,7 @@ function Sync-Statuses {
 function Set-TaskStatus {
     param($State, $Task, [string]$NewStatus, [string]$HarnessDir, [string]$Cmd, [string]$Detail)
     $Task.status = $NewStatus
-    $Task.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $Task.updatedAt = Get-UtcNowStamp
     # P008 (issue #5): journal-first ordering (see Sync-Statuses): if interrupted between
     # the two writes the journal leads, so a journal-derived rebuild recovers the
     # transition FORWARD; a state-first board would silently lose it on rebuild.
@@ -1391,8 +1578,8 @@ function Init-Harness {
             version     = $script:HarnessVersion
             project     = $projectRoot
             maxParallel = $MaxParallel
-            createdAt   = (Get-Date).ToUniversalTime().ToString('o')
-            updatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+            createdAt   = Get-UtcNowStamp
+            updatedAt   = Get-UtcNowStamp
             tasks       = @()
         }
         # I85D (issue #85 batch 3): journal-first ordering (P008 universal rule, see
@@ -1454,7 +1641,7 @@ function Init-Harness {
             Write-Journal $harnessDir 'register' '' "project='$projRoot' registry='$regPath'"
             $list = New-Object System.Collections.ArrayList
             if ($reg.projects) { foreach ($prev in @($reg.projects)) { [void]$list.Add($prev) } }
-            [void]$list.Add([ordered]@{ path = $projRoot; registeredAt = (Get-Date).ToUniversalTime().ToString('o') })
+            [void]$list.Add([ordered]@{ path = $projRoot; registeredAt = Get-UtcNowStamp })
             $reg.projects = @($list)
             $tmp = "$regPath.tmp"
             ($reg | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $tmp -Encoding utf8
@@ -1720,7 +1907,17 @@ function Add-Task {
     if ($effectiveIssue -ne 0) {
         if ($effectiveIssue -lt 0) { throw "Issue number must be a positive integer: $effectiveIssue" }
         $issueNum = [int]$effectiveIssue
-        $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+        # T1286 (#1286): dup-mapping scan must not bare-cast a non-scalar issue
+        # field (a JSON array deserializes to System.Object[] and [int] on it
+        # throws #1286's conversion error). Such tasks cannot match the incoming
+        # issue number and are skipped here; the schema/rebuild path upstream is
+        # what rejects corrupt snapshots fail-closed.
+        $dup = @()
+        foreach ($o in @($State.tasks)) {
+            if (-not $o -or $o.id -eq $taskId -or $null -eq $o.issue) { continue }
+            if ($o.status -in @('Completed', 'Failed')) { continue }
+            try { if ((ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)) -eq $issueNum) { $dup += $o } } catch { continue }
+        }
         if ($dup.Count -gt 0) {
             $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
             throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
@@ -1768,8 +1965,8 @@ function Add-Task {
         taskKind     = $taskKindValue     # T236: task kind preset (e.g. doc-only)
         issue        = $(if ($issueNum -gt 0) { $issueNum } else { $null }) # T239 (#331): linked GitHub issue (null = none)
         issueRepo    = $(if ($issueNum -gt 0 -and $IssueRepo) { $IssueRepo } else { $null }) # T449 (#558): tracker/repo the issue belongs to
-        createdAt    = (Get-Date).ToUniversalTime().ToString('o')
-        updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
+        createdAt    = Get-UtcNowStamp
+        updatedAt    = Get-UtcNowStamp
     }
     $State.tasks += $task
     # P008 (issue #5): journal-first ordering (see Sync-Statuses). The detail carries
@@ -1811,6 +2008,16 @@ function Sync-Issues {
     $harnessDir = Resolve-HarnessDir $ProjectPath
     Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
+    # T1286 (#1286): validate every task's issue linkage BEFORE any mutation
+    # (Sync-Statuses promotions, issue creation, journal/state writes) so a
+    # non-scalar issue field fails closed with a field-level diagnostic and
+    # leaves the board byte-identical. Test-StateSchema normally rebuilds such
+    # snapshots from the journal first; this is the runtime safety net for
+    # values that still reach us.
+    foreach ($t in @($State.tasks)) {
+        $ti = Get-TaskField -Task $t -Name 'issue'
+        if ($null -ne $ti -and [string]$ti -ne '') { $null = ConvertTo-SafeIssueNumber $ti 'issue' ([string](Get-TaskField -Task $t -Name 'id')) }
+    }
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
 
@@ -1821,7 +2028,7 @@ function Sync-Issues {
 
     $issues = @(Get-HarnessIssueList -Repo $tracker.repo)
     $byNumber = @{}
-    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[[int]$it.number] = $it } }
+    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[(ConvertTo-SafeIssueNumber $it.number 'number')] = $it } }
 
     $created = New-Object System.Collections.Generic.List[object]
     $mismatches = New-Object System.Collections.Generic.List[string]
@@ -1831,7 +2038,7 @@ function Sync-Issues {
     foreach ($t in @($State.tasks)) {
         $tid = [string]$t.id
         $issueNum = 0
-        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = [int]$t.issue }
+        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = ConvertTo-SafeIssueNumber $t.issue 'issue' $tid }
 
         if ($issueNum -le 0) {
             $missing.Add($tid) | Out-Null
@@ -1858,7 +2065,7 @@ function Sync-Issues {
             $tag = "Issue: $($tracker.repo)#$newNum"
             if (-not $t.description) { $t.description = $tag }
             elseif ([string]$t.description -notmatch '(?i)(^|\s)Issue:\s*#?\d+') { $t.description = "$($t.description)`n$tag" }
-            $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+            $t.updatedAt = Get-UtcNowStamp
             $created.Add([pscustomobject]@{ task = $tid; issue = [int]$newNum }) | Out-Null
             $byNumber[[int]$newNum] = @{ number = [int]$newNum; state = 'open'; title = $issueTitle }
             $dirty = $true
@@ -1890,7 +2097,7 @@ function Sync-Issues {
         # Journal-first (P008): record the sync-issues mutation before writing state.
         $createdPairs = ($created | ForEach-Object { "$($_.task)=#$($_.issue)" }) -join ','
         Write-Journal $harnessDir 'sync-issues' '' "repo=$($tracker.repo) created=[$createdPairs] missing=$($missing.Count) mismatches=$($mismatches.Count)"
-        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $State.updatedAt = Get-UtcNowStamp
         Write-State $State $harnessDir
     }
 
@@ -1943,7 +2150,7 @@ function Test-ServiceReachable {
 }
 
 function Get-NextTasks {
-    param([string]$ProjectPath)
+    param([string]$ProjectPath, [string]$Locality = '', [string]$RequestedModel = '', [string]$RequestedProvider = '')
     $harnessDir = Resolve-HarnessDir $ProjectPath
     # C004: engine pin gate - refuse dispatch when the live engine violates the pin.
     $pinMsg = Get-EnginePinViolation -HarnessDir $harnessDir
@@ -1982,7 +2189,7 @@ function Get-NextTasks {
     $healthNote = $null
     $refuse = $false
     if ($State.health -and $State.health.enabled) {
-        $nowU = (Get-Date).ToUniversalTime()
+        $nowU = Get-UtcNowDateTime   # T1158: tz-immune UTC (Get-Date shifts on corrupt tzdata)
         $last = $null
         if ($State.health.lastProbe) { $last = [datetime]$State.health.lastProbe }
         $probeStale = ($null -eq $last) -or (($nowU - $last).TotalSeconds -gt [int]$State.health.ttlSec)
@@ -2026,6 +2233,11 @@ function Get-NextTasks {
     }
     $budgetSlots = [Math]::Max(0, $budgetMax - $budgetActive)
     $slots = [Math]::Min($slots, $budgetSlots)
+    # T1107 (#1083) / D-249: host-local worker cap (default 2). Local candidates
+    # are bounded by free local slots; remote candidates keep the global slots.
+    $localActive = Get-AgentBudgetLocalActiveCount -HarnessDir $harnessDir
+    $localMax = Get-AgentBudgetLocalMax -HarnessDir $harnessDir
+    $localSlots = [Math]::Max(0, $localMax - $localActive)
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
     # NB: PS 5.1 Sort-Object misorders hashtables; project through PSCustomObject
@@ -2034,19 +2246,24 @@ function Get-NextTasks {
         ForEach-Object { [pscustomobject]@{ k = '{0:00}-{1}' -f [int]$_.priority, [string]$_.id; t = $_ } } |
         Sort-Object k | ForEach-Object { $_.t })
     $selected = @()
+    $selectedLocal = 0
     foreach ($t in $candidates) {
         if ($selected.Count -ge $slots) { break }
+        $candLoc = Get-TaskDispatchLocality -Task $t -ExplicitLocality $Locality -ExplicitModel $RequestedModel -ExplicitProvider $RequestedProvider
+        $candIsLocal = ($candLoc.locality -eq 'local')
+        if ($candIsLocal -and $selectedLocal -ge $localSlots) { continue }
         $conflicts = Test-FileConflict $State $t
         if ($conflicts.Count -gt 0) { continue }
         $selected += $t
+        if ($candIsLocal) { $selectedLocal++ }
     }
     if ($Json) {
-        $out = [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; tasks = $selected }
+        $out = [ordered]@{ inFlight = $inFlight.Count; maxParallel = $State.maxParallel; localMax = $localMax; localActive = $localActive; localSlots = $localSlots; tasks = $selected }
         if ($healthNote) { $out['healthNote'] = $healthNote }
         $out | ConvertTo-Json -Depth 10
         return
     }
-    Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots)"
+    Write-Output "In flight: $($inFlight.Count)/$($State.maxParallel)  (dispatchable slots: $slots; local slots: $localSlots)"
     if ($healthNote) { Write-Output "NOTE: $healthNote" }
     if ($selected.Count -eq 0) { Write-Output 'No dispatchable tasks (dependencies unmet, file conflicts, or no free slots).' }
     $selected |
@@ -2314,7 +2531,11 @@ function Get-HarnessIssueDupCandidates {
     foreach ($it in @($issues)) {
         if (-not $it) { continue }
         $candTitle = [string]$it.title
-        $candNum = [int]$it.number
+        # T1286 (#1286): heuristic candidate scan - skip items whose number is
+        # not a scalar integer instead of bare-casting (a System.Object[] cast
+        # throws #1286's conversion error; this function stays tolerant).
+        $candNum = 0
+        try { $candNum = ConvertTo-SafeIssueNumber $it.number 'number' } catch { continue }
         if ($candNum -le 0) { continue }
         $candText = [regex]::Replace($candTitle, '(?i)\bT\d{2,5}\b', ' ')
         $candTokens = @($candText.ToLowerInvariant() -split '[^a-z0-9.+#]+' | Where-Object { $_.Length -ge 3 -and ($stop -notcontains $_) } | Select-Object -Unique)
@@ -2355,7 +2576,10 @@ function Get-HarnessIssueList {
     $out = @()
     foreach ($it in @($items)) {
         if ($null -eq $it) { continue }
-        $out += @{ number = [int]$it.number; state = [string]$it.state; title = [string]$it.title }
+        # T1286 (#1286): gh output is untrusted input - a "number" that
+        # deserializes as System.Object[] must fail closed with a diagnostic
+        # instead of the bare [int] conversion crash (#1286).
+        $out += @{ number = (ConvertTo-SafeIssueNumber $it.number 'number'); state = [string]$it.state; title = [string]$it.title }
     }
     return ,$out
 }
@@ -2401,6 +2625,27 @@ function Resolve-TaskIssueNumber {
         }
     }
     return 0
+}
+
+function ConvertTo-SafeIssueNumber {
+    # T1286 (#1286): array-safe issue-number normalization for values that may
+    # deserialize as System.Object[] (e.g. "issue": [26] in tasks.json or
+    # "number": [26] in gh issue-list output). Mirrors Resolve-TaskIssueNumber's
+    # [string]+TryParse pattern, but fails CLOSED with a field-level diagnostic
+    # instead of degrading: a bare [int] cast on an array throws #1286's
+    # "Cannot convert the System.Object[] ..." error, and silently coercing to
+    # 0 would hide corrupt linkage. Scalar integers (including 0 = "unlinked")
+    # pass through; everything else throws naming the source, the field, the
+    # offending shape and the required shape.
+    param($Value, [string]$Field = 'issue', [string]$TaskId = '')
+    $isCollection = ($Value -is [System.Array]) -or (($Value -is [System.Collections.IEnumerable]) -and ($Value -isnot [string]))
+    if (-not $isCollection) {
+        $n = 0
+        if ([int]::TryParse([string]$Value, [ref]$n)) { return $n }
+    }
+    $where = if ($TaskId) { "task '$TaskId'" } else { 'issue-list output' }
+    $got = if ($null -eq $Value) { 'null' } elseif ($isCollection) { 'Object[]' } else { $Value.GetType().Name }
+    throw "T1286 (#1286): $where field '$Field' is not a scalar integer (got $got); required shape: integer or null. Refusing to guess: repair the field to an integer (or null), or run a state-changing command to trigger the journal-derived rebuild of tasks.json from journal.jsonl."
 }
 
 function Resolve-TaskIssueRepo {
@@ -2552,7 +2797,7 @@ function Set-GitHubIssueClaim {
     $issueNum = [int]$ctx.issue
     $owner = Get-GitHubOwnerLogin -Repo $repo
     $agentLabel = Get-GitHubAgentLabel -Agent $Agent
-    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $ts = Get-UtcNowStamp
 
     # Ensure labels exist (idempotent)
     Ensure-GitHubLabel -Repo $repo -Name 'harness:claimed' -Color '0e8a16' -Description 'Harness: task claimed by an agent'
@@ -2597,7 +2842,7 @@ function Clear-GitHubIssueClaim {
     if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
     $repo = [string]$ctx.repo
     $issueNum = [int]$ctx.issue
-    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $ts = Get-UtcNowStamp
     $agentLabel = if ($Agent) { Get-GitHubAgentLabel -Agent $Agent } else { $null }
 
     # Remove labels (idempotent: gh issue edit --remove-label fails if label absent; treat as non-fatal by checking)
@@ -2658,7 +2903,7 @@ function Set-GitHubIssueStatus {
     if (-not $ctx.backed) { return @{ propagated = $false; reason = 'not-issue-backed' } }
     $repo = [string]$ctx.repo
     $issueNum = [int]$ctx.issue
-    $ts = (Get-Date).ToUniversalTime().ToString('o')
+    $ts = Get-UtcNowStamp
 
     $statusLabelMap = @{
         'Ready' = 'harness:ready'
@@ -2823,7 +3068,7 @@ function Sync-FromGitHub {
             # Still refresh agent mirror when missing locally but GH has it
             if ($ghAgent -and -not $t.assignedAgent -and $ghStatus -in @('Assigned','InProgress','AwaitingVerification')) {
                 $t.assignedAgent = $ghAgent
-                $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+                $t.updatedAt = Get-UtcNowStamp
                 $dirty = $true
                 $changes.Add("$($t.id): assignedAgent <- $ghAgent (from GH mirror)") | Out-Null
             }
@@ -2863,14 +3108,14 @@ function Sync-FromGitHub {
             # don't erase agent blindly; only clear when GH clearly indicates unclaimed/ready
             if ($ghStatus -eq 'Ready') { $t.assignedAgent = $null; $t.claimedAt = $null }
         }
-        $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $t.updatedAt = Get-UtcNowStamp
         $dirty = $true
         $changes.Add("$($t.id): status $old -> $ghStatus (from GH ${taskRepo}#$issueNum)") | Out-Null
         Write-Journal $harnessDir 'sync-from-github' $t.id "repo=$taskRepo issue=#$issueNum local=$old gh=$ghStatus agent='$ghAgent'"
     }
 
     if ($dirty) {
-        $State.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $State.updatedAt = Get-UtcNowStamp
         Write-State $State $harnessDir
     }
 
@@ -3073,7 +3318,20 @@ function Get-TaskScopeDecision {
                     if (-not $ids.Count) { $bad += "$boardPath (empty board)"; continue }
                     $boardKnown = $true
                     $boardIds = $ids
-                    $issueNums = @($board.tasks | Where-Object { $null -ne $_ -and $null -ne $_.issue -and ([string]$_.issue) -match '^\d+$' } | ForEach-Object { [int]$_.issue } | Sort-Object -Unique)
+                    # T1286 (#1286): this scan reads tasks.json directly (no schema
+                    # gate), so a non-scalar issue field must be skipped instead of
+                    # bare-cast - [int] on System.Object[] throws #1286's error.
+                    # Same accepted shapes as before: non-negative integer scalars
+                    # only (the old regex was ^\d+$); anything else is skipped.
+                    $issueNums = @()
+                    foreach ($o in @($board.tasks)) {
+                        if (-not $o -or $null -eq $o.issue) { continue }
+                        try {
+                            $n = ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)
+                            if ($n -ge 0) { $issueNums += $n }
+                        } catch { continue }
+                    }
+                    $issueNums = @($issueNums | Sort-Object -Unique)
                     $canonRoot = $rp
                     break
                 }
@@ -3161,6 +3419,14 @@ function Assert-TaskScopeBoard {
 function Get-GlobalPauseStatePath {
     param([string]$Override)
     if ($Override) { return $Override }
+    # T1125 (#1124): explicit global-pause state path seam (mirrors
+    # HARNESS_OWNER_STATE_PATH). Lets suites sandbox pause/lock state in their own
+    # temp dir WITHOUT pinning -StateRoot (which would also merge independent
+    # task boards). Wins over -StateRoot so a sandboxed process never falls back
+    # to a shared pause file.
+    if (-not [string]::IsNullOrWhiteSpace($env:HARNESS_GLOBAL_PAUSE_PATH)) {
+        return ([System.IO.Path]::GetFullPath($env:HARNESS_GLOBAL_PAUSE_PATH))
+    }
     # T563 (#674): isolated state root owns its own global-pause.json + lock so
     # concurrent suites cannot collide on the shared pause state (Mode 5 / T497).
     if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
@@ -3417,7 +3683,7 @@ function Invoke-StopAll {
     if (-not $DryRun -and -not (Test-Path -LiteralPath $harnessDir)) {
         New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
     }
-    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $now = Get-UtcNowStamp
     if ($DryRun) {
         Write-Output "DRY-RUN stop-all: would set STOP-ALL at $saPath (reason='$ReasonText')"
     }
@@ -3512,7 +3778,7 @@ function Invoke-ClearStopAll {
     if (-not (Test-Path -LiteralPath $harnessDir)) {
         New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
     }
-    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $now = Get-UtcNowStamp
     $clearedReason = if ($st.reason) { $st.reason } elseif ($ReasonText) { $ReasonText } else { '' }
     $obj = [ordered]@{ active = $false; clearedAt = $now; clearedReason = $clearedReason }
     Enter-StopAllLock -Path $saPath
@@ -3533,7 +3799,7 @@ $script:OperationRiskTable = [ordered]@{
     'claim-force'   = 'destructive'              # guard: Claim-Task - -Force requires -Reason, journalled
     'block'         = 'destructive'              # guard: Block-Task - worker-death gate (Assert-WorkerDead)
     'fail'          = 'destructive'              # guard: Fail-Task - worker-death gate (Assert-WorkerDead)
-    'reap'          = 'destructive'              # guard: Reap-StaleTasks - pid+start-time identity, fail-safe holds
+    'reap'          = 'destructive'              # guard: Reap-StaleTasks - pid+start-time identity, fail-safe holds; T1192/D4: owner-lease guarded
     'update'        = 'deployment-publishing'    # guard: Invoke-EngineUpdate - safe-boundary scan (unchanged)
     'init-register' = 'configuration-dependency' # guard: Init-Harness -Register - atomic registry write, corrupt refused
     'health-probe'  = 'external'                 # read-only dispatch admission probe (next); no mutation
@@ -3552,7 +3818,8 @@ $script:OperationRiskTable = [ordered]@{
     'resume'        = 'ordinary write'
     'retitle'       = 'ordinary write'   # T308/#341: title/description update, journal-first
     'link-issue'    = 'ordinary write'   # T239/#331: cross-link a task to a GitHub issue, journal-first
-    'sync'          = 'ordinary write'
+    'sync'          = 'ordinary write'   # T1192/D4 (#1208): owner-lease guarded at the dispatcher (promotions + tracker links mutate the board)
+    'sync-from-github' = 'ordinary write' # T1192/D4 (#1208): explicit GH->board reconciliation; owner-lease guarded at the dispatcher
     'event'         = 'ordinary write'
     'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
                                        # the authoritative store); validation precedes any write; read
@@ -3561,9 +3828,11 @@ $script:OperationRiskTable = [ordered]@{
     'compact'       = 'ordinary write'   # T458/#586: Compress-Board - archive older Completed records,
                                         # stub the board (deps keep resolving); archive written before state
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission - board read-only; persists the admission
-                                        # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
+                                        # record (artifact), journals only on ACCEPT; REJECT throws (exit 1);
+                                        # T1192/D4: owner-lease guarded (a stale lease cannot admit)
     'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) - board read-only; fail-closed
-                                        # manifest/identity gates; dirty-owned-file refusal; journal-only event
+                                        # manifest/identity gates; dirty-owned-file refusal; journal-only event;
+                                        # T1192/D4: owner-lease guarded
     'restore-force' = 'destructive'      # guard: Restore-TaskChanges - -Force requires -Reason (conflict
                                         # bypass), reason journalled with the restore event (I85B pattern)
 }
@@ -3596,10 +3865,14 @@ function Get-WorkerLiveness {
     try { $procStart = $proc.StartTime.ToUniversalTime() } catch { return 'unknown' }
     if (-not $Task.workerPidStart) { return 'unknown' }   # legacy record: identity unconfirmable
     try {
-        $recStart = [datetime]$Task.workerPidStart
-        # PS5.1 [datetime] cast mislabels a 'Z'-suffixed ISO string as Local
-        # kind; normalise to UTC before comparing (same as Reap-StaleTasks).
-        if ($recStart.Kind -ne 'Utc') { $recStart = $recStart.ToUniversalTime() }
+        # T1158: Kind-independent UTC parse (same as Reap-StaleTasks): the
+        # [datetime] cast mislabels 'Z' strings as Local on PS5.1 and the
+        # ToUniversalTime() normalisation then shifts by the host offset.
+        if ($Task.workerPidStart -is [DateTime]) {
+            $recStart = if ($Task.workerPidStart.Kind -eq [DateTimeKind]::Utc) { $Task.workerPidStart } else { $Task.workerPidStart.ToUniversalTime() }
+        } else {
+            $recStart = [DateTimeOffset]::Parse([string]$Task.workerPidStart, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+        }
     }
     catch { return 'unknown' }                            # corrupt recorded start time
     if ([Math]::Abs(($procStart - $recStart).TotalSeconds) -lt 2) { return 'alive' }
@@ -3719,6 +3992,11 @@ function Invoke-MergeAdmission {
     if (-not $Id) { throw 'merge-admission requires -Id (the owning board task the admission record is linked to).' }
     if (-not $Ref) { throw 'merge-admission requires -Ref (the diff reference: branch name or diff id).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - admission decisions gate merges,
+    # so a stale/idle lease must not be able to admit. Auto-acquires/heartbeats
+    # like every other guarded mutation; a live DIFFERENT owner throws
+    # OWNER-CONFLICT here (before any record is persisted).
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'merge-admission'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -3802,7 +4080,7 @@ function Invoke-MergeAdmission {
         head          = $(if ($Head) { [string]$Head } else { $null })
         diffSource    = $(if ($Files) { 'file-list' } else { 'git' })
         engineVersion = $script:EngineVersion
-        generatedAt   = (Get-Date).ToUniversalTime().ToString('o')
+        generatedAt   = Get-UtcNowStamp
         changedFiles  = $changed
         overlaps      = $overlaps
         interfaceFlags = $flags
@@ -3835,7 +4113,7 @@ function Invoke-MergeAdmission {
     # first - the event above is the authoritative record, the manifest the derived
     # link. A REJECT never gets here (it threw before any write), so a refused
     # admission is never linked as a merge record.
-    $admAt = (Get-Date).ToUniversalTime().ToString('o')
+    $admAt = Get-UtcNowStamp
     $null = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
         param($m, $at, $rec, $refx)
         $prev = $m.merge
@@ -3967,7 +4245,7 @@ function Update-CheckpointManifest {
     if (-not (Test-Path -LiteralPath $path)) { return $false }
     $m = Read-CheckpointManifest -HarnessDir $HarnessDir -Id $Id
     & $Mutator $m @MutatorArgs
-    $m.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $m.updatedAt = Get-UtcNowStamp
     Write-CheckpointManifest $m $HarnessDir $Id
     return $true
 }
@@ -4186,6 +4464,10 @@ function Restore-TaskChanges {
     param([string]$ProjectPath)
     if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - restore re-applies task-owned
+    # work into the tree, so it must run under a held lease (a live DIFFERENT
+    # owner throws OWNER-CONFLICT before any file is touched).
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'restore'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -4273,7 +4555,7 @@ function Restore-TaskChanges {
     # Stamp the manifest (durable linkage: who restored what, when) - journal-first
     # pattern: the restore fact is journalled after the artifact writes, like the
     # checkpoint render and the merge-admission record.
-    $restoreAt = (Get-Date).ToUniversalTime().ToString('o')
+    $restoreAt = Get-UtcNowStamp
     $null = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
         param($m, $at, $c, $ap)
         $m.lastRestore = [ordered]@{ at = $at; commit = $c; applied = $ap }
@@ -4645,6 +4927,105 @@ function Get-AgentBudgetActiveCount {
     } catch { return 0 }
 }
 
+# T1107 (#1083) / D-249: host-local worker cap classification + budget helpers.
+# Local dispatch = resident Basalt server / GPU-local model / explicit local
+# locality. Everything else is 'remote' and never throttled by the local cap.
+function Get-HarnessTaskFieldValue {
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [string] -or $Object -is [ValueType]) { return $null }
+    foreach ($n in @($Names)) {
+        if ($Object -is [System.Collections.IDictionary]) {
+            foreach ($k in @($Object.Keys)) { if ([string]$k -ieq $n) { return $Object[$k] } }
+        } else {
+            foreach ($p in @($Object.PSObject.Properties)) { if ($p.Name -ieq $n) { return $p.Value } }
+        }
+    }
+    return $null
+}
+
+function Test-HarnessTruthy {
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        $s = $Value.Trim().ToLowerInvariant()
+        if (-not $s) { return $false }
+        return -not (@('false', '0', 'no', 'none', 'null') -contains $s)
+    }
+    return [bool]$Value
+}
+
+function Test-HarnessLocalModelText {
+    # Same local-model token contract as tools/dispatch-throttle.ps1.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $s = $Text.ToLowerInvariant()
+    if ($s -match 'llama-local|llama-swap|llama-server|llama\.cpp|lmstudio|ollama|qwen3\.5-4b|qwen3\.5-9b|(^|[^a-z0-9])basalt([^a-z0-9]|$)|(^|[/#\s])local([/#\s]|$)') { return $true }
+    return $false
+}
+
+function Test-HarnessLocalLocalityValue {
+    param([string]$Loc)
+    $l = ([string]$Loc).Trim().ToLowerInvariant()
+    if (-not $l) { return $false }
+    if (@('local', 'gpu-local', 'gpu', 'on-prem', 'onprem', 'resident', 'resident-server', 'llama-local') -contains $l) { return $true }
+    if ($l -match 'local|resident|on-prem|onprem') { return $true }
+    return $false
+}
+
+function Get-TaskDispatchLocality {
+    # Returns [ordered]@{ locality; requested_model; requested_provider; model_locality_json }.
+    param($Task, [string]$ExplicitLocality = '', [string]$ExplicitModel = '', [string]$ExplicitProvider = '')
+    $isLocal = $false
+    if (Test-HarnessLocalLocalityValue $ExplicitLocality) { $isLocal = $true }
+    if (Test-HarnessLocalModelText (([string]$ExplicitModel) + ' ' + ([string]$ExplicitProvider))) { $isLocal = $true }
+    $taskModel = ''
+    $taskProv = ''
+    if ($null -ne $Task) {
+        if (Test-HarnessLocalLocalityValue ([string](Get-HarnessTaskFieldValue $Task @('locality', 'modelLocality', 'localityKind')))) { $isLocal = $true }
+        $taskModel = [string](Get-HarnessTaskFieldValue $Task @('requestedModel', 'requested_model', 'model', 'modelHint', 'model_hint'))
+        $taskProv = [string](Get-HarnessTaskFieldValue $Task @('provider', 'modelProvider'))
+        if (Test-HarnessLocalModelText ($taskModel + ' ' + $taskProv)) { $isLocal = $true }
+        foreach ($flagName in @('localModel', 'local_model', 'is_local', 'isLocal', 'gpu_local', 'gpuLocal')) {
+            if (Test-HarnessTruthy (Get-HarnessTaskFieldValue $Task @($flagName))) { $isLocal = $true; break }
+        }
+    }
+    $model = if (-not [string]::IsNullOrWhiteSpace($ExplicitModel)) { $ExplicitModel } else { $taskModel }
+    $prov = if (-not [string]::IsNullOrWhiteSpace($ExplicitProvider)) { $ExplicitProvider } else { $taskProv }
+    $loc = if ($isLocal) { 'local' } else { 'remote' }
+    $locJson = ''
+    if (-not [string]::IsNullOrWhiteSpace($model)) {
+        try { $locJson = (@{ selected_model = $model } | ConvertTo-Json -Depth 5 -Compress) } catch { $locJson = '' }
+    }
+    return [ordered]@{ locality = $loc; requested_model = $model; requested_provider = $prov; model_locality_json = $locJson }
+}
+
+function Get-AgentBudgetLocalActiveCount {
+    param([string]$HarnessDir)
+    $p = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    if (-not (Test-Path $p)) { return 0 }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj.slots) { return 0 }
+        return @($obj.slots | Where-Object { ([string](Get-HarnessTaskFieldValue $_ @('locality'))).Trim().ToLowerInvariant() -eq 'local' }).Count
+    } catch { return 0 }
+}
+
+function Get-AgentBudgetLocalMax {
+    param([string]$HarnessDir)
+    $max = 2
+    $p = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
+    if (Test-Path $p) {
+        try {
+            $obj = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+            if ($null -ne $obj.maxLocal -and [int]$obj.maxLocal -ge 0) { $max = [int]$obj.maxLocal }
+        } catch {}
+    }
+    return $max
+}
+
 function Invoke-AgentBudget {
     param([string[]]$Arguments)
     # #1126: prefer pwsh. Windows PowerShell 5.1's native-argument escaper
@@ -4669,7 +5050,7 @@ function Release-TaskCompleteGuard {
     if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-    try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }
+    try { & $psExe @guardArgs 1> $o 2> $e | Out-Null } catch { }
     finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
 }
 
@@ -4685,11 +5066,17 @@ function Acquire-AgentBudgetSlot {
         [string]$ModelLocalityJson = '',
         [string]$AgentRole = '',
         [string]$TaskKind = '',
-        [string]$Locality = ''
+        [string]$Locality = '',
+        # T1107 (#1083) / D-249: requested model/provider forwarded to the budget
+        # so local dispatch is admitted against the local cap.
+        [string]$RequestedModel = '',
+        [string]$RequestedProvider = ''
     )
     $sp = Get-AgentBudgetStatePath -HarnessDir $HarnessDir
     $args = @('-Acquire','-Kind',$Kind,'-Owner',$Owner,'-TaskId',$TaskId,'-StatePath',$sp)
     if ($ParentSlot) { $args += @('-ParentSlot',$ParentSlot) }
+    if ($RequestedModel) { $args += @('-RequestedModel', $RequestedModel) }
+    if ($RequestedProvider) { $args += @('-RequestedProvider', $RequestedProvider) }
     if ($TaskJson) { $args += @('-TaskJson', $TaskJson) }
     if ($ModelLocalityJson) { $args += @('-ModelLocalityJson', $ModelLocalityJson) }
     if ($AgentRole) { $args += @('-AgentRole', $AgentRole) }
@@ -4735,8 +5122,12 @@ function Invoke-OwnerCommand {
     $act = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action.Trim().ToLowerInvariant() }
     $sid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
     $hostName = Resolve-OwnerHost -ExplicitHost $OwnerHost
-    $ttl = [int]$OwnerTtlMinutes
-    if ($ttl -lt 1) { throw "OwnerTtlMinutes must be >= 1 (got $ttl)." }
+    # T1208 (#1208): the idle-TTL window is clamped >= 1 ONCE at script scope
+    # (with a warning on sub-1 input, see the clamp block near the top); use the
+    # resolved value so every consumer sees the SAME window. The former local
+    # clamp + warning here was dead code: $OwnerTtlMinutes resolves to the
+    # already-clamped script-scope variable (T1192/D2).
+    $ttl = $script:OwnerTtlMinutes
     $owner = Read-OwnerState -HarnessDir $harnessDir
     $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
     $label = Format-OwnerLabel $owner
@@ -4750,6 +5141,14 @@ function Invoke-OwnerCommand {
             Write-Output "owner.live=$live"
             Write-Output "owner.reason=$reason"
             Write-Output "owner.ttlMinutes=$ttl"
+            # T1208 (#1208): idle-window telemetry - minutes since the holder's
+            # last harness write (the idle stamp); $null when unmeasurable.
+            if ($null -ne $owner -and $null -ne $staleness.idleMinutes) {
+                Write-Output "owner.idleMinutes=$([Math]::Round([double]$staleness.idleMinutes, 2))"
+            }
+            else {
+                Write-Output "owner.idleMinutes="
+            }
             if ($null -ne $owner) {
                 Write-Output "owner.sessionID=$([string](Get-OwnerField $owner 'sessionID'))"
                 Write-Output "owner.host=$([string](Get-OwnerField $owner 'host'))"
@@ -4765,7 +5164,7 @@ function Invoke-OwnerCommand {
                 $ownerSid = [string](Get-OwnerField $owner 'sessionID')
                 if ($ownerSid.Trim() -eq $sid) {
                     # Idempotent re-acquire/heartbeat for same live owner.
-                    $now = (Get-Date).ToUniversalTime().ToString('o')
+                    $now = Get-UtcNowStamp
                     $updated = [ordered]@{
                         sessionID = $ownerSid
                         host = $hostName
@@ -4780,7 +5179,7 @@ function Invoke-OwnerCommand {
                 }
                 throw "OWNER-CONFLICT: cannot acquire: project board is owned by a different live session ($label). Stand down or use -Action takeover -SessionID '$sid' -Reason '<why>' only after the owner is stale/dead."
             }
-            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $now = Get-UtcNowStamp
             $obj = [ordered]@{
                 sessionID = $sid
                 host = $hostName
@@ -4804,7 +5203,7 @@ function Invoke-OwnerCommand {
                 }
                 throw "OWNER-CONFLICT: cannot heartbeat stale lease owned by a different session ($label). Use -Action takeover -SessionID '$sid' -Reason '<why>'."
             }
-            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $now = Get-UtcNowStamp
             $updated = [ordered]@{
                 sessionID = $ownerSid
                 host = $hostName
@@ -4842,7 +5241,7 @@ function Invoke-OwnerCommand {
                 $ownerSid = [string](Get-OwnerField $owner 'sessionID')
                 if ($ownerSid.Trim() -eq $sid) {
                     # Same live owner: treat as heartbeat/idempotent acquire.
-                    $now = (Get-Date).ToUniversalTime().ToString('o')
+                    $now = Get-UtcNowStamp
                     $updated = [ordered]@{
                         sessionID = $ownerSid
                         host = $hostName
@@ -4857,7 +5256,7 @@ function Invoke-OwnerCommand {
                 }
                 throw "OWNER-CONFLICT: cannot takeover: project board is owned by a different LIVE session ($label). Takeover is allowed only when the owner is stale/dead. Stop the owning session or wait for TTL expiry."
             }
-            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $now = Get-UtcNowStamp
             $prev = if ($null -eq $owner) { 'none' } else { $label }
             $obj = [ordered]@{
                 sessionID = $sid
@@ -4910,7 +5309,7 @@ function Claim-Task {
     $ownerSid = ''
     if ($null -ne $ownerState) {
         $ownerSid = [string](Get-OwnerField $ownerState 'sessionID')
-        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $OwnerTtlMinutes
+        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $script:OwnerTtlMinutes
         $ownerLive = -not $st.stale
     }
     if ($t.status -in @('Assigned', 'InProgress', 'AwaitingVerification') -and -not [string]::IsNullOrWhiteSpace($taskSid) -and $taskSid -ne $callerSid) {
@@ -4950,11 +5349,14 @@ function Claim-Task {
     # T948/#875: pass task metadata + agent role so dispatch-gate can classify weight/reserve headroom.
     $taskJsonForGate = ''
     try { $taskJsonForGate = ($t | ConvertTo-Json -Depth 20 -Compress) } catch { $taskJsonForGate = '' }
-    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id -TaskJson $taskJsonForGate -AgentRole $Agent
+    # T1107 (#1083) / D-249: classify the claim locality (explicit CLI locality/
+    # model or task pin) and forward it so local claims obey the local cap.
+    $locInfo = Get-TaskDispatchLocality -Task $t -ExplicitLocality $Locality -ExplicitModel $RequestedModel -ExplicitProvider $RequestedProvider
+    $slotId = Acquire-AgentBudgetSlot -HarnessDir $harnessDir -Kind 'top-level' -Owner $Agent -TaskId $Id -TaskJson $taskJsonForGate -AgentRole $Agent -Locality $locInfo.locality -RequestedModel $locInfo.requested_model -RequestedProvider $locInfo.requested_provider -ModelLocalityJson $locInfo.model_locality_json
     $t.status = 'Assigned'
     $t.assignedAgent = $Agent
     $t.agentSlot = $slotId
-    $t.claimedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.claimedAt = Get-UtcNowStamp
     # T500 (#645): session identity on claim (backward-compatible; null/empty on legacy claims).
     $t.sessionID = $(if ([string]::IsNullOrWhiteSpace($callerSid)) { $null } else { $callerSid })
     $t.host = $(if ([string]::IsNullOrWhiteSpace($callerHost)) { $null } else { $callerHost })
@@ -5367,7 +5769,7 @@ function Complete-Impl {
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
-    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.implDoneAt = Get-UtcNowStamp
     $t.handoff = [ordered]@{
         files       = $Files
         commands    = $Commands
@@ -5380,7 +5782,7 @@ function Complete-Impl {
         receipts    = $(if ($rOps) { "COMPLETED ($($rOps.Count) op receipt-verified)" } else { $null })   # T032/#84
         acceptChecklist = $acceptChecklist   # T565/#731: criteria->artifact map | 'unmapped' | $null
         failureVerdict = $(if ($failureVerdictRecord) { $failureVerdictRecord } else { $null })   # T566/#735: clean-base control verdict | $null
-        at          = (Get-Date).ToUniversalTime().ToString('o')
+        at          = Get-UtcNowStamp
     }
     $hd = "implementation complete; file claims released; handoff files='$Files' tests='$Tests' integration branch='$(if ($identity.branch) { $identity.branch } else { '-' })' commit='$(if ($identity.commit) { $identity.commit } else { '-' })'"
     if ($rOps) { $hd += " receipts='COMPLETED ($($rOps.Count) ops)'" }
@@ -5403,7 +5805,7 @@ function Complete-Impl {
     # handoff). declaredFiles = the add-time claim scope; changedFiles = the
     # impl-done handoff (the files the task ACTUALLY changed - what `restore`
     # owns; normalised to forward slashes).
-    $manifestAt = (Get-Date).ToUniversalTime().ToString('o')
+    $manifestAt = Get-UtcNowStamp
     $manifest = [ordered]@{
         task          = [string]$Id
         branch        = $identity.branch
@@ -5537,9 +5939,9 @@ function Doc-Fix-Task {
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
-    $t.implDoneAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.implDoneAt = Get-UtcNowStamp
     $t.status = 'AwaitingVerification'
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     $t.handoff = [ordered]@{
         files       = ($fileList -join ',')
         commands    = $Commands
@@ -5551,7 +5953,7 @@ function Doc-Fix-Task {
         commit      = $identity.commit
         directEdit  = $true
         deliverable = $newDeliverable
-        at          = (Get-Date).ToUniversalTime().ToString('o')
+        at          = Get-UtcNowStamp
     }
     $filesStr = $fileList -join ','
     $agentNote = if ($agentWasMissing) { "assignedAgent set to 'orchestrator-doc-fix' (no implementer dispatch)" } else { "assignedAgent preserved ($($t.assignedAgent))" }
@@ -5617,7 +6019,7 @@ function Record-Verify {
         evidence = $Evidence
         by       = $By   # T074: independent verifier identity (required, fail-closed)
         usage    = $(if ($Tokens) { $Tokens } else { $null })   # FR-09: optional token telemetry on verification records
-        at       = (Get-Date).ToUniversalTime().ToString('o')
+        at       = Get-UtcNowStamp
     }
     $t.verification += $rec
     $detail = "stage=$Stage result=$Result note='$Note' evidence='$Evidence' by='$By'"
@@ -5657,7 +6059,7 @@ function Record-Verify {
         # T538 (#705): propagate status to GitHub before local mutation (fail closed).
         $null = Invoke-GitHubStatusPropagation -ProjectPath $ProjectPath -Task $t -Status 'Failed' -Agent ([string]$t.assignedAgent) -Note "verify-fail stage=$Stage"
         $t.attempts = [int]$t.attempts + 1
-        $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $t.failedAt = Get-UtcNowStamp
         $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
         $t.status = 'Failed'
         # P008 (issue #5): journal-first ordering (see Sync-Statuses).
@@ -5948,7 +6350,7 @@ function Record-VerifyBatch {
         $v['by'] = Assert-VerifierIndependence -Task $t -VerifierBy $v['by']
     }
 
-    $at = (Get-Date).ToUniversalTime().ToString('o')
+    $at = Get-UtcNowStamp
     $outcome = Apply-VerifyBatch -Task $t -Verdicts $m.verdicts -At $at
     # T538 (#705): propagate status to GitHub before local persistent mutation (fail closed).
     $ghStatus = if ($outcome -eq 'Failed') { 'Failed' } elseif ($outcome -eq 'Verified') { 'Verified' } else { 'AwaitingVerification' }
@@ -6107,7 +6509,7 @@ function Complete-Task {
     $t.agentSlot = $null
     if ($Note) { $t.notes = $Note }
     # FR-09 (issue #17): optional token/usage telemetry on completion.
-    if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = (Get-Date).ToUniversalTime().ToString('o') } }
+    if ($Tokens) { $t.usage = [ordered]@{ tokens = $Tokens; raw = $Usage; at = Get-UtcNowStamp } }
     # The journal carries the completion note (and the FR-09 telemetry) too, so a
     # journal-derived rebuild (IMP-005) restores notes + usage losslessly.
     # Fixed detail order (replay strips from the END): deliverables, [receipts],
@@ -6197,7 +6599,7 @@ function Fail-Task {
     $t.claimedAt = $null
     $t.workerPid = $null
     $t.workerPidStart = $null
-    $t.failedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.failedAt = Get-UtcNowStamp
     $t.failureReason = $Reason
     $t.lastFailureKind = if ($Kind) { $Kind } else { $null }
     if ($Note) { $t.rootCause = $Note }
@@ -6271,7 +6673,7 @@ function Reopen-Task {
             $priorFps = @($t.verification | Where-Object { $_['carried'] -and $_['deliverable'] } | ForEach-Object { [string]$_['deliverable'] } | Sort-Object -Unique)
             if ($priorFps.Count -eq 1) { $deliverable = $priorFps[0] }
         }
-        $carriedAt = (Get-Date).ToUniversalTime().ToString('o')
+        $carriedAt = Get-UtcNowStamp
         $kept = @()
         foreach ($rec in @($t.verification)) {
             $stage = [int]$rec['stage']
@@ -6339,7 +6741,7 @@ function Reassign-Task {
     $oldAgent = ''
     if ($null -ne $t.assignedAgent) { $oldAgent = [string]$t.assignedAgent }
     $t.assignedAgent = $newAgent
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     $oldEsc = $oldAgent -replace "'", "''"
     $newEsc = $newAgent -replace "'", "''"
     $detail = "old='$oldEsc' new='$newEsc'"
@@ -6410,7 +6812,7 @@ function Pause-Task {
     if ($t.status -eq 'Completed') { throw "Cannot pause completed task '$Id'." }
     if ($t.paused) { Write-Output "$Id already paused."; return }
     $t.paused = $true
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'pause' $Id $(if ($Reason) { "reason='$Reason'" } else { 'deliberate hold' })
     Write-State $State $harnessDir
@@ -6427,7 +6829,7 @@ function Resume-Task {
     $t = Find-Task $State $Id
     if (-not $t.paused) { Write-Output "$Id not paused."; return }
     $t.paused = $false
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     # P008 (issue #5): journal-first ordering (see Sync-Statuses).
     Write-Journal $harnessDir 'resume' $Id $(if ($Note) { "note='$Note'" } else { 'hold released' })
     Write-State $State $harnessDir
@@ -6469,7 +6871,7 @@ function Retitle-Task {
         $t.description = $newDesc
         $detail += " oldDesc='$($oldDesc -replace "'", "''")' newDesc='$($newDesc -replace "'", "''")'"
     }
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     Write-Journal $harnessDir 'retitle' $Id $detail
     Write-State $State $harnessDir
     $descNote = if ($HasDesc) { ' (description updated)' } else { '' }
@@ -6491,18 +6893,29 @@ function Link-Issue {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     $old = $null
-    if ($null -ne $t.issue -and [int]$t.issue -gt 0) { $old = [int]$t.issue }
+    # T1286 (#1286): normalize through the array-safe helper. A non-scalar issue
+    # field (JSON array -> System.Object[]) fails closed with a field-level
+    # diagnostic instead of the bare [int] conversion crash (#1286).
+    if ($null -ne $t.issue) { $cur = ConvertTo-SafeIssueNumber $t.issue 'issue' $Id; if ($cur -gt 0) { $old = $cur } }
     if ($old -eq $issueNum) {
         Write-Output "$Id unchanged: issue already #$issueNum; no journal or state write."
         return
     }
-    $dup = @($State.tasks | Where-Object { $_.id -ne $Id -and $null -ne $_.issue -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+    # T1286 (#1286): dup-mapping scan skips non-scalar issue fields instead of
+    # bare-casting them (#1286's conversion error); schema/rebuild upstream
+    # rejects corrupt snapshots fail-closed.
+    $dup = @()
+    foreach ($o in @($State.tasks)) {
+        if (-not $o -or $o.id -eq $Id -or $null -eq $o.issue) { continue }
+        if ($o.status -in @('Completed', 'Failed')) { continue }
+        try { if ((ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)) -eq $issueNum) { $dup += $o } } catch { continue }
+    }
     if ($dup.Count -gt 0) {
         $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
         throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
     }
     $t.issue = $issueNum
-    $t.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $t.updatedAt = Get-UtcNowStamp
     $detail = "issue=#$issueNum"
     if ($null -ne $old) { $detail += " old=#$old" }
     Write-Journal $harnessDir 'link-issue' $Id $detail
@@ -6617,7 +7030,7 @@ function Invoke-ClaimsCheck {
         supportedCount   = @($claims | Where-Object { $_.supported }).Count
         unsupportedCount = $unsupported.Count
         unsupported      = $unsupported
-        at               = (Get-Date).ToUniversalTime().ToString('o')
+        at               = Get-UtcNowStamp
     }
     $jsonPath = Join-Path $evidDir 'claims-check.json'
     $mdPath = Join-Path $evidDir 'claims-check.md'
@@ -6750,7 +7163,7 @@ function Write-Event {
     $linked = $false
     $collectNote = $null
     if ($Type -eq 'merge' -and $Id) {
-        $evAt = (Get-Date).ToUniversalTime().ToString('o')
+        $evAt = Get-UtcNowStamp
         $linked = Update-CheckpointManifest -HarnessDir $harnessDir -Id $Id -Mutator {
             param($m, $at, $detail)
             $prev = $m.merge
@@ -6871,7 +7284,15 @@ function Get-IssueCommentTransitions {
         $task = $null
         if ($taskById.ContainsKey($taskId)) { $task = $taskById[$taskId] }
         $issueNum = $null
-        if ($task -and $null -ne $task.issue -and [int]$task.issue -gt 0) { $issueNum = [int]$task.issue }
+        # T1286 (#1286): array-safe normalization for the timeline's issue filter.
+        # A non-scalar issue field is skipped (report-only path) instead of
+        # bare-casting to #1286's conversion error; mutation paths fail closed.
+        if ($task -and $null -ne $task.issue) {
+            try {
+                $issueNum = ConvertTo-SafeIssueNumber $task.issue 'issue' ([string]$task.id)
+                if ($issueNum -le 0) { $issueNum = $null }
+            } catch { $issueNum = $null }
+        }
         if (-not $issueNum) { continue }
 
         if ($null -ne $sinceAt) {
@@ -7002,7 +7423,7 @@ function Get-DigestRecord {
     # (claim: Ready -> Assigned). Every bucket is always present (zero included)
     # so a digest can never be silently truncated.
     param($State, [string]$Timestamp)
-    if (-not $Timestamp) { $Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss') + 'Z' }
+    if (-not $Timestamp) { $Timestamp = (Get-UtcNowStamp -Format 'yyyy-MM-dd HH:mm:ss') + 'Z' }
     $tasks = @($State.tasks)
     $statusMap = [ordered]@{
         Pending              = 'Pending'
@@ -7254,11 +7675,19 @@ function Write-Checkpoint {
     # Dispatchable now (Ready, dep-satisfied by promotion above, no file conflicts, slots left).
     $inFlight = @(Get-InFlightTasks $State)
     $slots = [Math]::Max(0, [int]$State.maxParallel - $inFlight.Count)
+    # T1107 (#1083) / D-249: bound local dispatchable tasks by the local cap too.
+    $checkpointLocalActive = Get-AgentBudgetLocalActiveCount -HarnessDir $harnessDir
+    $checkpointLocalMax = Get-AgentBudgetLocalMax -HarnessDir $harnessDir
+    $checkpointLocalSlots = [Math]::Max(0, $checkpointLocalMax - $checkpointLocalActive)
     $dispatchable = @()
+    $dispatchableLocal = 0
     foreach ($t in @($queued | Where-Object { $_.status -eq 'Ready' })) {
         if ($dispatchable.Count -ge $slots) { break }
+        $tIsLocal = ((Get-TaskDispatchLocality -Task $t).locality -eq 'local')
+        if ($tIsLocal -and $dispatchableLocal -ge $checkpointLocalSlots) { continue }
         if ((Test-FileConflict $State $t).Count -gt 0) { continue }
         $dispatchable += $t
+        if ($tIsLocal) { $dispatchableLocal++ }
     }
 
     # Git state (best effort; never fatal).
@@ -7273,7 +7702,7 @@ function Write-Checkpoint {
     }
     catch { $gitInfo = 'git probe failed (non-fatal)' }
 
-    $now = (Get-Date).ToUniversalTime().ToString('o')
+    $now = Get-UtcNowStamp
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine("<!-- engine-rendered by harness.ps1 checkpoint; reconstruction aid, NOT the source of truth (the board is) -->")
     [void]$sb.AppendLine("# Harness checkpoint - $(Split-Path $projectRoot -Leaf)")
@@ -7333,11 +7762,15 @@ function Reap-StaleTasks {
     # never marked completed here. Every decision is journalled. Idempotent.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - reap requeues board claims
+    # (a board-state mutation), so it runs under a held lease; a live DIFFERENT
+    # owner throws OWNER-CONFLICT before any requeue.
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'reap'
     # T361 (issue #442): board-wide mutation - refuse a project-local board
     # carrying canonical harness task ids.
     Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
-    $now = Get-Date
+    $now = Get-UtcNowDateTime   # T1158: tz-immune Kind=Utc now (was host-tz-dependent Get-Date)
     $reaped = @(); $held = 0; $changed = $false
     $reapCandidates = @()
     foreach ($t in @($State.tasks)) {
@@ -7351,9 +7784,18 @@ function Reap-StaleTasks {
         $ref = if ($t.claimedAt) { $t.claimedAt } else { $t.updatedAt }
         $ageMin = 0.0
         if ($ref) {
-            $refUtc = [datetime]$ref
-            if ($refUtc.Kind -ne 'Utc') { $refUtc = $refUtc.ToUniversalTime() }
-            $ageMin = ($now.ToUniversalTime() - $refUtc).TotalMinutes
+            # T1158: Kind-independent UTC parse. The old [datetime] cast mislabels
+            # 'Z'-suffixed ISO strings as Local on PS5.1, and ToUniversalTime() then
+            # shifted the value by the (possibly corrupt) host offset - a fresh
+            # claim read as ancient on a tz-skewed host. DateTimeOffset.Parse with
+            # RoundtripKind resolves 'Z'/'+00:00' stamps to true UTC on every
+            # edition; garbage still throws (fail closed, as the old cast did).
+            if ($ref -is [DateTime]) {
+                $refUtc = if ($ref.Kind -eq [DateTimeKind]::Utc) { $ref } else { $ref.ToUniversalTime() }
+            } else {
+                $refUtc = [DateTimeOffset]::Parse([string]$ref, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+            }
+            $ageMin = ($now - $refUtc).TotalMinutes
         }
         $pid0 = [int]$t.workerPid
         if ($pid0 -gt 0) {
@@ -7364,10 +7806,15 @@ function Reap-StaleTasks {
                 $identityUnknown = $false
                 if ($t.workerPidStart) {
                     try {
-                        $recStart = [datetime]$t.workerPidStart
-                        # PS5.1 [datetime] cast mislabels a 'Z'-suffixed ISO string
-                        # as Local kind; normalise to UTC before comparing.
-                        if ($recStart.Kind -ne 'Utc') { $recStart = $recStart.ToUniversalTime() }
+                        # T1158: Kind-independent UTC parse (the [datetime] cast
+                        # mislabels 'Z' strings as Local on PS5.1, and the
+                        # ToUniversalTime() normalisation then shifts by the host
+                        # offset - identity checks fail on a tz-skewed host).
+                        if ($t.workerPidStart -is [DateTime]) {
+                            $recStart = if ($t.workerPidStart.Kind -eq [DateTimeKind]::Utc) { $t.workerPidStart } else { $t.workerPidStart.ToUniversalTime() }
+                        } else {
+                            $recStart = [DateTimeOffset]::Parse([string]$t.workerPidStart, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+                        }
                         $identityVerified = ([Math]::Abs(($proc.StartTime.ToUniversalTime() - $recStart).TotalSeconds) -lt 2)
                     }
                     catch { $identityUnknown = $true }
@@ -7438,12 +7885,12 @@ function Reap-StaleTasks {
         $t.workerPid = $null
         $t.workerPidStart = $null
         $t.assignedAgent = $null
-        $t.reapedAt = $now.ToUniversalTime().ToString('o')
+        $t.reapedAt = $now.ToString('o')   # T1158: $now is Kind=Utc; 'Z' stamp without host-tz conversion
         $changed = $true
         $reaped += $t.id
         Write-Journal $harnessDir 'reap' $t.id "requeued to Ready: $why"
     }
-    if ($changed) { $State.updatedAt = $now.ToUniversalTime().ToString('o'); Write-State $State $harnessDir }
+    if ($changed) { $State.updatedAt = $now.ToString('o'); Write-State $State $harnessDir }   # T1158: Kind=Utc now
     # T076 (#168): reap expired budget leases too.
     $br = Invoke-AgentBudget -Arguments @('-Reap','-StatePath',(Get-AgentBudgetStatePath -HarnessDir $harnessDir))
     if ($reaped.Count) { Write-Output "Reaped (requeued to Ready): $($reaped -join ', ')" } else { Write-Output 'No stale tasks to reap.' }
@@ -7784,7 +8231,7 @@ function Update-Report {
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
     $tasks = @($State.tasks | ForEach-Object { [pscustomobject]@{ k = [string]$_.id; t = $_ } } | Sort-Object k | ForEach-Object { $_.t })
-    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC'
+    $now = (Get-UtcNowStamp -Format 'yyyy-MM-dd HH:mm') + ' UTC'
     # T241 (issue #333): PROJECT_STATE renders the SAME script-derived digest line
     # as the `digest` verb - counts and claimed-by ownership are never hand-typed.
     $digestLine = Format-DigestLine (Get-DigestRecord -State $State -Timestamp $now)
@@ -8158,6 +8605,14 @@ function Compress-Board {
 
 # ---------------------------------------------------------------- dispatcher
 
+# T980 (issue #945): fail closed BEFORE the lock dir is touched or any board
+# mutation runs when -Project resolves to a linked git worktree (its .harness
+# is a stale mirror that would silently split board state). Read-only verbs and
+# `owner -Action status` stay allowed; -AllowLinkedWorktree is the explicit escape.
+if (Test-HarnessBoardMutatingCommand -CommandName $Command -OwnerAction $Action -CheckMode:$Check -VerifyMirrorMode:$VerifyMirror) {
+    Assert-LinkedWorktreeWriteAllowed -ProjectPath $Project -Operation $Command
+}
+
 # D1 fix: serialise ALL writers through the single-writer lock (every command can
 # mutate state, including list/next/report via Sync-Statuses). Read of the lock
 # target dir happens first; init creates .harness if absent.
@@ -8181,15 +8636,27 @@ try {
         'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
         'add'        { Add-Task -ProjectPath $Project }
         'sync'       {
+            # T1192/D4 (issue #1208): owner-lease guard - 'sync' mutates board
+            # state (Pending -> Ready promotions are journalled; -SyncIssues also
+            # creates/links tracker issues). Guard at the dispatcher so the read
+            # paths that call the sync helpers directly stay untouched.
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync'
             if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
             else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
         }
-        'sync-from-github' { Sync-FromGitHub -ProjectPath $Project }
+        'sync-from-github' {
+            # T1192/D4 (issue #1208): owner-lease guard for the EXPLICIT board
+            # reconciliation verb. The read paths (list/next/claim) call
+            # Sync-FromGitHub directly on purpose - they are read-oriented and
+            # claim is already guarded; this guard covers the explicit mutation.
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync-from-github'
+            Sync-FromGitHub -ProjectPath $Project
+        }
         # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
         # hashtable otherwise leaks into the success stream and corrupts `-Json` output
         # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
         'list'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
-        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project }
+        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project -Locality $Locality -RequestedModel $RequestedModel -RequestedProvider $RequestedProvider }
         'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
         'start'      { Start-Task -ProjectPath $Project }
         'impl-done'  { Complete-Impl -ProjectPath $Project }
@@ -8218,7 +8685,7 @@ try {
                     Write-Output "Already globally paused (since $($st.raw.pausedAt)). Idempotent: no state change."
                     return
                 }
-                $obj = [ordered]@{ paused = $true; pausedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                $obj = [ordered]@{ paused = $true; pausedAt = Get-UtcNowStamp }
                 Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
                 Write-Output "Global pause ENABLED: $gpPath"
             } finally { Release-GlobalPauseLock }
@@ -8233,7 +8700,7 @@ try {
                     Write-Output "Factory is not globally paused. No changes made."
                     return
                 }
-                $obj = [ordered]@{ paused = $false; clearedAt = (Get-Date).ToUniversalTime().ToString('o') }
+                $obj = [ordered]@{ paused = $false; clearedAt = Get-UtcNowStamp }
                 Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
                 Write-Output "Global pause CLEARED."
             } finally { Release-GlobalPauseLock }
@@ -8293,8 +8760,11 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             [-HealthUrl <url>] [-HealthTtlSec N] [-HealthFailOpen]  create .harness state;
             T449/#558: records issue tracker in .harness/PROJECT.md (issue-first enforcement)
   owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
-            -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 15] [-Reason <why>]
-            T500/#645: single-session project-board owner lease (cross-session guard)
+            -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3 (idle TTL)] [-Reason <why>]
+            T500/#645: single-session project-board owner lease (cross-session guard);
+            T1208/#1208: IDLE TTL - lease expires 3 min after the holder's LAST guarded
+            write (every GUARDED board-state mutation renews the stamp; journal/internal
+            writes do not); next mutation auto-acquires
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
             registry (default <engine>/../state/projects.json) for update discovery
@@ -8531,6 +9001,18 @@ and Blueblade11/oc-factory-whip issue targets. -CanonicalSource <path|owner/repo
 designates an additional canonical source to compare against; it never downgrades
 .harness/canonical-source, and an empty/unreadable designated board fails closed.
 Ordinary projects are never compared and keep their own T001 numbering.
+
+Linked-worktree board guard (T980/#945): board-mutating verbs (init, add, sync,
+sync-from-github, claim, start, impl-done, doc-fix, verify, verify-batch, complete,
+auto-dispatch, fail, reopen, reassign, block, unblock, pause, resume, retitle,
+link-issue, checkpoint, event, receipt, merge-admission, restore, reap, state-index,
+migrate, and owner actions other than status) refuse fail-closed when -Project
+resolves to a linked git worktree (.git is a gitdir: file pointer, so .harness
+there is a stale mirror that would split board state). Run against the primary
+checkout instead, or pass -AllowLinkedWorktree to deliberately write the
+linked-worktree mirror. Read-only verbs (list, next, report, stats, digest,
+issue-map, issue-comments, claims-check, help, owner -Action status,
+migrate -Check/-VerifyMirror) stay allowed.
 "@ | Write-Output
         }
     }

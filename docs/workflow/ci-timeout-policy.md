@@ -38,6 +38,19 @@ Rules:
   `tools/check.ps1` (`*-tests.ps1` glob) and run in the `targeted_tool_tests`
   CI job.
 - The gate is deterministic and 0-token (fixture + string scan).
+- `targeted_tool_tests` runs `tools/check.ps1` with `-FailFast -SuiteTimeoutSec 600`
+  so the first failing or hung suite aborts the run instead of grinding through
+  the remaining suites until the job timeout.
+
+## Preflight step classification (D-255)
+
+Every step of the `preflight` job must be classified in
+`tools/zero-token-preflight-guard.ps1` (`$script:ZeroTokenKnownSteps`): a new
+or renamed preflight step is an `unknown-step` violation (fail closed) until it
+is added there with the deterministic script(s) its `run:` block invokes. The
+same PR that adds/renames a preflight step must add its classification entry —
+`tools/zero-token-preflight-guard.ps1` runs in `preflight` and its
+self-tests (`tools/zero-token-preflight-guard-tests.ps1`) enforce the contract.
 
 ## Changing this policy
 

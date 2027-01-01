@@ -51,7 +51,7 @@
             },
             "enforcement": {
                 "point": "merge",
-                "mode": "record",
+                "mode": "block",
                 "consumers": [
                     "modules/factory-tools/tools/merge-readiness.ps1",
                     "modules/factory-tools/tools/merge-proof.ps1",
@@ -59,21 +59,22 @@
                 ],
                 "check": {
                     "script": "modules/factory-tools/tools/merge-readiness.ps1",
-                    "args": [],
-                    "fail_closed": false,
-                    "state_paths": []
+                    "args": ["-G7ApprovalRef", "<human-auth-id>"],
+                    "fail_closed": true,
+                    "state_paths": ["modules/factory-tools/tools/g7-paths.json"]
                 }
             },
             "drift_guard": {
-                "test": "tools/merge-proof-tests.ps1",
-                "assertion": "Strict merge API proof and owner-review recording are exercised; G7 path classification has no scripted waiver (owner decision pending).",
+                "test": "tools/merge-readiness-tests.ps1",
+                "assertion": "G7 changed-path whitelist is evaluated per path by merge-readiness; a G7 path without a recorded owner-approved human-auth grant bound to the PR fails closed, non-G7 merges pass unchanged, and list truncation/missing ledger fail closed.",
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "24", "note": "T1097 classification: process gate"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: process gate"},
+                {"path": "modules/factory-tools/tools/g7-paths.json", "lines": "1-20", "note": "T1084 machine-readable G7 changed-path whitelist"}
             ],
             "owner_approved_at": "2026-12-30",
-            "notes": "Process gate; mechanical G7 path-whitelist calculator is a queued T1097 candidate, not landed."
+            "notes": "T1084/#1060: mechanical G7 path routing landed in merge-readiness.ps1 (changed-path whitelist + recorded human-auth grant reference); G1/G2/G8 remain process gates."
         },
         {
             "schema_version": 1,
@@ -107,7 +108,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "25", "note": "T1097 classification: mechanical default + state drift"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "32", "note": "T1097 classification: mechanical default + state drift"}
             ],
             "owner_approved_at": "2026-12-30",
             "notes": "Live state maxTotal=50 drifted from the code default (operator-configured, not code)."
@@ -143,7 +144,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "26", "note": "T1097 classification: mechanical (queue) / partial"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "33", "note": "T1097 classification: mechanical (queue) / partial"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -175,7 +176,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "29", "note": "T1097 classification"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "34", "note": "T1097 classification"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -207,14 +208,14 @@
             },
             "drift_guard": {
                 "test": "tools/dispatch-queue-tests.ps1",
-                "assertion": "Queue preserves FIFO order and the fast preset constants remain the gating values; the label drift (D-236 vs D-234 attribution) is recorded, not invented.",
+                "assertion": "Queue preserves FIFO order and the fast preset constants remain the gating values; fast preset header is attributed to D-236 (not D-234) and admission labels encode the 2026-12-27 policy (light/remote free in parallel, local-heavy queued).",
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: mechanical code path, drifted label/scope"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "38", "note": "T1097 classification: mechanical code path, drifted label/scope"}
             ],
             "owner_approved_at": "2026-12-30",
-            "notes": "Exemption labels still read 'dispatch-exempt: D-236 remote inference'; label correction queued."
+            "notes": "T1109 (#1085): exemption labels corrected to D-238 deterministic-test exemption (task-agnostic, cap 20 via agent-budget); stale D-236 remote-inference label removed; fast preset attributed to D-236."
         },
         {
             "schema_version": 1,
@@ -240,11 +241,11 @@
             },
             "drift_guard": {
                 "test": "tools/dispatch-exempt-tests.ps1",
-                "assertion": "Exempt path cap is 20, the policy file records only deterministic-test scope, and no task/child-kind allowlist exists.",
+                "assertion": "Exempt path cap is 20, the policy file records only deterministic-test scope, no task/child-kind allowlist exists, and the emitted label cites D-238 deterministic-test (task-agnostic, not D-236 remote inference).",
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "43", "note": "T1097 consumers row"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "127", "note": "T1097 consumers row"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -315,8 +316,8 @@
                 "wired_in": ".github/workflows/ci.yml"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "1-20", "note": "T1097 method: deterministic policy control"},
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "100-130", "note": "T1097 schema v1"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "9-26", "note": "T1097 method: deterministic policy control"},
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "60-78", "note": "T1097 schema v1"}
             ],
             "owner_approved_at": "2026-12-30"
         }

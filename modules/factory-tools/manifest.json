@@ -14,12 +14,12 @@
                   {
                       "src":  "tools/agent-budget-tests.ps1",
                       "dest":  "tools/agent-budget-tests.ps1",
-                      "sha256":  "02A7CA724EDD19C3467EA3821A78CB3C2FE09B636916670F37191E74624D9A1F"
+                      "sha256":  "2E21C6CC1A5B63D990FFBDD0BB6F91EB221A8207D17CA8EA6EF552174B1A9383"
                   },
                   {
                       "src":  "tools/agent-budget.ps1",
                       "dest":  "tools/agent-budget.ps1",
-                      "sha256":  "C0C01DBBAA4E5F4554B8D6C38E3C025A768C27A4A4F275EFEE3FF2AAE5AB9C4E"
+                      "sha256":  "706242CB9732609EFB6939AB5CD70BE6136BD4037520F8D9FFE6885C88BBCED2"
                   },
                   {
                       "src":  "tools/agent-session-gc-tests.py",
@@ -35,6 +35,11 @@
                       "src":  "tools/backup.ps1",
                       "dest":  "tools/backup.ps1",
                       "sha256":  "CDEFBEC2F10FDFD4C8F47286E80DC7049D76EB5A2FF2B5102E35B4F9E71541C9"
+                  },
+                  {
+                      "src":  "tools/board-reconcile.ps1",
+                      "dest":  "tools/board-reconcile.ps1",
+                      "sha256":  "EB3D2BF0329F284802F70900BC26C5C49F2AC8EC9C4AD144FF89C68F5DB79A02"
                   },
                   {
                       "src":  "tools/bootstrap.ps1",
@@ -74,12 +79,12 @@
                   {
                       "src":  "tools/context-budget-lint-tests.ps1",
                       "dest":  "tools/context-budget-lint-tests.ps1",
-                      "sha256":  "C927247B64D94F0C9E4DD820839ABDFC7A82EBA7A5FC373E75FAD2ED711E26CD"
+                      "sha256":  "C9ADDD0D380DEDD0D435C79736766D2FF422B3BA0E3B647D7BBF01B22C871911"
                   },
                   {
                       "src":  "tools/context-budget-lint.ps1",
                       "dest":  "tools/context-budget-lint.ps1",
-                      "sha256":  "5482F150E8B96C3E923118E9BACCB31565D4E9DFE629C95285305C9B161E027D"
+                      "sha256":  "B9CE0FD5535F23283E0F90461F0C25FBC932059306C6FEB50BD6A6F52773F47C"
                   },
                   {
                       "src":  "tools/demo-central-engine.ps1",
@@ -119,12 +124,12 @@
                   {
                       "src":  "tools/duplicate-dispatch-guard-tests.ps1",
                       "dest":  "tools/duplicate-dispatch-guard-tests.ps1",
-                      "sha256":  "F9479F88DB9951B8790F3055A8903B62A364D1BE82037E5E83E5945DCA3FF6DA"
+                      "sha256":  "7FD71B09F64FFD2EC51244CA5FED42ADE2F45C8BA4E6FEEDAEF2B46005B2C6F4"
                   },
                   {
                       "src":  "tools/duplicate-dispatch-guard.ps1",
                       "dest":  "tools/duplicate-dispatch-guard.ps1",
-                      "sha256":  "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
+                      "sha256":  "661B1974A2D952CD3E5A161558D5F2EBAD1296ED2F706A65CB72680A0E811144"
                   },
                   {
                       "src":  "tools/factory-lifecycle-tests.ps1",
@@ -132,9 +137,14 @@
                       "sha256":  "2382446C0D9C10FAAD04F622479AE49575269420C345E4EF7000A923A6DEE045"
                   },
                   {
+                      "src":  "tools/factory-modules-tests.ps1",
+                      "dest":  "tools/factory-modules-tests.ps1",
+                      "sha256":  "C26C8FD00B5FE2759C0A55D2C9E375A310CE4D52A17A1D4417E31048E079F14B"
+                  },
+                  {
                       "src":  "tools/factory-modules.ps1",
                       "dest":  "tools/factory-modules.ps1",
-                      "sha256":  "2B08FE237FB0E6A7DC5A0D4AD62632FF8679CABB90A6B9CF307825B446AC5B2E"
+                      "sha256":  "D9DFD737166A4B4EE18E677250DF852DA7EE15A454E098C677F58B93010B92BB"
                   },
                   {
                       "src":  "tools/factory-project-tests.ps1",
@@ -154,7 +164,7 @@
                   {
                       "src":  "tools/global-pause.ps1",
                       "dest":  "tools/global-pause.ps1",
-                      "sha256":  "745502387955703F76A5FD1D02F094F27D434F20FA9EEF8F385E524834B46D64"
+                      "sha256":  "4CEB5CFC761DA4CCAAF858199EE6BF0930BF9CEF52AF0275D293DA61B48AF58A"
                   },
                   {
                       "src":  "tools/global-play.ps1",
@@ -204,7 +214,7 @@
                   {
                       "src":  "tools/hung-worker-scanner.ps1",
                       "dest":  "tools/hung-worker-scanner.ps1",
-                      "sha256":  "B117BCBC95D8B95097D8CAC4753F2A30C147E6389619C3630717A294533BBF27"
+                      "sha256":  "1AC5C803399E59EE9D4D82C457DC54B1443110C53044EC40923D3CE3BEE8DF7D"
                   },
                   {
                       "src":  "tools/idle-batch-reencode-tests.ps1",
@@ -232,6 +242,16 @@
                       "sha256":  "D67CB49D88812BC4CFF52F2715FFEC0F5B19066E0B4503F118C5EE24241BD206"
                   },
                   {
+                      "src":  "tools/image-attachment-guard-tests.ps1",
+                      "dest":  "tools/image-attachment-guard-tests.ps1",
+                      "sha256":  "45B8CE05A1780C5ED83D5F63BE517E3963EFCA347941C405A43221DAB44BEEAA"
+                  },
+                  {
+                      "src":  "tools/image-attachment-guard.ps1",
+                      "dest":  "tools/image-attachment-guard.ps1",
+                      "sha256":  "E4D2A4F8E5D9DD45A0FFA346879E47B31A78824B2D8A435D62A4E9D7E71837AE"
+                  },
+                  {
                       "src":  "tools/merge-proof-tests.ps1",
                       "dest":  "tools/merge-proof-tests.ps1",
                       "sha256":  "7FBD5144CC10B032A36EE861195EFCCB71E0A0778553CB7090821A10ED6D3D7D"
@@ -244,12 +264,12 @@
                   {
                       "src":  "tools/merge-readiness-tests.ps1",
                       "dest":  "tools/merge-readiness-tests.ps1",
-                      "sha256":  "24585E29195D2FD527F514BF627EADED15378F90692B7809B8F008AF9186866C"
+                      "sha256":  "05D19498BF64671BD4BEBEA30FFD40DF87A4A244C81FD0E510CA54FA8DCA510D"
                   },
                   {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "70DC83893A0BB3A716C9D23BCE6B763E6DD9A9FB65C37AC4DAE584AE2B7A65E5"
+                      "sha256":  "BA797BCF4B9349FD829CFD3EE18E67661D7AA7981C21B01C7A5116F35D505384"
                   },
                   {
                       "src":  "tools/merge-train-tests.ps1",
@@ -259,17 +279,32 @@
                   {
                       "src":  "tools/merge-train.ps1",
                       "dest":  "tools/merge-train.ps1",
-                      "sha256":  "B36AE4E6FF68E41605D8750B7C918601633FBC2DB1167E0ED3EB6098CDA6F21C"
+                      "sha256":  "2E3F4853B51CC942445881BA0653C4CD211F389D5122AE0AE4F5E7C31710FE7E"
                   },
                   {
                       "src":  "tools/model-drift-guard-tests.ps1",
                       "dest":  "tools/model-drift-guard-tests.ps1",
-                      "sha256":  "1859D0570887C5F5CA2E4ADA1C0DE4027FCB36AC79D4AF99E5E2B8F1A22F6392"
+                      "sha256":  "6D73102407AF94357EF35C60D73BD87EB842B97C0456C54B627BA77FD3D6108B"
                   },
                   {
                       "src":  "tools/model-drift-guard.ps1",
                       "dest":  "tools/model-drift-guard.ps1",
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
+                  },
+                  {
+                      "src":  "tools/model-pin-cooldown.ps1",
+                      "dest":  "tools/model-pin-cooldown.ps1",
+                      "sha256":  "B341E5DFE91A5A8120E126746E1222545D79EDDD149ED7DC0CA851DB53CD40F6"
+                  },
+                  {
+                      "src":  "tools/model-schedule-automations-tests.ps1",
+                      "dest":  "tools/model-schedule-automations-tests.ps1",
+                      "sha256":  "EC3E637430E8A46A017B62A4BADF6188E85498B6E791B695FEEBE822468416B4"
+                  },
+                  {
+                      "src":  "tools/model-schedule-automations.ps1",
+                      "dest":  "tools/model-schedule-automations.ps1",
+                      "sha256":  "58C6FA4556B4915A400EE9AB80F45817F5C8E19061794DDC5BFA18370AA6F836"
                   },
                   {
                       "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
@@ -299,12 +334,32 @@
                   {
                       "src":  "tools/model-schedule/set-time-routed-model.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model.ps1",
-                      "sha256":  "116FF58C6E2796EEF91FF51DDE5CC881BF44513DD60F84E80D78518C91AD6281"
+                      "sha256":  "86B1271158BA535D9E0F6E3C9C687591C3DB31210010191BE5AA5C08154BB60B"
                   },
                   {
                       "src":  "tools/module-layout-tests.ps1",
                       "dest":  "tools/module-layout-tests.ps1",
                       "sha256":  "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-apply-tests.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-apply-tests.ps1",
+                      "sha256":  "A36C3F2EDF3CD0E1A6759E471B476FCF35C3B841BB6C9C7F3221B89DCCFF00F8"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-apply.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-apply.ps1",
+                      "sha256":  "4284498AE20FC06B28E61E40746C64BF872FE695A67A307DFC1157202394AF8F"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1",
+                      "sha256":  "8A58BFB9E062A450490295B08CB70E64A3109054AA2E2EDB5B742485D1B29CEF"
+                  },
+                  {
+                      "src":  "tools/opencode-d224-autoswap-plugin-drift-guard.ps1",
+                      "dest":  "tools/opencode-d224-autoswap-plugin-drift-guard.ps1",
+                      "sha256":  "3B271CEAE445C26BE93692B242A82643AC5B0D69B0B2B63921C3156CB1504AFE"
                   },
                   {
                       "src":  "tools/paid-routing-guard-lift-restore-tests.ps1",
@@ -347,6 +402,11 @@
                       "sha256":  "51AF1BBB2BE403114948D3FB678AD39AEF293B43DABF900778E064E25B1F4BD7"
                   },
                   {
+                      "src":  "tools/pin-validate.ps1",
+                      "dest":  "tools/pin-validate.ps1",
+                      "sha256":  "3E489091FB5F4073133BB3A465FC23FC316D6D6AFFD3F7CAFEF656D22509F00F"
+                  },
+                  {
                       "src":  "tools/pwsh-command-nesting-guard-tests.ps1",
                       "dest":  "tools/pwsh-command-nesting-guard-tests.ps1",
                       "sha256":  "A8BA514347305AFA0B3432D3BB811F80DF7EB6B46F0A06DB6338E36932E713EC"
@@ -359,7 +419,7 @@
                   {
                       "src":  "tools/pdg-build-tests.ps1",
                       "dest":  "tools/pdg-build-tests.ps1",
-                      "sha256":  "F1731C73DC52FBDEA701651A5EE29CE3BB003B0A36B05801EF852A11AD71DDB1"
+                      "sha256":  "DD84D7C5EA083497008C6269C5EDFD16323CF87E79ED3501C710CDF84BA6E1A0"
                   },
                   {
                       "src":  "tools/pdg-build.ps1",
@@ -374,7 +434,7 @@
                   {
                       "src":  "tools/pdg-backfill-audit-tests.ps1",
                       "dest":  "tools/pdg-backfill-audit-tests.ps1",
-                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                      "sha256":  "F6F8D82514ACEF713922E8FC896B5284CE6E8E019D99CCF838C48E39A828A7DB"
                   },
                   {
                       "src":  "tools/perry-fallback-tests.ps1",
@@ -384,7 +444,7 @@
                   {
                       "src":  "tools/perry-fallback.ps1",
                       "dest":  "tools/perry-fallback.ps1",
-                      "sha256":  "BB3377F2D77098133615D000F31148DF510AB7FA1D76FCE79219592A50FF0B39"
+                      "sha256":  "6D63FA7B475E6D63A7E6C4BD83F9AC54D2E46C28BB73A51A10E25586893F7A77"
                   },
                   {
                       "src":  "tools/post-issue-comments.ps1",
@@ -394,7 +454,7 @@
                   {
                       "src":  "tools/profile-render.ps1",
                       "dest":  "tools/profile-render.ps1",
-                      "sha256":  "E92C035DE3767C062A4AA66B0208BC38C45F11B1E0D32A33856D86660D0EC290"
+                      "sha256":  "979261E9AA35E6E049DF8319C08C5B18D6B95BA08F089F59072EE3012C6D9413"
                   },
                   {
                       "src":  "tools/project-issue-intake-tests.ps1",
@@ -479,12 +539,12 @@
                   {
                       "src":  "tools/task-complete-guard.ps1",
                       "dest":  "tools/task-complete-guard.ps1",
-                      "sha256":  "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
+                      "sha256":  "B42E84816C3A1FEF504858751D41D058FCB49DA3FCA2145071219CB1E96F535E"
                   },
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",
                       "dest":  "tools/worker-model-allocation-tests.ps1",
-                      "sha256":  "7B954BA5A9C6E5B31CE350D66C80E6E9B2ACCEC0C84CDB2E8B71515BF658C5A9"
+                      "sha256":  "460862A28DE13829C0300A29BA4F09E5C1CD911D7B67F5FCC704D095FD87DE3A"
 
                   },
                   {
@@ -505,17 +565,22 @@
                   {
                       "src":  "tools/worker-model-select.ps1",
                       "dest":  "tools/worker-model-select.ps1",
-                      "sha256":  "EFAF735F7A158F09B7A44E91EB74336C3921EA990C5C1D926008E958943EB8A1"
+                      "sha256":  "54CA779A53611037A7AF1A552C54046B7A17C661FA89AD5FC945F4435A235222"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check-tests.ps1",
                       "dest":  "tools/worker-rate-limit-check-tests.ps1",
-                      "sha256":  "D805A2D0B58E4BF68E66F5C95A3DBC1E36D0649AB0102F3232DD10026B5B4F25"
+                      "sha256":  "19F075852ABB84521CCFBA0115E67A0655F31DB88F64266000C5D29AFB223B74"
                   },
                   {
                       "src":  "tools/worker-rate-limit-check.ps1",
                       "dest":  "tools/worker-rate-limit-check.ps1",
-                      "sha256":  "70235518E4DFF0BB81241546E022B2FF6BF669889C575CB89BBCA11328203132"
+                      "sha256":  "B15DCF1F330434A152CD03699D1EB41262FFFF1A472704078089729E8A5AEC76"
+                  },
+                  {
+                      "src":  "tools/worktree-guard.ps1",
+                      "dest":  "tools/worktree-guard.ps1",
+                      "sha256":  "006DB61C0A4B630C8B7740C95AA7312344455F3E107710F3CC04FCB3150532D1"
                   },
                   {
                       "src":  "tools/z-delegation-gate-tests.ps1",
@@ -525,7 +590,7 @@
                   {
                       "src":  "tools/z-delegation-gate.ps1",
                       "dest":  "tools/z-delegation-gate.ps1",
-                      "sha256":  "80D355B2C378E0AABCFD313F90C393976195A66CBDBE71BE94F744E0A55BE8BC"
+                      "sha256":  "B09193988BFD8904A88578966FD4FC140FC51A6C0318B58649E3A867C131471A"
                   }
               ]
 }
