@@ -244,12 +244,12 @@
                   {
                       "src":  "tools/merge-readiness-tests.ps1",
                       "dest":  "tools/merge-readiness-tests.ps1",
-                      "sha256":  "24585E29195D2FD527F514BF627EADED15378F90692B7809B8F008AF9186866C"
+                      "sha256":  "05D19498BF64671BD4BEBEA30FFD40DF87A4A244C81FD0E510CA54FA8DCA510D"
                   },
                   {
                       "src":  "tools/merge-readiness.ps1",
                       "dest":  "tools/merge-readiness.ps1",
-                      "sha256":  "70DC83893A0BB3A716C9D23BCE6B763E6DD9A9FB65C37AC4DAE584AE2B7A65E5"
+                      "sha256":  "5A985CE9B7DDD699C2B97F08DCEEA886A630D16DBC47039B1D2DD1B03EFE0F96"
                   },
                   {
                       "src":  "tools/merge-train-tests.ps1",
@@ -274,12 +274,12 @@
                   {
                       "src":  "tools/model-schedule-automations-tests.ps1",
                       "dest":  "tools/model-schedule-automations-tests.ps1",
-                      "sha256":  "7DB1DC06E53DA494EB38BFFBC489BC8EEBE8853E1BAC4C2567441CCB2D0268D7"
+                      "sha256":  "EC3E637430E8A46A017B62A4BADF6188E85498B6E791B695FEEBE822468416B4"
                   },
                   {
                       "src":  "tools/model-schedule-automations.ps1",
                       "dest":  "tools/model-schedule-automations.ps1",
-                      "sha256":  "7D649EC21EC3FA12999341F6D811A1C4B84A15DD864D0BF52269592EBDB1FE1A"
+                      "sha256":  "58C6FA4556B4915A400EE9AB80F45817F5C8E19061794DDC5BFA18370AA6F836"
                   },
                   {
                       "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
@@ -384,7 +384,7 @@
                   {
                       "src":  "tools/pdg-backfill-audit-tests.ps1",
                       "dest":  "tools/pdg-backfill-audit-tests.ps1",
-                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                      "sha256":  "F6F8D82514ACEF713922E8FC896B5284CE6E8E019D99CCF838C48E39A828A7DB"
                   },
                   {
                       "src":  "tools/perry-fallback-tests.ps1",

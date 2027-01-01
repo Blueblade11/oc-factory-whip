@@ -24,6 +24,10 @@
         switcher must equal the spec's peakModel / offPeakModel
         (owner-approved peak target 2026-12-31:
         vercel/deepseek/deepseek-v4.1-flash-1214);
+      * status contract: boundary (atBoundary) crons may sit at 'paused' between
+        quota windows - the quota-reset automation re-arms them - and the audit
+        accepts that; the reconcile cron must be 'active' and any other status
+        (e.g. 'done') is drift;
       * no active model-schedule automation may reference sync-factory-live.ps1,
         the factory-live runtime switcher or the stale local main checkout.
 
@@ -347,8 +351,14 @@ function Get-AuditFindings {
         }
         $liveId = [string](Get-Property $live 'id')
         $status = [string](Get-Property $live 'status')
-        if ($status -cne 'active') {
-            $findings += (New-Finding -Code 'inactive' -Id $liveId -Name $expectedName -Detail "status is '$status', expected 'active'")
+        # Status contract (T1164/#1306): boundary crons are intentionally paused
+        # between quota windows (the quota-reset automation re-arms them), so
+        # 'paused' is an accepted steady state for atBoundary crons; the weekend
+        # reconcile cron must be 'active'. Any other status (e.g. 'done') is drift.
+        $okStatuses = @('active')
+        if ([bool]$c.atBoundary) { $okStatuses += 'paused' }
+        if ($okStatuses -cnotcontains $status) {
+            $findings += (New-Finding -Code 'inactive' -Id $liveId -Name $expectedName -Detail ("status is '$status', expected one of: {0}" -f ($okStatuses -join ' or ')))
         }
         $trigger = Get-Property $live 'trigger'
         $triggerType = [string](Get-Property $trigger 'type')
