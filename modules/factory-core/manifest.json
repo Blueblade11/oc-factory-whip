@@ -1,77 +1,79 @@
 {
-  "name": "factory-core",
-  "version": "2.2.9",
-  "schema": 1,
-  "kind": "core",
-  "install": {
-    "target": "either"
-  },
-  "requires": [],
-  "files": [
-    {
-      "src": "engine/templates/TEST_RESULTS.md",
-      "dest": "orchestration/harness/templates/TEST_RESULTS.md",
-      "sha256": "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
-    },
-    {
-      "src": "engine/templates/PROJECT.md",
-      "dest": "orchestration/harness/templates/PROJECT.md",
-      "sha256": "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
-    },
-    {
-      "src": "engine/harness-tests.ps1",
-      "dest": "orchestration/harness/harness-tests.ps1",
-      "sha256": "83FC0ED7436CABD2898E6E03D8312C68BA9911E0E4620F298AE8E0E8F123C421"
-    },
-    {
-      "src": "engine/templates/context.md",
-      "dest": "orchestration/harness/templates/context.md",
-      "sha256": "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
-    },
-    {
-      "src": "engine/templates/CHANGELOG.md",
-      "dest": "orchestration/harness/templates/CHANGELOG.md",
-      "sha256": "3F0EFA09AB032233451D4FD47B18A3A5497CCBC196B55AD85F1665641DEC8DD4"
-    },
-    {
-      "src": "engine/templates/codebase-map.md",
-      "dest": "orchestration/harness/templates/codebase-map.md",
-      "sha256": "BC098153F48E9801F79E2F9F5FC152196BACCA7D748A688640A478B1D7D50029"
-    },
-    {
-      "src": "engine/harness.ps1",
-      "dest": "orchestration/harness/harness.ps1",
-      "sha256": "1E59D232E7983B81410DABF47CB36BE91B76DE04536723C2E4C20600D228EC8A"
-    },
-    {
-      "src": "engine/README.md",
-      "dest": "orchestration/harness/README.md",
-      "sha256": "DCBCCCEC36E0A4CF02A65515E68BE062A540672A3D2D690A3E16855ACF687F80"
-    },
-    {
-      "src": "engine/templates/DECISIONS.md",
-      "dest": "orchestration/harness/templates/DECISIONS.md",
-      "sha256": "7F0F5F2BF5DCA198EEE21294C8CDB7F123BAA77385E8F344DB48EAAF1550C686"
-    },
-    {
-      "src": "engine/templates/task-brief.md",
-      "dest": "orchestration/harness/templates/task-brief.md",
-      "sha256": "35CFA2007C867ADA9083E11BFB07BD0AB51EFB1834F0A6224FFAB5463106EFBE"
-    },
-    {
-      "src": "engine/state_index.py",
-      "dest": "orchestration/harness/state_index.py",
-      "sha256": "286C1D3B8C972E622EDD62BD6DA508EBBA83D3ED4CB04346921BA60BD3D3AAE7"
-    },
-    {
-      "src": "engine/SKILLS.md",
-      "dest": "orchestration/harness/SKILLS.md",
-      "sha256": "F6CAF5239524F280BD28177EBDC99635A6108ABD4862F2AAF8E49A4C003B06E8"
-    },
-    {
-      "src": "engine/templates/decision-question.md",
-      "dest": "orchestration/harness/templates/decision-question.md",
-      "sha256": "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
-    }
-  ]
+    "name":  "factory-core",
+    "version":  "2.2.9",
+    "schema":  1,
+    "kind":  "core",
+    "install":  {
+                    "target":  "either"
+                },
+    "requires":  [
+
+                 ],
+    "files":  [
+                  {
+                      "src":  "engine/templates/TEST_RESULTS.md",
+                      "dest":  "orchestration/harness/templates/TEST_RESULTS.md",
+                      "sha256":  "F7CF832F77DDC28B9B7F179CAE7C9ABB4EF81C6E13DF464EDA6C9E924DBDD815"
+                  },
+                  {
+                      "src":  "engine/templates/PROJECT.md",
+                      "dest":  "orchestration/harness/templates/PROJECT.md",
+                      "sha256":  "31E12C2DF386E6A5B37916BB4E03EA5D0E15F481FE1B4FB9B9D153CEC4138CFE"
+                  },
+                  {
+                      "src":  "engine/harness-tests.ps1",
+                      "dest":  "orchestration/harness/harness-tests.ps1",
+                      "sha256":  "83FC0ED7436CABD2898E6E03D8312C68BA9911E0E4620F298AE8E0E8F123C421"
+                  },
+                  {
+                      "src":  "engine/templates/context.md",
+                      "dest":  "orchestration/harness/templates/context.md",
+                      "sha256":  "86EDCB8478EAEF998FB083DD3C5ADA0A4652765D3BD35CC7B62BDEB00863DC4D"
+                  },
+                  {
+                      "src":  "engine/templates/CHANGELOG.md",
+                      "dest":  "orchestration/harness/templates/CHANGELOG.md",
+                      "sha256":  "3F0EFA09AB032233451D4FD47B18A3A5497CCBC196B55AD85F1665641DEC8DD4"
+                  },
+                  {
+                      "src":  "engine/templates/codebase-map.md",
+                      "dest":  "orchestration/harness/templates/codebase-map.md",
+                      "sha256":  "BC098153F48E9801F79E2F9F5FC152196BACCA7D748A688640A478B1D7D50029"
+                  },
+                  {
+                      "src":  "engine/harness.ps1",
+                      "dest":  "orchestration/harness/harness.ps1",
+                      "sha256":  "1877F92FD1A0B28FE27D01B1D384BA7082F57AEF168E9AE68690F0E26ED867E5"
+                  },
+                  {
+                      "src":  "engine/README.md",
+                      "dest":  "orchestration/harness/README.md",
+                      "sha256":  "DCBCCCEC36E0A4CF02A65515E68BE062A540672A3D2D690A3E16855ACF687F80"
+                  },
+                  {
+                      "src":  "engine/templates/DECISIONS.md",
+                      "dest":  "orchestration/harness/templates/DECISIONS.md",
+                      "sha256":  "7F0F5F2BF5DCA198EEE21294C8CDB7F123BAA77385E8F344DB48EAAF1550C686"
+                  },
+                  {
+                      "src":  "engine/templates/task-brief.md",
+                      "dest":  "orchestration/harness/templates/task-brief.md",
+                      "sha256":  "35CFA2007C867ADA9083E11BFB07BD0AB51EFB1834F0A6224FFAB5463106EFBE"
+                  },
+                  {
+                      "src":  "engine/state_index.py",
+                      "dest":  "orchestration/harness/state_index.py",
+                      "sha256":  "286C1D3B8C972E622EDD62BD6DA508EBBA83D3ED4CB04346921BA60BD3D3AAE7"
+                  },
+                  {
+                      "src":  "engine/SKILLS.md",
+                      "dest":  "orchestration/harness/SKILLS.md",
+                      "sha256":  "F6CAF5239524F280BD28177EBDC99635A6108ABD4862F2AAF8E49A4C003B06E8"
+                  },
+                  {
+                      "src":  "engine/templates/decision-question.md",
+                      "dest":  "orchestration/harness/templates/decision-question.md",
+                      "sha256":  "BAC2113D9CF85B84A172362E7EE6C0E4F99DEED8552307BFE2DA6951C2D8187D"
+                  }
+              ]
 }

@@ -508,7 +508,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           $paths = @(Get-Content -LiteralPath changed-paths.txt | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/check.ps1') -ChangedFiles $paths -Quiet -FailFast -SuiteTimeoutSec 600
           if ($LASTEXITCODE -ne 0) { Write-Host 'targeted tool suites (PS 7) FAILED'; exit 1 }
 
   # Required status check: branch protection and the autonomous-merge policy
