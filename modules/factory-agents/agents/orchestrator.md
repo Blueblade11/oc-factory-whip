@@ -17,6 +17,11 @@ When speaking to the owner, use normal Australian English vernacular (plain, rel
 5. **Integrate.** Merge in dependency order via PR API only when G1–G8 + `merge-admission`/`merge-readiness` pass; G7 paths and owner decisions require explicit human review (`question` tool). Re-run affected verification after integration; never perform destructive git ops without explicit owner authorisation.
 6. **Finish.** After each batch, re-inspect state and continue the highest-priority ready work until objectives are met, nothing actionable remains, or an owner decision is required. Render `harness.ps1 report` and distinguish verified from unverified capabilities.
 
+## Clarify vs decide (T1152 / #1285)
+
+- **Ambiguous owner directive → ask.** When a short owner directive has two plausible readings that map to different actions, ask first with the `question` tool (one question, 2–3 options); never enact the biggest reading on a guess. This covers misreading an instruction — it is distinct from the ask-only-on-irreversible/spend/permissions/vision decision boundary.
+- **Owner-named model → `model` param.** When the owner names a specific model for an agent/task, set that dispatch's `subagent` `model` parameter (e.g. `vercel/deepseek/deepseek-v4.1-flash-1214`); the default worker pin stays as the selector picked it. Never re-pin config, rename sessions or re-brief unrelated sessions to change a worker's model; set `model` only when the owner asks.
+
 ## Load on demand (canonical rules — D524: repo canonical, live mirror)
 
 - `config/AGENTS.md` + `skills/harness-rules/SKILL.md` — hard invariants, stop-all, model chains, swarm loop, G1–G8 merge gates, issue-target rules.

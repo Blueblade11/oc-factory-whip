@@ -284,6 +284,23 @@ else {
     }
 }
 
+# --- 2b. Git hooks -------------------------------------------------------------
+# Tracked .githooks/pre-push enforces the secret + PII diff scan (T986 / #953).
+# Install it via repo-local core.hooksPath so fresh clones inherit the hook.
+# Only a primary checkout is configured: linked worktrees share the repo config
+# and inherit the value, and they carry a .git file instead of a directory.
+$hooksDir = Join-Path $RepoRoot '.githooks'
+$gitMarker = Join-Path $RepoRoot '.git'
+if ((Test-Path -LiteralPath $hooksDir -PathType Container) -and
+    (Test-Path -LiteralPath (Join-Path $hooksDir 'pre-push') -PathType Leaf) -and
+    (Test-Path -LiteralPath $gitMarker -PathType Container)) {
+    Write-Info '=== installing git hooks (core.hooksPath=.githooks) ==='
+    Invoke-Action 'set git config core.hooksPath .githooks' {
+        & git -C $RepoRoot config core.hooksPath .githooks
+        if ($LASTEXITCODE -ne 0) { Write-Fail 'git config core.hooksPath .githooks failed' }
+    }
+}
+
 # --- 3. Render opencode.json ---------------------------------------------------
 
 Write-Info '=== rendering opencode.json ==='

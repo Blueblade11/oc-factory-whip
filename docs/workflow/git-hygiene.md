@@ -75,6 +75,13 @@ Verdicts are only as fresh as the last fetch - the audit never fetches. Run
   `git merge origin/main` (or `git rebase origin/main` after saving a backup
   branch). Resolve conflicts normally; never `git reset --hard`.
 
+## Optional local pre-commit syntax guard
+
+For an opt-in, clone-local `.git/hooks/pre-commit` that runs the full-tree
+PowerShell syntax guard before each commit, see
+[`docs/workflow/local-pre-commit-syntax-guard.md`](local-pre-commit-syntax-guard.md)
+(T372/#459). No hook is installed or committed under `.github` (G7).
+
 ## Tests
 
 `pwsh tools/git-hygiene-audit-tests.ps1` runs hermetic TEMP fixtures on

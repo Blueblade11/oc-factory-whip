@@ -19,8 +19,15 @@
     (*-tests.ps1) are skipped in repo walks unless -IncludeTests is given.
 
     Allowed operations are not flagged: Get-Mp*, Start-MpScan, Update-MpSignature,
-    owner-approved Add-MpPreference/Remove-MpPreference -ExclusionPath, and
-    read-only service/scheduled-task queries.
+    owner-approved Add-MpPreference/Remove-MpPreference -ExclusionPath (one
+    narrow path at a time), and read-only service/scheduled-task queries.
+
+    Not allowed (T1118 O3): Set-MpPreference mutation of Defender exclusions
+    (-ExclusionPath/-ExclusionProcess/-ExclusionExtension) because it overwrites
+    the whole exclusion list and is not the documented opt-in mechanism, and
+    -ExclusionExtension exclusions on Add-MpPreference (extension-wide
+    exclusions blind scanning of whole file classes; guidance allows only
+    individually approved narrow paths).
 
     Dot-source to reuse Test-DefenderForbiddenOps without running the CLI:
         . ./tools/defender-forbidden-op-guard.ps1
@@ -361,9 +368,36 @@ function Find-DefenderGuardForbiddenInAst {
                 $rule = 'defender-realtime-disable'
                 $msg = 'forbidden Set-MpPreference -Disable* disabling Windows Defender protection (D-239)'
             }
-            elseif ($argText -match '(?i)ExclusionProcess' -and $argText -match $script:DefenderGuardShellProcessPattern) {
-                $rule = 'defender-exclusion-process'
-                $msg = 'forbidden shell/agent process exclusion via Set-MpPreference (D-239 guidance)'
+            else {
+                # T1118 O3: Set-MpPreference is not the documented exclusion
+                # mutation path (owner-approved Add/Remove-MpPreference
+                # -ExclusionPath, one narrow path at a time); it overwrites the
+                # whole exclusion list. Guard its exclusion flags explicitly.
+                $exclProc = Get-DefenderGuardParamText -Info $info -Name 'exclusionprocess'
+                $exclPath = Get-DefenderGuardParamText -Info $info -Name 'exclusionpath'
+                $hasExclProc = $info.Params.ContainsKey('exclusionprocess')
+                $hasExclPath = $info.Params.ContainsKey('exclusionpath')
+                $hasExclExt = $info.Params.ContainsKey('exclusionextension')
+                if ($hasExclProc -and $exclProc -match $script:DefenderGuardShellProcessPattern) {
+                    $rule = 'defender-exclusion-process'
+                    $msg = 'forbidden shell/agent process exclusion via Set-MpPreference (D-239 guidance)'
+                }
+                elseif ($hasExclExt) {
+                    $rule = 'defender-exclusion-extension'
+                    $msg = 'forbidden Defender file-extension exclusion via Set-MpPreference (D-239 guidance: exclusions are opt-in narrow paths only)'
+                }
+                elseif ($hasExclPath -and $exclPath -match $script:DefenderGuardBroadExclusionPattern) {
+                    $rule = 'defender-exclusion-broad'
+                    $msg = 'forbidden broad Defender exclusion path via Set-MpPreference (D-239 guidance)'
+                }
+                elseif ($hasExclProc -or $hasExclPath -or $hasExclExt) {
+                    $rule = 'defender-exclusion-setmp'
+                    $msg = 'forbidden Set-MpPreference modification of Defender exclusions (use owner-approved Add-MpPreference/Remove-MpPreference -ExclusionPath)'
+                }
+                elseif ($argText -match '(?i)ExclusionProcess' -and $argText -match $script:DefenderGuardShellProcessPattern) {
+                    $rule = 'defender-exclusion-process'
+                    $msg = 'forbidden shell/agent process exclusion via Set-MpPreference (D-239 guidance)'
+                }
             }
         }
         elseif ($cmd -eq 'add-mppreference') {
@@ -371,6 +405,10 @@ function Find-DefenderGuardForbiddenInAst {
             if ($exclProc -and $exclProc -match $script:DefenderGuardShellProcessPattern) {
                 $rule = 'defender-exclusion-process'
                 $msg = 'forbidden shell/agent process exclusion via Add-MpPreference (D-239 guidance)'
+            }
+            elseif ($info.Params.ContainsKey('exclusionextension')) {
+                $rule = 'defender-exclusion-extension'
+                $msg = 'forbidden Defender file-extension exclusion via Add-MpPreference (D-239 guidance: exclusions are opt-in narrow paths only)'
             }
             else {
                 $exclPath = Get-DefenderGuardParamText -Info $info -Name 'exclusionpath'

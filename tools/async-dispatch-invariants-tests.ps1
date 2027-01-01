@@ -1,5 +1,8 @@
 ﻿# async-dispatch-invariants-tests.ps1 - static invariants for T116 / issue #234
 # (async orchestration dispatch and session availability).
+# Also guards the T1152 / issue #1285 owner-directive rules (Clarify vs decide):
+# resident rules in agents/orchestrator.md + rationale section in
+# docs/workflow/agent-orchestration-policy.md.
 #
 # Run with either edition:
 #   pwsh tools/async-dispatch-invariants-tests.ps1
@@ -36,6 +39,7 @@ $readmePath = Resolve-FirstExisting @(
     (Join-Path (Join-Path (Join-Path (Join-Path $repoRoot 'modules') 'factory-core') 'engine') 'README.md')
 )
 $asyncPath = Join-Path (Join-Path (Join-Path $repoRoot 'docs') 'workflow') 'async-orchestration.md'
+$policyPath = Join-Path (Join-Path (Join-Path $repoRoot 'docs') 'workflow') 'agent-orchestration-policy.md'
 
 $orch = ''
 if (Test-Path -LiteralPath $orchPath) { $orch = Get-Content -LiteralPath $orchPath -Raw }
@@ -43,6 +47,8 @@ $readme = ''
 if (Test-Path -LiteralPath $readmePath) { $readme = Get-Content -LiteralPath $readmePath -Raw }
 $async = ''
 if (Test-Path -LiteralPath $asyncPath) { $async = Get-Content -LiteralPath $asyncPath -Raw }
+$policy = ''
+if (Test-Path -LiteralPath $policyPath) { $policy = Get-Content -LiteralPath $policyPath -Raw }
 
 $script:pass = 0
 $script:fail = 0
@@ -69,6 +75,14 @@ Assert 'next-activation recovery' ($orchCorpus -match '(?i)(On next activation|n
 Assert 'impl-done -> verifier -> verify -> complete' ($orchCorpus -match 'impl-done' -and $orchCorpus -match 'verifier' -and $orchCorpus -match 'complete')
 Assert 'preservation list present' (($orchCorpus -match '(?i)(Preservation|Safeguards preserved|preserve depth)') -and ($orchCorpus -match 'depth 2'))
 Assert 'pointer to async doc' (( $orch -match 'docs/workflow/async-orchestration\.md') -or (Test-Path -LiteralPath $asyncPath))
+
+# --- Owner-directive handling rules (T1152 / issue #1285): ambiguous owner
+# directive -> ask (question tool); owner-named model -> subagent `model` param.
+# Resident text must stay in orchestrator.md; rationale + worked example must
+# stay documented in agent-orchestration-policy.md. Fail closed if dropped.
+Assert 'clarify rule present (ambiguous owner directive -> question tool)' (($orch -match 'Ambiguous owner directive') -and ($orch -match 'question` tool'))
+Assert 'owner-named model rule present (subagent model param)' (($orch -match 'Owner-named model') -and ($orch -match 'model` parameter'))
+Assert 'clarify-vs-decide section + worked example in agent-orchestration-policy.md' (($policy -match '(?m)^## Clarify vs decide') -and ($policy -match 'Worked example'))
 
 # --- Presence: README.md ---
 Assert 'README.md exists' (Test-Path -LiteralPath $readmePath) $readmePath

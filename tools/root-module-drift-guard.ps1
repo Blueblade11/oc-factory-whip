@@ -10,7 +10,11 @@
           digest equals the raw Get-FileHash but differs from the LF-normalized
           digest),
       (c) compat-copy drift across the 18 root<->module pairs in
-          module-layout-tests.ps1 (N check).
+          module-layout-tests.ps1 (N check),
+      (d) root installed-mirror drift (T1123): every manifest destination that
+          is present at the repo root must be either a Compatibility shim whose
+          $target forwards to the manifest module source, or a byte-identical
+          mirror of that source (LF-normalized sha256 == manifest digest).
 
     Reuses Invoke-FactoryModuleVerify and Get-FactoryFileSha256 from
     factory-modules.ps1 instead of duplicating hashing.
@@ -73,6 +77,14 @@ $script:RootModuleDriftCompatPairs = @(
     @{ Old = 'tools\agent-session-gc.py'; New = 'modules\factory-tools\tools\agent-session-gc.py' },
     @{ Old = 'tools\agent-session-gc-tests.py'; New = 'modules\factory-tools\tools\agent-session-gc-tests.py' },
     @{ Old = 'tools\repo-access-baseline.json'; New = 'modules\factory-tools\tools\repo-access-baseline.json' }
+)
+
+# Root destinations that are intentionally pointer stubs rather than mirrors of
+# the module source (module-move rework, T930 and the factory-core split). Each
+# stub must still name its module directory; a stale allow-list entry fails.
+$script:RootModuleDriftStubs = @(
+    'orchestration/harness/README.md',
+    'tools/dashboard/README.md'
 )
 
 function Test-RootModuleDrift {
@@ -163,6 +175,66 @@ function Test-RootModuleDrift {
     }
     if ($driftFound) {
         $fixes += "Mirror the module source path onto the root compat-copy path (byte-identical)."
+    }
+
+    # (d) root installed-mirror drift (T1123): factory-modules verify hashes only
+    # module sources, so a root/dest copy edited directly (or synced only on one
+    # side) passed silently. Every manifest destination present at the repo root
+    # must be a Compatibility shim forwarding to the manifest source or a
+    # byte-identical mirror of it; absent dests are simply not installed here.
+    $rootMirrorDrift = $false
+    $stubSet = @{}
+    foreach ($s in @($script:RootModuleDriftStubs)) { $stubSet[$s.ToLowerInvariant()] = $true }
+    if (Test-Path -LiteralPath $ModulesRoot -PathType Container) {
+        $mirrorModules = @()
+        try { $mirrorModules = @(Get-FactoryModules -ModulesRoot $ModulesRoot) } catch { $mirrorModules = @() }
+        foreach ($m in $mirrorModules) {
+            foreach ($f in @($m.Files)) {
+                if (-not $f.PSObject.Properties['dest'] -or -not $f.PSObject.Properties['src']) { continue }
+                $normDest = Test-FactoryRelativeDest ([string]$f.dest)
+                if (-not $normDest) { continue }
+                $destFull = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $normDest))
+                if (-not (Test-Path -LiteralPath $destFull -PathType Leaf)) { continue }
+                $srcRel = 'modules/' + $m.DirName + '/' + ([string]$f.src -replace '\\', '/')
+                $srcFull = [System.IO.Path]::GetFullPath((Join-Path $m.Root ([string]$f.src)))
+                if ($stubSet.ContainsKey($normDest.ToLowerInvariant())) {
+                    $stubText = [System.IO.File]::ReadAllText($destFull, [System.Text.Encoding]::UTF8)
+                    $needle = 'modules/' + $m.DirName + '/'
+                    if ($stubText.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                        $errors += "[root-stub] ${normDest}: allow-listed pointer stub no longer references '$needle' (stale allow-list entry)"
+                    }
+                    continue
+                }
+                $destText = [System.IO.File]::ReadAllText($destFull, [System.Text.Encoding]::UTF8)
+                $shimMatch = [regex]::Match($destText, "(?im)^\s*\`$target\s*=\s*Join-Path\s+\`$PSScriptRoot\s+['""]([^'""]+)['""]")
+                if ($shimMatch.Success) {
+                    $shimRel = $shimMatch.Groups[1].Value
+                    $shimFull = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $destFull) $shimRel))
+                    if ($destText -notmatch '(?i)Compatibility shim') {
+                        $errors += "[root-mirror] ${normDest}: has a `$target forwarder but no 'Compatibility shim' marker; expected a byte-identical mirror of $srcRel"
+                        $rootMirrorDrift = $true
+                    }
+                    elseif ($shimFull -ne $srcFull) {
+                        $errors += "[root-shim] ${normDest}: shim forwards to '$shimRel' (resolves to $shimFull), expected module source $srcRel"
+                        $rootMirrorDrift = $true
+                    }
+                    elseif (-not (Test-Path -LiteralPath $shimFull -PathType Leaf)) {
+                        $errors += "[root-shim] ${normDest}: shim target does not exist: $shimRel"
+                        $rootMirrorDrift = $true
+                    }
+                    continue
+                }
+                $destHash = Get-FactoryFileSha256 -Path $destFull
+                $manifestHash = ([string]$f.sha256).ToUpperInvariant()
+                if ($destHash -ne $manifestHash) {
+                    $errors += "[root-mirror] ${normDest}: root installed mirror drifted from module source $srcRel (root $destHash, manifest $manifestHash); sync the module source onto the root mirror or replace the root copy with a Compatibility shim"
+                    $rootMirrorDrift = $true
+                }
+            }
+        }
+    }
+    if ($rootMirrorDrift) {
+        $fixes += "Sync stale root mirrors from their module source (then factory-modules.ps1 refresh-manifest), or make the root copy a Compatibility shim forwarding to the module source."
     }
 
     if ($errors.Count -eq 0) {

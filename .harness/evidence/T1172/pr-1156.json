@@ -1,0 +1,81 @@
+{
+  "pr": 1156,
+  "state": "open",
+  "headRef": "worktree-implementer-3a7d3b",
+  "headRefOid": "081f6b8f843d379f36774980aaa197c9516e544c",
+  "baseRef": "main",
+  "baseSha": "d6bbd2dbf734b087740efe50a941e38c03ab3f6a",
+  "mergeable": true,
+  "mergeable_state": "behind",
+  "merge_commit_sha": "8c44ed2b8398ef7d85b8d80730609b1bf785c5a8",
+  "updated_at": "2026-12-31T12:58:28Z",
+  "selftest_check_runs": [
+    {
+      "id": 164002776659,
+      "name": "selftest",
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c",
+      "app_id": 15368,
+      "app_slug": "github-actions",
+      "started_at": "2026-12-31T13:05:22Z",
+      "completed_at": "2026-12-31T13:05:25Z",
+      "check_suite_id": 143269323636,
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52968842309/job/164002776659"
+    }
+  ],
+  "combined_status": {
+    "state": "pending",
+    "total_count": 0
+  },
+  "all_check_runs": [
+    {
+      "name": "selftest",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Targeted tool suites",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Dispatch suites (PowerShell 7)",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Self-tests (PowerShell 7)",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Factory modules verify",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Fast preflight (manifest drift + syntax)",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "Detect changed paths",
+      "conclusion": "success",
+      "app_id": 15368,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    },
+    {
+      "name": "GitGuardian Security Checks",
+      "conclusion": "success",
+      "app_id": 46505,
+      "head_sha": "081f6b8f843d379f36774980aaa197c9516e544c"
+    }
+  ]
+}

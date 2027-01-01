@@ -1,0 +1,334 @@
+{
+  "schema": 1,
+  "tool": "pdg-backfill-audit.ps1",
+  "probeTime": "2026-12-31T15:35:24Z",
+  "baseRevision": "d046c73b",
+  "repoRoot": "F:\\Opencode Projects\\oc-factory-whip.worktrees\\implementer-s0jljm",
+  "registry": {
+    "path": "C:\\Users\\Blu\\.config\\opencode\\orchestration\\state\\projects.json",
+    "entries": 12,
+    "existsOnDisk": 12,
+    "missingOnDisk": 0,
+    "withHarness": 12,
+    "withoutHarness": 0,
+    "withPdgArtefacts": 0,
+    "probeSkipped": false,
+    "projects": [
+      {
+        "index": 1,
+        "path": "F:\\Opencode Projects\\new-game-project",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "new-game-project",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "1B938DA27DCA5BEE3FBBCAEA4002AC8225216A24426DAC9460927799D90EBC33",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 2,
+        "path": "F:\\Opencode Projects\\oc-factory-whip",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "oc-factory-whip",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "EC1E29BB80CCAD513FF76282B8188E7F76BE2B1B4819A02FF1DF403F9A82AA59",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 3,
+        "path": "F:\\Opencode Projects\\google-sheets-refactor",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "google-sheets-refactor",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "ED848D0E4251B19FE2E2FB373ED31E7B8B6FF2703074BBDCE8E17BD06C250ADC",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 4,
+        "path": "F:\\Opencode Projects\\streamer-makes-weird-sounds-compiler",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "streamer-makes-weird-sounds-compiler",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "3A171CFBF9E3D6902FB7304AC803DC28DC93B37BADEEE839385F91B4B04347AE",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 5,
+        "path": "F:\\Opencode Projects\\laptop-handoff",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "laptop-handoff",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "1B7CE4A1AD3F0E9804C67CC4E8B2A61FB5F089A3B1ACA052BAD41AC77DC7CF6E",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 6,
+        "path": "C:\\Users\\Blu\\Basalt-Ada",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "Basalt-Ada",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "A4AA214A044322DED7DE85C8F7A948631FA621638A9B0CF870BB3A8A6C9BAF4B",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 7,
+        "path": "F:\\Opencode Projects\\repo-sidebar",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "repo-sidebar",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "6C8E745C344308EF4F42EA3027E1F68F73D7686C006EA46C0299885304042205",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 8,
+        "path": "F:\\Opencode Projects\\pixel-mascots",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "pixel-mascots",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "CAF202318A6479BF6A6DE7575DF657B7C269149A51526FAE64B19420E6B24B81",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 9,
+        "path": "F:\\Opencode Projects\\discord-voice-triage",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "discord-voice-triage",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "715546795F0FBE3748797BF0C7B5870A4ADD5947D1B71478E3ADDF31DC1CE818",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 10,
+        "path": "F:\\Opencode Projects\\canada-phone-plan",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "canada-phone-plan",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "03D1F1C08CA12BB110811A5C24D28D2EA5C928273E6BA33B792A159CF75E010C",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 11,
+        "path": "F:\\Opencode Projects\\knowledge-base",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "knowledge-base",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "E00AFA2F22EB5C0EF321C79136719E89A8A15FD54F9BED657D9507ADAF8C1751",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      },
+      {
+        "index": 12,
+        "path": "F:\\Opencode Projects\\scrap-royale",
+        "exists": true,
+        "harness": true,
+        "pdgJson": false,
+        "pdgLock": false,
+        "pdgConfig": false,
+        "modulesDir": false,
+        "probe": {
+          "ok": true,
+          "id": "scrap-royale",
+          "packages": 0,
+          "edges": 0,
+          "violations": 0,
+          "cycles": 0,
+          "bodySha256": "CAE111DD59D1B05037847727BC9EE16FFA559D9F7F8D8939BE25757B20D1CBBC",
+          "violationDetails": [],
+          "cycleDetails": []
+        }
+      }
+    ]
+  },
+  "factory": {
+    "moduleManifestCount": 9,
+    "moduleNames": [
+      "factory-adapters",
+      "factory-agents",
+      "factory-commands",
+      "factory-config",
+      "factory-core",
+      "factory-monitor",
+      "factory-skills",
+      "factory-themes",
+      "factory-tools"
+    ],
+    "modulesVerify": {
+      "ok": true,
+      "exitCode": 0,
+      "summary": "[factory-modules] PASS: 9 module(s) verified (factory-adapters, factory-agents, factory-commands, factory-config, factory-core, factory-monitor, factory-skills, factory-themes, factory-tools)"
+    },
+    "shippedBaseline": {
+      "packages": 13,
+      "edges": 19,
+      "violations": 0,
+      "cycles": 1,
+      "bodySha256": "AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574",
+      "lockBodySha256": "AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574"
+    },
+    "configRebuild": {
+      "ok": true,
+      "id": "oc-factory-whip",
+      "packages": 14,
+      "edges": 21,
+      "violations": 1,
+      "cycles": 1,
+      "bodySha256": "25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D",
+      "violationDetails": [
+        {
+          "kind": "layer-inversion",
+          "edge": "factory-monitor->factory-tools",
+          "detail": "runtime edge points upward or same-layer: factory-monitor(3) -> factory-tools(3)"
+        }
+      ],
+      "cycleDetails": [
+        {
+          "severity": "platform",
+          "edgeClasses": "control doc runtime",
+          "packages": "factory-adapters factory-agents factory-commands factory-config factory-core factory-skills factory-themes factory-tools"
+        }
+      ]
+    },
+    "structureOnly": {
+      "ok": true,
+      "id": "oc-factory-whip",
+      "packages": 9,
+      "edges": 7,
+      "violations": 0,
+      "cycles": 0,
+      "bodySha256": "D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3",
+      "violationDetails": [],
+      "cycleDetails": [],
+      "pinnedId": "oc-factory-whip"
+    },
+    "factoryConfigPresent": true
+  }
+}

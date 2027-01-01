@@ -74,7 +74,7 @@ New-Item -ItemType Directory -Path $factoryDir | Out-Null
 New-Item -ItemType Directory -Path $docsRoot | Out-Null
 
 $perm = @(@{ action='read'; resource='*.txt'; effect='ask' })
-$g = @{ permissions = $perm; model = 'opencode-go/hy4-flash' }
+$g = @{ permissions = $perm; model = 'demo-provider/demo-model' }
 $p = @{ permissions = @(@{ action='read'; resource='*.txt'; effect='ask' }) }
 $w = @{ mcp = @{ servers = @{ foo = @{ command = 'x'; disabled = $false } } } }
 $g | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $globalPath
@@ -197,7 +197,7 @@ Assert-Contains 'F5 has global input' $r5.Stdout 'global'
 $root6 = New-TempRoot
 $g6 = Join-Path $root6 'global.json'
 $secretPath = 'C:\Users\<user>\secret.txt'
-@{ providers = @{ basalt = @{ settings = @{ apiKey = "{file:$secretPath}"; baseURL = 'http://127.0.0.1:8080/v1' } } } } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $g6
+@{ providers = @{ 'demo-provider' = @{ settings = @{ apiKey = "{file:$secretPath}"; baseURL = 'https://api.example.invalid/v1' } } } } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $g6
 $p6 = Join-Path $root6 'project.json'; '{}' | Set-Content -LiteralPath $p6
 $w6 = Join-Path $root6 'workspace.jsonc'; '{}' | Set-Content -LiteralPath $w6
 $h6 = Join-Path $root6 '.harness'; New-Item -ItemType Directory -Path $h6 | Out-Null
@@ -248,7 +248,7 @@ Assert-Contains 'F8 SCA002' $r8.Stdout 'SCA002'
 # F9 project with model
 $root9 = New-TempRoot
 $p9 = Join-Path $root9 'project.json'
-@{ model = 'opencode-go/hy4-flash'; permissions = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $p9
+@{ model = 'demo/neutral-model'; permissions = @() } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $p9
 $h9 = Join-Path $root9 '.harness'; New-Item -ItemType Directory -Path $h9 | Out-Null
 $docs9 = Join-Path $root9 'docs'; New-Item -ItemType Directory -Path $docs9 | Out-Null
 'array-merge replace model' | Set-Content -LiteralPath (Join-Path $docs9 'n.md')

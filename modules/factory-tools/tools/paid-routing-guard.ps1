@@ -157,6 +157,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Shared ledger lock / read / write / drop helper (T1114/#1097, deduped with
+# worker-model-select.ps1). Fail closed if the module file is missing.
+$paidLedgerLibPath = Join-Path $PSScriptRoot 'paid-spend-ledger-lib.ps1'
+if (-not (Test-Path -LiteralPath $paidLedgerLibPath -PathType Leaf)) { throw "paid-spend ledger lib not found: $paidLedgerLibPath" }
+. $paidLedgerLibPath
+
 function Resolve-RepoRoot {
     param([string]$From)
     if ($From) { return [System.IO.Path]::GetFullPath($From) }
@@ -327,17 +333,17 @@ function Save-State {
 # Writers take a cross-process lock file ($LedgerPath.lock, FileShare.None) and
 # replace the ledger atomically (temp + Move-Item) so concurrent recorders never
 # lose an event. Reads retry briefly while a writer swaps the file.
+# Lock/read/write/drop mechanics live in the shared paid-spend-ledger-lib.ps1
+# (T1114/#1097) and are used verbatim by worker-model-select.ps1.
 
 function Get-UtcDayKey {
     param([long]$Ms)
-    return ([DateTimeOffset]::FromUnixTimeMilliseconds($Ms)).UtcDateTime.ToString('yyyy-MM-dd')
+    return (Get-PaidLedgerDayKey -Ms $Ms)
 }
 
 function Get-UtcDayStartMs {
     param([long]$Ms)
-    $d = [DateTimeOffset]::FromUnixTimeMilliseconds($Ms).UtcDateTime.Date
-    $midnightUtc = [DateTime]::SpecifyKind($d, [System.DateTimeKind]::Utc)
-    return [long]([DateTimeOffset]$midnightUtc).ToUnixTimeMilliseconds()
+    return (Get-PaidLedgerDayStartMs -Ms $Ms)
 }
 
 function Get-ProviderFromModel {
@@ -350,115 +356,41 @@ function Get-ProviderFromModel {
 
 function Get-IsoFromMs {
     param([long]$Ms)
-    return ([DateTimeOffset]::FromUnixTimeMilliseconds($Ms)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    return (Get-PaidLedgerIsoFromMs -Ms $Ms)
 }
 
 function New-LedgerModel {
-    return [ordered]@{
-        schema_version = '1.0'
-        currency = 'USD'
-        updated_at = $null
-        days = [ordered]@{}
-    }
+    return (New-PaidLedgerDocument)
 }
 
 function ConvertTo-LedgerModel {
     param($Obj)
-    $ledger = New-LedgerModel
-    $days = Get-Prop $Obj 'days' $null
-    if ($null -ne $days) {
-        foreach ($dp in $days.PSObject.Properties) {
-            $d = $dp.Value
-            $provs = [ordered]@{}
-            $pp = Get-Prop $d 'providers' $null
-            if ($null -ne $pp) { foreach ($x in $pp.PSObject.Properties) { $provs[$x.Name] = [double]$x.Value } }
-            $events = @()
-            $ev = Get-Prop $d 'events' $null
-            if ($null -ne $ev) { $events = @($ev) }
-            $ledger.days[$dp.Name] = [ordered]@{
-                date = [string](Get-Prop $d 'date' $dp.Name)
-                events_total_usd = [double](Get-Prop $d 'events_total_usd' 0.0)
-                providers = $provs
-                events = $events
-                measured = (Get-Prop $d 'measured' $null)
-                last_drop = (Get-Prop $d 'last_drop' $null)
-                updated_at = (Get-Prop $d 'updated_at' $null)
-            }
-        }
-    }
-    return $ledger
+    return (ConvertTo-PaidLedgerDocument -Obj $Obj)
 }
 
 function New-LedgerDay {
     param([string]$DayKey)
-    return [ordered]@{
-        date = $DayKey
-        events_total_usd = 0.0
-        providers = [ordered]@{}
-        events = @()
-        measured = $null
-        last_drop = $null
-        updated_at = $null
-    }
+    return (New-PaidLedgerDay -DayKey $DayKey)
 }
 
 function Read-Ledger {
-    # Retry short IO races with a writer's atomic replace (writers hold the lock).
-    $raw = $null
-    for ($attempt = 0; $attempt -lt 25; $attempt++) {
-        if (-not (Test-Path -LiteralPath $LedgerPath -PathType Leaf)) { return (New-LedgerModel) }
-        try {
-            $raw = [System.IO.File]::ReadAllText($LedgerPath)
-            break
-        } catch [System.IO.IOException] {
-            Start-Sleep -Milliseconds 20
-        } catch [System.UnauthorizedAccessException] {
-            Start-Sleep -Milliseconds 20
-        }
-    }
-    if ($null -eq $raw -or [string]::IsNullOrWhiteSpace($raw)) { return (New-LedgerModel) }
-    try { return (ConvertTo-LedgerModel ($raw | ConvertFrom-Json)) }
-    catch { return (New-LedgerModel) }
+    return (Read-PaidLedgerFile -Path $LedgerPath)
 }
 
 function Save-Ledger {
     param($Ledger)
-    $dir = Split-Path -Parent $LedgerPath
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $Ledger['updated_at'] = [DateTimeOffset]::UtcNow.ToString('o')
-    $tmp = "$LedgerPath.tmp-$PID-$([Guid]::NewGuid().ToString('n'))"
-    [System.IO.File]::WriteAllText($tmp, ($Ledger | ConvertTo-Json -Depth 14), (New-Object System.Text.UTF8Encoding($false)))
-    Move-Item -LiteralPath $tmp -Destination $LedgerPath -Force
+    Save-PaidLedgerFile -Path $LedgerPath -Ledger $Ledger
 }
 
 function Invoke-LedgerLocked {
     param([scriptblock]$Action, [int]$TimeoutMs = 20000)
-    $dir = Split-Path -Parent $LedgerPath
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $lockPath = "$LedgerPath.lock"
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $fs = $null
-    while ($null -eq $fs) {
-        try {
-            $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        } catch [System.IO.IOException] {
-            if ($sw.ElapsedMilliseconds -ge $TimeoutMs) { throw "paid-spend ledger lock timeout after ${TimeoutMs}ms: $lockPath" }
-            Start-Sleep -Milliseconds 15
-        }
-    }
-    try { return (& $Action) }
-    finally { if ($fs) { $fs.Dispose() } }
+    return (Invoke-PaidLedgerLocked -Path $LedgerPath -Action $Action -TimeoutMs $TimeoutMs)
 }
 
 function Update-Ledger {
     # Atomic read-modify-write under the cross-process lock.
     param([scriptblock]$Mutate, [int]$TimeoutMs = 20000)
-    return Invoke-LedgerLocked -TimeoutMs $TimeoutMs -Action {
-        $ledger = Read-Ledger
-        $res = & $Mutate $ledger
-        Save-Ledger $ledger
-        return $res
-    }
+    return (Update-PaidLedgerFile -Path $LedgerPath -Mutate $Mutate -TimeoutMs $TimeoutMs)
 }
 
 function Add-LedgerEvent {
@@ -538,25 +470,7 @@ function Set-LedgerDrop {
         [string[]]$RoutedLocalList,
         [string]$SelectedModelValue
     )
-    $day = Get-UtcDayKey -Ms $NowMsEpoch
-    $at = Get-IsoFromMs -Ms $NowMsEpoch
-    $drop = [ordered]@{
-        at = $at
-        day = $day
-        reason = $Reason
-        on_exceed = $true
-        dropped_models = @($DroppedModelList)
-        routed_to_free = @($RoutedFreeList)
-        routed_to_local = @($RoutedLocalList)
-        selected_model = $SelectedModelValue
-    }
-    return (Update-Ledger -Mutate {
-        param($ledger)
-        if (-not $ledger.days.Contains($day)) { $ledger.days[$day] = New-LedgerDay -DayKey $day }
-        $ledger.days[$day].last_drop = $drop
-        $ledger.days[$day].updated_at = [DateTimeOffset]::UtcNow.ToString('o')
-        return $drop
-    })
+    return (Set-PaidLedgerDrop -Path $LedgerPath -NowMsEpoch $NowMsEpoch -Reason $Reason -Dropped $DroppedModelList -Free $RoutedFreeList -Local $RoutedLocalList -Selected $SelectedModelValue)
 }
 
 function Get-LedgerDaySummary {
@@ -856,8 +770,6 @@ function Invoke-GuardMode {
     #   2. OpenCode SQLite DB assistant cost over [UTC 00:00, next UTC 00:00)
     # Effective daily spend = max(ledger, db) so neither source alone can
     # bypass the $5/day ceiling (D-251); no double counting when synced.
-    $daily = $null
-    $sessionSpend = $null
     $taskSpend = 0.0
     if ($TaskId -and $state.tasks.Contains($TaskId)) { $taskSpend = [double](Get-Prop $state.tasks[$TaskId] 'cost_usd' 0.0) }
     $sessionSpendState = 0.0
@@ -894,7 +806,6 @@ function Invoke-GuardMode {
 
     $sessionCost = $sessionSpendState
     if ($null -ne $dbDay -and $dbDay.ok -and $null -ne $dbDay.session_usd) { $sessionCost = [double]$dbDay.session_usd }
-    if ($SessionId -and $null -ne $sessionSpend -and $sessionSpend.ok) { $sessionCost = [double]$sessionSpend.cost_usd }
 
     if (-not $blocked -and $enforceBudgets) {
         if ($dailyCost -ge $dailyBudget) {

@@ -11,7 +11,7 @@
     {
       "src": "template/opencode.json.template",
       "dest": "orchestration/factory/template/opencode.json.template",
-      "sha256": "3191F8DA717D7EE66114A85394D35058AFF8E1DB2DAD226615C8E81E96C55C9A"
+      "sha256": "5EED65815A840A911DE06BDF8355D5420B3E6ACDC05C9DE3151B2D25A7ED6110"
     },
     {
       "src": "schema/profile.schema.json",
@@ -21,7 +21,7 @@
     {
       "src": "config/AGENTS.md",
       "dest": "AGENTS.md",
-      "sha256": "8A519EF7732D4EF48B2C5C41A6C259E05998FA7BC503017CB7CD73597CD137A7"
+      "sha256": "0619263343F53AE805F14C177CC74C6FCE46243AC553382475E643C00B9F19DF"
     }
   ]
 }

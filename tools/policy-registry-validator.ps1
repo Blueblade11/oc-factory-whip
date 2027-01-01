@@ -30,7 +30,9 @@
           downgrading mode (block > warn > record), clearing check.fail_closed,
           dropping a consumer/decision_ref, or changing statement/status
           without owner approval (owner_approved_at must change). Violations
-          fail closed.
+          fail closed. An explicitly supplied -Baseline that does not exist is
+          itself an R6 finding (a missing baseline can never disable the
+          ratchet); only the auto-discovered candidate is optional.
 
     Read-only; never calls a model, the network, or gh.
 
@@ -43,6 +45,7 @@
 .PARAMETER Baseline
     Optional baseline registry JSON for the ratchet comparison. When not
     supplied, <Registry dir>/.policy-registry-baseline.json is used if present.
+    When explicitly supplied, the file must exist or R6 fails closed.
 
 .PARAMETER SkipPathChecks
     Skip R4 on-disk existence checks (hermetic fixtures).
@@ -237,10 +240,14 @@ foreach ($pol in $policies) {
 }
 
 # R6: ratchet against the baseline (previous registry).
+$baselineSupplied = -not [string]::IsNullOrWhiteSpace($Baseline)
 $baselinePath = $Baseline
-if ([string]::IsNullOrWhiteSpace($baselinePath)) {
+if (-not $baselineSupplied) {
     $candidate = Join-Path (Split-Path -Parent $registryFull) '.policy-registry-baseline.json'
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { $baselinePath = $candidate }
+}
+elseif (-not (Test-Path -LiteralPath $baselinePath -PathType Leaf)) {
+    Add-Finding 'R6' '' "baseline not found: $Baseline"
 }
 if (-not [string]::IsNullOrWhiteSpace($baselinePath) -and (Test-Path -LiteralPath $baselinePath -PathType Leaf)) {
     $base = $null

@@ -1,0 +1,77 @@
+{
+  "total_count": 8,
+  "check_runs": [
+    {
+      "name": "selftest",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T13:04:30Z",
+      "completed_at": "2026-12-31T13:04:33Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/164001289441"
+    },
+    {
+      "name": "Self-tests (PowerShell 7)",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:51:33Z",
+      "completed_at": "2026-12-31T13:02:11Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996385842"
+    },
+    {
+      "name": "Targeted tool suites",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:51:32Z",
+      "completed_at": "2026-12-31T12:51:55Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996385706"
+    },
+    {
+      "name": "Dispatch suites (PowerShell 7)",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:51:31Z",
+      "completed_at": "2026-12-31T12:53:12Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996385690"
+    },
+    {
+      "name": "Factory modules verify",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:51:31Z",
+      "completed_at": "2026-12-31T12:51:44Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996385688"
+    },
+    {
+      "name": "Fast preflight (manifest drift + syntax)",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:50:56Z",
+      "completed_at": "2026-12-31T12:51:29Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996116321"
+    },
+    {
+      "name": "Detect changed paths",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:50:44Z",
+      "completed_at": "2026-12-31T12:50:54Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/actions/runs/52967780821/job/163996025033"
+    },
+    {
+      "name": "GitGuardian Security Checks",
+      "head_sha": "20d4f84f56aa735233020c58402b1396f4791d0a",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-31T12:50:40Z",
+      "completed_at": "2026-12-31T12:51:00Z",
+      "html_url": "https://github.com/Blueblade11/oc-factory-whip/runs/163996005344"
+    }
+  ]
+}

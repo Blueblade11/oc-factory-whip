@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-12-31T14:17:48Z",
+  "main_sha": "20a28d3d78e25eecc7d60d234a7cef4893069686",
+  "protection": {
+    "contexts": [
+      "selftest"
+    ],
+    "strict": true
+  }
+}
