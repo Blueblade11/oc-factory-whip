@@ -7,6 +7,7 @@ network, GitHub, or any real repo. Cross-platform command strings use small
 written .py probes instead of shell-quoted one-liners.
 
 Run:  python modules/factory-tools/tools/local-ci-tests.py
+      (or the root mirror: python tools/local-ci-tests.py)
 Exit: 0 = all pass, 1 = any failure.
 """
 import json
@@ -18,7 +19,29 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.join(HERE, "local-ci.py")
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+
+def _find_repo_root(start):
+    """Resolve the repo root independent of this file's copy location.
+
+    The root installed mirror (tools/local-ci-tests.py) must behave identically
+    to the module source (modules/factory-tools/tools/local-ci-tests.py), so a
+    fixed directory depth cannot be assumed (root-mirror drift guard, T1123:
+    root copies are byte-identical mirrors, not forwarders).
+    """
+    path = start
+    for _ in range(8):
+        if os.path.exists(os.path.join(path, ".git")):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    # Fallback: module-source depth (modules/<module>/tools -> repo root).
+    return os.path.dirname(os.path.dirname(os.path.dirname(start)))
+
+
+REPO_ROOT = _find_repo_root(HERE)
 ROOT_SHIM = os.path.join(REPO_ROOT, "tools", "local-ci.py")
 PY = sys.executable
 
