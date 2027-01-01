@@ -30,11 +30,23 @@ param(
     [int]$WindowMinutes = 30,
     [string]$EscalateModel = 'commandcode/deepseek/deepseek-v4.1-flash',
     [string]$ConfigPath = '',
-    [string]$StatePath = ''
+    [string]$StatePath = '',
+    [string]$CooldownRegistryPath = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json' }
 if (-not $StatePath) { $StatePath = Join-Path $env:USERPROFILE '.local\state\opencode\orchestrator-escalation.json' }
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed on the
+# escalation write paths (the writer cannot prove its target is cooldown-safe).
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 function Say { param([string]$M) if (-not $Quiet) { Write-Output $M } }
 
 $modeCount = @($RecordFailure, $Escalate, $Restore, $Status | Where-Object { $_ }).Count
@@ -109,6 +121,16 @@ if ($RecordFailure) {
     $st.failures = [int]$st.failures + 1
     $st.first_failure_at = $first.ToUniversalTime().ToString('o')
     if ($st.failures -ge $Threshold -and -not $st.escalated) {
+        # Cooldown gate (T1147 / #1274): never escalate onto a cooling/exhausted
+        # model. Skip = record the failure count, warn, exit 0 (cron-safe no-op).
+        if ($script:CooldownGateLoadError) { throw "cooldown gate unavailable: $($script:CooldownGateLoadError)" }
+        $escalateGate = Invoke-PinCooldownGate -Model $EscalateModel -RegistryPath $CooldownRegistryPath -ToolName 'orchestrator-escalate'
+        if ($escalateGate.Action -eq 'refuse') { throw $escalateGate.Message }
+        if ($escalateGate.Action -eq 'skip') {
+            Write-Warning "[orchestrator-escalate] WARN: $($escalateGate.Message)"
+            Write-JsonAtomic -Path $StatePath -Obj $st
+            exit 0
+        }
         $prev = Set-OrchestratorModel -Path $ConfigPath -Model $EscalateModel
         $st.escalated = $true
         $st.saved_model = $prev
@@ -125,6 +147,15 @@ if ($RecordFailure) {
 
 if ($Escalate) {
     if ($st.escalated) { Say "[orchestrator-escalate] already escalated to '$current'; saved='$($st.saved_model)'"; exit 0 }
+    # Cooldown gate (T1147 / #1274): refuse to escalate onto a cooling/exhausted
+    # model; skip = warn + exit 0 (deliberate no-op, state untouched).
+    if ($script:CooldownGateLoadError) { throw "cooldown gate unavailable: $($script:CooldownGateLoadError)" }
+    $escalateGate = Invoke-PinCooldownGate -Model $EscalateModel -RegistryPath $CooldownRegistryPath -ToolName 'orchestrator-escalate'
+    if ($escalateGate.Action -eq 'refuse') { throw $escalateGate.Message }
+    if ($escalateGate.Action -eq 'skip') {
+        Write-Warning "[orchestrator-escalate] WARN: $($escalateGate.Message)"
+        exit 0
+    }
     $prev = Set-OrchestratorModel -Path $ConfigPath -Model $EscalateModel
     $st.escalated = $true
     $st.saved_model = $prev
@@ -137,6 +168,16 @@ if ($Escalate) {
 
 if ($Restore) {
     if (-not $st.escalated -or -not $st.saved_model) { Say '[orchestrator-escalate] not escalated; no change'; exit 0 }
+    # Restore returns the PRE-escalation pin, so it proceeds even when that
+    # model is cooling (T1147/#1274 exemption): skipping it would strand the
+    # config in the escalated state. The dispatch-time pin guard fail-closes on
+    # cooled pins, so the 429-loop cannot recur via a restore; warn loudly.
+    if (-not $script:CooldownGateLoadError) {
+        $restoreGate = Invoke-PinCooldownGate -Model ([string]$st.saved_model) -RegistryPath $CooldownRegistryPath -ToolName 'orchestrator-escalate'
+        if ($restoreGate.Action -eq 'skip') {
+            Write-Warning "[orchestrator-escalate] WARN: restore target is cooling/exhausted - restoring anyway to leave the pre-escalation state; the dispatch pin guard blocks cooled pins: $($restoreGate.Message)"
+        }
+    }
     $null = Set-OrchestratorModel -Path $ConfigPath -Model ([string]$st.saved_model)
     $target = [string]$st.saved_model
     $st.escalated = $false
