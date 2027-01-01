@@ -70,7 +70,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "24", "note": "T1097 classification: process gate"},
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: process gate"},
                 {"path": "modules/factory-tools/tools/g7-paths.json", "lines": "1-20", "note": "T1084 machine-readable G7 changed-path whitelist"}
             ],
             "owner_approved_at": "2026-12-30",
@@ -108,7 +108,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "25", "note": "T1097 classification: mechanical default + state drift"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "32", "note": "T1097 classification: mechanical default + state drift"}
             ],
             "owner_approved_at": "2026-12-30",
             "notes": "Live state maxTotal=50 drifted from the code default (operator-configured, not code)."
@@ -144,7 +144,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "26", "note": "T1097 classification: mechanical (queue) / partial"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "33", "note": "T1097 classification: mechanical (queue) / partial"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -176,7 +176,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "29", "note": "T1097 classification"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "34", "note": "T1097 classification"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -212,7 +212,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: mechanical code path, drifted label/scope"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "38", "note": "T1097 classification: mechanical code path, drifted label/scope"}
             ],
             "owner_approved_at": "2026-12-30",
             "notes": "T1109 (#1085): exemption labels corrected to D-238 deterministic-test exemption (task-agnostic, cap 20 via agent-budget); stale D-236 remote-inference label removed; fast preset attributed to D-236."
@@ -245,7 +245,7 @@
                 "wired_in": "tools/check.ps1"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "43", "note": "T1097 consumers row"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "127", "note": "T1097 consumers row"}
             ],
             "owner_approved_at": "2026-12-30"
         },
@@ -316,8 +316,8 @@
                 "wired_in": ".github/workflows/ci.yml"
             },
             "evidence": [
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "1-20", "note": "T1097 method: deterministic policy control"},
-                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "100-130", "note": "T1097 schema v1"}
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "9-26", "note": "T1097 method: deterministic policy control"},
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "60-78", "note": "T1097 schema v1"}
             ],
             "owner_approved_at": "2026-12-30"
         }
