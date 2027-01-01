@@ -37,6 +37,11 @@
                       "sha256":  "CDEFBEC2F10FDFD4C8F47286E80DC7049D76EB5A2FF2B5102E35B4F9E71541C9"
                   },
                   {
+                      "src":  "tools/board-reconcile.ps1",
+                      "dest":  "tools/board-reconcile.ps1",
+                      "sha256":  "EB3D2BF0329F284802F70900BC26C5C49F2AC8EC9C4AD144FF89C68F5DB79A02"
+                  },
+                  {
                       "src":  "tools/bootstrap.ps1",
                       "dest":  "tools/bootstrap.ps1",
                       "sha256":  "960F4A58ADABD296277BFB6C972E767CFFE28F6B7F78D3962E730C3496983F7A"
@@ -139,7 +144,7 @@
                   {
                       "src":  "tools/factory-modules.ps1",
                       "dest":  "tools/factory-modules.ps1",
-                      "sha256":  "4A41CA4C0FADB04C3E2DB2D9F4985B3DA2C390FD42F71D9489025FCCAD76EDED"
+                      "sha256":  "D9DFD737166A4B4EE18E677250DF852DA7EE15A454E098C677F58B93010B92BB"
                   },
                   {
                       "src":  "tools/factory-project-tests.ps1",
@@ -235,6 +240,16 @@
                       "src":  "tools/idle-work-scheduling-tests.ps1",
                       "dest":  "tools/idle-work-scheduling-tests.ps1",
                       "sha256":  "D67CB49D88812BC4CFF52F2715FFEC0F5B19066E0B4503F118C5EE24241BD206"
+                  },
+                  {
+                      "src":  "tools/image-attachment-guard-tests.ps1",
+                      "dest":  "tools/image-attachment-guard-tests.ps1",
+                      "sha256":  "45B8CE05A1780C5ED83D5F63BE517E3963EFCA347941C405A43221DAB44BEEAA"
+                  },
+                  {
+                      "src":  "tools/image-attachment-guard.ps1",
+                      "dest":  "tools/image-attachment-guard.ps1",
+                      "sha256":  "E4D2A4F8E5D9DD45A0FFA346879E47B31A78824B2D8A435D62A4E9D7E71837AE"
                   },
                   {
                       "src":  "tools/merge-proof-tests.ps1",
@@ -380,6 +395,11 @@
                       "src":  "tools/parallel-throttle.ps1",
                       "dest":  "tools/parallel-throttle.ps1",
                       "sha256":  "51AF1BBB2BE403114948D3FB678AD39AEF293B43DABF900778E064E25B1F4BD7"
+                  },
+                  {
+                      "src":  "tools/pin-validate.ps1",
+                      "dest":  "tools/pin-validate.ps1",
+                      "sha256":  "3E489091FB5F4073133BB3A465FC23FC316D6D6AFFD3F7CAFEF656D22509F00F"
                   },
                   {
                       "src":  "tools/pwsh-command-nesting-guard-tests.ps1",
@@ -551,6 +571,11 @@
                       "src":  "tools/worker-rate-limit-check.ps1",
                       "dest":  "tools/worker-rate-limit-check.ps1",
                       "sha256":  "B15DCF1F330434A152CD03699D1EB41262FFFF1A472704078089729E8A5AEC76"
+                  },
+                  {
+                      "src":  "tools/worktree-guard.ps1",
+                      "dest":  "tools/worktree-guard.ps1",
+                      "sha256":  "006DB61C0A4B630C8B7740C95AA7312344455F3E107710F3CC04FCB3150532D1"
                   },
                   {
                       "src":  "tools/z-delegation-gate-tests.ps1",
