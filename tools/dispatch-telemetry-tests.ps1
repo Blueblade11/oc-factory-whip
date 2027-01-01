@@ -28,6 +28,16 @@ function Assert {
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("dispatch-telemetry-tests-$PID")
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+# T1160 (#665): hermetic home. The agent-pin override guard (D-254) resolves a
+# DEFAULT config at <home>/.config/opencode/opencode.json when the caller passes
+# no -AgentPinConfigPath; on a host with a local-model pin that hard-BLOCKS every
+# gate CLI call. Point USERPROFILE at an empty temp home so the default config is
+# absent -> "no agents => no pins => PASS" regardless of host pins (env restored
+# in the finally block).
+$prevUserProfile = $env:USERPROFILE
+$fakeHome = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $fakeHome | Out-Null
+$env:USERPROFILE = $fakeHome
 # T569 (#748): default-on owner lease - pin a hermetic live owner fixture so
 # the gate CLI wiring assertions below exercise their branches (env restored in
 # the finally block).
@@ -126,5 +136,6 @@ try {
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
