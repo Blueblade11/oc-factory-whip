@@ -37,7 +37,8 @@
       "cron": "*/10 * * * *",
       "shell": "tools/worker-rate-limit-check.ps1",
       "legacyTaskName": "OpenCode Worker Rate-Limit Check",
-      "doc": "docs/workflow/worker-model-allocation.md:81"
+      "doc": "docs/workflow/worker-model-allocation.md:81",
+      "note": "T1119/#1118: legacyTaskName 'OpenCode Worker Rate-Limit Check' is retained deliberately so migrate-scheduled-tasks-to-crons -Audit keeps legacyTaskCount at 7 for the other-machine migration. Any registry reconciliation (T1099/#1075) must preserve this mapping; guarded by tools/cron-registry-legacy-mapping-tests.ps1."
     },
     {
       "name": "worker-model-availability-probe",
@@ -102,6 +103,16 @@
       "doc": "docs/workflow/github-source-of-truth.md",
       "status": "pending-orchestrator-registration",
       "note": "T925 / #847: zero-token read-only audit of Completed tasks with open PRs, open PRs older than N days, and PRs BEHIND/DIRTY. Orchestrator creates the daily shell cron post-merge and records the returned id here."
+    },
+    {
+      "name": "hung-worker-scan-report",
+      "id": null,
+      "cron": "*/15 * * * *",
+      "shell": "tools/hung-worker-scan-report.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/hung-worker-scan-automation.md",
+      "status": "pending-orchestrator-registration",
+      "note": "T408 / #500: zero-token report-only hung-worker scan every 15 min; writes JSON evidence to .harness/evidence/hung-worker-scan/ (latest.json + append-only history.jsonl). No destructive actions. Orchestrator creates the shell cron post-merge and records the returned id here; optional legacy Windows Scheduled Task fallback via tools/hung-worker-scan-scheduler.ps1."
     }
   ]
 }

@@ -91,6 +91,72 @@ try {
     $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs $pair
     Assert 'T5 missing root copy fails' (-not $res.Ok)
 
+    # --- T1123: root installed-mirror freshness (check d) -------------------
+    # T8 mirror drift on a manifest destination fails
+    $r = New-CleanFixture 'rootmirror'
+    [System.IO.File]::WriteAllText((Join-Path $r 'tools\tool.ps1'), "Write-Output 'drifted'`n", (New-Object System.Text.UTF8Encoding($false)))
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T8 root mirror drift fails' (-not $res.Ok) ((@($res.Errors) -join '; '))
+    Assert 'T8 reports root-mirror' ((@($res.Errors) -join ' ') -match '\[root-mirror\]')
+
+    # T9 valid Compatibility shim forwarding to the manifest module source passes
+    $r = New-CleanFixture 'rootshim'
+    $shim = @"
+# Compatibility shim (Factory module split, T068): forwards to module source.
+`$target = Join-Path `$PSScriptRoot '..\modules\foo\tool.ps1'
+& `$target @args
+exit `$LASTEXITCODE
+"@
+    [System.IO.File]::WriteAllText((Join-Path $r 'tools\tool.ps1'), $shim, (New-Object System.Text.UTF8Encoding($false)))
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T9 valid root shim passes' ($res.Ok) ((@($res.Errors) -join '; '))
+
+    # T10 shim forwarding to the wrong module source fails
+    $r = New-CleanFixture 'rootshimbad'
+    $shimBad = @"
+# Compatibility shim: wrong target.
+`$target = Join-Path `$PSScriptRoot '..\modules\bar\tool.ps1'
+& `$target @args
+"@
+    [System.IO.File]::WriteAllText((Join-Path $r 'tools\tool.ps1'), $shimBad, (New-Object System.Text.UTF8Encoding($false)))
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T10 wrong shim target fails' (-not $res.Ok) ((@($res.Errors) -join '; '))
+    Assert 'T10 reports root-shim' ((@($res.Errors) -join ' ') -match '\[root-shim\]')
+
+    # T11 destination absent at the repo root is tolerated (not installed here)
+    $r = New-CleanFixture 'rootmissing'
+    Remove-Item -LiteralPath (Join-Path $r 'tools\tool.ps1') -Force
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T11 missing root dest tolerated' ($res.Ok) ((@($res.Errors) -join '; '))
+
+    # T12 allow-listed pointer stub passes when it names its module dir; a stale stub fails
+    function New-StubFixture {
+        param([string]$RootName, [string]$StubText)
+        $root = Join-Path $work $RootName
+        $modRoot = Join-Path $root 'modules\factory-core'
+        New-Item -ItemType Directory -Path (Join-Path $modRoot 'engine') -Force | Out-Null
+        $src = Join-Path $modRoot 'engine\README.md'
+        [System.IO.File]::WriteAllText($src, "# Module harness readme`n", (New-Object System.Text.UTF8Encoding($false)))
+        $hash = Get-FactoryFileSha256 -Path $src
+        $manifest = [ordered]@{
+            name = 'factory-core'; version = '1.0.0'; schema = 1; kind = 'core'
+            install = [ordered]@{ target = 'either' }; requires = @()
+            files = @([ordered]@{ src = 'engine/README.md'; dest = 'orchestration/harness/README.md'; sha256 = $hash })
+        }
+        Set-Content -LiteralPath (Join-Path $modRoot 'manifest.json') -Value ($manifest | ConvertTo-Json -Depth 6) -Encoding UTF8
+        $dest = Join-Path $root 'orchestration\harness\README.md'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+        [System.IO.File]::WriteAllText($dest, $StubText, (New-Object System.Text.UTF8Encoding($false)))
+        return $root
+    }
+    $r = New-StubFixture 'stubok' "The harness moved to modules/factory-core/engine/.`n"
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T12 pointer stub allow-listed passes' ($res.Ok) ((@($res.Errors) -join '; '))
+    $r = New-StubFixture 'stubbad' "Pointer without the module directory.`n"
+    $res = Test-RootModuleDrift -RepoRoot $r -CompatPairs @()
+    Assert 'T12 stale pointer stub fails' (-not $res.Ok) ((@($res.Errors) -join '; '))
+    Assert 'T12 reports root-stub' ((@($res.Errors) -join ' ') -match '\[root-stub\]')
+
     # T6 CLI smoke
     $exe = (Get-Process -Id $PID | Select-Object -ExpandProperty Path)
     $raw = & $exe -NoProfile -ExecutionPolicy Bypass -File $GuardPath -Json 2>&1 | Out-String

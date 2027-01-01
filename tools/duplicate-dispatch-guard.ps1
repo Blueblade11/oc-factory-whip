@@ -41,14 +41,19 @@ function Invoke-Budget([string[]]$Arguments) {
     if ($GateVerdictFixture) { $argList += @('-GateVerdictFixture',$GateVerdictFixture) }
     if ($arguments -notcontains '-StatePath') { $argList += @('-StatePath',(Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $null)) }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    $exitCode = 1
+    $outRaw = $null
+    $errRaw = $null
     try {
-        $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        # Splat argv directly so paths containing spaces stay quoted correctly.
+        & $psExe @argList 1> $o 2> $e
+        $exitCode = $LASTEXITCODE
         $outRaw = Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue
         $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
     } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
     $oVal = ''; if ($outRaw) { $oVal = ([string]$outRaw).Trim() }
     $eVal = ''; if ($errRaw) { $eVal = ([string]$errRaw).Trim() }
-    return [pscustomobject]@{ ExitCode = $proc.ExitCode; Out = $oVal; Err = $eVal }
+    return [pscustomobject]@{ ExitCode = $exitCode; Out = $oVal; Err = $eVal }
 }
 
 function Read-Registry([string]$p) {
@@ -61,15 +66,17 @@ function Write-Registry([string]$p, $obj) {
     $json = ($obj | ConvertTo-Json -Depth 8)
     $tmpReg = "$p.tmp.$PID"
     [System.IO.File]::WriteAllText($tmpReg, $json, (New-Object System.Text.UTF8Encoding($false)))
-    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
     Move-Item -LiteralPath $tmpReg -Destination $p -Force
 }
 
-# Per-task lock serializes concurrent guard invocations
-$lockPath = "$StatePath.$($TaskId -replace '[^A-Za-z0-9_-]','_').lock"
+# Global registry lock serializes concurrent guard invocations across tasks:
+# the in-flight registry is one shared read-modify-write file, so a per-task
+# lock allowed distinct tasks to remove/clobber each other's entries (D1 race).
+$lockPath = "$StatePath.lock"
 $lockDir = Split-Path -Parent $lockPath
 if ($lockDir -and -not (Test-Path -LiteralPath $lockDir)) { New-Item -ItemType Directory -Path $lockDir -Force | Out-Null }
-$lockFile = $null; $deadline = (Get-Date).AddSeconds(30)
+$lockFile = $null; $deadline = (Get-Date).AddSeconds(120)
 while ($true) {
     try { $lockFile = [System.IO.File]::Open($lockPath,[System.IO.FileMode]::OpenOrCreate,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None); break }
     catch { if ((Get-Date) -ge $deadline) { Write-Error "guard lock timeout: $lockPath"; exit 2 }; Start-Sleep -Milliseconds 25 }

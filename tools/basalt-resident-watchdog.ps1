@@ -206,7 +206,7 @@ function Get-RunningProcessNames {
 
 $basaltStatus = Get-BasaltModelsStatus -Url $BasaltUrl -KeyFile $BasaltKeyFile -FixturePath $BasaltModelsFixturePath -Timeout $TimeoutSec
 $procStatus = Get-RunningProcessNames -FixturePath $ProcessListFixturePath
-$ts = (Get-Date).ToUniversalTime().ToString('o')
+$ts = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')   # T1158: tz-immune UTC
 
 function Exit-WatchdogResult {
     param([string]$Verdict, [string]$Reason, [string[]]$Occupied, [string[]]$Models, [string[]]$LlamaProcs, [int]$Code)

@@ -21,6 +21,16 @@ param(
     [string]$UnloadPath = '/v1/unload',
     # Full unload URI; when set it wins over -ServiceUrl/-UnloadPath.
     [string]$UnloadUri,
+    # Stop-all sentinel contract (T1085): explicit set/clear/read.
+    #   -StopAll       active=true + reason + setAt in stop-all.json
+    #   -ClearStopAll  active=false + clearedAt (fail closed on corrupt state)
+    #   -ReadStopAll   exit 0 clear / 4 active / 2 unreadable-corrupt
+    [switch]$StopAll,
+    [switch]$ClearStopAll,
+    [switch]$ReadStopAll,
+    [string]$StopAllPath,
+    # Optional frozen UTC timestamp for deterministic tests (ISO-8601).
+    [string]$Now,
     [switch]$DryRun,
     [switch]$Force
 )
@@ -41,6 +51,147 @@ if (-not (Test-Path -LiteralPath (Join-Path $engineDir 'orchestration'))) {
     $engineDir = Split-Path -Parent (Split-Path -Parent $engineDir)
 }
 if (-not $engineDir) { $engineDir = (Resolve-Path '.').Path }
+
+# --- Stop-all sentinel contract (T1085 / #1061) ------------------------------
+# Shared state: orchestration/state/stop-all.json
+#   active (bool, required), reason (string), setAt / clearedAt (UTC ISO-8601).
+# The marker is read fail-closed by dispatch-gate-consult.ps1 and auto-dispatch.ps1:
+# absent or active=false is clear; active=true or unreadable/corrupt/empty blocks
+# every new dispatch. This tool never touches the inference server.
+$stopAllModes = @($StopAll, $ClearStopAll, $ReadStopAll) | Where-Object { $_ }
+if ($stopAllModes.Count -gt 1) { throw 'Specify at most one of -StopAll, -ClearStopAll, -ReadStopAll.' }
+
+function Get-StopAllRawString {
+    # Read a JSON string property verbatim from raw text. ConvertFrom-Json on
+    # PS 7.5+ coerces ISO-8601 strings to DateTime, and PS 5.1 renders DateTime
+    # with the current locale, so round-tripping timestamps through the parsed
+    # object loses ISO fidelity. Returns $null when absent or not a string.
+    param([string]$Json, [string]$Name)
+    if ([string]::IsNullOrEmpty($Json) -or [string]::IsNullOrEmpty($Name)) { return $null }
+    $pattern = '"' + [regex]::Escape($Name) + '"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    $m = [regex]::Match($Json, $pattern)
+    if (-not $m.Success) { return $null }
+    $val = $m.Groups[1].Value
+    return $val.Replace('\"', '"').Replace('\\', '\')
+}
+
+function Get-StopAllTimestamp {
+    if (-not [string]::IsNullOrWhiteSpace($Now)) {
+        try {
+            return [DateTimeOffset]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
+        } catch { throw "invalid -Now '$Now': $($_.Exception.Message)" }
+    }
+    return [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
+}
+
+function Write-StopAllState {
+    param([string]$Path, $Object)
+    $tmp = "$Path.tmp-$([Guid]::NewGuid().ToString('N'))"
+    $Object | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding utf8
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+if ($stopAllModes.Count -eq 1) {
+    if (-not $StopAllPath) { $StopAllPath = Join-Path $engineDir 'orchestration\state\stop-all.json' }
+    $StopAllPath = [System.IO.Path]::GetFullPath($StopAllPath)
+    $saLockDir = Split-Path -Parent $StopAllPath
+    if (-not (Test-Path -LiteralPath $saLockDir -PathType Container)) { New-Item -ItemType Directory -Force -Path $saLockDir | Out-Null }
+    $saLockPath = Join-Path $saLockDir 'stop-all.lock'
+
+    $saDeadline = (Get-Date).AddSeconds(10)
+    $saStream = $null
+    while ($true) {
+        try {
+            $saStream = [System.IO.File]::Open($saLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            break
+        } catch [System.IO.IOException] {
+            if ((Get-Date) -ge $saDeadline) { throw 'Stop-all state is locked; retry shortly.' }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    try {
+        $saExists = Test-Path -LiteralPath $StopAllPath -PathType Leaf
+        $saState = $null
+        $saRaw = $null
+        $saReadError = $null
+        if ($saExists) {
+            try {
+                $saRaw = Get-Content -LiteralPath $StopAllPath -Raw -ErrorAction Stop
+                if ([string]::IsNullOrWhiteSpace($saRaw)) { throw 'state is empty' }
+                $saState = $saRaw | ConvertFrom-Json -ErrorAction Stop
+                if ($null -eq $saState -or -not ($saState.PSObject.Properties.Name -contains 'active')) { throw "missing 'active' field" }
+                if ($saState.active -isnot [bool]) { throw "'active' is not boolean" }
+            } catch {
+                $saReadError = $_.Exception.Message
+                $saState = $null
+            }
+        }
+        $saActive = ($saState -and [bool]$saState.active)
+        $saReason = ''
+        if ($saState -and ($saState.PSObject.Properties.Name -contains 'reason')) { $saReason = [string]$saState.reason }
+        $saSetAt = ''
+        if ($saState -and ($saState.PSObject.Properties.Name -contains 'setAt')) {
+            # Preserve the original ISO-8601 string (avoid DateTime coercion).
+            $saSetAt = Get-StopAllRawString -Json $saRaw -Name 'setAt'
+            if ($null -eq $saSetAt) { $saSetAt = [string]$saState.setAt }
+        }
+
+        if ($ReadStopAll) {
+            if ($saReadError) {
+                [Console]::Error.WriteLine("STOP-ALL marker unreadable/corrupt at '$StopAllPath' (fail closed): $saReadError")
+                exit 2
+            }
+            if ($saActive) {
+                Write-Output "STOP-ALL ACTIVE at $StopAllPath (reason='$saReason', setAt='$saSetAt')"
+                exit 4
+            }
+            Write-Output "STOP-ALL clear at $StopAllPath"
+            exit 0
+        }
+
+        if ($StopAll) {
+            if ($saReadError -and -not $Force) {
+                [Console]::Error.WriteLine("STOP-ALL marker unreadable/corrupt at '$StopAllPath' (fail closed): $saReadError. Recovery: inspect/repair/remove only if no stop-all intended, or re-run with -Force.")
+                exit 2
+            }
+            if ($saActive -and -not $Force) {
+                Write-Output "Already STOP-ALL active (since $saSetAt; reason='$saReason'). Idempotent: no state change."
+                return
+            }
+            $saObj = [ordered]@{
+                active = $true
+                reason = [string]$Reason
+                setAt  = (Get-StopAllTimestamp)
+            }
+            Write-StopAllState -Path $StopAllPath -Object $saObj
+            Write-Output "STOP-ALL ENABLED: $StopAllPath (reason='$Reason')"
+            return
+        }
+
+        if ($ClearStopAll) {
+            if ($saReadError) {
+                [Console]::Error.WriteLine("STOP-ALL marker unreadable/corrupt at '$StopAllPath' (fail closed, not clearing): $saReadError. Recovery: inspect/repair state manually.")
+                exit 2
+            }
+            if (-not $saActive) {
+                Write-Output 'STOP-ALL is not active. No changes made.'
+                return
+            }
+            $saObj = [ordered]@{
+                active        = $false
+                clearedAt     = (Get-StopAllTimestamp)
+                clearedReason = $saReason
+            }
+            Write-StopAllState -Path $StopAllPath -Object $saObj
+            Write-Output "STOP-ALL CLEARED: $StopAllPath"
+            return
+        }
+    } finally {
+        if ($saStream) { $saStream.Dispose() }
+    }
+}
+
 # registry default
 if (-not $Registry) { $Registry = Join-Path $engineDir 'orchestration\state\projects.json' }
 $Registry = [System.IO.Path]::GetFullPath($Registry)
@@ -80,7 +231,7 @@ try {
     } else {
         $obj = [ordered]@{
             paused = $true
-            pausedAt = (Get-Date).ToUniversalTime().ToString('o')
+            pausedAt = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
             reason = $Reason
         }
         $tmp = "$StatePath.tmp-$([Guid]::NewGuid().ToString('N'))"

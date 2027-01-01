@@ -10,8 +10,9 @@
       A  canonical serializer (order independence, arrays, escapes, date normalisation)
       B  profile validation (schema 1 only, required fields, inline-secret rejection)
       C  {{VAR}} resolution (profile vars -> overrides -> legacy aliases, fail closed)
-      D  golden render: config/profiles/legacy-basalt.json reproduces the redacted
-         baseline tests/profiles/golden/opencode.baseline.json exactly (text + deep)
+      D  golden render: the host profile from tests/fixtures/host-adapter.json
+         reproduces the redacted baseline tests/profiles/golden/opencode.baseline.json
+         exactly (text + deep)
       E  merge preservation: unknown providers/MCP servers/top-level keys survive
       F  legacy template path (4-placeholder contract) still works
       G  portable base, @none profile, null-removal merge semantics
@@ -36,7 +37,15 @@ if (-not (Test-Path -LiteralPath $renderHelper)) { throw "renderer not found: $r
 $goldenDir = Join-Path $PSScriptRoot 'golden'
 $baselinePath = Join-Path $goldenDir 'opencode.baseline.json'
 $manifestPath = Join-Path $goldenDir 'manifest.json'
-$legacyProfilePath = Join-Path (Join-Path $repoRoot 'config\profiles') 'legacy-basalt.json'
+. (Join-Path (Join-Path $repoRoot 'tests') 'fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$residentProvider = [string]$hostAdapter.providers.resident
+$localGpuProvider = [string]$hostAdapter.providers.localGpu
+$otherProvider = [string]$hostAdapter.providers.other
+$localGpuToken = ($localGpuProvider -replace '-', '_').ToUpperInvariant()
+$otherToken = $otherProvider.ToUpperInvariant()
+$residentDefaultModel = [string]$hostAdapter.models.remoteDefault
+$legacyProfilePath = Join-Path $repoRoot ([string]$hostAdapter.profile -replace '/', '\')
 $templatePath = Join-Path (Join-Path $repoRoot 'config') 'opencode.json.template'
 $schemaPath = Join-Path (Join-Path $repoRoot 'config') 'profile.schema.json'
 
@@ -79,16 +88,17 @@ function Get-NormalizedSha {
 
 # Marker values standing in for the redacted machine-specific values (never real ones).
 $legacyMarker = @{
-    INFERENCE_BASE_URL = '__REDACTED_BASE_URL_basalt__'
-    API_KEY_FILE       = '__REDACTED_KEY_FILE_basalt__'
+    INFERENCE_BASE_URL = ('__REDACTED_BASE_URL_{0}__' -f $residentProvider)
+    API_KEY_FILE       = ('__REDACTED_KEY_FILE_{0}__' -f $residentProvider)
     PYTHONW_PATH       = '__REDACTED_PYTHONW_PATH__'
     UVX_PATH           = '__REDACTED_UVX_PATH__'
 }
 $overlayMarker = @{
-    LLAMA_LOCAL_BASE_URL     = '__REDACTED_BASE_URL_llama_local__'
-    LLAMA_LOCAL_API_KEY_FILE = '__REDACTED_KEY_FILE_llama_local__'
-    DEEPSEEK_BASE_URL        = '__REDACTED_BASE_URL_deepseek__'
+    ("{0}_BASE_URL" -f $localGpuToken)     = ('__REDACTED_BASE_URL_{0}__' -f ($localGpuProvider -replace '-', '_'))
+    ("{0}_API_KEY_FILE" -f $localGpuToken) = ('__REDACTED_KEY_FILE_{0}__' -f ($localGpuProvider -replace '-', '_'))
+    ("{0}_BASE_URL" -f $otherToken)        = ('__REDACTED_BASE_URL_{0}__' -f $otherProvider)
 }
+$residentBaseUrlMarker = ('__REDACTED_BASE_URL_{0}__' -f $residentProvider)
 
 function Find-MachinePatterns {
     # Returns the list of machine-specific markers found in raw JSON text or in
@@ -254,36 +264,36 @@ Assert 'D7 manifest profile hash matches the committed legacy profile' ((Get-Obj
 # ===========================================================================
 Write-Host '=== E. merge preservation ==='
 # ===========================================================================
-$existingDoc = ConvertFrom-JsonText @'
+$existingDoc = ConvertFrom-JsonText (@'
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "existing/model",
   "policies": [ { "action": "provider.use", "resource": "keep-me", "effect": "ask" } ],
   "providers": {
     "mystery-provider": { "name": "Mystery", "settings": { "baseURL": "http://mystery.invalid/v1" } },
-    "basalt": { "settings": { "customExtra": "keep-me" } }
+    "__RESIDENT_PROVIDER__": { "settings": { "customExtra": "keep-me" } }
   },
   "mcp": { "servers": { "mystery-mcp": { "type": "remote", "url": "https://mystery.invalid/mcp" } } },
   "x-custom-top-level": { "keep": [1, 2, 3] },
   "agents": { "build": { "customAgentField": true, "model": "old/model" } }
 }
-'@
+'@).Replace('__RESIDENT_PROVIDER__', $residentProvider)
 $merged = New-ConfigFromProfile -ProfilePath $legacyProfilePath -BaseConfig $existingDoc -Overrides $overlayMarker -LegacyAliases $legacyMarker
 $mergedProviders = Get-ObjectMember $merged 'providers'
 $mergedMcpServers = Get-ObjectMember (Get-ObjectMember $merged 'mcp') 'servers'
 $mergedAgents = Get-ObjectMember $merged 'agents'
 
-Assert 'E1 profile model overrides the existing model' ((Get-ObjectMember $merged 'model') -eq 'opencode-go/iceman-contributor-free')
+Assert 'E1 profile model overrides the existing model' ((Get-ObjectMember $merged 'model') -eq $residentDefaultModel)
 Assert 'E2 unknown provider preserved verbatim' ((ConvertTo-CanonicalJson (Get-ObjectMember $mergedProviders 'mystery-provider')) -eq (ConvertTo-CanonicalJson (Get-ObjectMember (Get-ObjectMember $existingDoc 'providers') 'mystery-provider')))
-$basaltMerged = Get-ObjectMember $mergedProviders 'basalt'
-Assert 'E3 provider settings deep-merge (existing extra key kept)' ((Get-ObjectMember (Get-ObjectMember $basaltMerged 'settings') 'customExtra') -eq 'keep-me')
-Assert 'E3 profile values win on conflict' ((Get-ObjectMember (Get-ObjectMember $basaltMerged 'settings') 'baseURL') -eq '__REDACTED_BASE_URL_basalt__')
+$residentMerged = Get-ObjectMember $mergedProviders $residentProvider
+Assert 'E3 provider settings deep-merge (existing extra key kept)' ((Get-ObjectMember (Get-ObjectMember $residentMerged 'settings') 'customExtra') -eq 'keep-me')
+Assert 'E3 profile values win on conflict' ((Get-ObjectMember (Get-ObjectMember $residentMerged 'settings') 'baseURL') -eq $residentBaseUrlMarker)
 Assert 'E4 unknown MCP server preserved' ($null -ne (Get-ObjectMember $mergedMcpServers 'mystery-mcp'))
 Assert 'E4 profile MCP server added' ($null -ne (Get-ObjectMember $mergedMcpServers 'game-dictionary'))
 Assert 'E5 unknown top-level key preserved' ((ConvertTo-CanonicalJson (Get-ObjectMember $merged 'x-custom-top-level')) -eq (ConvertTo-CanonicalJson (Get-ObjectMember $existingDoc 'x-custom-top-level')))
 $buildMerged = Get-ObjectMember $mergedAgents 'build'
 Assert 'E6 unknown agent field preserved' ((Get-ObjectMember $buildMerged 'customAgentField') -eq $true)
-Assert 'E6 profile agent field applied' ((Get-ObjectMember $buildMerged 'model') -eq 'opencode-go/iceman-contributor-free')
+Assert 'E6 profile agent field applied' ((Get-ObjectMember $buildMerged 'model') -eq $residentDefaultModel)
 $missing = @()
 foreach ($n in (Get-ObjectMemberNames $existingDoc)) { if (-not (Test-ObjectMember $merged $n)) { $missing += $n } }
 Assert 'E7 no existing top-level key dropped' ($missing.Count -eq 0) ($missing -join ',')
@@ -293,7 +303,7 @@ Assert 'E8 merge is idempotent' ((ConvertTo-CanonicalJson $mergedTwice) -eq (Con
 # ===========================================================================
 Write-Host '=== F. legacy template path ==='
 # ===========================================================================
-# The shipped template is provider-neutral (T340/#423): no basalt/mcp/host
+# The shipped template is provider-neutral (T340/#423): no host provider/mcp/host
 # placeholders. Convert-TemplateToConfig must still render it cleanly and must
 # remain backward-compatible for legacy-shaped templates that carry those
 # sections.
@@ -306,12 +316,12 @@ Assert 'F1 portable template has no mcp block' (-not (Test-ObjectMember $legacyC
 Assert 'F1 portable template has no top-level model' (-not (Test-ObjectMember $legacyCfg 'model'))
 
 # Backward-compat: a legacy-shaped template (synthetic) still gets substitutions.
-$legacyShape = ConvertFrom-JsonText @'
+$legacyShape = ConvertFrom-JsonText (@'
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "orchestrator",
   "providers": {
-    "basalt": {
+    "__RESIDENT_PROVIDER__": {
       "settings": {
         "baseURL": "{{INFERENCE_BASE_URL}}",
         "apiKey": "{file:{{API_KEY_FILE}}}"
@@ -326,16 +336,16 @@ $legacyShape = ConvertFrom-JsonText @'
     }
   }
 }
-'@
+'@).Replace('__RESIDENT_PROVIDER__', $residentProvider)
 $legacyShapePath = Write-TestJson 'legacy-shape.template.json' $legacyShape
 $legacyShapeCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -InferenceBaseUrl 'http://127.0.0.1:9999/v1' -ApiKeyFile 'C:/keys/api-key.txt' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) }
-Assert 'F2 legacy-shaped baseURL replaced' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') 'basalt') 'settings') 'baseURL') -eq 'http://127.0.0.1:9999/v1')
-Assert 'F2 legacy-shaped apiKey wrapped as {file:...}' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') 'basalt') 'settings') 'apiKey') -eq '{file:C:/keys/api-key.txt}')
+Assert 'F2 legacy-shaped baseURL replaced' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') $residentProvider) 'settings') 'baseURL') -eq 'http://127.0.0.1:9999/v1')
+Assert 'F2 legacy-shaped apiKey wrapped as {file:...}' ((Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'providers') $residentProvider) 'settings') 'apiKey') -eq '{file:C:/keys/api-key.txt}')
 $godotCmd = Get-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $legacyShapeCfg 'mcp') 'servers') 'godot-ai') 'command'
 Assert 'F2 legacy-shaped pythonw/uvx paths substituted' (($godotCmd[0] -eq 'C:/py/pythonw.exe') -and ($godotCmd[3] -eq 'C:/py/uvx.exe'))
 $noKeyWarn = New-Object System.Collections.ArrayList
 $noKeyCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -ApiKeyFile '' -PythonwPath 'C:/py/pythonw.exe' -UvxPath 'C:/py/uvx.exe' -Warn { param($m) [void]$noKeyWarn.Add($m) }
-Assert 'F3 apiKey omitted when no key file' (-not (Test-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $noKeyCfg 'providers') 'basalt') 'settings') 'apiKey'))
+Assert 'F3 apiKey omitted when no key file' (-not (Test-ObjectMember (Get-ObjectMember (Get-ObjectMember (Get-ObjectMember $noKeyCfg 'providers') $residentProvider) 'settings') 'apiKey'))
 Assert 'F3 omission is warned about' ($noKeyWarn.Count -gt 0)
 $noMcpCfg = Convert-TemplateToConfig -TemplatePath $legacyShapePath -PythonwPath '' -UvxPath '' -Warn { param($m) }
 Assert 'F4 mcp omitted when no tool paths' (-not (Test-ObjectMember $noMcpCfg 'mcp'))

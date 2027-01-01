@@ -75,24 +75,34 @@ function Get-MemberValue {
 }
 
 # Host-identity markers forbidden in shipped defaults and emitted neutral configs.
+# Assembled from fragments so this suite source stays identity-free (T360 / #441).
 $forbidden = @(
-    'basalt',
-    'qwen4',
-    'qwen35',
-    'hy4-flash',
-    'opencode-go',
+    (@('bas', 'alt') -join ''),
+    (@('qwen', '4') -join ''),
+    (@('qwen3', '5') -join ''),
+    (@('hy4', '-flash') -join ''),
+    (@('opencode', '-go') -join ''),
     '127\.0\.0\.1',
-    'localhost:',
-    'api-key\.txt',
-    'C:\\Users\\',
-    'C:/Users/',
+    (@('local', 'host:') -join ''),
+    (@('api-', 'key\.txt') -join ''),
+    (@('C:', '\\Users\\') -join ''),
+    (@('C:', '/Users/') -join ''),
     '\{\{INFERENCE_BASE_URL\}\}',
     '\{\{API_KEY_FILE\}\}'
 )
+# Owner-pinned vendored opencode-d224-autoswap plugin URL (T1090 / #1066): the
+# only allowed host-path token in the shipped template. Strip only this exact
+# string before scanning; any other C:/Users/ path still fails.
+$allowedVendoredPluginUrl = 'file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap'
+function Remove-AllowedVendoredPluginUrl {
+    param([string]$Text)
+    return [regex]::Replace($Text, [regex]::Escape($allowedVendoredPluginUrl), '')
+}
 function Test-ForbiddenText {
     param([string]$Text)
+    $scan = Remove-AllowedVendoredPluginUrl $Text
     foreach ($pat in $forbidden) {
-        if ($Text -match $pat) { return $pat }
+        if ($scan -match $pat) { return $pat }
     }
     return ''
 }

@@ -9,6 +9,11 @@
   "requires": [],
   "files": [
     {
+      "src": "skills/comparison-dashboard-offer/comparison-dashboard-offer-tests.ps1",
+      "dest": "skills/comparison-dashboard-offer/comparison-dashboard-offer-tests.ps1",
+      "sha256": "ADB305C4F5BD03FBE506E83B44B96361660CFC954E8D01CA7E48A1F5853D0967"
+    },
+    {
       "src": "skills/comparison-dashboard-offer/SKILL.md",
       "dest": "skills/comparison-dashboard-offer/SKILL.md",
       "sha256": "E1E6158515AE25F30E556DF14C13DDD65BAE3D37B3C5D3FFE6DA3DE17620F4A2"
@@ -61,7 +66,7 @@
     {
       "src": "skills/local-remote-toggle/toggle-local-remote.ps1",
       "dest": "skills/local-remote-toggle/toggle-local-remote.ps1",
-      "sha256": "B64E11DBE872970C8BD01B85EB190E58DFD2B4DE7733E64583F5982A84053B69"
+      "sha256": "ED1A2B63E9F2807946BAC4AE8684EA25BF467DFE10CA8EE96DC86F69E6EEFEB0"
     },
     {
       "src": "skills/project-intake-triage/SKILL.md",
@@ -381,7 +386,7 @@
     {
       "src": "skills/game-project-deployment.md",
       "dest": "skills/game-project-deployment.md",
-      "sha256": "2981F6BD095CB66B30F9886F4763D2195E75C9ED66DD9536EFA6907247D14229"
+      "sha256": "8E2E1282AE6F1E5C9D8AE5148CA7AE4AB12DD16D6631A7E1A6F5ADB92E312ADA"
     }
   ]
 }

@@ -18,6 +18,12 @@
 #   for module manifests (it hashes CRLF bytes as-is on Windows checkouts and
 #   causes 7-assertion verify cascades). syntax-guard S12 enforces this.
 #
+# Tracking policy (T1124, track-all):
+#   Every file under a module root must have a manifest entry. The ONLY
+#   exclusions are manifest.json itself and the module-root runtime scratch
+#   directory state/* (gitignored). check-convention FAILS CLOSED on any
+#   untracked module file; refresh-manifest APPENDS missing entries (dest = src).
+#
 # Exit codes: 0 = ok, 1 = verification failure, 2 = usage/IO error.
 #
 # Dot-sourceable: functions are exported; the CLI block only runs when the script
@@ -26,15 +32,13 @@
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??,
 # no -AsHashtable, no GetRelativePath).
 
-[CmdletBinding()]
-param(
-    [Parameter(Position = 0)]
-    [string]$Command = 'list',
-    [string]$ModulesRoot,
-    [switch]$Json,
-    [switch]$RefreshManifest,
-    [switch]$CheckConvention
-)
+# T1165 / issue #1307: this script deliberately has NO top-level param() block.
+# Dot-sourcing (". path\factory-modules.ps1") executes a top-level param block in
+# the CALLER's scope, clobbering caller variables case-insensitively ($json,
+# $command, ...) and leaving SwitchParameter/string landmines behind. CLI
+# arguments are therefore bound inside Invoke-FactoryModulesCli (direct-invocation
+# branch at the bottom), where the param block binds in the function's own scope
+# and can never leak into a dot-sourcing caller.
 
 $ErrorActionPreference = 'Stop'
 
@@ -256,7 +260,7 @@ function Invoke-FactoryModuleVerify {
     #   Modules : @(module objects from Get-FactoryModules)
     # Checks: valid JSON, required fields, kind/schema/install, DAG (requires exist,
     # ranges parse + satisfy, no cycle), files[].src exists + sha256 matches,
-    # dest mapping + no traversal, duplicate names/dests, optional expected set.
+    # dest mapping + no traversal, duplicate names/dests/src ownership, optional expected set.
     param(
         [string]$ModulesRoot,
         [string[]]$ExpectedModules
@@ -364,6 +368,19 @@ function Invoke-FactoryModuleVerify {
         }
     }
 
+    # canonical single-ownership: one managed source file may be claimed by one
+    # manifest entry only (no two dests or modules sharing a canonical source).
+    $srcSeen = @{}
+    foreach ($m in $modules) {
+        foreach ($f in $m.Files) {
+            $srcRel = [string]$f.src
+            if ([string]::IsNullOrWhiteSpace($srcRel)) { continue }
+            $fullSrc = [System.IO.Path]::GetFullPath((Join-Path $m.Root $srcRel)).ToLowerInvariant()
+            if ($srcSeen.ContainsKey($fullSrc)) { $errors += "duplicate src '$srcRel' (canonical source claimed by modules '$($srcSeen[$fullSrc])' and '$($m.Name)')" }
+            else { $srcSeen[$fullSrc] = $m.Name }
+        }
+    }
+
     # dependency graph: exists, parses, satisfies
     $byName = @{}
     foreach ($m in $modules) { $byName[$m.Name] = $m }
@@ -439,6 +456,41 @@ function Get-FactoryModuleManifestFiles {
     return @($out)
 }
 
+function Get-FactoryModuleShippedFiles {
+    # Relative (forward-slash) paths of every file under a module root that MUST
+    # be manifest-tracked (T1124 track-all policy). Exclusions, and ONLY these:
+    #   - manifest.json itself (the manifest cannot list itself)
+    #   - state/* (module-root runtime scratch directory, gitignored; the live
+    #     install writes runtime state elsewhere)
+    # Deterministic: sorted by relative path (ordinal, case-insensitive).
+    param([string]$ModuleRoot)
+    $out = @()
+    if (-not (Test-Path -LiteralPath $ModuleRoot -PathType Container)) { return @() }
+    $rootFull = [System.IO.Path]::GetFullPath($ModuleRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($file in @(Get-ChildItem -LiteralPath $ModuleRoot -Recurse -File -Force)) {
+        if (-not $file.FullName.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $rel = $file.FullName.Substring($rootFull.Length).Replace('\', '/')
+        if ($rel -eq 'manifest.json') { continue }
+        if ($rel -like 'state/*') { continue }
+        $out += $rel
+    }
+    return @($out | Sort-Object)
+}
+
+function Get-FactoryModuleUntrackedFiles {
+    # Shipped module files with no manifest entry (normalized src comparison).
+    param([string]$ModuleRoot, [string[]]$TrackedSrcs)
+    $tracked = @{}
+    foreach ($s in @($TrackedSrcs)) {
+        if (-not [string]::IsNullOrWhiteSpace($s)) { $tracked[$s.Replace('\', '/')] = $true }
+    }
+    $missing = @()
+    foreach ($rel in @(Get-FactoryModuleShippedFiles -ModuleRoot $ModuleRoot)) {
+        if (-not $tracked.ContainsKey($rel)) { $missing += $rel }
+    }
+    return @($missing)
+}
+
 function ConvertTo-FactoryNormalizedManifestEntry {
     # Normalize one manifest file entry to canonical shape: src, dest, sha256.
     # Accepts legacy key alias 'dst' for dest (shape normalization). Fails closed
@@ -472,6 +524,9 @@ function Invoke-FactoryModuleCheckConvention {
         LF-normalized hash from Get-FactoryFileSha256) OR if any manifest digest
         equals the raw CRLF byte hash of the corresponding file (wrong hash
         class). A raw byte hash is never the correct manifest digest helper.
+        Also fails closed on any untracked shipped module file (T1124 track-all
+        policy): every file under a module root except manifest.json and the
+        runtime state/ scratch directory must have a manifest entry.
     #>
     [CmdletBinding()]
     param(
@@ -488,12 +543,14 @@ function Invoke-FactoryModuleCheckConvention {
             EntriesChecked = 0
             Stale = @()
             RawCrlf = @()
+            Untracked = @()
         }
     }
 
     $entriesChecked = 0
     $stale = @()
     $rawCrlf = @()
+    $untracked = @()
 
     foreach ($manifestPath in $manifestPaths) {
         $label = "modules/$([System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($manifestPath)))/manifest.json"
@@ -559,6 +616,17 @@ function Invoke-FactoryModuleCheckConvention {
                     $stale += $msg
                 }
             }
+
+            # Track-all policy (T1124): every shipped module file must have an entry.
+            $trackedSrcs = @()
+            foreach ($f in $files) {
+                if ($f.PSObject.Properties['src']) { $trackedSrcs += [string]$f.src }
+            }
+            foreach ($rel in @(Get-FactoryModuleUntrackedFiles -ModuleRoot $moduleRoot -TrackedSrcs $trackedSrcs)) {
+                $msg = "${label}: untracked module file '$rel' has no manifest entry; add it with factory-modules.ps1 refresh-manifest"
+                $errors += $msg
+                $untracked += $msg
+            }
         }
         catch {
             $errors += "${label}: convention check failed: $($_.Exception.Message)"
@@ -572,6 +640,7 @@ function Invoke-FactoryModuleCheckConvention {
         EntriesChecked = $entriesChecked
         Stale = @($stale)
         RawCrlf = @($rawCrlf)
+        Untracked = @($untracked)
     }
 }
 
@@ -581,8 +650,12 @@ function Invoke-FactoryModuleRefreshManifest {
         Recompute ALL sha256 entries in every module manifest from actual files.
     .DESCRIPTION
         Uses Get-FactoryFileSha256 (LF-normalized, SOLE digest helper) for every
-        entry. Normalizes entry shape to {src, dest, sha256}. Writes a manifest
-        only when its content changes. Reports counts.
+        entry. Normalizes entry shape to {src, dest, sha256}. Also APPENDS a
+        manifest entry for every shipped module file that has none (T1124
+        track-all policy; see Get-FactoryModuleShippedFiles for the two
+        exclusions - manifest.json and state/*). New entries default dest = src
+        and are inserted at their sorted src position. Writes a manifest only
+        when its content changes. Reports counts.
     #>
     [CmdletBinding()]
     param(
@@ -598,6 +671,7 @@ function Invoke-FactoryModuleRefreshManifest {
             ManifestsScanned = 0
             ManifestsChanged = 0
             EntriesUpdated = 0
+            EntriesAdded = 0
             Changed = @()
         }
     }
@@ -605,6 +679,7 @@ function Invoke-FactoryModuleRefreshManifest {
     $changed = @()
     $manifestsChanged = 0
     $entriesUpdated = 0
+    $entriesAdded = 0
 
     foreach ($manifestPath in $manifestPaths) {
         $label = "modules/$([System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($manifestPath)))/manifest.json"
@@ -615,7 +690,7 @@ function Invoke-FactoryModuleRefreshManifest {
             if ($manifest.PSObject.Properties['files']) { $files = @($manifest.files) }
 
             $moduleRoot = Split-Path -Parent $manifestPath
-            $newFiles = @()
+            $newFiles = New-Object System.Collections.ArrayList
             $fileChanged = $false
             for ($i = 0; $i -lt $files.Count; $i++) {
                 $f = $files[$i]
@@ -623,19 +698,19 @@ function Invoke-FactoryModuleRefreshManifest {
                 if ($f.PSObject.Properties['src']) { $src = [string]$f.src }
                 if ([string]::IsNullOrWhiteSpace($src)) {
                     $errors += "${label}: files[$i] missing src"
-                    $newFiles += $f
+                    [void]$newFiles.Add($f)
                     continue
                 }
                 $full = [System.IO.Path]::GetFullPath((Join-Path $moduleRoot $src))
                 $rootFull = [System.IO.Path]::GetFullPath($moduleRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
                 if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
                     $errors += "${label}: files[$i].src '$src' escapes the module root"
-                    $newFiles += $f
+                    [void]$newFiles.Add($f)
                     continue
                 }
                 if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
                     $errors += "${label}: files[$i].src '$src' does not exist"
-                    $newFiles += $f
+                    [void]$newFiles.Add($f)
                     continue
                 }
                 $canonical = Get-FactoryFileSha256 -Path $full
@@ -655,7 +730,33 @@ function Invoke-FactoryModuleRefreshManifest {
                     $fileChanged = $true
                     $entriesUpdated++
                 }
-                $newFiles += $normalized
+                [void]$newFiles.Add($normalized)
+            }
+
+            # Track-all policy (T1124): append entries for shipped module files
+            # that have no manifest entry yet (inserted at sorted src position).
+            $trackedSrcs = @()
+            foreach ($nf in $newFiles) {
+                if ($nf.PSObject.Properties['src']) { $trackedSrcs += [string]$nf.src }
+            }
+            foreach ($rel in @(Get-FactoryModuleUntrackedFiles -ModuleRoot $moduleRoot -TrackedSrcs $trackedSrcs)) {
+                $relFull = Join-Path $moduleRoot ($rel.Replace('/', '\'))
+                if (-not (Test-Path -LiteralPath $relFull -PathType Leaf)) { continue }
+                $added = [pscustomobject]([ordered]@{
+                    src    = $rel
+                    dest   = $rel
+                    sha256 = (Get-FactoryFileSha256 -Path $relFull)
+                })
+                $insertAt = $newFiles.Count
+                for ($k = 0; $k -lt $newFiles.Count; $k++) {
+                    $existingSrc = ''
+                    if ($newFiles[$k].PSObject.Properties['src']) { $existingSrc = [string]$newFiles[$k].src }
+                    if ([string]::Compare($existingSrc, $rel, [System.StringComparison]::OrdinalIgnoreCase) -gt 0) { $insertAt = $k; break }
+                }
+                $newFiles.Insert($insertAt, $added)
+                $fileChanged = $true
+                $entriesUpdated++
+                $entriesAdded++
             }
 
             if ($fileChanged) {
@@ -695,13 +796,28 @@ function Invoke-FactoryModuleRefreshManifest {
         ManifestsScanned = $manifestPaths.Count
         ManifestsChanged = $manifestsChanged
         EntriesUpdated = $entriesUpdated
+        EntriesAdded = $entriesAdded
         Changed = @($changed)
     }
 }
 
 # ---------------------------------------------------------------- CLI
+#
+# Direct invocation only. CLI arguments bind inside this function's param block
+# (function scope, never the dot-sourcing caller's scope - see T1165 note at the
+# top of this file). The identical CLI contract is preserved: positional Command
+# (default 'list'), -ModulesRoot <path>, -Json, -RefreshManifest, -CheckConvention.
 
-if ($MyInvocation.InvocationName -ne '.') {
+function Invoke-FactoryModulesCli {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Command = 'list',
+        [string]$ModulesRoot,
+        [switch]$Json,
+        [switch]$RefreshManifest,
+        [switch]$CheckConvention
+    )
     try {
         if (-not $ModulesRoot) { $ModulesRoot = Join-Path (Resolve-FactoryDefaultRoot) 'modules' }
         $effectiveCommand = $Command.ToLowerInvariant()
@@ -747,12 +863,13 @@ if ($MyInvocation.InvocationName -ne '.') {
                         manifestsScanned = $res.ManifestsScanned
                         manifestsChanged = $res.ManifestsChanged
                         entriesUpdated = $res.EntriesUpdated
+                        entriesAdded = $res.EntriesAdded
                         changed = @($res.Changed)
                         errors = @($res.Errors)
                     } | ConvertTo-Json -Depth 6)
                 }
                 elseif ($res.Ok) {
-                    Write-Host ("[factory-modules] REFRESH: scanned {0} manifest(s), changed {1}, updated {2} entrie(s)" -f $res.ManifestsScanned, $res.ManifestsChanged, $res.EntriesUpdated)
+                    Write-Host ("[factory-modules] REFRESH: scanned {0} manifest(s), changed {1}, updated {2} entrie(s), added {3} untracked entrie(s)" -f $res.ManifestsScanned, $res.ManifestsChanged, $res.EntriesUpdated, $res.EntriesAdded)
                     foreach ($c in @($res.Changed)) { Write-Host "  updated: $c" }
                 }
                 else {
@@ -770,11 +887,12 @@ if ($MyInvocation.InvocationName -ne '.') {
                         entriesChecked = $res.EntriesChecked
                         stale = @($res.Stale)
                         rawCrlf = @($res.RawCrlf)
+                        untracked = @($res.Untracked)
                         errors = @($res.Errors)
                     } | ConvertTo-Json -Depth 6)
                 }
                 elseif ($res.Ok) {
-                    Write-Host ("[factory-modules] CONVENTION PASS: scanned {0} manifest(s), checked {1} entrie(s) (LF-normalized Get-FactoryFileSha256 only)" -f $res.ManifestsScanned, $res.EntriesChecked)
+                    Write-Host ("[factory-modules] CONVENTION PASS: scanned {0} manifest(s), checked {1} entrie(s), 0 untracked (LF-normalized Get-FactoryFileSha256 only; track-all policy T1124)" -f $res.ManifestsScanned, $res.EntriesChecked)
                 }
                 else {
                     Write-Host ("[factory-modules] CONVENTION FAIL: {0} problem(s)" -f @($res.Errors).Count) -ForegroundColor Red
@@ -792,4 +910,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         Write-FactoryModuleError $_.Exception.Message
         exit 2
     }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    Invoke-FactoryModulesCli @args
 }

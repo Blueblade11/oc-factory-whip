@@ -8,8 +8,8 @@
 # Commands (CLI):
 #   pdg-build.ps1 build    [-RepoRoot <path>] [-ConfigPath <path>] [-OutDir <path>]
 #                          [-BaselineOut <path>] [-BaselineConfig <path>] [-Json]
-#   pdg-build.ps1 baseline [-RepoRoot <path>] [-ConfigPath <path>] [-BaselineOut <path>]
-#                          [-LockOut <path>] [-Json]
+#   pdg-build.ps1 baseline [-RepoRoot <path>] [-ConfigPath <path>] [-OutDir <path>]
+#                          [-BaselineOut <path>] [-LockOut <path>] [-Json]
 #
 # build:    generates .harness/pdg.json + .harness/pdg.lock.json if absent.
 # baseline: generates a factory baseline graph (+ optional lock) to explicit paths.
@@ -795,6 +795,7 @@ function Invoke-PdgBaseline {
     param(
         [string]$RepoRoot,
         [string]$ConfigPath,
+        [string]$OutDir,
         [string]$BaselineOut,
         [string]$LockOut,
         [string]$Now,
@@ -802,6 +803,7 @@ function Invoke-PdgBaseline {
         [switch]$Force
     )
     $repoFull = [System.IO.Path]::GetFullPath($RepoRoot)
+    $outDirFull = if ($OutDir) { [System.IO.Path]::GetFullPath($OutDir) } else { Join-Path $repoFull '.harness' }
     if (-not $BaselineOut) {
         Write-PdgError "-BaselineOut is required for baseline command"
         return 2
@@ -813,7 +815,11 @@ function Invoke-PdgBaseline {
         return 1
     }
     $config = $null
-    if ($ConfigPath -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { $config = Read-PdgJsonFile $ConfigPath }
+    $configResolved = ''
+    if ($ConfigPath) { $configResolved = $ConfigPath }
+    elseif (Test-Path -LiteralPath (Join-Path $outDirFull 'pdg.config.json') -PathType Leaf) { $configResolved = Join-Path $outDirFull 'pdg.config.json' }
+    elseif (Test-Path -LiteralPath (Join-Path $repoFull 'orchestration/harness/pdg.factory.config.json') -PathType Leaf) { $configResolved = Join-Path $repoFull 'orchestration/harness/pdg.factory.config.json' }
+    if ($configResolved -and (Test-Path -LiteralPath $configResolved -PathType Leaf)) { $config = Read-PdgJsonFile $configResolved }
     $built = Build-PdgGraph -RepoRoot $repoFull -Config $config -Now $Now
     $graphJson = ConvertTo-PdgCanonicalJson -Object $built.Graph -Depth 10
     Write-PdgCanonicalText -Path $baselinePath -Text $graphJson
@@ -866,7 +872,7 @@ function Invoke-PdgBuildCli {
             return (Invoke-PdgBuild -RepoRoot $root -ConfigPath $ConfigPath -OutDir $OutDir -Now $Now -Json:$Json)
         }
         'baseline' {
-            return (Invoke-PdgBaseline -RepoRoot $root -ConfigPath $ConfigPath -BaselineOut $BaselineOut -LockOut $LockOut -Now $Now -Json:$Json -Force:$Force)
+            return (Invoke-PdgBaseline -RepoRoot $root -ConfigPath $ConfigPath -OutDir $OutDir -BaselineOut $BaselineOut -LockOut $LockOut -Now $Now -Json:$Json -Force:$Force)
         }
         'help' {
             Write-Output "Usage: pdg-build.ps1 <build|baseline> [-RepoRoot <path>] [-ConfigPath <path>] [-OutDir <path>] [-BaselineOut <path>] [-LockOut <path>] [-Now <iso8601>] [-Json] [-Force]"

@@ -1,0 +1,379 @@
+{
+  "applied_utc": "2026-12-30T15:48:07Z",
+  "config": {
+    "backup_file_exists": true,
+    "mtime_utc": "2026-12-31T22:51:07Z",
+    "opencode_go_hy4_flash_settings": {
+      "reasoningEffort": "none"
+    },
+    "path_sha256": "eb831371fdd32679f8f275e612922f2390e08a6b6df4b939690f744f303690f6"
+  },
+  "db_last_write_utc": "2026-12-31T23:15:23Z",
+  "effective_restart": {
+    "effective_restart_utc": "2026-12-31T10:15:11.118Z",
+    "previous_run_last_utc": "2026-12-31T10:14:50.131Z",
+    "run_id": "c47132ec",
+    "server_runs_since_application": [
+      {
+        "first": "2026-12-26T21:16:12.080Z",
+        "last": "2026-12-31T10:14:50.131Z",
+        "run": "af4083e1"
+      },
+      {
+        "first": "2026-12-31T10:15:11.118Z",
+        "last": "2026-12-31T13:23:42.531Z",
+        "run": "c47132ec"
+      },
+      {
+        "first": "2026-12-31T13:25:42.728Z",
+        "last": "2026-12-31T13:30:39.659Z",
+        "run": "e6077b57"
+      },
+      {
+        "first": "2026-12-31T13:30:57.367Z",
+        "last": "2026-12-31T13:35:44.102Z",
+        "run": "acf0821a"
+      },
+      {
+        "first": "2026-12-31T13:35:54.687Z",
+        "last": "2026-12-31T13:36:25.755Z",
+        "run": "96bc6d65"
+      },
+      {
+        "first": "2026-12-31T13:44:38.031Z",
+        "last": "2026-12-31T13:50:16.333Z",
+        "run": "dc3804a7"
+      },
+      {
+        "first": "2026-12-31T13:50:32.107Z",
+        "last": "2026-12-31T13:55:31.027Z",
+        "run": "5b95229f"
+      },
+      {
+        "first": "2026-12-31T13:55:42.835Z",
+        "last": "2026-12-31T14:00:43.158Z",
+        "run": "e48b3649"
+      },
+      {
+        "first": "2026-12-31T14:00:53.473Z",
+        "last": "2026-12-31T16:05:53.055Z",
+        "run": "7a60c58d"
+      },
+      {
+        "first": "2026-12-31T16:49:34.528Z",
+        "last": "2026-12-31T16:59:58.619Z",
+        "run": "55284540"
+      },
+      {
+        "first": "2026-12-31T17:00:12.484Z",
+        "last": "2026-12-31T22:22:48.855Z",
+        "run": "87ee9ea4"
+      },
+      {
+        "first": "2026-12-31T22:22:51.869Z",
+        "last": "2026-12-31T22:58:59.226Z",
+        "run": "3c66c5a8"
+      }
+    ]
+  },
+  "generated_by": "T390 deterministic sampler (no inference)",
+  "issue": 480,
+  "min_post_hy4_default_requests_floor": 10,
+  "min_post_hy4_requests_floor": 10,
+  "now_utc": "2026-12-31T23:15:21Z",
+  "post_change_sample_present": true,
+  "post_rates": {
+    "brief_over_guideline_rate_pct": 10.6,
+    "briefs": 161,
+    "briefs_per_hour": 12.38,
+    "compactions_per_100_requests": 0.821,
+    "compactions_per_hour": 0.461,
+    "duration_hours": 13.0025,
+    "orchestrator_requests": 731,
+    "orchestrator_requests_per_hour": 56.22
+  },
+  "post_window": {
+    "briefs": {
+      "chars_max": 2965,
+      "chars_p50": 942.0,
+      "chars_p90": 1564.0,
+      "count": 161,
+      "over_guideline_count": 17,
+      "samples": [
+        {
+          "chars": 792,
+          "child": "ses_d345fcdafffezKlU6Tz7DFjjDM",
+          "over_guideline": false
+        },
+        {
+          "chars": 830,
+          "child": "ses_d345fcdb9ffelyR67PS1MCI2HC",
+          "over_guideline": false
+        },
+        {
+          "chars": 918,
+          "child": "ses_d345fcda7ffe603MV1CYHfsZlZ",
+          "over_guideline": false
+        },
+        {
+          "chars": 778,
+          "child": "ses_d345fcd9dffe2RJluGiCE04MFP",
+          "over_guideline": false
+        },
+        {
+          "chars": 2006,
+          "child": "ses_d3453d4adffe8n62vm5HqVcBZ3",
+          "over_guideline": true
+        }
+      ],
+      "with_issue_ref": 128,
+      "with_report_or_evidence": 159,
+      "with_scope_or_acceptance": 138,
+      "with_task_id": 141
+    },
+    "compaction_log_lines": [],
+    "hy4_flash_model": {
+      "by_variant": {
+        "default": {
+          "empty_output": 0,
+          "max_output": 5411,
+          "n": 135,
+          "output": 47763,
+          "reasoning": 0,
+          "reasoning_share_pct": 0.0,
+          "zero_reasoning": 135
+        },
+        "none": {
+          "empty_output": 2,
+          "max_output": 5161,
+          "n": 392,
+          "output": 153158,
+          "reasoning": 0,
+          "reasoning_share_pct": 0.0,
+          "zero_reasoning": 392
+        }
+      },
+      "default_variant_requests": 135,
+      "total": 527
+    },
+    "orchestrator": {
+      "affected_model_orchestrator_requests": 0,
+      "budget_per_request_max": 4042,
+      "budget_per_request_p50": 390.0,
+      "budget_per_request_p90": 1044.0,
+      "by_model": {
+        "opencode/hy4-flash-free#none": {
+          "n": 234,
+          "output": 90447,
+          "reasoning": 0
+        },
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": {
+          "n": 497,
+          "output": 307027,
+          "reasoning": 0
+        }
+      },
+      "compaction_by_model": {
+        "opencode/hy4-flash-free#none": 1,
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": 5
+      },
+      "compaction_by_reason": {
+        "auto": 4,
+        "manual": 2
+      },
+      "compaction_by_status": {
+        "completed": 6
+      },
+      "compaction_events": 6,
+      "empty_output_requests": 15,
+      "orchestrator_sessions_in_project": 1,
+      "output_plus_reasoning_tokens": 397474,
+      "output_tokens": 397474,
+      "reasoning_share_pct": 0.0,
+      "reasoning_tokens": 0,
+      "requests": 731,
+      "zero_reasoning_requests": 731
+    },
+    "window": {
+      "duration_hours": 13.0025,
+      "duration_s": 46809,
+      "from_utc": "2026-12-31T10:15:11Z",
+      "to_utc": "2026-12-31T23:15:21Z"
+    }
+  },
+  "pre_rates": {
+    "brief_over_guideline_rate_pct": 66.6,
+    "briefs": 722,
+    "briefs_per_hour": 4.3,
+    "compactions_per_100_requests": 1.351,
+    "compactions_per_hour": 0.464,
+    "duration_hours": 168.0,
+    "orchestrator_requests": 5774,
+    "orchestrator_requests_per_hour": 34.37
+  },
+  "pre_window": {
+    "briefs": {
+      "chars_max": 8728,
+      "chars_p50": 1896.0,
+      "chars_p90": 3349.0,
+      "count": 722,
+      "over_guideline_count": 481,
+      "samples": [
+        {
+          "chars": 4711,
+          "child": "ses_d52a6f26fffeep11XFsgjDQBsN",
+          "over_guideline": true
+        },
+        {
+          "chars": 4394,
+          "child": "ses_d52a6f26fffdMaJfoYXnOEtgmS",
+          "over_guideline": true
+        },
+        {
+          "chars": 6932,
+          "child": "ses_d5286542effe7IcWJPLlHCuoJ5",
+          "over_guideline": true
+        },
+        {
+          "chars": 2962,
+          "child": "ses_d52684937ffexThthrMYmc0zLo",
+          "over_guideline": true
+        },
+        {
+          "chars": 4118,
+          "child": "ses_d52684938ffeLcSH6bGAd1s2wo",
+          "over_guideline": true
+        }
+      ],
+      "with_issue_ref": 670,
+      "with_report_or_evidence": 714,
+      "with_scope_or_acceptance": 392,
+      "with_task_id": 689
+    },
+    "compaction_log_lines": [],
+    "hy4_flash_model": {
+      "by_variant": {
+        "default": {
+          "empty_output": 10,
+          "max_output": 14665,
+          "n": 15554,
+          "output": 3563827,
+          "reasoning": 2254055,
+          "reasoning_share_pct": 38.7,
+          "zero_reasoning": 3202
+        },
+        "none": {
+          "empty_output": 8,
+          "max_output": 9997,
+          "n": 9403,
+          "output": 2503254,
+          "reasoning": 0,
+          "reasoning_share_pct": 0.0,
+          "zero_reasoning": 9403
+        }
+      },
+      "default_variant_requests": 15554,
+      "total": 24957
+    },
+    "orchestrator": {
+      "affected_model_orchestrator_requests": 0,
+      "budget_per_request_max": 15025,
+      "budget_per_request_p50": 561.0,
+      "budget_per_request_p90": 1996.7,
+      "by_model": {
+        "basalt/qwen4-local#default": {
+          "n": 624,
+          "output": 353797,
+          "reasoning": 669975
+        },
+        "basalt/qwen4-local#low": {
+          "n": 899,
+          "output": 393424,
+          "reasoning": 706386
+        },
+        "commandcode/deepseek/deepseek-v4.1-flash#default": {
+          "n": 13,
+          "output": 7808,
+          "reasoning": 5041
+        },
+        "commandcode/deepseek/deepseek-v4.1-flash#low": {
+          "n": 2336,
+          "output": 897339,
+          "reasoning": 767366
+        },
+        "commandcode/deepseek/deepseek-v4.1-flash-fast#low": {
+          "n": 98,
+          "output": 56692,
+          "reasoning": 40330
+        },
+        "commandcode/z-ai/glm-5.3-flash#low": {
+          "n": 5,
+          "output": 1461,
+          "reasoning": 4142
+        },
+        "deepseek/deepseek-flash#low": {
+          "n": 5,
+          "output": 3321,
+          "reasoning": 1045
+        },
+        "opencode-go/hy4-flash#none": {
+          "n": 67,
+          "output": 28339,
+          "reasoning": 0
+        },
+        "opencode/hy4-flash-free#none": {
+          "n": 356,
+          "output": 150371,
+          "reasoning": 0
+        },
+        "vercel/deepseek/deepseek-v4.1-flash-1214#default": {
+          "n": 27,
+          "output": 39181,
+          "reasoning": 0
+        },
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": {
+          "n": 1344,
+          "output": 1218212,
+          "reasoning": 0
+        }
+      },
+      "compaction_by_model": {
+        "basalt/qwen4-local#default": 10,
+        "basalt/qwen4-local#low": 14,
+        "commandcode/deepseek/deepseek-v4.1-flash#default": 1,
+        "commandcode/deepseek/deepseek-v4.1-flash#low": 34,
+        "vercel/deepseek/deepseek-v4.1-flash-1214#low": 19
+      },
+      "compaction_by_reason": {
+        "auto": 75,
+        "manual": 3
+      },
+      "compaction_by_status": {
+        "completed": 78
+      },
+      "compaction_events": 78,
+      "empty_output_requests": 19,
+      "orchestrator_sessions_in_project": 1,
+      "output_plus_reasoning_tokens": 5344230,
+      "output_tokens": 3149945,
+      "reasoning_share_pct": 41.1,
+      "reasoning_tokens": 2194285,
+      "requests": 5774,
+      "zero_reasoning_requests": 1812
+    },
+    "window": {
+      "duration_hours": 168.0,
+      "duration_s": 604800,
+      "from_utc": "2026-12-24T10:15:11Z",
+      "to_utc": "2026-12-31T10:15:11Z"
+    }
+  },
+  "rollback_recommended": false,
+  "rollback_thresholds": {
+    "brief_over_guideline_rate_pct": 83.2,
+    "compaction_rate_per_100_requests": 3.026
+  },
+  "task": "T390",
+  "verdict": "PASS_NO_REGRESSION",
+  "verdict_reasons": []
+}

@@ -37,6 +37,12 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tool = Join-Path $scriptDir 'agent-definition-sync.ps1'
 if (-not (Test-Path -LiteralPath $tool)) { Write-Error "missing $tool"; exit 2 }
 
+# Host identity fixture values come from tests/fixtures/host-adapter.json (T360 / #441).
+$repoRoot = Split-Path -Parent $scriptDir
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$residentModel = [string]$hostAdapter.models.resident
+
 $script:Pass = 0
 $script:Fail = 0
 $script:Failures = @()
@@ -56,7 +62,7 @@ $baseAgents = @'
 # Resident prompt
 
 Hard invariants:
-1. Never terminate Basalt-Ada processes.
+1. Never stop, disable or terminate resident services.
 2. Stop-all interrupts every child session.
 3. Shift-left files findings.
 4. Dispatch-gate before dispatch.
@@ -75,7 +81,7 @@ $baseSkill = @'
 # Harness rules
 
 ## Safety
-Never terminate Basalt-Ada processes. Stop-all interrupts every child session.
+Never stop, disable or terminate resident services. Stop-all interrupts every child session.
 
 ## Loop
 Shift-left files findings. Dispatch-gate before dispatch. Worker-model-select at dispatch time.
@@ -84,7 +90,7 @@ Owner decisions use the question tool. Load the harness-rules skill on demand.
 Worktree isolation. Issue-first. Credential-safe diagnostics. tasks.json.
 '@
 
-$hostLine = 'Server http://127.0.0.1:8080; key C:\Users\tester\AppData\Local\Basalt-Ada\api-key.txt.'
+$hostLine = ('Resident host model: {0}.' -f $residentModel)
 
 function Write-Fixture {
     param([string]$Path, [string]$Content)

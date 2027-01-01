@@ -6,8 +6,10 @@
     admission-record gate (I85C, issue #85 work order 2 - a persisted
     `harness.ps1 merge-admission` record with verdict ACCEPT; fail closed when
     absent), then GitHub-side gates G3 (diff scope), G4 (review state),
-    G5 (base + mergeable/clean), G6-partial (status check rollup). G1/G2
-    (board + suite evidence), G7 (path whitelist) and G8 (audit) are process
+    G5 (base + mergeable/clean), G6 (branch-protection readback on the base,
+    exact-head `selftest` success, status check rollup), and G7 (changed-path
+    whitelist against g7-paths.json with recorded human approval, T1084 /
+    issue #1060). G1/G2 (board + suite evidence) and G8 (audit) remain process
     gates - the operator/Oscar confirms them from the board, evidence archives,
     and the policy doc.
 
@@ -18,9 +20,15 @@
     hygiene gate (T302, issue #346) then run the read-only linters against the
     repo: non-blocking when clean, they only FAIL readiness when a linter FAILs
     (over-budget context files, duplicate decision ids, or stale/oversized docs).
-    One GraphQL query then fetches everything for the GitHub-side gates. Exits
-    0 when all checked gates pass, 1 on any FAIL. Read-only: never merges, never
-    mutates.
+    One GraphQL query fetches the PR data, then one read-only REST call reads
+    back branch protection (G6, fail closed when unverifiable). G7 classifies
+    every changed path against the machine-readable list beside this script
+    (g7-paths.json, mirrored by docs/workflow/autonomous-merge-policy.md) and
+    prints a per-path verdict; any human-approval-required path fails closed
+    unless -G7ApprovalRef names a recorded Approved human-auth ledger grant bound
+    to this PR (missing/unreadable list, missing/invalid grant, or a truncated
+    changed-file list all FAIL closed). Exits 0 when all checked gates pass, 1 on
+    any FAIL. Read-only: never merges, never mutates.
 
 .EXAMPLE
     pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
@@ -45,7 +53,10 @@ param(
     [switch]$SkipContextBudget, # tolerate an unavailable repo path / older install
     # T302 (issue #346): docs-size / historical-narration gate
     [string]$DocsRoot,          # repo root to lint (default: -ContextBudgetRoot, -Project, or discovered)
-    [switch]$SkipDocsLint       # tolerate an unavailable repo path / older install
+    [switch]$SkipDocsLint,      # tolerate an unavailable repo path / older install
+    # T1084 (issue #1060): mechanical G7 changed-path whitelist + recorded approval
+    [string]$G7ApprovalRef,     # human-auth authorization id approving G7 paths for this PR
+    [string]$HumanAuthStateDir  # human-auth ledger dir (default ~/.config/opencode/state/human-auth)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +64,105 @@ $fail = 0
 function Gate { param([string]$Name, [bool]$Ok, [string]$Detail)
     if ($Ok) { Write-Host "PASS  $Name - $Detail" }
     else { $script:fail++; Write-Host "FAIL  $Name - $Detail" -ForegroundColor Red }
+}
+
+# --- G7 changed-path whitelist helpers (T1084 / issue #1060) ---------------------------
+# Machine-readable list lives beside this script (g7-paths.json); missing/empty/unreadable
+# list = FAIL closed in the G7 section below.
+$script:G7ListPath = Join-Path $PSScriptRoot 'g7-paths.json'
+function Read-G7PathPatterns {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "G7 path list not found: $Path" }
+    $doc = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $patterns = @()
+    if ($doc -and $doc.PSObject.Properties['paths']) {
+        $patterns = @($doc.paths | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    }
+    if ($patterns.Count -eq 0) { throw "G7 path list is empty: $Path" }
+    return @($patterns)
+}
+function Test-G7ProtectedPath {
+    param([string]$Path, [string[]]$Patterns)
+    $norm = ([string]$Path).Trim() -replace '\\', '/'
+    while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+    foreach ($rawPat in @($Patterns)) {
+        $pat = ([string]$rawPat).Trim() -replace '\\', '/'
+        if (-not $pat) { continue }
+        if ($pat.EndsWith('/**')) {
+            $prefix = $pat.Substring(0, $pat.Length - 3)
+            if ($norm.StartsWith($prefix + '/', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        elseif ([string]::Equals($norm, $pat, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+function Get-G7Approval {
+    param([string]$Ref, [string]$StateDir, [string]$Owner, [string]$Repo, [int]$Pr)
+    $res = [pscustomobject]@{ Ok = $false; By = $null; Detail = '' }
+    if ([string]::IsNullOrWhiteSpace($Ref)) {
+        $res.Detail = 'no recorded owner approval: pass -G7ApprovalRef <human-auth id>'
+        return $res
+    }
+    if ([string]::IsNullOrWhiteSpace($StateDir)) {
+        $base = $env:USERPROFILE
+        if ([string]::IsNullOrWhiteSpace($base)) { $base = $HOME }
+        if ([string]::IsNullOrWhiteSpace($base)) {
+            $res.Detail = "approval ref '$Ref' unverifiable: human-auth state dir unresolved (fail closed)"
+            return $res
+        }
+        $StateDir = Join-Path $base '.config\opencode\state\human-auth'
+    }
+    $ledgerPath = Join-Path $StateDir 'ledger.json'
+    if (-not (Test-Path -LiteralPath $ledgerPath -PathType Leaf)) {
+        $res.Detail = "approval ref '$Ref' unverifiable: human-auth ledger not found at '$ledgerPath' (fail closed)"
+        return $res
+    }
+    try { $ledger = Get-Content -LiteralPath $ledgerPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { $res.Detail = "approval ref '$Ref' unverifiable: human-auth ledger unreadable (fail closed)"; return $res }
+    $rec = $null
+    if ($ledger -and $ledger.PSObject.Properties['authorizations'] -and $ledger.authorizations) {
+        foreach ($prop in $ledger.authorizations.PSObject.Properties) {
+            if ([string]::Equals($prop.Name, $Ref, [System.StringComparison]::OrdinalIgnoreCase)) { $rec = $prop.Value; break }
+        }
+    }
+    if ($null -eq $rec) { $res.Detail = "approval ref '$Ref' not found in human-auth ledger (fail closed)"; return $res }
+    $status = [string]$rec.status
+    if ($status -notin @('Approved', 'Consumed', 'Completed')) {
+        $res.Detail = "approval ref '$Ref' status=$status (must be Approved/Consumed/Completed; fail closed)"
+        return $res
+    }
+    $decision = $rec.decision
+    if ($null -eq $decision -or ([string]$decision.decision) -ne 'approved') {
+        $res.Detail = "approval ref '$Ref' has no recorded approved decision (fail closed)"
+        return $res
+    }
+    $by = [string]$decision.by
+    if ([string]::IsNullOrWhiteSpace($by) -or -not [string]::Equals($by.Trim(), $Owner, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $res.Detail = "approval ref '$Ref' approved by '$by' (expected owner '$Owner'; fail closed)"
+        return $res
+    }
+    $expectedTarget = "$Owner/$Repo#$Pr"
+    $actualTarget = ([string]$rec.target).Trim()
+    if (-not [string]::Equals($actualTarget, $expectedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $res.Detail = "approval ref '$Ref' target='$actualTarget' (expected '$expectedTarget'; fail closed)"
+        return $res
+    }
+    if ($status -eq 'Approved') {
+        $exp = $null
+        if ($rec.expiresAt -is [DateTime]) { $exp = $rec.expiresAt.ToUniversalTime() }
+        elseif ($rec.expiresAt) {
+            try { $exp = [DateTime]::Parse([string]$rec.expiresAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() }
+            catch { $exp = $null }
+        }
+        if ($null -eq $exp -or $exp -lt [DateTime]::UtcNow) {   # T1158: tz-immune UTC comparison
+            $res.Detail = "approval ref '$Ref' has expired or has no valid expiry (fail closed)"
+            return $res
+        }
+    }
+    $res.Ok = $true
+    $res.By = $by
+    $res.Detail = "approved ref=$Ref by=$by"
+    return $res
 }
 
 # --- Admission record gate (I85C, issue #85 work order 2) - REQUIRED, fail closed.
@@ -167,13 +277,31 @@ query($owner:String!,$name:String!,$num:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$num){
       baseRefName
+      headRefOid
       mergeable
       mergeStateStatus
       reviewDecision
       state
-      files(first:100){nodes{path}}
-      reviewThreads(first:100){nodes{isResolved}}
-      commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:20){nodes{__typename ... on CheckRun { name } ... on StatusContext { context }} }}}}}
+      files(first:100){totalCount nodes{path}}
+      reviewThreads(first:100){totalCount nodes{isResolved}}
+      commits(last:1){
+        nodes{
+          commit{
+            oid
+            statusCheckRollup{
+              state
+              contexts(first:100){
+                totalCount
+                nodes{
+                  __typename
+                  ... on CheckRun { name status conclusion }
+                  ... on StatusContext { context state }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -185,11 +313,11 @@ $prData = ($json | ConvertFrom-Json).data.repository.pullRequest
 if (-not $prData) { Write-Host "FAIL  query - PR #$Pr not found"; exit 1 }
 
 # --- G5: base + mergeable/clean -------------------------------------------------------
-if ($ExpectedBase) {
-    Gate 'G5 base' ($prData.baseRefName -eq $ExpectedBase) "base=$($prData.baseRefName) expected=$ExpectedBase"
-} else {
-    Write-Host "WARN  G5 base - -ExpectedBase not given; skipped"
+if (-not $ExpectedBase) {
+    $ExpectedBase = 'main'
+    Write-Host 'WARN  G5 base - -ExpectedBase not given; defaulting to main (non-main targets must be explicit)'
 }
+Gate 'G5 base' ($prData.baseRefName -eq $ExpectedBase) "base=$($prData.baseRefName) expected=$ExpectedBase"
 Gate 'G5 mergeable' ($prData.mergeable -eq 'MERGEABLE') "mergeable=$($prData.mergeable)"
 Gate 'G5 clean' ($prData.mergeStateStatus -eq 'CLEAN') "mergeStateStatus=$($prData.mergeStateStatus)"
 Gate 'G5 open' ($prData.state -eq 'OPEN') "state=$($prData.state)"
@@ -198,39 +326,191 @@ Gate 'G5 open' ($prData.state -eq 'OPEN') "state=$($prData.state)"
 $rd = $prData.reviewDecision
 if (-not $rd) { $rd = 'NONE' }
 Gate 'G4 no change-request' ($rd -ne 'CHANGES_REQUESTED') "reviewDecision=$rd"
-$threads = @($prData.reviewThreads.nodes)
-$unresolved = @($threads | Where-Object { -not $_.isResolved })
-Gate 'G4 threads resolved' ($unresolved.Count -eq 0) "unresolved=$($unresolved.Count)/$($threads.Count)"
+$threadNodes = @($prData.reviewThreads.nodes | Where-Object { $_ })
+$threadsTotal = $threadNodes.Count
+if ($prData.reviewThreads -and $prData.reviewThreads.PSObject.Properties['totalCount'] -and $null -ne $prData.reviewThreads.totalCount) {
+    $threadsTotal = [int]$prData.reviewThreads.totalCount
+}
+$unresolved = @($threadNodes | Where-Object { -not $_.isResolved })
+$threadsTruncated = ($threadsTotal -gt $threadNodes.Count)
+Gate 'G4 threads resolved' (($unresolved.Count -eq 0) -and (-not $threadsTruncated)) "unresolved=$($unresolved.Count)/$threadsTotal truncated=$threadsTruncated"
 
-# --- G6-partial: status check rollup ----------------------------------------------------
-$rollup = @($prData.commits.nodes | ForEach-Object { $_.commit.statusCheckRollup })
-if ($rollup.Count -eq 0 -or -not $rollup[0]) {
-    Write-Host 'WARN  G6 rollup - no status checks on head commit yet (CI may not have run)'
-} else {
-    $r = $rollup[0]
-    $names = @($r.contexts.nodes | ForEach-Object { if ($_.name) { $_.name } elseif ($_.context) { $_.context } })
-    $contexts = ($names | Where-Object { $_ }) -join ', '
-    if ($r.state -in @('SUCCESS', 'SKIPPED', 'NEUTRAL') -or $null -eq $r.state) {
-        Gate 'G6 checks green' $true "rollup=$($r.state) [$contexts]"
-    } else {
-        Gate 'G6 checks green' $false "rollup=$($r.state) [$contexts]"
+# --- G6: exact-head selftest + rollup + branch protection (fail closed) ------------------
+$commitNodes = @($prData.commits.nodes | Where-Object { $_ })
+$lastCommit = $null
+if ($commitNodes.Count -gt 0) { $lastCommit = $commitNodes[0].commit }
+$headOid = ''
+if ($lastCommit -and $lastCommit.PSObject.Properties['oid']) { $headOid = [string]$lastCommit.oid }
+$headRefOid = ''
+if ($prData.PSObject.Properties['headRefOid']) { $headRefOid = [string]$prData.headRefOid }
+Gate 'G6 head' (($headOid.Length -eq 40) -and ($headOid -eq $headRefOid)) "commit=$headOid headRefOid=$headRefOid"
+
+$rollup = $null
+if ($lastCommit -and $lastCommit.PSObject.Properties['statusCheckRollup']) { $rollup = $lastCommit.statusCheckRollup }
+$rollupState = ''
+if ($rollup -and $rollup.PSObject.Properties['state']) { $rollupState = [string]$rollup.state }
+Gate 'G6 checks green' (($null -ne $rollup) -and ($rollupState -eq 'SUCCESS')) "rollup=$(if ($rollupState) { $rollupState } else { '<none>' })"
+
+$ctxNodes = @()
+$ctxTotal = 0
+if ($rollup -and $rollup.PSObject.Properties['contexts'] -and $rollup.contexts) {
+    $ctxNodes = @($rollup.contexts.nodes | Where-Object { $_ })
+    $ctxTotal = $ctxNodes.Count
+    if ($rollup.contexts.PSObject.Properties['totalCount'] -and $null -ne $rollup.contexts.totalCount) {
+        $ctxTotal = [int]$rollup.contexts.totalCount
     }
 }
+$selftestOk = $false
+$selftestDetail = 'selftest check not found on head commit'
+foreach ($c in $ctxNodes) {
+    $isCheckRun = ($c.PSObject.Properties['name'] -and $null -ne $c.name -and ([string]$c.name) -eq 'selftest')
+    $isStatusCtx = ($c.PSObject.Properties['context'] -and $null -ne $c.context -and ([string]$c.context) -eq 'selftest')
+    if ($isCheckRun) {
+        $st = ''
+        if ($c.PSObject.Properties['status']) { $st = [string]$c.status }
+        $co = ''
+        if ($c.PSObject.Properties['conclusion']) { $co = [string]$c.conclusion }
+        if ($st -eq 'COMPLETED' -and $co -eq 'SUCCESS') {
+            $selftestOk = $true
+            $selftestDetail = "CheckRun selftest status=$st conclusion=$co"
+        }
+        elseif (-not $selftestOk) {
+            $selftestDetail = "CheckRun selftest status=$st conclusion=$co (need COMPLETED/SUCCESS)"
+        }
+    }
+    if ($isStatusCtx) {
+        $scState = ''
+        if ($c.PSObject.Properties['state']) { $scState = [string]$c.state }
+        if ($scState -eq 'SUCCESS') {
+            $selftestOk = $true
+            $selftestDetail = "StatusContext selftest state=$scState"
+        }
+        elseif (-not $selftestOk) {
+            $selftestDetail = "StatusContext selftest state=$scState (need SUCCESS)"
+        }
+    }
+}
+if (-not $selftestOk -and $ctxTotal -gt $ctxNodes.Count) {
+    $selftestDetail = "contexts truncated ($($ctxNodes.Count)/$ctxTotal): selftest success on head not proven"
+}
+Gate 'G6 selftest' $selftestOk $selftestDetail
 
-# --- G3: diff-scope containment ---------------------------------------------------------
-$paths = @($prData.files.nodes | ForEach-Object { $_.path })
-if ($prData.files.nodes.Count -ge 100) { Write-Host 'WARN  G3 - file list truncated at 100; manifest comparison incomplete' }
+# G6 branch-protection readback: base branch must have strict required checks,
+# `selftest` required, conversation resolution on, enforce_admins on, require-PR
+# on and no bypass restrictions. Unreadable/unparseable = FAIL (fail closed).
+$protBranch = $ExpectedBase
+$protCode = 0
+$protRaw = ''
+try {
+    $protRaw = & gh api "repos/$Owner/$Repo/branches/$protBranch/protection" 2>&1
+    $protCode = $LASTEXITCODE
+}
+catch {
+    $protRaw = $_.Exception.Message
+    $protCode = 1
+}
+$protOk = $false
+$protDetail = ''
+if ($protCode -ne 0) {
+    $protDetail = "protection read failed (exit $protCode): $(($protRaw | Out-String).Trim())"
+}
+else {
+    $prot = $null
+    try { $prot = (($protRaw | Out-String).Trim() | ConvertFrom-Json) } catch { $prot = $null }
+    if ($null -eq $prot) {
+        $protDetail = 'protection JSON unparseable (fail closed)'
+    }
+    else {
+        $strictOk = $false
+        $selftestRequired = $false
+        $convOk = $false
+        $enfOk = $false
+        $prOk = $false
+        $restrOk = $false
+        if ($prot.PSObject.Properties['required_status_checks'] -and $prot.required_status_checks) {
+            $rsc = $prot.required_status_checks
+            if ($rsc.PSObject.Properties['strict'] -and ($rsc.strict -eq $true)) { $strictOk = $true }
+            $reqCtx = @()
+            if ($rsc.PSObject.Properties['contexts'] -and $rsc.contexts) {
+                foreach ($cx in @($rsc.contexts)) { if ($cx) { $reqCtx += [string]$cx } }
+            }
+            if ($rsc.PSObject.Properties['checks'] -and $rsc.checks) {
+                foreach ($chk in @($rsc.checks)) {
+                    if ($chk -and $chk.PSObject.Properties['context'] -and $chk.context) { $reqCtx += [string]$chk.context }
+                }
+            }
+            $selftestRequired = ($reqCtx -contains 'selftest')
+        }
+        if ($prot.PSObject.Properties['required_conversation_resolution'] -and $prot.required_conversation_resolution -and
+            $prot.required_conversation_resolution.PSObject.Properties['enabled'] -and ($prot.required_conversation_resolution.enabled -eq $true)) { $convOk = $true }
+        if ($prot.PSObject.Properties['enforce_admins'] -and $prot.enforce_admins -and
+            $prot.enforce_admins.PSObject.Properties['enabled'] -and ($prot.enforce_admins.enabled -eq $true)) { $enfOk = $true }
+        if ($prot.PSObject.Properties['required_pull_request_reviews'] -and $null -ne $prot.required_pull_request_reviews) { $prOk = $true }
+        if ($prot.PSObject.Properties['restrictions'] -and $null -eq $prot.restrictions) { $restrOk = $true }
+        $protOk = ($strictOk -and $selftestRequired -and $convOk -and $enfOk -and $prOk -and $restrOk)
+        $protDetail = "branch=$protBranch strict=$strictOk selftest-required=$selftestRequired conversation-resolution=$convOk enforce-admins=$enfOk require-pr=$prOk restrictions-null=$restrOk"
+    }
+}
+Gate 'G6 protection' $protOk $protDetail
+
+# --- G3/G7: diff-scope containment + human-approval path whitelist ----------------------
+$paths = @($prData.files.nodes | ForEach-Object { $_.path } | Where-Object { $_ })
+$filesTotal = $paths.Count
+$filesHasTotal = ($prData.files -and $prData.files.PSObject.Properties['totalCount'] -and $null -ne $prData.files.totalCount)
+if ($filesHasTotal) {
+    $filesTotal = [int]$prData.files.totalCount
+}
+# Fail closed on truncation: prefer totalCount (live GitHub GraphQL always returns it);
+# when totalCount is absent (older/partial responses), keep the T1084 heuristic that a
+# full first page of 100 nodes means the list may be truncated.
+$filesTruncated = ($filesTotal -gt $paths.Count) -or ((-not $filesHasTotal) -and ($paths.Count -ge 100))
+if ($filesTruncated) { Write-Host "WARN  G3/G7 - file list truncated ($($paths.Count)/$filesTotal)" }
+
 if ($ExpectedFiles) {
     $expected = @($ExpectedFiles -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $outside = @($paths | Where-Object { $expected -notcontains $_ })
     $missing = @($expected | Where-Object { $paths -notcontains $_ })
-    Gate 'G3 scope' ($outside.Count -eq 0) "files=$($paths.Count) outside-scope=$($outside -join '; ')"
+    if ($filesTruncated) {
+        Gate 'G3 scope' $false "file list truncated ($($paths.Count)/$filesTotal): manifest comparison incomplete"
+    }
+    else {
+        Gate 'G3 scope' ($outside.Count -eq 0) "files=$($paths.Count) outside-scope=$($outside -join '; ')"
+    }
     if ($missing.Count) { Write-Host "INFO  expected-but-absent files: $($missing -join ', ')" }
-} else {
+}
+else {
     Write-Host "WARN  G3 - -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
+}
+
+# --- G7: changed-path whitelist + recorded approval (T1084 / issue #1060) ---------------
+$g7PatternsOk = $true
+try { $g7Patterns = @(Read-G7PathPatterns -Path $script:G7ListPath) }
+catch {
+    $g7PatternsOk = $false
+    Gate 'G7 path list' $false "$($_.Exception.Message) (fail closed)"
+}
+if ($g7PatternsOk) {
+    $g7Paths = @($paths | Where-Object { Test-G7ProtectedPath -Path $_ -Patterns $g7Patterns })
+    $approval = $null
+    if ($g7Paths.Count -gt 0) {
+        $approval = Get-G7Approval -Ref $G7ApprovalRef -StateDir $HumanAuthStateDir -Owner $Owner -Repo $Repo -Pr $Pr
+    }
+    foreach ($p in $paths) {
+        if (Test-G7ProtectedPath -Path $p -Patterns $g7Patterns) {
+            $approvedOk = ($null -ne $approval -and [bool]$approval.Ok)
+            $approvalDetail = $(if ($approval) { $approval.Detail } else { 'no recorded owner approval' })
+            Gate "G7 path $p" $approvedOk "human-approval-required; $approvalDetail"
+        }
+        else {
+            Gate "G7 path $p" $true 'autonomous scope'
+        }
+    }
+    if ($filesTruncated) {
+        Gate 'G7 path list' $false 'PR file list truncated at 100; cannot verify all changed paths against the G7 whitelist (fail closed)'
+    }
 }
 
 Write-Host ''
 if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
-Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)'
+Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G8 are process gates - confirm per policy)'
 exit 0
