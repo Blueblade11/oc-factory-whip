@@ -292,6 +292,11 @@
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
                   },
                   {
+                      "src":  "tools/model-pin-cooldown.ps1",
+                      "dest":  "tools/model-pin-cooldown.ps1",
+                      "sha256":  "B341E5DFE91A5A8120E126746E1222545D79EDDD149ED7DC0CA851DB53CD40F6"
+                  },
+                  {
                       "src":  "tools/model-schedule-automations-tests.ps1",
                       "dest":  "tools/model-schedule-automations-tests.ps1",
                       "sha256":  "EC3E637430E8A46A017B62A4BADF6188E85498B6E791B695FEEBE822468416B4"
@@ -329,7 +334,7 @@
                   {
                       "src":  "tools/model-schedule/set-time-routed-model.ps1",
                       "dest":  "tools/model-schedule/set-time-routed-model.ps1",
-                      "sha256":  "116FF58C6E2796EEF91FF51DDE5CC881BF44513DD60F84E80D78518C91AD6281"
+                      "sha256":  "86B1271158BA535D9E0F6E3C9C687591C3DB31210010191BE5AA5C08154BB60B"
                   },
                   {
                       "src":  "tools/module-layout-tests.ps1",
@@ -439,7 +444,7 @@
                   {
                       "src":  "tools/perry-fallback.ps1",
                       "dest":  "tools/perry-fallback.ps1",
-                      "sha256":  "BB3377F2D77098133615D000F31148DF510AB7FA1D76FCE79219592A50FF0B39"
+                      "sha256":  "6D63FA7B475E6D63A7E6C4BD83F9AC54D2E46C28BB73A51A10E25586893F7A77"
                   },
                   {
                       "src":  "tools/post-issue-comments.ps1",
@@ -449,7 +454,7 @@
                   {
                       "src":  "tools/profile-render.ps1",
                       "dest":  "tools/profile-render.ps1",
-                      "sha256":  "E92C035DE3767C062A4AA66B0208BC38C45F11B1E0D32A33856D86660D0EC290"
+                      "sha256":  "979261E9AA35E6E049DF8319C08C5B18D6B95BA08F089F59072EE3012C6D9413"
                   },
                   {
                       "src":  "tools/project-issue-intake-tests.ps1",
