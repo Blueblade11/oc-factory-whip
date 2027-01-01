@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "run_id": "F07-inspection-after-completion",
-  "model_id": "opencode-go/deepseek-v4.1-flash",
+  "model_id": "demo-provider/demo-legacy",
   "tier": "strong",
   "condition": "treatment",
   "category": "bugfix",

@@ -1,0 +1,325 @@
+# T1180 cleanup command sheet — OWNER-AUTHORISED ONLY. Nothing here has been executed.
+# Generated from snapshot 2026-12-31T07:11:12-07:00 (base origin/main d6bbd2dbf734b087740efe50a941e38c03ab3f6a).
+# Re-check each path/ref with git worktree list / git ls-remote before running: the swarm is live and the snapshot is a moving target.
+
+# === A. ACTIVE worktrees (locked by a live opencode-worktrees session) — DO NOT TOUCH (4) ===
+#   worktree-implementer-21dqj1 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-21dqj1  locked=opencode-worktrees:ses_d3467c3f7ffeHfb5RIWiCpdwAZ
+#   worktree-implementer-3e2m67 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3e2m67  locked=opencode-worktrees:ses_d3467c5a5ffeitX1w9SYc7pdmv
+#   worktree-implementer-cklojp -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cklojp  locked=opencode-worktrees:ses_d3467c33cffeImMRUJmLoKsHAN
+#   worktree-implementer-v3bi5w -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-v3bi5w  locked=opencode-worktrees:ses_d3469240bffeYAEwlq0hKVL38t
+
+# === B1. KEPT worktrees whose branch is already contained in origin/main — candidate removal (28) ===
+# worktree-general-a1psit merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/general-a1psit"
+git branch -D worktree-general-a1psit
+git push origin --delete worktree-general-a1psit
+# worktree-implementer-0bkoww merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0bkoww"
+git branch -D worktree-implementer-0bkoww
+git push origin --delete worktree-implementer-0bkoww
+# worktree-implementer-2kiam5 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2kiam5"
+git branch -D worktree-implementer-2kiam5
+git push origin --delete worktree-implementer-2kiam5
+# worktree-implementer-3wa4kf merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3wa4kf"
+git branch -D worktree-implementer-3wa4kf
+git push origin --delete worktree-implementer-3wa4kf
+# worktree-implementer-52pk78 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-52pk78"
+git branch -D worktree-implementer-52pk78
+git push origin --delete worktree-implementer-52pk78
+# worktree-implementer-6nxjox merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6nxjox"
+git branch -D worktree-implementer-6nxjox
+git push origin --delete worktree-implementer-6nxjox
+# worktree-implementer-6nyf49 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6nyf49"
+git branch -D worktree-implementer-6nyf49
+git push origin --delete worktree-implementer-6nyf49
+# worktree-implementer-8n39gv merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-8n39gv"
+git branch -D worktree-implementer-8n39gv
+git push origin --delete worktree-implementer-8n39gv
+# worktree-implementer-9zsph4 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9zsph4"
+git branch -D worktree-implementer-9zsph4
+git push origin --delete worktree-implementer-9zsph4
+# worktree-implementer-bowwyw merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bowwyw"
+git branch -D worktree-implementer-bowwyw
+git push origin --delete worktree-implementer-bowwyw
+# worktree-implementer-dfy36t merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dfy36t"
+git branch -D worktree-implementer-dfy36t
+git push origin --delete worktree-implementer-dfy36t
+# worktree-implementer-dpd0wf merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dpd0wf"
+git branch -D worktree-implementer-dpd0wf
+git push origin --delete worktree-implementer-dpd0wf
+# worktree-implementer-erwtlh merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-erwtlh"
+git branch -D worktree-implementer-erwtlh
+git push origin --delete worktree-implementer-erwtlh
+# worktree-implementer-frnqza merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-frnqza"
+git branch -D worktree-implementer-frnqza
+git push origin --delete worktree-implementer-frnqza
+# worktree-implementer-go0trp merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-go0trp"
+git branch -D worktree-implementer-go0trp
+git push origin --delete worktree-implementer-go0trp
+# worktree-implementer-gycg83 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-gycg83"
+git branch -D worktree-implementer-gycg83
+git push origin --delete worktree-implementer-gycg83
+# worktree-implementer-h6za8x merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-h6za8x"
+git branch -D worktree-implementer-h6za8x
+git push origin --delete worktree-implementer-h6za8x
+# worktree-implementer-hbgx1l merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hbgx1l"
+git branch -D worktree-implementer-hbgx1l
+git push origin --delete worktree-implementer-hbgx1l
+# worktree-implementer-i35vdr merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-i35vdr"
+git branch -D worktree-implementer-i35vdr
+git push origin --delete worktree-implementer-i35vdr
+# worktree-implementer-lzk7dc merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lzk7dc"
+git branch -D worktree-implementer-lzk7dc
+git push origin --delete worktree-implementer-lzk7dc
+# worktree-implementer-mpfkr2 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mpfkr2"
+git branch -D worktree-implementer-mpfkr2
+git push origin --delete worktree-implementer-mpfkr2
+# worktree-implementer-q6ip2j merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q6ip2j"
+git branch -D worktree-implementer-q6ip2j
+git push origin --delete worktree-implementer-q6ip2j
+# worktree-implementer-q8q1jp merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q8q1jp"
+git branch -D worktree-implementer-q8q1jp
+git push origin --delete worktree-implementer-q8q1jp
+# worktree-implementer-tba0xo merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tba0xo"
+git branch -D worktree-implementer-tba0xo
+git push origin --delete worktree-implementer-tba0xo
+# worktree-implementer-tvja59 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tvja59"
+git branch -D worktree-implementer-tvja59
+git push origin --delete worktree-implementer-tvja59
+# worktree-implementer-wmi736 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wmi736"
+git branch -D worktree-implementer-wmi736
+git push origin --delete worktree-implementer-wmi736
+# worktree-implementer-wo0i22 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wo0i22"
+git branch -D worktree-implementer-wo0i22
+git push origin --delete worktree-implementer-wo0i22
+# worktree-implementer-zgxrm3 merged into origin/main
+git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/implementer-zgxrm3"
+git branch -D worktree-implementer-zgxrm3
+git push origin --delete worktree-implementer-zgxrm3
+
+# === B2. KEPT worktrees with UNMERGED work — REVIEW ONLY, no deletion command emitted (42) ===
+#   worktree-general-9otqmg -> F:/Opencode Projects/oc-factory-whip.worktrees/general-9otqmg origin=66b00e5d913f
+#   worktree-general-gy588p -> F:/Opencode Projects/oc-factory-whip.worktrees/general-gy588p origin=a77e25157b1a
+#   worktree-general-mnm6eo -> F:/Opencode Projects/oc-factory-whip.worktrees/general-mnm6eo origin=4f3c706cd4eb
+#   worktree-implementer-0a2mx1 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0a2mx1 origin=aee72b830da9  [local branch sha != origin sha]
+#   worktree-implementer-11eid8 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-11eid8 origin=9506314c1493
+#   worktree-implementer-3a7d3b -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3a7d3b origin=081f6b8f843d
+#   worktree-implementer-53k5v2 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-53k5v2 origin=72ca3e7dcd77
+#   worktree-implementer-78yqu4 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-78yqu4 origin=e945291d8404
+#   worktree-implementer-7ajwyn -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7ajwyn origin=2ba47cccdaa3
+#   worktree-implementer-9m2hcw -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9m2hcw origin=76c83358079b
+#   worktree-implementer-ack54k -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ack54k origin=4eb6358914cf
+#   worktree-implementer-adfw74 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-adfw74 origin=637f4cda4f1d
+#   worktree-implementer-cd07ov -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cd07ov origin=44b8920e1b36
+#   worktree-implementer-djhwbx -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-djhwbx origin=ad977bd2f215
+#   worktree-implementer-f4kwde -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f4kwde origin=a906202c68b3
+#   worktree-implementer-f8cx32 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f8cx32 origin=450f76e57e17
+#   worktree-implementer-fcyrpt -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fcyrpt origin=f670718d7ebd
+#   worktree-implementer-fff1lv -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fff1lv origin=1c686c12d90e
+#   worktree-implementer-h2ib58 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-h2ib58 origin=f626fb890d05
+#   worktree-implementer-hctac3 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hctac3 origin=17661ea3fa68
+#   worktree-implementer-hhc58k -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hhc58k origin=7fe3154fb6a4
+#   worktree-implementer-hvh2r3 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hvh2r3 origin=92d1d8360974
+#   worktree-implementer-ia5nj0 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ia5nj0 origin=578c6ea4e44a
+#   worktree-implementer-jgdsls -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jgdsls origin=de31700d23b3
+#   worktree-implementer-k4wlrg -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-k4wlrg origin=b67316b9bfc4
+#   worktree-implementer-khufga -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-khufga origin=6ceee99263df
+#   worktree-implementer-lq9gyw -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lq9gyw origin=b96a3dd7225a
+#   worktree-implementer-lti3f0 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lti3f0 origin=434d7475b84e
+#   worktree-implementer-mve7xf -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mve7xf origin=37ac1f1116ac
+#   worktree-implementer-oa38wg -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-oa38wg origin=7eb5115645dd
+#   worktree-implementer-p9dhpe -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-p9dhpe origin=c5746ca51b85
+#   worktree-implementer-pejgzg -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pejgzg origin=20d4f84f56aa
+#   worktree-implementer-psv8jg -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-psv8jg origin=190cbeeb9531
+#   worktree-implementer-qccgxd -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-qccgxd origin=6229ee7e2206
+#   worktree-implementer-rqx4fp -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rqx4fp origin=213874a0a514
+#   worktree-implementer-sf64zv -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sf64zv origin=faf94276cc9b
+#   worktree-implementer-t9fsv8 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t9fsv8 origin=d94376431fa6
+#   worktree-implementer-tfn2qq -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tfn2qq origin=bb8dc0d644ce
+#   worktree-implementer-uncter -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-uncter origin=71214e9a38b3
+#   worktree-implementer-xlcyef -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xlcyef origin=d5c528298dfb
+#   worktree-implementer-yeqpu1 -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yeqpu1 origin=5e86c2d5fc5b
+#   worktree-implementer-z2wzqv -> F:/Opencode Projects/oc-factory-whip.worktrees/implementer-z2wzqv origin=b434101d094c
+
+# === C1. ORPHANED worktree-* branches (no registered worktree; .git metadata gone) already contained in origin/main — safe delete candidate (105) ===
+git push origin --delete worktree-ci-flake-788
+git push origin --delete worktree-general-7s8m3e
+git push origin --delete worktree-general-gaqkv3
+git push origin --delete worktree-general-jakdzy
+git push origin --delete worktree-implementer-031e1i
+git push origin --delete worktree-implementer-0d3pqy
+git push origin --delete worktree-implementer-0wfiyg
+git push origin --delete worktree-implementer-1d9qx8
+git push origin --delete worktree-implementer-2535pf
+git push origin --delete worktree-implementer-2z7olm
+git push origin --delete worktree-implementer-30cwoj
+git push origin --delete worktree-implementer-387xyp
+git push origin --delete worktree-implementer-3k6vnz
+git push origin --delete worktree-implementer-3rdocb
+git push origin --delete worktree-implementer-43mdcy
+git push origin --delete worktree-implementer-6fonfz
+git push origin --delete worktree-implementer-6iuu2i
+git push origin --delete worktree-implementer-6qn7x4
+git push origin --delete worktree-implementer-6qnk7o
+git push origin --delete worktree-implementer-7q7vol
+git push origin --delete worktree-implementer-7wl7p9
+git push origin --delete worktree-implementer-8v92q9
+git push origin --delete worktree-implementer-90pwfc
+git push origin --delete worktree-implementer-91hb09
+git push origin --delete worktree-implementer-995twq
+git push origin --delete worktree-implementer-9m898s
+git push origin --delete worktree-implementer-9os8ew
+git push origin --delete worktree-implementer-abzyb0
+git push origin --delete worktree-implementer-afezv8
+git push origin --delete worktree-implementer-ayngrb
+git push origin --delete worktree-implementer-bjx3xf
+git push origin --delete worktree-implementer-c0kdfo
+git push origin --delete worktree-implementer-ce2zfq
+git push origin --delete worktree-implementer-ctp998
+git push origin --delete worktree-implementer-dkrpyq
+git push origin --delete worktree-implementer-dp8whd
+git push origin --delete worktree-implementer-e8de1j
+git push origin --delete worktree-implementer-eowufi
+git push origin --delete worktree-implementer-epzz2l
+git push origin --delete worktree-implementer-f0nn1x
+git push origin --delete worktree-implementer-f6h3fs
+git push origin --delete worktree-implementer-f7c6gn
+git push origin --delete worktree-implementer-f7cvd6
+git push origin --delete worktree-implementer-fjzxr0
+git push origin --delete worktree-implementer-fwgzq5
+git push origin --delete worktree-implementer-g26ri1
+git push origin --delete worktree-implementer-g4e22y
+git push origin --delete worktree-implementer-g5eg25
+git push origin --delete worktree-implementer-gepyzr
+git push origin --delete worktree-implementer-gt17fy
+git push origin --delete worktree-implementer-h2rbex
+git push origin --delete worktree-implementer-hv3mue
+git push origin --delete worktree-implementer-i2huw3
+git push origin --delete worktree-implementer-ih0wyz
+git push origin --delete worktree-implementer-infows
+git push origin --delete worktree-implementer-iuxsbg
+git push origin --delete worktree-implementer-iwjxq2
+git push origin --delete worktree-implementer-izqywq
+git push origin --delete worktree-implementer-j5wn5d
+git push origin --delete worktree-implementer-ji26hq
+git push origin --delete worktree-implementer-jnxlyc
+git push origin --delete worktree-implementer-jojtd7
+git push origin --delete worktree-implementer-jxb0vb
+git push origin --delete worktree-implementer-jxsfd7
+git push origin --delete worktree-implementer-k051es
+git push origin --delete worktree-implementer-k7755a
+git push origin --delete worktree-implementer-kxu67y
+git push origin --delete worktree-implementer-lsf86g
+git push origin --delete worktree-implementer-mft67e
+git push origin --delete worktree-implementer-mubnzm
+git push origin --delete worktree-implementer-ni9cx3
+git push origin --delete worktree-implementer-npuy59
+git push origin --delete worktree-implementer-ofavak
+git push origin --delete worktree-implementer-ofudnp
+git push origin --delete worktree-implementer-og0gs4
+git push origin --delete worktree-implementer-ogzgo9
+git push origin --delete worktree-implementer-pl4h0m
+git push origin --delete worktree-implementer-q8t5gb
+git push origin --delete worktree-implementer-qbqpmr
+git push origin --delete worktree-implementer-r6h728
+git push origin --delete worktree-implementer-sp0rup
+git push origin --delete worktree-implementer-tmuhhf
+git push origin --delete worktree-implementer-u3lyjw
+git push origin --delete worktree-implementer-uo6ty5-v2
+git push origin --delete worktree-implementer-vhhbgo
+git push origin --delete worktree-implementer-vzn1ex
+git push origin --delete worktree-implementer-w38mym
+git push origin --delete worktree-implementer-w495sx
+git push origin --delete worktree-implementer-w8z6rh
+git push origin --delete worktree-implementer-wlqms5
+git push origin --delete worktree-implementer-woodx2
+git push origin --delete worktree-implementer-x48xks
+git push origin --delete worktree-implementer-xjkana
+git push origin --delete worktree-implementer-xljfhm
+git push origin --delete worktree-implementer-y0s71n
+git push origin --delete worktree-implementer-ybsve0
+git push origin --delete worktree-implementer-yk7q06
+git push origin --delete worktree-t302
+git push origin --delete worktree-t328
+git push origin --delete worktree-t331
+git push origin --delete worktree-t332
+git push origin --delete worktree-t333
+git push origin --delete worktree-t334
+git push origin --delete worktree-t335
+git push origin --delete worktree-t595-authoritative
+
+# === C2. ORPHANED worktree-* branches with UNMERGED work — REVIEW ONLY, no deletion command emitted (41) ===
+#   worktree-general-5ar8ab origin=442f5c7a9353 (local branch sha != origin)
+#   worktree-implementer-0kmdyt origin=920bc7838f13 (no local branch ref)
+#   worktree-implementer-1we2eu origin=6dd26fb26bf7 (local branch matches origin)
+#   worktree-implementer-1xrijz origin=2a37081ef566 (local branch matches origin)
+#   worktree-implementer-23iifu origin=58a46de0b78a (local branch matches origin)
+#   worktree-implementer-2c5wvv origin=e828796c72af (local branch sha != origin)
+#   worktree-implementer-31quzf origin=da0fb12cca44 (local branch matches origin)
+#   worktree-implementer-4vwxoo origin=46351b63031a (local branch matches origin)
+#   worktree-implementer-6seg5g origin=3266cdaf63f3 (local branch sha != origin)
+#   worktree-implementer-70rwkf origin=c82a496c57a3 (local branch matches origin)
+#   worktree-implementer-9n1f1c origin=7028a2be23e6 (local branch matches origin)
+#   worktree-implementer-b3dn57 origin=464d28cc3b20 (local branch matches origin)
+#   worktree-implementer-bowwyw2 origin=8322f9fb4c41 (local branch matches origin)
+#   worktree-implementer-c9kjuz origin=56aad7108183 (no local branch ref)
+#   worktree-implementer-dr6qwt origin=a7be3c99e07d (local branch matches origin)
+#   worktree-implementer-ecq5ly origin=cb1112ec63d2 (local branch matches origin)
+#   worktree-implementer-epife9 origin=ea7def69c1a0 (local branch matches origin)
+#   worktree-implementer-fo0lm4 origin=10362bb3c8c5 (local branch matches origin)
+#   worktree-implementer-fo603z origin=2d0a2d5d9d64 (local branch matches origin)
+#   worktree-implementer-liu8kc origin=d6efe2159f0b (no local branch ref)
+#   worktree-implementer-mhpu2v origin=b07e2bcace7a (local branch matches origin)
+#   worktree-implementer-mjionb origin=8cc290f797d0 (local branch matches origin)
+#   worktree-implementer-mkjeko origin=0cf0f9316cc8 (local branch matches origin)
+#   worktree-implementer-ot19dl origin=19148558b8de (local branch sha != origin)
+#   worktree-implementer-prdqn0 origin=52e8a552cadf (local branch sha != origin)
+#   worktree-implementer-qbkmfm origin=b58ccd84162e (local branch matches origin)
+#   worktree-implementer-qzk1qx origin=2f0732948a86 (local branch matches origin)
+#   worktree-implementer-sf0vb6 origin=f879648f8e68 (local branch matches origin)
+#   worktree-implementer-t1yjlb origin=15a7ee304b78 (local branch sha != origin)
+#   worktree-implementer-tvwu2l origin=2eda37d2c374 (local branch matches origin)
+#   worktree-implementer-u8qegw origin=4f7d3f123993 (local branch matches origin)
+#   worktree-implementer-udfgx5 origin=b53b7826c913 (local branch matches origin)
+#   worktree-implementer-um8mon origin=7aa48340ec6a (local branch matches origin)
+#   worktree-implementer-uncdnu origin=6b30d7cdb445 (no local branch ref)
+#   worktree-implementer-uo6ty5 origin=f5ce7b8d1ab2 (no local branch ref)
+#   worktree-implementer-vfs7hn origin=55c1f4d883b2 (local branch sha != origin)
+#   worktree-implementer-w1fppl origin=3be554631532 (local branch sha != origin)
+#   worktree-implementer-x1xo9d origin=9c1dba81fd7c (local branch sha != origin)
+#   worktree-implementer-x5s7mx origin=8504e6f7614a (local branch sha != origin)
+#   worktree-implementer-xmwheb origin=2acd16a3eb47 (local branch matches origin)
+#   worktree-implementer-y63ifq origin=a8b317946a87 (local branch matches origin)
+
+# === D. Broken / detached worktree metadata entries — owner review ===
+# t242-merge: worktree registered at F:/Opencode Projects/oc-factory-whip/.git/worktrees/t242-merge with HEAD 0000000000000000000000000000000000000000
+#   Inspect the admin entry; git worktree prune --dry-run reported nothing to prune from the audit snapshot.
+#   Candidate only after owner inspection: git worktree remove --force "F:/Opencode Projects/oc-factory-whip/.git/worktrees/t242-merge"
+# Detached worktrees (no branch): origin-main, origin-main/origin/worktree-implementer-abzyb0 (nested), verifier-t1130, C:/Users/Blu/AppData/Local/Temp/t986-verify-scratch
+#   Nested origin-main/origin/worktree-implementer-abzyb0: inspect; candidate `git worktree remove "F:/Opencode Projects/oc-factory-whip.worktrees/origin-main/origin/worktree-implementer-abzyb0"` (owner-authorised).
+#   Temp scratch: candidate `git worktree remove "C:/Users/Blu/AppData/Local/Temp/t986-verify-scratch"` (owner-authorised).

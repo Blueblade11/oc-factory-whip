@@ -1,0 +1,476 @@
+refs/heads/cb-664 889b7a447965611a103aeebde27bea350e5ab111 
+refs/heads/d220-policy-waiver f0ed74442f6a67eff1f2def3826f8eddc7d67547 
+refs/heads/doc/T372 9a3747445b91f04213fef38963f4c8189aa4bffc F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t372
+refs/heads/doc/T385-dep-graph 1eb8b2ca807c7e0d701a07556b819dfb144602de F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t385
+refs/heads/doc/T386 ef53f3976b735babc5191ff75ca1d0cc54682c89 F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t386
+refs/heads/doc/T406-hung-worker 1b517970e01ef9a67900505058e10e10196c04ef F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t406
+refs/heads/doc/T413 6d59837e5bf6e0d7335fdc06177382e5a32463f4 F:/Opencode Projects/oc-factory-whip.worktrees/documenter-t413
+refs/heads/docs/d248-lease-handover-proc d9c5332117766e4c2e7f2e4f57b6d0524bccf15a F:/Opencode Projects/oc-factory-whip.worktrees/docs-d248-lease
+refs/heads/docs/qwen4-local-profile-refs 2e834031569e7e13dcf612a45508b62077254742 
+refs/heads/exp001b-y002-edge-calibration 26fce65baf21cdd6c029a3347901c48034335b04 
+refs/heads/feat-T328-index-integrated d4aeae9d7e17b5999a3c7f4bc5883fe6cbcf4a66 
+refs/heads/feat-T335-qwen4-docs 9339412f35ff7e27d45d266cd48d82331fbedd57 
+refs/heads/feat-T412-orchestrator-compact 8dd93b2110de4f6bb33f5ee0038c2153cc242e69 
+refs/heads/feat-T416-g7-agent-retire-compact 18f4d2b8b43c90258fa07c48ee7a167c011f99c9 
+refs/heads/feat/T328-index-hardening-clean bac8cf3846e7273e22dbcee21760ec61c93a0367 
+refs/heads/feat/T329-dispatch-gate 07afcb4928b443407077f81f4177b480f7b56067 F:/Opencode Projects/oc-factory-whip
+refs/heads/feat/T347-doctor-provider b47586b49bc708fc059a3816a1d7e947b8723ff0 
+refs/heads/feat/T349-qwen35-adapter eaa87c669051bc57159bcff17497143bbf3190d0 
+refs/heads/feat/T359-guard-host-identity 3b91fcaa3958dca7a4bfc5214e3951597bea23c0 
+refs/heads/feat/T380-delegation-policy 607de24b248b3a5cb462823bf6d89d105e4be742 
+refs/heads/feat/T388-hy4-reasoning-probe 20d6b492bffbfe7f08ee43593fd49907d8cc7cff 
+refs/heads/feat/T392-docs-linter-divergence 196e9ef048a14fac59517cb785fb883ff404a11f 
+refs/heads/feat/T397-ps7-docs cb200f952588393f87d0aca3cf6ca282650f195d 
+refs/heads/feat/T440-harness-immutability 891c957e6925b6eb51d1b4e8e1167fbad5d74581 
+refs/heads/feat/T469-corrective 2adb057f74c36184da92dbd814509a1f09b60c83 
+refs/heads/feat/T469-worker-isolation 196f102c5dc01ee5bde330c96aa33dcd1a5f7e04 
+refs/heads/feat/T926-manifest-drift-guard fc761fda831c1444ab1c0bc8384ccb156d124420 
+refs/heads/feat/T954-failclosed-model d6544f8f112ddc479ba31d44a4f25b0cc50af876 
+refs/heads/feat/T961-model-buckets d225c757b31f1816bcc1d2b3e1b29d2a21194ea5 
+refs/heads/feat/T963-hy4-flash-free 5a3f612d47c9d99ca806722c59ffaa4803de16f3 
+refs/heads/feat/T967-shift-left-policy 840e00abfe5f4a3630863f2af0db073a549fc2b5 
+refs/heads/fix-t1129-manifest 3d2f33b8f661c44b71df0bc6190cc13e3918dd49 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-kbjf5w
+refs/heads/fix/issue293-start-proxy-pwsh7 2c18fead63e8789c3fa96caa27aba312940e5ed5 F:/Opencode Projects/oc-factory-whip-wt-293
+refs/heads/integration/batch-20261230 abfde1ca210b823ae7d3cf4234075bd4b9d157ce F:/Opencode Projects/oc-factory-whip.worktrees/general-0ex3mz
+refs/heads/integration/factory-tools-cluster 430bc8ad6ee189bf3b6b2c9b697f4a5bcefbe94f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wnh5j9
+refs/heads/last-693 44188bc69721a63db25176a2d37653e414dff009 
+refs/heads/main 9e34b6b3af33215d16ba25bc096608fca8fc9f63 
+refs/heads/persona/aussie-vernacular e09d7829cc03427a8ed7d80f90f817ab39ffc210 
+refs/heads/refresh2-654 108af063649314aefa3c33c1013d008dfc3061e5 
+refs/heads/resolve-pr580 4d97f089975daa41bd84ef084c704b7e45e570ea 
+refs/heads/rf663 b2f6f6445251060f747ed9d0bc1222e4765480c4 
+refs/heads/rf704c 6ab4941bf3429f5364997b2b28149d559bc7e526 
+refs/heads/rf704d 6ab4941bf3429f5364997b2b28149d559bc7e526 
+refs/heads/security/issue211-g7-snippets 34413a6205cd187edb9cecb437daa80e00b942e7 
+refs/heads/t300-decision-gate-325 b14cc488194a4216e60106d01e299449df641b05 
+refs/heads/t446-579-fix 0ac0863392737acf4a6d39d26b98c1c16931e4c4 
+refs/heads/task/T583-t345-recovery 12439a9e88bbe7b13b80b53f97469ec31f49e85f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ad5m49
+refs/heads/tmp-70 82dc9a1328a4012650f293986828acc90fcc1f5e 
+refs/heads/tmp-86 bce1dc0f6c290b6f9154e86558f297193ec8a6a2 
+refs/heads/verify-t1129 500aa4cb369f28f5af21e40dbb1ef2df8b5a5886 F:/Opencode Projects/oc-factory-whip.worktrees/verify-t1129
+refs/heads/worktree-general-0dmrf0 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/general-0dmrf0
+refs/heads/worktree-general-0ex3mz d4b7750c919375e3a6a3293a9271f91e8e01fd3d 
+refs/heads/worktree-general-1u89tx 78556dd497443184a435d8cf1376b3e7431c9d80 
+refs/heads/worktree-general-3tgvdm 94c7e8e7630e6231ac56c722a775ffccafc73095 
+refs/heads/worktree-general-4h3qox 9688d8a1b2ebffb3b4a8075254b911c23544e0be 
+refs/heads/worktree-general-5ar8ab d5f481962890743c79ff8da5696fcf9ad0ce9b71 
+refs/heads/worktree-general-67v4f2 c3fd9dd4ea55e44191c05d7cfa4574482c8fcbd7 
+refs/heads/worktree-general-862ijk e352122128bde11abf261b52cdc79bc2a43d3f6f 
+refs/heads/worktree-general-8i6srg 87db4f01dd0d108d6ca395849a4382022be2083f 
+refs/heads/worktree-general-9otqmg 66b00e5d913f691373fed6ab90f11aa64cec537e F:/Opencode Projects/oc-factory-whip.worktrees/general-9otqmg
+refs/heads/worktree-general-a1psit 9cbd96d7b87f7f29f739a484d9bb49e61aac3d72 F:/Opencode Projects/oc-factory-whip.worktrees/general-a1psit
+refs/heads/worktree-general-c9xfas bd0cb259b30a929a72918a9f3a3c67262f6b4c22 
+refs/heads/worktree-general-cfp9se 6ca76eae65560f0d7cd4a640ad11c887fec7b22f F:/Opencode Projects/oc-factory-whip.worktrees/general-cfp9se
+refs/heads/worktree-general-fcgdtt 77338907cb2ee47ab2a317e5a8247520a70ada7c 
+refs/heads/worktree-general-g791bv 6d1c142b08e2335bdde555bbfc4552e066d18515 F:/Opencode Projects/oc-factory-whip.worktrees/general-g791bv
+refs/heads/worktree-general-gy588p a77e25157b1a71e58a0a7ee648ec6e5d31ca5e15 F:/Opencode Projects/oc-factory-whip.worktrees/general-gy588p
+refs/heads/worktree-general-hluh7z d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/general-hluh7z
+refs/heads/worktree-general-ikdcla 45cbf1df30c9b1447bd0849d4b46483c496dda81 
+refs/heads/worktree-general-jsqnm0 118ef638faa197d648c16ffae6d08cb77ee87e73 
+refs/heads/worktree-general-jy70cr 85d4696f87c70921c7a79a80d406a5b93e0e771d 
+refs/heads/worktree-general-mnm6eo 4f3c706cd4eb81ec9ec6e28f1901ebb90ff6375d F:/Opencode Projects/oc-factory-whip.worktrees/general-mnm6eo
+refs/heads/worktree-general-o6w0rm d4fd13f64c2f48a4e3fe8cb5b269f6ac96027a81 
+refs/heads/worktree-general-pj9mbn 9323a646aa750eed8121fb1c6d9db26d76a7c112 
+refs/heads/worktree-general-qxptmq aacdb42cbe747a952aeb52f0036b91182fd6b3e7 F:/Opencode Projects/oc-factory-whip.worktrees/general-qxptmq
+refs/heads/worktree-general-r1kco1 00535cd646970cf24a0494d0991fd0ebef1980ee F:/Opencode Projects/oc-factory-whip.worktrees/general-r1kco1
+refs/heads/worktree-general-rcmakq 1687754d20888d2984db8d2875f544841cd9d98f 
+refs/heads/worktree-general-um7zql 0b5967401a71e014c2f71997192ee398ece5d9fb 
+refs/heads/worktree-general-uxf3wp bc73324132158ef1517b8fd345df536921b08de5 F:/Opencode Projects/oc-factory-whip.worktrees/general-uxf3wp
+refs/heads/worktree-general-vdcb5c 998c39487b4bc910294331f73c6c3abcc6ac8ba9 F:/Opencode Projects/oc-factory-whip.worktrees/general-vdcb5c
+refs/heads/worktree-general-xnajdt 870d80f2bd22ce8bd351da2b664742867a37f230 
+refs/heads/worktree-general-zp6qrs 02837cb72d00c1ad60a0082bac33a9b3bbb75af4 
+refs/heads/worktree-implementer-02as4f d76165e816b0e2f202eae44d4898b7f43560972b 
+refs/heads/worktree-implementer-02cy0d 47b83cbff38236f304712ae7a0902067c1728ab7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-02cy0d
+refs/heads/worktree-implementer-0822d2 d5db0ca48fb3784901bfceccce2c7497870ffb46 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0822d2
+refs/heads/worktree-implementer-0a2mx1 27c7b1cbeec02430f512e9929cd9a14c8f0d01c2 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0a2mx1
+refs/heads/worktree-implementer-0bkoww 1f577e002117e8c8ff7de43349dce70ad10766c7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0bkoww
+refs/heads/worktree-implementer-0egume 95d8d488ca9e4a31f8e6e62fde50dea66718d7a8 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0egume
+refs/heads/worktree-implementer-0hjf9i 727f9c558eea805d071656d9dd56a2e6bed2bbd3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0hjf9i
+refs/heads/worktree-implementer-0k338w 556ba32afc29f6a563c5fa3b87e0147babdf4ffc F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0k338w
+refs/heads/worktree-implementer-0mvant 0f5fa6a5ad74a7245f1fbbb09dfb9601d14b7158 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0mvant
+refs/heads/worktree-implementer-0tmwkz df385fabf1be955184e4cc86beef449575de25c8 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-0tmwkz
+refs/heads/worktree-implementer-11eid8 9506314c14935ee8c4fe38206c7534538d58faa1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-11eid8
+refs/heads/worktree-implementer-126mw4 839321eb0c2985b796130400cb23809210ef47d3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-126mw4
+refs/heads/worktree-implementer-12j07r a5b0f115517cd42a899a06208a0b67875ec34a2e 
+refs/heads/worktree-implementer-12tlks 85fb22fd7bf048111f6114757e3ccf8d036666b9 
+refs/heads/worktree-implementer-17t56d 0e852bca722e3849577de24b5af06dff217d78bc F:/Opencode Projects/oc-factory-whip.worktrees/implementer-17t56d
+refs/heads/worktree-implementer-1aib4p 754e79533d75fd39f28472b692c61491bc1f35a1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1aib4p
+refs/heads/worktree-implementer-1h4eo3 6a7bb09c95b2816fa4b7453228eaf36c7b42b4d8 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1h4eo3
+refs/heads/worktree-implementer-1h4gxy d10075005446d18f883ec87e02bacfe8a27c3338 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1h4gxy
+refs/heads/worktree-implementer-1oksep d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1oksep
+refs/heads/worktree-implementer-1ptots 971f014a0b97047201185c0d9b77def1ca931054 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1ptots
+refs/heads/worktree-implementer-1q1vqk f53a4a8ef4490efd466d8010ce047db56ad78164 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1q1vqk
+refs/heads/worktree-implementer-1qrjmn b0545b846cfe2d8b75695011228ea7f8abbc1091 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-1qrjmn
+refs/heads/worktree-implementer-1we2eu 6dd26fb26bf7d9e4b1c33ad02204b53df7c4acc5 
+refs/heads/worktree-implementer-1xrijz 2a37081ef56680d64a68ce6dbc02a687bb757a4c 
+refs/heads/worktree-implementer-21dqj1 256cd8bc5f85ba8cf431d3b3011d69683b4d5f27 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-21dqj1
+refs/heads/worktree-implementer-22bxjh d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-22bxjh
+refs/heads/worktree-implementer-23iifu 58a46de0b78a588b6e44c424672850353e8c8c4b 
+refs/heads/worktree-implementer-29evsy b5f4b59de6a5e42565af1c1ff4ef113ef0a512ac F:/Opencode Projects/oc-factory-whip.worktrees/implementer-29evsy
+refs/heads/worktree-implementer-2c5wvv 30fe3a000dec46cea860bbe138450deab31d54cc 
+refs/heads/worktree-implementer-2fs38o 45680249c2060396af2b0b20a040a1bd2f123c4b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2fs38o
+refs/heads/worktree-implementer-2ihoez c049f513f303c8ad5d09e203a9212eaf5cf178b2 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2ihoez
+refs/heads/worktree-implementer-2khedi dd3af1a8472be95364f21e4eb5811f3bdaf29feb 
+refs/heads/worktree-implementer-2kiam5 d0ff29918c2383840ce49be9e21aa2d834cf4d4a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2kiam5
+refs/heads/worktree-implementer-2q3sr8 4547ffb043688a34fde979a8283adf7783732d98 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2q3sr8
+refs/heads/worktree-implementer-2u3axk b78d2a762b2b66539bde3e38402ee5c6c13f9a97 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2u3axk
+refs/heads/worktree-implementer-2uuv17 d3ba57e95690a47dedfa9751ebbbd758d7efc586 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-2uuv17
+refs/heads/worktree-implementer-31quzf da0fb12cca4477390513f8d99373ff2d51ad92e1 
+refs/heads/worktree-implementer-321nqz 557ce088cbec29a883797a346c80e26f94d6ca17 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-321nqz
+refs/heads/worktree-implementer-34x4yt ea3c94b549bb412c140a9fbdbe2f65be11f57b6e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-34x4yt
+refs/heads/worktree-implementer-387066 ecf659fa67b60b17bf38d3fce36fc28d5937f0e7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-387066
+refs/heads/worktree-implementer-39z4q8 6ca76eae65560f0d7cd4a640ad11c887fec7b22f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-39z4q8
+refs/heads/worktree-implementer-3a7d3b 081f6b8f843d379f36774980aaa197c9516e544c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3a7d3b
+refs/heads/worktree-implementer-3e2m67 d21cd2825965ad895550bcc6b8ebe460543754e1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3e2m67
+refs/heads/worktree-implementer-3f6hqp 3b5aa36e5b18bfd9269538f5aa96684a06ba85a9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3f6hqp
+refs/heads/worktree-implementer-3fopce 94b3092d34be46ecb43d396447e5fda672618cac F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3fopce
+refs/heads/worktree-implementer-3vc7jz 3631c62883e28a360c6228a68dee753456b55df5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3vc7jz
+refs/heads/worktree-implementer-3wa4kf ce6ecc267bf04682be1823f9425fe68f869a5add F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3wa4kf
+refs/heads/worktree-implementer-3zcxhi d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-3zcxhi
+refs/heads/worktree-implementer-4fc0b6 83ed857598e985e272447b741e1f3f319b3f2c93 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-4fc0b6
+refs/heads/worktree-implementer-4kwovx 53046d78ce08209b51b9b7ce0d448b5714837d82 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-4kwovx
+refs/heads/worktree-implementer-4ojwd0 18fc13cd324171af42e17aa2d0c8ed819a4085d2 
+refs/heads/worktree-implementer-4ubtgd 6210c9bc98186fc5b17cff235286c005af5b0c7c 
+refs/heads/worktree-implementer-4vwxoo 46351b63031af946417b5f140883956e1809f0bf 
+refs/heads/worktree-implementer-4wh5h1 36b175ffbd68896116ed9e64ec79ae86573c2cf4 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-4wh5h1
+refs/heads/worktree-implementer-4y93bw 308d3739cc8cf4b826943b98eb2d0a6145560764 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-4y93bw
+refs/heads/worktree-implementer-52pk78 86fd627bf74e61701f6593c067425c80b6a3039b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-52pk78
+refs/heads/worktree-implementer-53k5v2 72ca3e7dcd77c0a9e1f1e403747a2e0c6bcdad0c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-53k5v2
+refs/heads/worktree-implementer-545uhi 87263e56abaf3b18c6aefd603fde8352438d0f01 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-545uhi
+refs/heads/worktree-implementer-55xoz5 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-55xoz5
+refs/heads/worktree-implementer-56jvf7 da001ac42daaeeb716fe4ac7eccc5900d27f395f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-56jvf7
+refs/heads/worktree-implementer-5e6fjc 8cce32f74e81274b19757690c7082d7132eab3d6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-5e6fjc
+refs/heads/worktree-implementer-5fstm7 fdf8353d0e6020ca2de09fe55f54ce8c6520ffc3 
+refs/heads/worktree-implementer-5okj3h ef6cab892bc7dbe9d9c8dce78d356b5d83192c8d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-5okj3h
+refs/heads/worktree-implementer-5v5o94 9f21311c2bffd7940166debde5afb1730375dab5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-5v5o94
+refs/heads/worktree-implementer-5vsuvc ce47cf60870a58a4626f07c1367e4178bfbdf6dd F:/Opencode Projects/oc-factory-whip.worktrees/implementer-5vsuvc
+refs/heads/worktree-implementer-5y6fhw e0cb5fc9cb31537b40e9e0c998adb416e83907e3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-5y6fhw
+refs/heads/worktree-implementer-64k9lg d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-64k9lg
+refs/heads/worktree-implementer-6767c1 48ad57418e05cd71c63fab9ebdef0aff2a59796b 
+refs/heads/worktree-implementer-67e6vh d10daabd9a1fe7747cd68a47f6159fa1c8e4ca79 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-67e6vh
+refs/heads/worktree-implementer-67sj3y 2ec3fc46cfdfa608db00bc488c16927b7787ff2a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-67sj3y
+refs/heads/worktree-implementer-68bj6m ae9e2c43cfab533bd90e7c9b7b5f28ba7e5d3710 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-68bj6m
+refs/heads/worktree-implementer-6dlup9 00d4af51e7e4965cc66f0b5385dfd8f0e1f1658e 
+refs/heads/worktree-implementer-6erd90 9491f1aaa71fbe834a7a8324e16a3557b9122acb 
+refs/heads/worktree-implementer-6is8mt fd3a58e14c18f69fa2fd41451e6e3c007494d1d5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6is8mt
+refs/heads/worktree-implementer-6m21su e1fd2eb7e744060462205ec73bb37012ef095351 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6m21su
+refs/heads/worktree-implementer-6nxjox fe53056abc7328f3d7f4a7625d3664c85a56217e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6nxjox
+refs/heads/worktree-implementer-6nyf49 2af7c07bba9658852bd7e1b77216edb11d10227d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6nyf49
+refs/heads/worktree-implementer-6p6452 ef1d84176fb348143d0a66c5ae84c6697a81e1a0 
+refs/heads/worktree-implementer-6pa1mv 8892af03bb847aa0aec8c5a9bde3d64955189e21 
+refs/heads/worktree-implementer-6qaet9 0f422278aaa2032ffb4ba63d25616ee9530b8f8b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6qaet9
+refs/heads/worktree-implementer-6s6vvy 283dc6a14edbbea5eab00e1be546710214c8289c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6s6vvy
+refs/heads/worktree-implementer-6seg5g b6d63ecf215000eacd21869de607648a5640543a 
+refs/heads/worktree-implementer-6srpq7 53d3ff191f4c0f9ea5b1c333666aad89c587e82d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6srpq7
+refs/heads/worktree-implementer-6yw6nd b7e080c9c0c4272f31be0356c31fd03ce0acdab8 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-6yw6nd
+refs/heads/worktree-implementer-70rwkf c82a496c57a37ab606fdddc27accae90caab7207 
+refs/heads/worktree-implementer-7497oz 1a0fcffc575ec62933bb9c866359245de9d1f3ef F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7497oz
+refs/heads/worktree-implementer-773m7y 53a6648a43b6312f411aff4d850e23d4f23c2506 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-773m7y
+refs/heads/worktree-implementer-78ubpx e109acbfb9ef8efa6551394abf4707241849c660 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-78ubpx
+refs/heads/worktree-implementer-78yqu4 e945291d84042f4861549927c00295d3ad752832 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-78yqu4
+refs/heads/worktree-implementer-7a14ba e5eeaddfe5946b9d5127359336fda56d29ca8e37 
+refs/heads/worktree-implementer-7ajwyn 2ba47cccdaa3d06ca583e7ce0c252b88f4ba00c3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7ajwyn
+refs/heads/worktree-implementer-7fke0o e3f8e265736a7ea292aafc8d2763df8b9cc1ab1e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7fke0o
+refs/heads/worktree-implementer-7lmvxb 7f29cda6942705aaec7ddc3aeca50ea5d83baf1d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7lmvxb
+refs/heads/worktree-implementer-7njql6 8f4aa28cb83c596bc47e2b50d887dbc3d5d98ffb F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7njql6
+refs/heads/worktree-implementer-7ue4h0 04082812c49bfa1cbd152b14b1e77403a1c414c9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7ue4h0
+refs/heads/worktree-implementer-7xjzzt b06c193630621a94b063c912fd70e225f073a0b9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7xjzzt
+refs/heads/worktree-implementer-7zdd82 784a2019333ebb48ac1e69c3adf31db55b1cbd7f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-7zdd82
+refs/heads/worktree-implementer-8330bu b602e936de7f24414e32e8257a8f98c4807db393 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-8330bu
+refs/heads/worktree-implementer-890qd8 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-890qd8
+refs/heads/worktree-implementer-8du4x6 d6544f8f112ddc479ba31d44a4f25b0cc50af876 
+refs/heads/worktree-implementer-8n39gv 2a0e7973b83202348da193a0bd481dc1a7c23af3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-8n39gv
+refs/heads/worktree-implementer-93i9g8 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-93i9g8
+refs/heads/worktree-implementer-9jys88 00b39104c0482f932390666b08ecfdaaeb17210d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9jys88
+refs/heads/worktree-implementer-9m2hcw 76c83358079bc9139fb607b40fce8f8defaafb1e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9m2hcw
+refs/heads/worktree-implementer-9ms7xt d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9ms7xt
+refs/heads/worktree-implementer-9n1f1c 7028a2be23e654b968106a0204669a16a1351cd8 
+refs/heads/worktree-implementer-9p1f09 e5c320ecbcc44a17583aac06600b308a3a6d5f42 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9p1f09
+refs/heads/worktree-implementer-9s8dai bf512e9d65400c96a6f6692554f4c4b208fd75ca F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9s8dai
+refs/heads/worktree-implementer-9whpwc 17343ca886cae80567e5ffcb76f1026ac4336bf7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9whpwc
+refs/heads/worktree-implementer-9zjvy8 b731b81b1a453957f87c354396ce3f5c7f4f4484 
+refs/heads/worktree-implementer-9zsph4 068281984f4e6a9e5608d7361cdcfe6d85df86cc F:/Opencode Projects/oc-factory-whip.worktrees/implementer-9zsph4
+refs/heads/worktree-implementer-a08kxa 95cf718c12141f7d790861969a8f2622cdcd2918 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-a08kxa
+refs/heads/worktree-implementer-a2smv3 f059187d5b9f3d6e70498814e5579d9a28cb2562 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-a2smv3
+refs/heads/worktree-implementer-a4j1mt c9bebd97e7aa252bd049012786d8806874c68c9d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-a4j1mt
+refs/heads/worktree-implementer-a4wnds a5cfd15edf8f8b4a13bf0170a16b2ab033b0ac73 
+refs/heads/worktree-implementer-ack54k 4eb6358914cfac4606678ab3097ebb439a550a51 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ack54k
+refs/heads/worktree-implementer-adb9i7 cd92804b566949cef2d02a4f2a2001fd3620af34 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-adb9i7
+refs/heads/worktree-implementer-adfw74 637f4cda4f1ddb7ef17fe8e29533b8ea9cea6e97 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-adfw74
+refs/heads/worktree-implementer-ahxss8 ce024bcb2d5972952000a192139cbbaf59ae286c 
+refs/heads/worktree-implementer-ajedr8 d77316135310a42bf82faecfa3fe16ff9a266ff3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ajedr8
+refs/heads/worktree-implementer-akda6a 89fc8de6c88b75ec307b1c9e6fa62d71f3573ceb 
+refs/heads/worktree-implementer-apxk9l d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-apxk9l
+refs/heads/worktree-implementer-aq0ugm 2e4d7d1e3bdd19cb9d2635d133b35df05c0ad97c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-aq0ugm
+refs/heads/worktree-implementer-ar7f4a 53dfd6144a77b8c5f3b720474631946fe7b8ef3b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ar7f4a
+refs/heads/worktree-implementer-asrxib cb2e2ed7ec4b4e5a354183c191c412142f9f6b50 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-asrxib
+refs/heads/worktree-implementer-azip40 cf49abaa6c151e3799e3d67373e8fbdc197e4e36 
+refs/heads/worktree-implementer-b2kboy 1240653b8cea1801db11db1b68f08efa023d43d0 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-b2kboy
+refs/heads/worktree-implementer-b3dn57 464d28cc3b208f2c2b0f70babe9e2fbeadd75c1b 
+refs/heads/worktree-implementer-baupuq 015f057551e6fed359536c6764810d7d1de166d9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-baupuq
+refs/heads/worktree-implementer-bb77r2 665064943092b70b478a8e415d82704e10f7eb88 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bb77r2
+refs/heads/worktree-implementer-bdbbe5 787eaa046078d5c65de9027ad93bac3636189b5d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bdbbe5
+refs/heads/worktree-implementer-bf4fa9 8b58de2f2e27e650282185bc12d38807e548e09e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bf4fa9
+refs/heads/worktree-implementer-bowwyw c16d60de8bb0dff6780398ce88cf21b1f0bb44a9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bowwyw
+refs/heads/worktree-implementer-bowwyw2 8322f9fb4c419e875f2c63b8e88a2808c619b3fe 
+refs/heads/worktree-implementer-btp2fi ca814885090b26d7531927dfdd77bb8a65f9a10d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-btp2fi
+refs/heads/worktree-implementer-bwx9q1 225e1407a0a5117e6542cc86ffac5e706b657275 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-bwx9q1
+refs/heads/worktree-implementer-c3n7pc d2bb33a9315ff302261a0efc4fc2bc4737a97909 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-c3n7pc
+refs/heads/worktree-implementer-cd07ov 44b8920e1b36a3bd173cc7f42c185dc37be0bd5f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cd07ov
+refs/heads/worktree-implementer-chsb5n 5c8ed39d3410f263444841fae3e66b5b748214a2 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-chsb5n
+refs/heads/worktree-implementer-cklojp bc46214e282a0d00071e2c46d6f22613cbfcfad7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cklojp
+refs/heads/worktree-implementer-co49dy 633ae7519971e2761f4d5a7e2021165efe9f016e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-co49dy
+refs/heads/worktree-implementer-cxnwok 0780126cde75106ed4fb860ae7a3f5d822e76e40 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-cxnwok
+refs/heads/worktree-implementer-czobx0 193775434e22d229bafd5ec51dba210b2acc4f8c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-czobx0
+refs/heads/worktree-implementer-d3er2z bbb100f4dd11a37b794ee665c32055a46502bbe0 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-d3er2z
+refs/heads/worktree-implementer-dfbsr0 7b784875f8492bab5cb35e59b9f3708059152040 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dfbsr0
+refs/heads/worktree-implementer-dfy36t daa82f7793a73722212e7a508a60b271859011c1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dfy36t
+refs/heads/worktree-implementer-disjqi 2ebdf141f4592ca79cf82f2331a22638b0d9c42a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-disjqi
+refs/heads/worktree-implementer-djhwbx ad977bd2f2153a7709aec3b447573a1516cad7da F:/Opencode Projects/oc-factory-whip.worktrees/implementer-djhwbx
+refs/heads/worktree-implementer-dpd0wf 9bdd420b3c6209db59a0e2694cff1379062c4d95 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dpd0wf
+refs/heads/worktree-implementer-dpegnn 96e57ed6bf61eec867b3bae9d4f2da08563cd1f1 
+refs/heads/worktree-implementer-dq8jiz 3482e056783ac549dabf8321eaf4fbecd296152b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dq8jiz
+refs/heads/worktree-implementer-dr6qwt a7be3c99e07d508a9849ad8303c71cdb34bd4c8e 
+refs/heads/worktree-implementer-dvt6o1 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dvt6o1
+refs/heads/worktree-implementer-dwnxux c404f322d3d5295a579fd1ebafa81888e5bf6051 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-dwnxux
+refs/heads/worktree-implementer-e5q5v5 92b023263282464f7c5cbae15e98af15c635f4ba F:/Opencode Projects/oc-factory-whip.worktrees/implementer-e5q5v5
+refs/heads/worktree-implementer-ea50we 8f05a138f4067649ec2edc62a586ad34dbfbb3b8 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ea50we
+refs/heads/worktree-implementer-eaggc1 0e02d5dbd003b1cae113a5995d9f5823b2695da1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-eaggc1
+refs/heads/worktree-implementer-ecq5ly cb1112ec63d2863efc1d7f1e4a378af102764881 
+refs/heads/worktree-implementer-eiig2l 1a91e68de0e61906015dcbee53e6821d2dd1375a 
+refs/heads/worktree-implementer-emojar 963567f6535f861f89c82ef2fdf211ab3d0436a6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-emojar
+refs/heads/worktree-implementer-end0bc 06e6ca0c8eda58bb83c5e42e175570369714671d 
+refs/heads/worktree-implementer-epife9 ea7def69c1a03af557bb08789c1748d49589b908 
+refs/heads/worktree-implementer-erwtlh d286aac12ff7069ab0301b0c899f63595d016bc1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-erwtlh
+refs/heads/worktree-implementer-ezef6s 997440c8f8d872abec7c899f78811f69358868c0 
+refs/heads/worktree-implementer-f1b6ha d0c71c87990210455f665e4febc78426d2517b9e 
+refs/heads/worktree-implementer-f2vkkh 3224a7e214616a5b90b4cf3fa253b8baf709ece6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f2vkkh
+refs/heads/worktree-implementer-f4kwde a906202c68b37fb44a8632e0ec12644afa02f827 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f4kwde
+refs/heads/worktree-implementer-f5cu7v dde499c12bb23508d8c566764d77def9f4fb66cb 
+refs/heads/worktree-implementer-f8cx32 450f76e57e1739cfbf4c0a4d5423fa3bc140d1cf F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f8cx32
+refs/heads/worktree-implementer-f8jo80 b2eebc9788740891bde3c0529af5d206bc835ef1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-f8jo80
+refs/heads/worktree-implementer-fcyrpt f670718d7ebde2358a93a553846a929d0070f746 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fcyrpt
+refs/heads/worktree-implementer-fff1lv 1c686c12d90ea52270d0f0b7bbca4e0b649275b7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fff1lv
+refs/heads/worktree-implementer-fo0lm4 10362bb3c8c5f6c801edee1333e76ec653159ebf 
+refs/heads/worktree-implementer-fo603z 2d0a2d5d9d64dc9986f3b01cd3bafadb384466d7 
+refs/heads/worktree-implementer-frnqza 5c748737906525812626048271c1ccb7f3a1c4ef F:/Opencode Projects/oc-factory-whip.worktrees/implementer-frnqza
+refs/heads/worktree-implementer-fsria6 4e587c83921d56ead8584bb34e040b22c7be815b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fsria6
+refs/heads/worktree-implementer-fua5af b8d89cd6ad2cc1684fd89e9a83e7770094695681 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fua5af
+refs/heads/worktree-implementer-fz33oy ca290a8bdbe18228d5fb82cefa9278665c19baf5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-fz33oy
+refs/heads/worktree-implementer-g8oh7n 8c224e310f29ea9b2a71601f0d822a90160dbf06 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-g8oh7n
+refs/heads/worktree-implementer-gaba9v ef9caef1b457c5909de62cf6053c5ed8167409c0 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-gaba9v
+refs/heads/worktree-implementer-gasp9r fc761fda831c1444ab1c0bc8384ccb156d124420 
+refs/heads/worktree-implementer-ghos5x 4ca3d18e476dcdf006590c25dc40894b8e4de94a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ghos5x
+refs/heads/worktree-implementer-go0trp e9649ad52266b20786b8a0a2b5949c1ac1e7acbb F:/Opencode Projects/oc-factory-whip.worktrees/implementer-go0trp
+refs/heads/worktree-implementer-gxovda 4f632171d8d59a53002e73e5f8f1d9403ffcf08d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-gxovda
+refs/heads/worktree-implementer-gycg83 06573f654600985c8c84ac31d01fcc59358ccc70 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-gycg83
+refs/heads/worktree-implementer-gzbhh1 a0cb6b7d0f0a3bd1f89adb2661ec6d5f2b7ec655 
+refs/heads/worktree-implementer-h2ib58 f626fb890d05daabf573f05dd8d126699142566e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-h2ib58
+refs/heads/worktree-implementer-h6za8x bc6c4017369a64ef3367f8a303cc6262ce2d1aab F:/Opencode Projects/oc-factory-whip.worktrees/implementer-h6za8x
+refs/heads/worktree-implementer-h7k0uf e9fd39de38ecbbaf4158f0d1a348b5d45c98f982 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-h7k0uf
+refs/heads/worktree-implementer-hbgx1l 2671c32bb4b9182d1d7a11ee5d114cac902986a3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hbgx1l
+refs/heads/worktree-implementer-hbypch 6cff9a8124aff6423d0b9035d0ceb87164f5136c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hbypch
+refs/heads/worktree-implementer-hctac3 17661ea3fa68f27d8f05972015ba62f0756dce20 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hctac3
+refs/heads/worktree-implementer-hhc58k 7fe3154fb6a4fb0fd1de6a65f787e60151ce9db6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hhc58k
+refs/heads/worktree-implementer-hjlqvg 3096d8823a53ff0108667b73e9736dc5ceb57293 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hjlqvg
+refs/heads/worktree-implementer-hq6v1g ebf3860603424ce0a49cc132dc5b1c87e6b81bf4 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hq6v1g
+refs/heads/worktree-implementer-hs9eos 2f935b29fcd4a7a4f921adecab93635ada6f6cd3 
+refs/heads/worktree-implementer-hvh2r3 92d1d8360974266fe8404d40059b53daa2f20a91 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hvh2r3
+refs/heads/worktree-implementer-hxr9m0 28362ba6d1376c2ceb4174ef9c615d0db7c9d14b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-hxr9m0
+refs/heads/worktree-implementer-i35vdr deecd998eef2d96a09f2aa45b256c9b053016054 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-i35vdr
+refs/heads/worktree-implementer-i3c6kq 18f49d0042bf1dbc64fa154d331e76668d6e0ab0 
+refs/heads/worktree-implementer-i67njz ac02ad3f58742d13972da5a9ea4e658d7710ee70 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-i67njz
+refs/heads/worktree-implementer-ia5nj0 578c6ea4e44aeddca726de283b5a554b3c16415b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ia5nj0
+refs/heads/worktree-implementer-ibd2sp 51de99f5c7acd1e859fdbb33dd4907e19f527496 
+refs/heads/worktree-implementer-igss3a e84ecdbb88540b488be67fb5cc40488f4330284a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-igss3a
+refs/heads/worktree-implementer-ij24da f63693e0b41544258c986ec1c32f630904435cfb F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ij24da
+refs/heads/worktree-implementer-ij31jr 2e3cc8f6b5d095c0654439783a4f5bfccf21579e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ij31jr
+refs/heads/worktree-implementer-j0vmvi eafe12e65b91b6afb002cd8ecf6624694f7bdc6d 
+refs/heads/worktree-implementer-j1u9mz f4ef3bbf74ebfcc172f8d9b0f149c322bb5c5158 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-j1u9mz
+refs/heads/worktree-implementer-j7vl53 ea452290e0c2a20f37aaced97eadb24a4ca27cec 
+refs/heads/worktree-implementer-j8cqv4 ea2406bad2213e1aa3b0e2e140921262295c5f5d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-j8cqv4
+refs/heads/worktree-implementer-j9un1l d0da1118b41d7c3b5e2a4fc7119f86b9a2d20b7a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-j9un1l
+refs/heads/worktree-implementer-jcdinh 1ac0af371e6a261555f021663157c47ff01ab3a5 
+refs/heads/worktree-implementer-je6m4i fa671763d2d7543fc6b28a4e4686558ec7d43ce5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-je6m4i
+refs/heads/worktree-implementer-jgdsls de31700d23b3c0ed8688eff11faa9b8988541100 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jgdsls
+refs/heads/worktree-implementer-jlftqs d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jlftqs
+refs/heads/worktree-implementer-jrxv7t 88cb683d5ddb7a29c2fedb463c4de02a703d4330 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jrxv7t
+refs/heads/worktree-implementer-jsiuhs 726ae6dc69cd074d59485d8d186c75fd122f09f5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jsiuhs
+refs/heads/worktree-implementer-ju2mq5 f7cc1306f358662a99149b032aff27e3bcdfa1fe F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ju2mq5
+refs/heads/worktree-implementer-jwdwk9 85ebc16272b509d51c85b8057972317cd0aa4988 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-jwdwk9
+refs/heads/worktree-implementer-jx701u 02dee7ebd0984f6434be5a4ae23459f5fe91637c 
+refs/heads/worktree-implementer-k4wlrg b67316b9bfc4d3061117cda1c1740e4bd99ba108 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-k4wlrg
+refs/heads/worktree-implementer-k8p6dd a4a150a0812593b0026258fa742885dd5bdf9391 
+refs/heads/worktree-implementer-k9s2nw 9ea2f84899bd4897027d48740cca7e7135b67c99 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-k9s2nw
+refs/heads/worktree-implementer-kbjf5w 18f664965d98b7097bc65b1e4f3e13163b634b7b 
+refs/heads/worktree-implementer-kgyx94 fabd56879a3047edec98129f330608149962d178 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-kgyx94
+refs/heads/worktree-implementer-khufga 6ceee99263dfe660ee5bbda327a34098990051e6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-khufga
+refs/heads/worktree-implementer-khuwkq db1c5e3a7d8c8fe224e957f6efaaf6b6216ac437 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-khuwkq
+refs/heads/worktree-implementer-kleyii 271e836b2c897c4d4c1fd68aa3ddcda2601e6fd9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-kleyii
+refs/heads/worktree-implementer-kyyj0a de19a52309f1e30d5ac1d5b5e6459353f5bfde69 
+refs/heads/worktree-implementer-l6pnzi 391f05c924adccb4cda7cb3a3ee88019be96b640 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-l6pnzi
+refs/heads/worktree-implementer-lefruj d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lefruj
+refs/heads/worktree-implementer-lmn7fa 1d55e617df70fb4f57303ee832b3b28ad9aabc7d 
+refs/heads/worktree-implementer-lq9gyw b96a3dd7225a7724242e97e5a0cfff8e48200891 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lq9gyw
+refs/heads/worktree-implementer-lti3f0 434d7475b84e45d7484397a55329e4b779f30100 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lti3f0
+refs/heads/worktree-implementer-lvoobx 7774f5af8c53235a7e098ac3eb83e855ef82b4f6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lvoobx
+refs/heads/worktree-implementer-lze404 bf877d031163ed34b12692ab3be7bcb6f95853ef F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lze404
+refs/heads/worktree-implementer-lzk7dc 500aa4cb369f28f5af21e40dbb1ef2df8b5a5886 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lzk7dc
+refs/heads/worktree-implementer-lzw9yw 49522cff4a40f14bacc21f1c923ae96c8a9fe87c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-lzw9yw
+refs/heads/worktree-implementer-m2vt1w 143ae9f92b697f58e053d0802089e39844658954 
+refs/heads/worktree-implementer-m4gkg1 4011cb58fb66c281a3f7c907a7d5735fa5258860 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-m4gkg1
+refs/heads/worktree-implementer-m5tvoa 3413034a07d564fdc796cd945d344aec00605ccb F:/Opencode Projects/oc-factory-whip.worktrees/implementer-m5tvoa
+refs/heads/worktree-implementer-mb4l3o b02eb57a65df4f91389ed675f1d6c48fa7cfe5fd F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mb4l3o
+refs/heads/worktree-implementer-meq2bt d44ab0b24113239683e99e03dcf9030e68f53168 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-meq2bt
+refs/heads/worktree-implementer-mfbkm5 64c54a457bfa7a904204b931dd06a255eb5359ed F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mfbkm5
+refs/heads/worktree-implementer-mhj56f eb395667665a1535465bbb6e403a8a597ae98c2c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mhj56f
+refs/heads/worktree-implementer-mhpu2v b07e2bcace7afabde0f101afe4daabb7b45a14f4 
+refs/heads/worktree-implementer-mjionb 8cc290f797d0fb47762df8a5c90ebaac6c068024 
+refs/heads/worktree-implementer-mkjeko 0cf0f9316cc8c4cd057af6f86fe3465cd1862af1 
+refs/heads/worktree-implementer-mlan5g d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mlan5g
+refs/heads/worktree-implementer-mm99bf c93e980eaf383c60478fbfda7f0709f1c477345e 
+refs/heads/worktree-implementer-mmvht4 ce782bf2b50d2794d770a9dfdb7b5c992a29aded F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mmvht4
+refs/heads/worktree-implementer-mp37ee d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mp37ee
+refs/heads/worktree-implementer-mpfkr2 5a9fb3dfb53f4dc8deadb732abdb8f60a67a3101 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mpfkr2
+refs/heads/worktree-implementer-mve7xf 37ac1f1116ac240844c7e3bf9ca28ed78146d89a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-mve7xf
+refs/heads/worktree-implementer-n2gucs 724ee51caf58d257efc42b7f8cbe967585738598 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-n2gucs
+refs/heads/worktree-implementer-n43acw d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-n43acw
+refs/heads/worktree-implementer-n5d9kc d416a9fe7c5de4a16a8628f56cc6cad5b1494335 
+refs/heads/worktree-implementer-n6f1kw 971dc3d9863578bafa3a6ef41e152656e6bd1a98 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-n6f1kw
+refs/heads/worktree-implementer-nfw1w2 4c7c95e176203552d9b4702daeeca58becc3052d 
+refs/heads/worktree-implementer-nqjip8 99d272730fe25f9cbdb5574a7f7708e7537108ba F:/Opencode Projects/oc-factory-whip.worktrees/implementer-nqjip8
+refs/heads/worktree-implementer-nuktze d04d076e4334460b90409e031af54fb6e11f492f 
+refs/heads/worktree-implementer-nydg6d ff715bc5cc20112b4149bac6835771672f5c8c4a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-nydg6d
+refs/heads/worktree-implementer-o8t31z dff0ae135ab072dc7a099a78a7f8fcc79ee2fc24 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-o8t31z
+refs/heads/worktree-implementer-oa38wg 7eb5115645dde5fbe5568da9ca841d704232bd59 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-oa38wg
+refs/heads/worktree-implementer-odi6d0 2a554875d27d7ddb68ea830d2f58c975eaa2f331 
+refs/heads/worktree-implementer-odqwoe 08667d8d8ff61da1d75cc23de0198dedc8f4ec10 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-odqwoe
+refs/heads/worktree-implementer-ofbvbi d4b7750c919375e3a6a3293a9271f91e8e01fd3d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ofbvbi
+refs/heads/worktree-implementer-ombl1g e9413f87986f21aa71924b0101daf0316b0fd87c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ombl1g
+refs/heads/worktree-implementer-ot19dl 1cb1655408e9200c55ec1477434ff3111df46a5f 
+refs/heads/worktree-implementer-p9dhpe c5746ca51b85932bef18ca1c71d39c86dcfdeac6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-p9dhpe
+refs/heads/worktree-implementer-pejgzg 20d4f84f56aa735233020c58402b1396f4791d0a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pejgzg
+refs/heads/worktree-implementer-phrhtm b02209112949b8399d733a5cc2050e48e2275a29 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-phrhtm
+refs/heads/worktree-implementer-pnpbmu d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pnpbmu
+refs/heads/worktree-implementer-poeipk 7425ec3806f57bd46bb01dcd789f89bf2a9a93f5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-poeipk
+refs/heads/worktree-implementer-pqll9n 1cb58febe912095a04e74c5c0a75fef9f9f72504 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pqll9n
+refs/heads/worktree-implementer-pr03ti c7c917c62454bf0daeab41734120e10e27c55858 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-pr03ti
+refs/heads/worktree-implementer-prdqn0 3bcf799c071a17bbacce26aa6c14faf3a1860c0b 
+refs/heads/worktree-implementer-psv8jg 190cbeeb9531b44cf614f8efb03a7eb88b59a6e1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-psv8jg
+refs/heads/worktree-implementer-pt04xm 4eafeb428c2e3246b85ce6a7d089c8e7d2719e0a 
+refs/heads/worktree-implementer-puydye 0093e51b64af2f38806fceee96d5a52872bd2612 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-puydye
+refs/heads/worktree-implementer-q1q3r5 69bfc8d0d149622971a65d54ab70f1c1e07aa0b7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q1q3r5
+refs/heads/worktree-implementer-q3sjkz 5bbe376078be351f3093b682dc6f5dc2ce3de658 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q3sjkz
+refs/heads/worktree-implementer-q6ip2j a44a460d6063cedccef1461306d3e88ffef9ae49 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q6ip2j
+refs/heads/worktree-implementer-q8q1jp 7a1d8cb78af5a5184df8f1e22f4056a02b61ee61 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q8q1jp
+refs/heads/worktree-implementer-q994s0 a77e25157b1a71e58a0a7ee648ec6e5d31ca5e15 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-q994s0
+refs/heads/worktree-implementer-qbkmfm b58ccd84162eadc94928ee511c0d638a064a1038 
+refs/heads/worktree-implementer-qccgxd 6229ee7e22067b1cbfbd7f46aeb357525a2d7ec2 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-qccgxd
+refs/heads/worktree-implementer-qnnj6k 63ab42c8a5244a0712c1e49bac2a05927708f05d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-qnnj6k
+refs/heads/worktree-implementer-qrizrv 93af2d9319b2e7cafe213d0516b350214c92dc88 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-qrizrv
+refs/heads/worktree-implementer-qum91o b105e569b195e8bd89dea3beeedc3037695e9cdc F:/Opencode Projects/oc-factory-whip.worktrees/implementer-qum91o
+refs/heads/worktree-implementer-qwdwx4 62e99b5a824ba3abcf9e13434440cf5cdf4f43b8 
+refs/heads/worktree-implementer-qzk1qx 2f0732948a8637b999cd114470a53f8ffdba745c 
+refs/heads/worktree-implementer-r2xhvm d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-r2xhvm
+refs/heads/worktree-implementer-r3wapv 2223d234b54956f6638a61a77f009de92e16f442 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-r3wapv
+refs/heads/worktree-implementer-rcl6gi d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rcl6gi
+refs/heads/worktree-implementer-rfl3y7 a4d9cbb121131dcc5c78ca50a61b099064212cbd F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rfl3y7
+refs/heads/worktree-implementer-rln47j faf94276cc9b8be0b0bf1979cdbba9351caecf4d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rln47j
+refs/heads/worktree-implementer-rqx4fp 213874a0a514329ffdeffb808cd67b63bd97a693 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-rqx4fp
+refs/heads/worktree-implementer-s32h62 c9a85da19e2b87da28201ad3642e8420715997cd F:/Opencode Projects/oc-factory-whip.worktrees/implementer-s32h62
+refs/heads/worktree-implementer-s93maf 39ec32907ade088d34d67585fe03fec811e7bdc6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-s93maf
+refs/heads/worktree-implementer-sbk8vg 28758503eb7d4828ddb286cae7560838d1d8cc44 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sbk8vg
+refs/heads/worktree-implementer-sf0vb6 f879648f8e689fbc7f28b475382015bf5ce7111a 
+refs/heads/worktree-implementer-sf64zv faf94276cc9b8be0b0bf1979cdbba9351caecf4d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sf64zv
+refs/heads/worktree-implementer-sq00hu b0cc4b7916c384d2154ae608ffd02c3f7e98dca4 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sq00hu
+refs/heads/worktree-implementer-srmltw 6a345d63a927c7ba63a4a0b3850262f8809ba643 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-srmltw
+refs/heads/worktree-implementer-svy7jr ce148efb0fe7b70717d8723dbc88a62875ff5187 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-svy7jr
+refs/heads/worktree-implementer-sxbx9j 6ca76eae65560f0d7cd4a640ad11c887fec7b22f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sxbx9j
+refs/heads/worktree-implementer-sycv5b 1da72f98a6d827b44e9137f6e0ecb9c54f47866b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-sycv5b
+refs/heads/worktree-implementer-szj7wj 35aed66d6cb79530947ef4bb588dad1d95183fdf F:/Opencode Projects/oc-factory-whip.worktrees/implementer-szj7wj
+refs/heads/worktree-implementer-t1yjlb 2d4ce45802bb0f665ce85be05a7dbd932c589a10 
+refs/heads/worktree-implementer-t226b 03f2f4e54cece532f13a6bff5dca5507705a0ccf F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t226b
+refs/heads/worktree-implementer-t242qt 5b78fe454c41598a5f17e3fedd30c1eaa8d0fa5d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t242qt
+refs/heads/worktree-implementer-t5qgyr d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t5qgyr
+refs/heads/worktree-implementer-t8it5a 6ca76eae65560f0d7cd4a640ad11c887fec7b22f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t8it5a
+refs/heads/worktree-implementer-t9fsv8 d94376431fa607e1b7bd9da746bb2df2815f3a64 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-t9fsv8
+refs/heads/worktree-implementer-tba0xo b709f9ac4e9d1b8e6ead383b02989f80ce8c908f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tba0xo
+refs/heads/worktree-implementer-tfn2qq bb8dc0d644ce717663fccddf95f5ee3d95e4c0ba F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tfn2qq
+refs/heads/worktree-implementer-tkjp4g a0194bf955edec528fa86c42d830a35ba93c0ccd F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tkjp4g
+refs/heads/worktree-implementer-tnkrw6 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tnkrw6
+refs/heads/worktree-implementer-tvja59 4b6b1c6e123c8477afac4e80444d96dcbb33e6d0 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-tvja59
+refs/heads/worktree-implementer-tvwu2l 2eda37d2c374b53f33f541c7a9e25dcdf031d9c7 
+refs/heads/worktree-implementer-txml31 c26da23acd5a637ca5bc1025626d2c2f8a4df38d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-txml31
+refs/heads/worktree-implementer-u0kucp d0a106e7ab17664c95dcf8fd81ef76a2e824687c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-u0kucp
+refs/heads/worktree-implementer-u6fhvl f94e5551794f2a53910e16b31bde1f6c548b09f9 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-u6fhvl
+refs/heads/worktree-implementer-u80sew 494185d68b9b78e626afdf3365b75f2b908f7b71 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-u80sew
+refs/heads/worktree-implementer-u8qegw 4f7d3f1239937a6069054662f609d542693b38be 
+refs/heads/worktree-implementer-u9l63k d6580b5e2ae4fd4a1a9ba300a8861ebcea1c866a 
+refs/heads/worktree-implementer-udfgx5 b53b7826c913554dd4896e0bb8c69e1ea07a9600 
+refs/heads/worktree-implementer-um8mon 7aa48340ec6a1586970a1e089358f31c15ea586d 
+refs/heads/worktree-implementer-un8nkh c428599ab0ddf8b3fca9f4a7bb97ff2ef2d10f26 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-un8nkh
+refs/heads/worktree-implementer-uncter 71214e9a38b3dd3509be1025e37b3ad2231f4308 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-uncter
+refs/heads/worktree-implementer-uny1dw 07872abbb3ea588308036221669d4fd609c9bec0 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-uny1dw
+refs/heads/worktree-implementer-uqal63 36653a83edca1dd471d8dae2e59b84dcd16c5d36 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-uqal63
+refs/heads/worktree-implementer-uwc5o7 4feba4796542ef7afb6344872a2fa0038358ee15 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-uwc5o7
+refs/heads/worktree-implementer-v0iqnt 32e7c760794801c21f45502f76d5f02155811ec7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-v0iqnt
+refs/heads/worktree-implementer-v3bi5w 8eac1028293bcaf6beffc0a49cb4ee8577eb4455 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-v3bi5w
+refs/heads/worktree-implementer-v6d8ib c24ef6cb2dd46479725c4c2d242db6625b50d92a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-v6d8ib
+refs/heads/worktree-implementer-vccsfs dfb7b7beb4023da883b3b7d928a74a9a1d863bd7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-vccsfs
+refs/heads/worktree-implementer-vfs7hn 06b61af91ddfecfae10780ff0763f9e17fb970bc 
+refs/heads/worktree-implementer-vg2kpn 2d2f1d78f0335552271f2891bbf62e375a18ec1f 
+refs/heads/worktree-implementer-vlzhhk af06c5170c23c6803f7b66d9a713a94d6371b653 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-vlzhhk
+refs/heads/worktree-implementer-vsf5x7 d3080a26440044d946cb2a691f1a014a148c2c77 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-vsf5x7
+refs/heads/worktree-implementer-vu2zy0 6eeceb7e701c66ce8137f36d653d2d74d74f4348 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-vu2zy0
+refs/heads/worktree-implementer-w1fppl 7bcbba9f7daad0af8473ceb615c8a255f0bd7d7a 
+refs/heads/worktree-implementer-w2n6ry f4c4f91bdb22376516e73d19b8855cfb87d067de F:/Opencode Projects/oc-factory-whip.worktrees/implementer-w2n6ry
+refs/heads/worktree-implementer-w2qe22 493ddecd3acac13725b640d18ec653c53c2a8977 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-w2qe22
+refs/heads/worktree-implementer-w2trc7 f06b7c2907c42966e924de64ac65e4cb264b40e5 
+refs/heads/worktree-implementer-w3b3vc 6865795b9c20685169c889c02ad0439917b5e533 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-w3b3vc
+refs/heads/worktree-implementer-w97qo0 540bfe4376d6eac10cad8ab2f08f092cc7ab7617 
+refs/heads/worktree-implementer-wd3klj 6373efd2f568cc6a9416370ae170239cf02bd9ef F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wd3klj
+refs/heads/worktree-implementer-wd46px ac02ad3f58742d13972da5a9ea4e658d7710ee70 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wd46px
+refs/heads/worktree-implementer-whli4b 2d58963e5b20aa3f37445abdd8c7400c7b2eac51 
+refs/heads/worktree-implementer-wkrmcr 52573a8619d2471cd797d927a9af9925d1e371c1 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wkrmcr
+refs/heads/worktree-implementer-wmi736 eb6926e8bba94abc7d71f61444d83ea2b6a6e635 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wmi736
+refs/heads/worktree-implementer-wnh5j9 d4b7750c919375e3a6a3293a9271f91e8e01fd3d 
+refs/heads/worktree-implementer-wo0i22 e1f90e71ed31b8a997550e1f9214d6e099c4f85a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wo0i22
+refs/heads/worktree-implementer-wtggpt b8e050271e8abd6463d36548e891b6c6ad00c228 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wtggpt
+refs/heads/worktree-implementer-wxprc3 54e0a6353e9a2d7e503d20b3aafe842e92bcd35c F:/Opencode Projects/oc-factory-whip.worktrees/implementer-wxprc3
+refs/heads/worktree-implementer-x1tnx5 5311f47f841ad411557deddd78f77d76ef4391c6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-x1tnx5
+refs/heads/worktree-implementer-x1xo9d 9e1e12c7df2a01db5df777f547f8116e81bc7e9f 
+refs/heads/worktree-implementer-x2i1ey d22304dc059e3c7e16691eb571223557b051fab5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-x2i1ey
+refs/heads/worktree-implementer-x2ipzb 3a9beca6078a42f63973c3e0172e2198ec3893a1 
+refs/heads/worktree-implementer-x3f9u4 a19805e001cbd9889d0cd4468f438e3107f83d0f F:/Opencode Projects/oc-factory-whip.worktrees/implementer-x3f9u4
+refs/heads/worktree-implementer-x3xi6h 5c4be9688c42876ba71fe519d5343fcd5ececac0 
+refs/heads/worktree-implementer-x41q7r 7ab7b98ae957aba712dcf13548d28550978cc03e F:/Opencode Projects/oc-factory-whip.worktrees/implementer-x41q7r
+refs/heads/worktree-implementer-x5s7mx 6b59b34290ce2c6813572c6d7b8b7256ddd96bc8 
+refs/heads/worktree-implementer-xaj1yw bd20475fb0cc45ac4bda147c101f52246db3192d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xaj1yw
+refs/heads/worktree-implementer-xfh4ik 6c7ac7395bee5bac18281e761b99a5e589bb2b80 
+refs/heads/worktree-implementer-xl32ux 73ea739b4cac4f1ca0847912dd39004867d05b6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xl32ux
+refs/heads/worktree-implementer-xlcyef d5c528298dfb8fd2329aaaccdbf91f3327e4e47b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xlcyef
+refs/heads/worktree-implementer-xmwheb 2acd16a3eb475249ad0b17c23d83237810ae362d 
+refs/heads/worktree-implementer-xn5ktx d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xn5ktx
+refs/heads/worktree-implementer-xu0koe 0a6b188e58e9e447259e657e68d63c2b5280eef7 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xu0koe
+refs/heads/worktree-implementer-xutz4n 2f8fb5ef27991d06b6347ad06f0c9cc561caf28b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xutz4n
+refs/heads/worktree-implementer-xuwyf3 2acb8d60ae16db8d9899cc7ada724333cbd3e984 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xuwyf3
+refs/heads/worktree-implementer-xyg4ra c9d10f1c6359819ddeca35075b53d29f8bc57708 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-xyg4ra
+refs/heads/worktree-implementer-y63ifq a8b317946a87ee1be809388b54782e8b4dc9e79e 
+refs/heads/worktree-implementer-yeqpu1 5e86c2d5fc5bd5cd57857f45d343a2f683ede441 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yeqpu1
+refs/heads/worktree-implementer-yjlrco 68eafe5145bf69e6dfbec9e3224e96293b613104 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yjlrco
+refs/heads/worktree-implementer-ylo2t6 c98b9cd4630adc29473b5f0a4cee35fb0bd37f8b F:/Opencode Projects/oc-factory-whip.worktrees/implementer-ylo2t6
+refs/heads/worktree-implementer-yoc9tt 07dc6b078cab871f43bd0bc6312a59e64321f453 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yoc9tt
+refs/heads/worktree-implementer-yt2qvp 9c98d27b31210115172f917ba0a86f6de105fe51 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yt2qvp
+refs/heads/worktree-implementer-yz146c 7818719364b34069e61b55873e84281f6a534be3 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yz146c
+refs/heads/worktree-implementer-yzps3q 58e861f39598c47c58e6682a405f3750d20187ff F:/Opencode Projects/oc-factory-whip.worktrees/implementer-yzps3q
+refs/heads/worktree-implementer-z11d5l 54abc8311d61570b10eac177a70e23e368c0d6dc 
+refs/heads/worktree-implementer-z1fbqf d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-z1fbqf
+refs/heads/worktree-implementer-z2wzqv b434101d094cf076d1f264fabba1d7954ae621ab F:/Opencode Projects/oc-factory-whip.worktrees/implementer-z2wzqv
+refs/heads/worktree-implementer-z86brc 78b2c6bd9047bcd8bd7aed5d84aa8162595233a5 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-z86brc
+refs/heads/worktree-implementer-zb5i55 d6bbd2dbf734b087740efe50a941e38c03ab3f6a F:/Opencode Projects/oc-factory-whip.worktrees/implementer-zb5i55
+refs/heads/worktree-implementer-zfs0j8 958f95bae062d44cf2b6bdcc2cd4c9e9dd38ffc6 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-zfs0j8
+refs/heads/worktree-implementer-zgxrm3 025b79a9b62a70a6daa6c0233cf97842b3059319 F:/Opencode Projects/oc-factory-whip.worktrees/implementer-zgxrm3
+refs/heads/worktree-implementer-znarj1 bb5141ff074d344eb0b3b3b5d5b80aa5c9b5062d F:/Opencode Projects/oc-factory-whip.worktrees/implementer-znarj1
+refs/heads/worktree-implementer-zx5u8m 0917515e5857a9756776f788382ef1ee5bc7e14d 
+refs/heads/worktree-t336 11ab76398dbb142abb23be4fb7c7849d2986ee4a 
+refs/heads/worktree-verifier-t1130 1741fa88d157bbd9af8e6776f8f0efad3a3e80f7 

@@ -51,3 +51,9 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). `http://127.0.0.1:8080`; ke
 ```
 
 Verify before deploy: `pwsh -NoProfile -File tools\module-layout-tests.ps1`, `pwsh -NoProfile -File tools\factory-modules.ps1 verify`, `pwsh -NoProfile -File tools\syntax-guard.ps1 -Root . -Recurse`.
+
+## .md write hygiene & advisory actionability (T1020/#992)
+
+- **Every `.md` write:** assess token delta. Keep always-loaded files lean; move history/rationale to on-demand docs. Run `context-budget-lint.ps1` / `rules-token-audit.ps1` after editing.
+- **Advisories => actionable:** any flag/warning becomes an issue+board task, a fix, or an explicit recorded `no-action + reason` (never silent). `rules-token-audit.ps1` records one durable open advisory per flag in the T1140 advisory ledger (`.harness/state/advisory-ledger.json`, deduped by tool + payload hash; exit 1 on flags preserved). Close via `advisory-ledger.ps1 -Verb resolve -Id <id> -ActionRef <issue-or-task>` or `-NoActionReason "<reason>"`; `advisory-action-guard.ps1` fails overdue open entries.
+- **Zero-token first:** prefer deterministic scripts/hooks/CI/lint/cron over prompt/LLM enforcement. CI preflight runs `context-budget-lint.ps1 -ChangedOnly -BaseRef <base>` on changed `*.md` (FAIL always-loaded breach, WARN on-demand). `.githooks/pre-push` is warn-only (install: `git config core.hooksPath .githooks`).

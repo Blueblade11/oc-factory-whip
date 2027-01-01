@@ -22,6 +22,7 @@ Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.
 | `token-spend-alert` | `aut_2b4f4abb4001qhcmGaXZvuvfrr` | `0 6 * * *` | `python tools/token-spend-alert.py --json --quiet` | *(new)* | [`token-efficiency.md`](token-efficiency.md) |
 | `daily-rules-token-audit` | `aut_2b507dd19001wRgJe81yTQz3om` | `0 9 * * *` | `tools/rules-token-audit.ps1` | *(new; replaces prompt automation `aut_2aac3e3d5001AD9EGAAu6z9Cgw`, paused/retired 2026-12-27)* | [`harness-token-hygiene.md`](harness-token-hygiene.md) |
 | `stale-open-pr-watchdog` *(pending registration)* | *(assigned on create)* | `0 7 * * *` | `tools/stale-open-pr-watchdog.ps1` | *(new)* | [`github-source-of-truth.md`](github-source-of-truth.md) |
+| `hung-worker-scan-report` *(pending registration)* | *(assigned on create)* | `*/15 * * * *` | `tools/hung-worker-scan-report.ps1` | *(new)* | [`hung-worker-scan-automation.md`](hung-worker-scan-automation.md) |
 
 Inspect live state with `tools.automation.list` (Code Mode) or
 `tools/migrate-scheduled-tasks-to-crons.ps1 -Audit`.
@@ -57,6 +58,13 @@ Inspect live state with `tools.automation.list` (Code Mode) or
 - `token-spend-alert` (T918 / #835) is registered as OpenCode shell cron
   `aut_2b4f4abb4001qhcmGaXZvuvfrr` (daily 06:00 UTC); see
   [`token-efficiency.md`](token-efficiency.md).
+- `hung-worker-scan-report` (T408 / #500) is a zero-token report-only
+  hung-worker scan every 15 minutes that appends JSON evidence under
+  `.harness/evidence/hung-worker-scan/`; no destructive actions. Pending
+  orchestrator registration (create shell cron, record the id here). Optional
+  legacy Windows Scheduled Task fallback via
+  `tools/hung-worker-scan-scheduler.ps1`; see
+  [`hung-worker-scan-automation.md`](hung-worker-scan-automation.md).
 
 ## Migrating the other machine
 

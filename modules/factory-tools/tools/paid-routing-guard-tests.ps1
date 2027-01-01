@@ -263,6 +263,12 @@ Assert 'T12 fallback restricted_paid_models mirrors shipped policy' ($null -ne $
 Assert 'T12 fallback budget_exempt_models mirrors shipped policy' ($null -ne $defaultPolicy -and (@($defaultPolicy.budget_exempt_models) -join ',') -eq (@($shippedExempt) -join ',')) "fallback=$(@($defaultPolicy.budget_exempt_models) -join ',') shipped=$($shippedExempt -join ',')"
 Assert 'T12 fallback carries the temporary vercel exemption and keeps commandcode-flash-fast restricted' ($null -ne $defaultPolicy -and -not (@($defaultPolicy.restricted_paid_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214') -and (@($defaultPolicy.restricted_paid_models) -contains 'commandcode/deepseek/deepseek-v4.1-flash-fast') -and (@($defaultPolicy.budget_exempt_models) -contains 'vercel/deepseek/deepseek-v4.1-flash-1214')) "fallback-restricted=$(@($defaultPolicy.restricted_paid_models) -join ',') fallback-exempt=$(@($defaultPolicy.budget_exempt_models) -join ',')"
 
+# --- T13: T1114 (#1097) hardening - no dead guard branch, no duplicated lock writer ---
+Assert 'T13 no dead sessionSpend branch in guard source' (-not ($guardText -match '\$sessionSpend\b'))
+$selectTextT13 = [System.IO.File]::ReadAllText($selectScript)
+Assert 'T13 selector uses shared ledger helper (no duplicated lock/drop writer)' (($selectTextT13 -match 'paid-spend-ledger-lib\.ps1') -and (-not ($selectTextT13 -match 'FileMode\]::OpenOrCreate')))
+Assert 'T13 guard lock-wait delegates to shared helper' (($guardText -match 'Invoke-PaidLedgerLocked') -and (-not ($guardText -match 'FileMode\]::OpenOrCreate')))
+
 # cleanup
 $env:OPENCODE_FACTORY_MODEL_CONFIG = $prevModelConfig
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

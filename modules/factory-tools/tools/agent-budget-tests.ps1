@@ -1,4 +1,5 @@
-﻿# Hermetic tests for tools/agent-budget.ps1
+﻿#Requires -Version 7.0
+# Hermetic tests for tools/agent-budget.ps1 (PowerShell 7 only, T402/#494)
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
@@ -24,7 +25,7 @@ $script:MockGateHold = New-MockGate -Verdict 'HOLD' -Reason 'host saturated' -Ex
 
 function Invoke-Budget {
     param([string[]]$A, [string]$GateScript = $script:MockGateGo)
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool) + $A
@@ -108,7 +109,7 @@ $sp = New-TempState
 $procs = @()
 for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
@@ -172,7 +173,7 @@ function Invoke-DefaultStatus {
     param([string]$ScriptPath)
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
-    $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+    $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -280,7 +281,7 @@ if ($Json) { [ordered]@{ verdict = 'GO'; reason = 'ok-mock' } | ConvertTo-Json -
 exit 0
 '@
 Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $goGate -Encoding UTF8
-$psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
+$psExe = 'pwsh'
 $spEngine = Join-Path $root 'state.json'
 $o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
 $proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
@@ -529,9 +530,9 @@ if (`$Json) { [ordered]@{ verdict='GO'; reason='argquote-ok'; reservationId='hr-
 exit 0
 "@
 Set-Content -LiteralPath $argGate -Value $argGateContent -Encoding UTF8
-# Drive the chain from a pwsh child via a config file so the test is hermetic on
-# a Windows PowerShell 5.1 test host too (5.1's own caller-side escaper would
-# otherwise mangle the quoted TaskJson before the child ever sees it).
+# Drive the chain from a pwsh child via a config file so the test does not depend
+# on the caller's native-argument escaper mangling the quoted TaskJson before the
+# child ever sees it (PS7-only, T402/#494).
 $argDriver = Join-Path $env:TEMP "ab-argquote-driver-$([guid]::NewGuid()).ps1"
 $argCfg = Join-Path $env:TEMP "ab-argquote-cfg-$([guid]::NewGuid()).json"
 $argRes = Join-Path $env:TEMP "ab-argquote-res-$([guid]::NewGuid()).json"
@@ -555,7 +556,7 @@ $sp = New-TempState
 @{ HarnessSrc = (Join-Path $PSScriptRoot '..\..\factory-core\engine\harness.ps1')
    BudgetScript = (Join-Path $PSScriptRoot '..\..\..\tools\agent-budget.ps1')
    StatePath = $sp; TaskJson = $argTaskJson; GatePath = $argGate; ResultPath = $argRes } | ConvertTo-Json | Set-Content -LiteralPath $argCfg -Encoding UTF8
-$argExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+$argExe = 'pwsh'
 & $argExe -NoProfile -ExecutionPolicy Bypass -File $argDriver -ConfigPath $argCfg
 $argDriverExit = $LASTEXITCODE
 $argResult = $null
@@ -570,6 +571,62 @@ Assert-True 'regression #1126 TaskJson with \" and \\ survives chain byte-for-by
 Assert-True 'regression #1126 gate parsed quoted phrase intact' ($null -ne $argParsed -and $argParsed.desc -eq '(1) "no cron/Task Scheduler" false')
 Assert-True 'regression #1126 gate parsed backslash path intact' ($null -ne $argParsed -and $argParsed.target -eq 'C:\Users\path')
 Remove-Item -LiteralPath $argGate,$argLog,$argDriver,$argCfg,$argRes,$sp -Force -ErrorAction SilentlyContinue
+
+# T1107 (#1083) / D-249: host-local worker cap (local=2, remote untouched)
+$sp = New-TempState
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l1','-TaskId','TL1','-StatePath',$sp,'-Locality','local')
+$l1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 local acquire 1 ok' ($r.Code -eq 0 -and $l1 -match '^slot-')
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l2','-TaskId','TL2','-StatePath',$sp,'-RequestedModel','basalt/qwen4-local')
+$l2 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 local acquire 2 ok (requested local model)' ($r.Code -eq 0 -and $l2 -match '^slot-')
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 third local acquire refused' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+# remote dispatch is NOT throttled by the local cap
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','r1','-TaskId','TR1','-StatePath',$sp,'-RequestedModel','vercel/deepseek/deepseek-v4.1-flash-1214')
+$r1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+Assert-True 'D249 remote acquire allowed while local cap full' ($r.Code -eq 0 -and $r1 -match '^slot-')
+$bs = Invoke-Budget @('-Status','-StatePath',$sp)
+$st = $bs.Out | ConvertFrom-Json
+$localSlots = @($st.slots | Where-Object { $_.locality -eq 'local' })
+$remoteSlots = @($st.slots | Where-Object { $_.locality -eq 'remote' })
+Assert-True 'D249 status telemetry maxLocal=2 localActiveCount=2 activeCount=3' ([int]$st.maxLocal -eq 2 -and [int]$st.localActiveCount -eq 2 -and [int]$st.activeCount -eq 3)
+Assert-True 'D249 slot locality recorded (2 local, 1 remote)' ($localSlots.Count -eq 2 -and $remoteSlots.Count -eq 1)
+# releasing a local slot frees local capacity; remote slot release does not
+$r = Invoke-Budget @('-Release','-Slot',$r1,'-StatePath',$sp)
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 releasing remote slot does not free local cap' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+$r = Invoke-Budget @('-Release','-Slot',$l1,'-StatePath',$sp)
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','l3','-TaskId','TL3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 releasing local slot frees local cap' ($r.Code -eq 0 -and ($r.Out -join ' ') -match 'slot-')
+
+# D249: model locality JSON classifies local and is capped
+$sp = New-TempState
+$locLocalFile = Join-Path $env:TEMP "ab-loc-local-$([guid]::NewGuid()).json"
+$locRemoteFile = Join-Path $env:TEMP "ab-loc-remote-$([guid]::NewGuid()).json"
+Set-Content -LiteralPath $locLocalFile -Value '{"selected_model":"basalt/qwen4-local"}' -Encoding UTF8
+Set-Content -LiteralPath $locRemoteFile -Value '{"selected_model":"vercel/deepseek/deepseek-v4.1-flash-1214"}' -Encoding UTF8
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m1','-TaskId','TM1','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+$m1 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m2','-TaskId','TM2','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+$m2 = ($r.Out | Where-Object { $_ -match '^slot-' } | Select-Object -First 1).ToString().Trim()
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m3','-TaskId','TM3','-StatePath',$sp,'-ModelLocalityJson',$locLocalFile)
+Assert-True 'D249 model-locality JSON local acquire capped at 2' ($m1 -match '^slot-' -and $m2 -match '^slot-' -and $r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
+# remote model-locality JSON stays allowed
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','m4','-TaskId','TM4','-StatePath',$sp,'-ModelLocalityJson',$locRemoteFile)
+Assert-True 'D249 remote model-locality JSON not throttled' ($r.Code -eq 0 -and ($r.Out -join ' ') -match 'slot-')
+Remove-Item -LiteralPath $locLocalFile,$locRemoteFile -Force -ErrorAction SilentlyContinue
+
+# D249: explicit -MaxLocal override (persisted cap honoured)
+$sp = New-TempState
+$ok3 = $true
+for ($i=0;$i -lt 3;$i++) {
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner',"x$i",'-TaskId',"TX$i",'-StatePath',$sp,'-Locality','local','-MaxLocal','3')
+    if ($r.Code -ne 0) { $ok3 = $false }
+}
+Assert-True 'D249 -MaxLocal 3 allows three local acquires' $ok3
+$r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','x3','-TaskId','TX3','-StatePath',$sp,'-Locality','local')
+Assert-True 'D249 persisted maxLocal=3 refuses fourth local acquire' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
 
 # cleanup mock gates
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue

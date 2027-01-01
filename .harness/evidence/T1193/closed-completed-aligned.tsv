@@ -1,0 +1,118 @@
+task	issue	gh_state	gh_reason	gh_closed_at	local_status	verdict	title
+D002	313	closed	completed	2026-12-21T05:30:02Z	Completed	aligned-no-action	Dashboard light mode + graphical upgrades (issue #313)
+I66F	66	closed	completed	2026-12-16T14:21:31Z	Completed	aligned-no-action	I66F: corrective - issue-map README input-forms wording (issue #66)
+T1024	996	closed	completed	2026-12-31T11:55:26Z	Completed	aligned-no-action	T1024: corrective T1020 - restore UTF-8 BOM on 3 new .ps1 + refresh manifest pins (issue 996)
+T1089	1065	closed	completed	2026-12-31T04:57:47Z	Completed	aligned-no-action	T1089: cooldown split-brain guard - reject/warn on explicit state-path override that differs from T991 canonical root; remove overrides from automations; test
+T1111	1087	closed	completed	2026-12-31T10:59:34Z	Completed	aligned-no-action	AST/CI forbidden-operation guard for Defender hard rule (D-239)
+T1129	1132	closed	completed	2026-12-31T04:08:46Z	Completed	aligned-no-action	Vercel paid-guard lift: commit + PR from post-#1130 main; restore on daily budget reset
+T1133	1140	closed	completed	2026-12-31T05:04:09Z	Completed	aligned-no-action	Shift-left: deterministic decision-ID citation guard
+T1134	1142	closed	completed	2026-12-31T10:31:34Z	Completed	aligned-no-action	T1098 corrective: reconcile model-schedule switcher pin, peak drift + collectors
+T1135	1138	closed	completed	2026-12-31T04:42:02Z	Completed	aligned-no-action	Vercel guard-lift restore helper + T1129 verifier nits
+T1136	1146	closed	completed	2026-12-31T09:33:49Z	Completed	aligned-no-action	Resolve syntax-guard S11 em-dash findings (backup/doctor/restore)
+T1140	1152	closed	completed	2026-12-31T10:14:12Z	Completed	aligned-no-action	Zero-token policy audit: land T1097/#985 + immutable registry + CI wiring + advisory bridge
+T218	299	closed	completed	2026-12-21T01:37:54Z	Completed	aligned-no-action	Cost #299: cut token consumption from auto-compaction + free-model thinking
+T336	277	closed	completed	2026-12-23T15:25:40Z	Completed	aligned-no-action	T336: remove hardcoded C:\Users\Blu defaults from shipped factory tools (#277 L4)
+T343	424	closed	completed	2026-12-25T04:15:08Z	Completed	aligned-no-action	T343: Bootstrap neutral inference parameters and profile-first rendering (#424)
+T348	429	closed	completed	2026-12-25T05:55:50Z	Completed	aligned-no-action	T348: Registry-driven worker-model selector with no host defaults (#429)
+T353	434	closed	completed	2026-12-24T01:59:48Z	Completed	aligned-no-action	T353: Boundary check generic identifier defaults, host rules from profile (#434)
+T358	439	closed	completed	2026-12-27T03:04:05Z	Completed	aligned-no-action	T358: Hermetic deployability proof with non-Basalt OpenAI-compatible stub (#439)
+T370	457	closed	completed	2026-12-23T06:39:50Z	Completed	aligned-no-action	T370: T365/SG-3 (#451 SG-3): Wire syntax-guard into harness.ps1 impl-done (#457)
+T389	479	closed	completed	2026-12-31T02:45:12Z	Completed	aligned-no-action	T389: T379/FQ-2 - Apply owner-approved reasoningEffort none to hy4-flash (#479)
+T397	489	closed	completed	2026-12-24T04:37:12Z	Completed	aligned-no-action	T397: T395-A: docs/prereq policy flip to PowerShell 7-only (drop PS5.1 prereq) (#489)
+T399	491	closed	completed	2026-12-24T15:45:22Z	Completed	aligned-no-action	T399: T395-C: ops/docs migrate scheduled task registrations from powershell.exe to pwsh (#491)
+T403	495	closed	completed	2026-12-23T19:02:36Z	Completed	aligned-no-action	T403: T396/FQ-1: report-only hung-worker-scanner CLI (board+budget correlation) (#495)
+T404	496	closed	completed	2026-12-23T19:56:45Z	Completed	aligned-no-action	T404: T396/FQ-2: hermetic tests for hung-worker-scanner (#496)
+T407	499	closed	completed	2026-12-31T10:41:05Z	Completed	aligned-no-action	T407: T396/FQ-5: wire scanner into orchestrator/auto-dispatcher preflight (report-only) (#499)
+T411	518	closed	completed	2026-12-23T19:31:32Z	Completed	aligned-no-action	T411: T410-1: Sync shipped config/AGENTS.md to canonical live AGENTS (restore hard rules 6-9 incl Defender) (#518)
+T412	519	closed	completed	2026-12-23T19:48:25Z	Completed	aligned-no-action	T412: T410-2: Compact repo agents/orchestrator.md to pointerized role file (~650-850 tok) (#519)
+T413	520	closed	completed	2026-12-31T10:27:25Z	Completed	aligned-no-action	T413: T410-3: Align repo agent role files (implementer/verifier/documenter/time-routed) to lean canonical form (#520)
+T414	521	closed	completed	2026-12-23T21:32:24Z	Completed	aligned-no-action	T414: T410-4: Add D-238 deterministic gate exception pointer to canonical AGENTS (#521)
+T415	522	closed	completed	2026-12-23T19:49:09Z	Completed	aligned-no-action	T415: T410-5: Add credential-safe diagnostics invariant to canonical AGENTS (#522)
+T416	523	closed	completed	2026-12-24T03:59:39Z	Completed	aligned-no-action	T416: T410-6: Retire bounded-delegation agent files (vice, qwen35-worker) after ref check + owner decision (#523)
+T417	524	closed	completed	2026-12-23T21:16:25Z	Completed	aligned-no-action	T417: T410-7: Establish single canonical source/sync rule for agent definitions (repo vs user-config) (#524)
+T418	525	closed	completed	2026-12-23T19:57:14Z	Completed	aligned-no-action	T418: T410-8: Audit closure - confirm explore.md/plan.md/modules AGENTS intentional absence (#525)
+T434	534	closed	completed	2026-12-23T15:28:40Z	Completed	aligned-no-action	T434: T431/R4: Backfill projects.json oneOff flags for registered local projects (#534)
+T435	535	closed	completed	2026-12-23T15:28:04Z	Completed	aligned-no-action	T435: T431/R5: Document one-off issue/board preflight rule in AGENTS/workflow (#535)
+T438	538	closed	completed	2026-12-23T15:49:14Z	Completed	aligned-no-action	T438: Tune harness defaults for deterministic-testing workflows: effort tiers, grammar, seed (#538)
+T446	540	closed	completed	2026-12-25T04:53:03Z	Completed	aligned-no-action	Enforce dispatch gate at agent-budget acquisition chokepoint (fail-closed)
+T447	541	closed	completed	2026-12-24T01:45:54Z	Completed	aligned-no-action	Dispatch gate: memory-pressure HOLD inputs + sustained-load term (freeze fix)
+T449	558	closed	completed	2026-12-25T02:19:29Z	Completed	aligned-no-action	Harness init/add: auto-create + validate GitHub issues at task intake (#558)
+T450	560	closed	completed	2026-12-23T19:53:33Z	Completed	aligned-no-action	E1: Config - Explicit qwen4-local effort/sampling variants in host config (#560)
+T452	562	closed	completed	2026-12-23T19:43:00Z	Completed	aligned-no-action	E3: Benchmark - Structured-output (grammar) support in reasoning benchmark runner (#562)
+T456	574	closed	completed	2026-12-24T04:01:22Z	Completed	aligned-no-action	Harness: add journalled reassign verb for mis-claimed -Agent identity (#574)
+T459	573	closed	completed	2026-12-25T04:02:32Z	Completed	aligned-no-action	Wire deterministic FIFO dispatch queue into orchestrator loop (auto-enqueue on HOLD, auto-drain on GO)
+T460	581	closed	completed	2026-12-25T14:28:25Z	Completed	aligned-no-action	Investigate harness CPU overhead and lightweight runtime options (report-only)
+T461	505	closed	completed	2026-12-24T16:09:42Z	Completed	aligned-no-action	Investigate per-project container isolation for AI agents (report-only)
+T462	587	closed	completed	2026-12-24T16:12:17Z	Completed	aligned-no-action	Recover lost tools/syntax-guard.ps1 to main (T368 SG-1 lost landing)
+T463	588	closed	completed	2026-12-24T03:11:44Z	Completed	aligned-no-action	Model routing: purge savant from free rotation + registry audit vs opencode-go docs
+T464	589	closed	completed	2026-12-24T07:04:00Z	Completed	aligned-no-action	Dispatch pipeline detection gaps: pin validation, worktree guard, board reconciliation
+T493	624	closed	completed	2026-12-31T12:10:35Z	Completed	aligned-no-action	T493: CPU P4: evaluate background sampler for gate probes (conditional on A+B+C)
+T496	627	closed	completed	2026-12-25T06:11:16Z	Completed	aligned-no-action	Orchestrator image vision gap: attachments not viewable by text-only resident model
+T498	629	closed	completed	2026-12-24T14:57:45Z	Completed	aligned-no-action	T498: comparison dashboard offer skill
+T499	642	closed	completed	2026-12-24T13:51:34Z	Completed	aligned-no-action	T499: gate-off turbo toggle + skill for overnight dispatch (issue #642)
+T500	645	closed	completed	2026-12-24T16:03:39Z	Completed	aligned-no-action	T500: single-session project-board ownership lease (issue #645)
+T501	646	closed	completed	2026-12-25T05:15:30Z	Completed	aligned-no-action	T501: guard OpenCode default model drift (#646)
+T511	667	closed	completed	2026-12-25T19:44:55Z	Completed	aligned-no-action	T511: Phase 1 - Deterministic context reduction (issue #667, epic #658)
+T523	682	closed	completed	2026-12-27T01:04:43Z	Completed	aligned-no-action	Daily cron: harness-rules token-cost audit (issue #681)
+T546	722	closed	completed	2026-12-25T18:26:25Z	Completed	aligned-no-action	Manifest SHA256 refresh + drift guard (issue #722, T503 verifier finding)
+T547	513	closed	completed	2026-12-26T12:19:00Z	Completed	aligned-no-action	D-224 enforcement 2/3: swap-model call path on 429 (issue #513, T409 split)
+T549	513	closed	completed	2026-12-26T12:19:00Z	Completed	aligned-no-action	D-224 enforcement 1/3: in-session 429 detection (issue #513, T409 split)
+T551	724	closed	completed	2026-12-25T19:41:31Z	Completed	aligned-no-action	Refresh doctor selftest README assertion pin + drift regression test (pin-drift issue, see below)
+T552	725	closed	completed	2026-12-25T21:24:11Z	Completed	aligned-no-action	Issue-map hygiene: apply task-ID mappings to 46 open issues (see issue below)
+T553	726	closed	completed	2026-12-26T02:46:13Z	Completed	aligned-no-action	Prove Class B suites hermetic on bare runner + de-quarantine (issue placeholder)
+T554	729	closed	completed	2026-12-25T19:21:43Z	Completed	aligned-no-action	T554: turbo-state-hygiene-tests.ps1 runner-hermetic fix (issue #729, blocks PR #719)
+T555	730	closed	completed	2026-12-25T18:39:56Z	Completed	aligned-no-action	Hermeticize turbo-state-hygiene-tests saturation simulation (issue placeholder)
+T558	743	closed	completed	2026-12-26T05:46:56Z	Completed	aligned-no-action	T558: #741 Phase 1 - coupling & gap inventory + Oscar responsibility/inference footprint map
+T559	744	closed	completed	2026-12-26T11:28:47Z	Completed	aligned-no-action	T559: #741 Phase 1 - contracts & boundaries design (harness adapter, inference/capability schema, role + envelope/result contracts)
+T560	745	closed	completed	2026-12-26T02:58:53Z	Completed	aligned-no-action	T560: #741 Phase 1 - Oscar 196K+ usable-context benchmark: candidate shortlist, methodology, resource profile, migration plan
+T561	746	closed	completed	2026-12-26T11:53:23Z	Completed	aligned-no-action	T561: #741 Phase 1 - architecture & migration proposal synthesis (phase 2-5 plan + acceptance mapping)
+T563	674	closed	completed	2026-12-26T10:29:13Z	Completed	aligned-no-action	Shift-left R4: per-suite state-root isolation for concurrent verifiers (issue #674)
+T564	727	closed	completed	2026-12-26T11:45:08Z	Completed	aligned-no-action	Harness engine: post-Verified impl-done repair gap - merge-admission hard-reject without handoff (issue #727)
+T565	731	closed	completed	2026-12-26T12:36:55Z	Completed	aligned-no-action	Harness engine: acceptance-criteria-to-artifact checklist at impl-done (issue #731)
+T566	735	closed	completed	2026-12-26T14:30:22Z	Completed	aligned-no-action	Harness engine: block pre-existing/flake/contention-suspect failures from counting as regressions (issue #735)
+T567	739	closed	completed	2026-12-27T02:09:33Z	Completed	aligned-no-action	Bounded report rendering only in orchestration shim (T511 follow-up, issue #739)
+T569	748	closed	completed	2026-12-27T06:39:32Z	Completed	aligned-no-action	T569: Shift-left: enforce T500 owner lease by default (auto-acquire/heartbeat from OPENCODE_SESSION_ID, no-owner gate verdict, orchestrator preflight)
+T571	750	closed	completed	2026-12-26T02:29:51Z	Completed	aligned-no-action	T571: #747 Phase 2 - diff-inspection benchmark protocol + mechanical compliance scorer (#750)
+T572	751	closed	completed	2026-12-26T06:10:43Z	Completed	aligned-no-action	T572: #747 Phase 3 - run primary diff-inspection experiment across economical tiers + results (#751)
+T573	752	closed	completed	2026-12-26T13:07:51Z	Completed	aligned-no-action	T573: #747 Phase 4 - broader instruction-effectiveness benchmark (candidate rules) (#752)
+T577	760	closed	completed	2026-12-27T01:30:03Z	Completed	aligned-no-action	T577: T571 follow-up - instruction-bench scorer/capture defects (cache-token shape, pathspec parsing, tool status) (#760)
+T583	771	closed	completed	2026-12-26T16:54:33Z	Completed	aligned-no-action	T345 recovery: land host-profile pack branch origin/feat-T345-host-profile-pack (T345 Completed but never merged; main still deploys legacy-basalt.json)
+T592	788	closed	completed	2026-12-26T05:53:44Z	Completed	aligned-no-action	CI flake fix: always create changed-paths.txt on empty diff (#788)
+T594	794	closed	completed	2026-12-26T20:45:25Z	Completed	aligned-no-action	T571 scorer defect: Get-DiffInspectionPathspecs mis-parses `git status --short; git diff` (splits on --short) -> 36/36 false PARTIAL_DIFF; fix + re-score retained T572 exports without re-running trials
+T595	799	closed	completed	2026-12-26T10:58:33Z	Completed	aligned-no-action	Engine: next/list -Json corrupted when HARNESS_GH_AUTHORITATIVE=1; make engine suite hermetic (#799)
+T901	802	closed	completed	2026-12-27T05:49:11Z	Completed	aligned-no-action	Owner change: reroute hy4-flash defaults/settings to commandcode/z-ai/glm-5.3-flash - finish, test, commit via PR
+T903	812	closed	completed	2026-12-26T14:44:36Z	Completed	aligned-no-action	Config+selector routing: Perry vercel deepseek pin, off-peak commandcode deepseek fallback, AGENTS.md sync
+T907	825	closed	completed	2026-12-27T00:50:58Z	Completed	aligned-no-action	Engine v2.2.8: fix Resolve-TaskIssueNumber OrderedHashtable read (issue-backed complete refused, #825)
+T908	826	closed	completed	2026-12-26T15:47:46Z	Completed	aligned-no-action	Extend model schedule to orchestrator/build/implementer pins + sync factory-live switcher copy
+T909	795	closed	completed	2026-12-26T15:27:21Z	Completed	aligned-no-action	Zero-token dispatch-gate watcher (T909, T013/#795 item 2) - tools/dispatch-gate-watch.ps1
+T910	828	closed	completed	2026-12-26T21:46:47Z	Completed	aligned-no-action	Automate repo->factory-live sync for model-schedule/deepseek-gate tools
+T911	829	closed	completed	2026-12-26T20:49:50Z	Completed	aligned-no-action	Perry fallback watcher not scheduled (#829)
+T912	830	closed	completed	2026-12-26T21:04:50Z	Completed	aligned-no-action	Top-level model pin not schedule-managed (#830)
+T913	831	closed	completed	2026-12-26T21:04:32Z	Completed	aligned-no-action	Dispatcher bypassed selector: T569 implementer spawned glm post-policy (#831)
+T914	827	closed	completed	2026-12-26T21:49:25Z	Completed	aligned-no-action	Rewrite stale docs/model-time-routing.md (#827)
+T915	832	closed	completed	2026-12-26T21:46:36Z	Completed	aligned-no-action	Reasoning-effort policy: low/none defaults for all models and dispatch chains (owner directive 2026-12-26)
+T918	835	closed	completed	2026-12-27T00:38:38Z	Completed	aligned-no-action	Token budget: paid-context cap + compaction buffer tuning + tool-output caps (T916 audit R1/R3)
+T920	837	closed	completed	2026-12-28T03:41:54Z	Completed	aligned-no-action	Paid routing guard + daily spend watchdog (T916 audit R4)
+T925	847	closed	completed	2026-12-27T04:26:19Z	Completed	aligned-no-action	Guard: Completed requires merge proof (no Completed-with-open-PR) + stale open-PR watchdog
+T927	850	closed	completed	2026-12-27T03:30:29Z	Completed	aligned-no-action	PII scrub: genericize personal email/paths/hostnames in public oc-factory-whip
+T928	855	closed	completed	2026-12-27T06:48:16Z	Completed	aligned-no-action	Root-cause: stale OpenCode process-tree/pty-host accumulation blocks dispatch gate (session lifecycle + reaper)
+T929	856	closed	completed	2026-12-27T06:57:20Z	Completed	aligned-no-action	Cron registry id backfill: token-spend-alert + daily-rules-token-audit registered automation ids; docs status active
+T932	859	closed	completed	2026-12-27T07:48:44Z	Completed	aligned-no-action	Harden dispatch model-string validation + clean corrupted session (vercel pin follow-up)
+T938	868	closed	completed	2026-12-27T07:26:12Z	Completed	aligned-no-action	T937 follow-up: fix context-cap arithmetic (input=163616=context-output) + drift-check input+output<=context + doc note
+T939	857	closed	completed	2026-12-27T09:21:11Z	Completed	aligned-no-action	T931: T930 corrective - fix /api/architecture parsing bugs, drift panel, README
+T941	872	closed	completed	2026-12-27T09:21:12Z	Completed	aligned-no-action	T941: T939 corrective - revert doctor.ps1 comment (CI non-ASCII guard) + manifest hash
+T943	878	closed	completed	2026-12-27T07:18:14Z	Completed	aligned-no-action	T933 corrective: fix remaining agent-path citations + complete 861 capability matrix (Deliverable 1)
+T944	881	closed	completed	2026-12-27T03:57:40Z	Completed	aligned-no-action	Docs: compact 3 pre-existing docs-linter failures to unblock merge-readiness
+T946	873	closed	completed	2026-12-27T05:12:21Z	Completed	aligned-no-action	Implement Get-DispatchTaskWeight classifier (task metadata + model locality -> weight class, fail closed) (#873)
+T947	874	closed	completed	2026-12-27T06:07:07Z	Completed	aligned-no-action	Class-aware dispatch gate: light/remote bypass, heavy headroom + reservations, class-scoped cooldowns (#874)
+T948	875	closed	completed	2026-12-27T10:29:49Z	Completed	aligned-no-action	Wire per-ticket weight admission into auto-dispatch + agent-budget/harness slot acquisition (#875)
+T949	876	closed	completed	2026-12-27T04:28:22Z	Completed	aligned-no-action	Supersede D-234/D-236/D-238 gate exemptions + document weight-predicted dynamic parallelism decision (#876)
+T951	887	closed	completed	2026-12-27T07:18:15Z	Completed	aligned-no-action	T943 corrective: trim 861 capability matrix under context-budget doc cap
+T952	888	closed	completed	2026-12-27T04:44:57Z	Completed	aligned-no-action	Remove commandcode/z-ai/glm-5.3-flash model pins and references (too expensive)
+T953	890	closed	completed	2026-12-27T04:04:48Z	Completed	aligned-no-action	Set basalt/qwen4-local as depth-1 dispatch lead (saturate local 6-slot server)
+T956	895	closed	completed	2026-12-27T10:48:25Z	Completed	aligned-no-action	T774 GPU-exclusivity pre-dispatch check docs + task-brief rule 7 (PR #901)
+T960	908	closed	completed	2026-12-27T18:20:02Z	Completed	aligned-no-action	persona(orchestrator): add owner-addressing rule to agent definition
+T962	914	closed	completed	2026-12-28T02:35:03Z	Completed	aligned-no-action	Model-config UX: human-facing config CLI verbs + /model-config command
+T968	927	closed	completed	2026-12-29T15:15:16Z	Completed	aligned-no-action	Quarantine commandcode/stealth/crux-alpha:free from worker dispatch (subagent output-token truncation, zero edits landed)
+T974	939	closed	completed	2026-12-29T11:41:00Z	Completed	aligned-no-action	new-game-project opencode.json: add default_agent orchestrator + missing global agents (TUI send fell back to build)
+T976	940	closed	completed	2026-12-31T10:21:53Z	Completed	aligned-no-action	CI hardening: concurrency, SHA-pinned actions, job timeouts, least-privilege permissions

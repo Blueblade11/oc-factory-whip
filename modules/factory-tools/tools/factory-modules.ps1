@@ -26,15 +26,13 @@
 # Compatibility: Windows PowerShell 5.1 and PowerShell 7 (no ternary, no ??,
 # no -AsHashtable, no GetRelativePath).
 
-[CmdletBinding()]
-param(
-    [Parameter(Position = 0)]
-    [string]$Command = 'list',
-    [string]$ModulesRoot,
-    [switch]$Json,
-    [switch]$RefreshManifest,
-    [switch]$CheckConvention
-)
+# T1165 / issue #1307: this script deliberately has NO top-level param() block.
+# Dot-sourcing (". path\factory-modules.ps1") executes a top-level param block in
+# the CALLER's scope, clobbering caller variables case-insensitively ($json,
+# $command, ...) and leaving SwitchParameter/string landmines behind. CLI
+# arguments are therefore bound inside Invoke-FactoryModulesCli (direct-invocation
+# branch at the bottom), where the param block binds in the function's own scope
+# and can never leak into a dot-sourcing caller.
 
 $ErrorActionPreference = 'Stop'
 
@@ -256,7 +254,7 @@ function Invoke-FactoryModuleVerify {
     #   Modules : @(module objects from Get-FactoryModules)
     # Checks: valid JSON, required fields, kind/schema/install, DAG (requires exist,
     # ranges parse + satisfy, no cycle), files[].src exists + sha256 matches,
-    # dest mapping + no traversal, duplicate names/dests, optional expected set.
+    # dest mapping + no traversal, duplicate names/dests/src ownership, optional expected set.
     param(
         [string]$ModulesRoot,
         [string[]]$ExpectedModules
@@ -361,6 +359,19 @@ function Invoke-FactoryModuleVerify {
             $key = $normDest.ToLowerInvariant()
             if ($destSeen.ContainsKey($key)) { $errors += "duplicate dest '$normDest' (modules '$($destSeen[$key])' and '$($m.Name)')" }
             else { $destSeen[$key] = $m.Name }
+        }
+    }
+
+    # canonical single-ownership: one managed source file may be claimed by one
+    # manifest entry only (no two dests or modules sharing a canonical source).
+    $srcSeen = @{}
+    foreach ($m in $modules) {
+        foreach ($f in $m.Files) {
+            $srcRel = [string]$f.src
+            if ([string]::IsNullOrWhiteSpace($srcRel)) { continue }
+            $fullSrc = [System.IO.Path]::GetFullPath((Join-Path $m.Root $srcRel)).ToLowerInvariant()
+            if ($srcSeen.ContainsKey($fullSrc)) { $errors += "duplicate src '$srcRel' (canonical source claimed by modules '$($srcSeen[$fullSrc])' and '$($m.Name)')" }
+            else { $srcSeen[$fullSrc] = $m.Name }
         }
     }
 
@@ -700,8 +711,22 @@ function Invoke-FactoryModuleRefreshManifest {
 }
 
 # ---------------------------------------------------------------- CLI
+#
+# Direct invocation only. CLI arguments bind inside this function's param block
+# (function scope, never the dot-sourcing caller's scope - see T1165 note at the
+# top of this file). The identical CLI contract is preserved: positional Command
+# (default 'list'), -ModulesRoot <path>, -Json, -RefreshManifest, -CheckConvention.
 
-if ($MyInvocation.InvocationName -ne '.') {
+function Invoke-FactoryModulesCli {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Command = 'list',
+        [string]$ModulesRoot,
+        [switch]$Json,
+        [switch]$RefreshManifest,
+        [switch]$CheckConvention
+    )
     try {
         if (-not $ModulesRoot) { $ModulesRoot = Join-Path (Resolve-FactoryDefaultRoot) 'modules' }
         $effectiveCommand = $Command.ToLowerInvariant()
@@ -792,4 +817,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         Write-FactoryModuleError $_.Exception.Message
         exit 2
     }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    Invoke-FactoryModulesCli @args
 }

@@ -24,6 +24,16 @@ $throttle = Join-Path $PSScriptRoot 'dispatch-throttle.ps1'
 $gate = Join-Path $PSScriptRoot 'dispatch-gate.ps1'
 if (-not (Test-Path -LiteralPath $throttle)) { Write-Error "missing $throttle"; exit 2 }
 if (-not (Test-Path -LiteralPath $gate)) { Write-Error "missing $gate"; exit 2 }
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repoRoot 'tests\fixtures\host-adapter.ps1')
+$hostAdapter = Get-HostTestAdapter -RepoRoot $repoRoot
+$remoteModel = [string]$hostAdapter.models.managedMid
+$localModel = [string]$hostAdapter.models.localGpuAlt
+$localModelSmall = [string]$hostAdapter.models.localGpu
+$freeModel = [string]$hostAdapter.models.remoteFree
+$residentModel = [string]$hostAdapter.models.resident
+$residentProvider = [string]$hostAdapter.providers.resident
+$localGpuProvider = [string]$hostAdapter.providers.localGpu
 . $throttle
 
 $hostExe = (Get-Process -Id $PID).Path
@@ -38,6 +48,16 @@ function Assert {
 
 $work = Join-Path $env:TEMP ('dispatch-gate-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+# T1160 (#665): hermetic home. The agent-pin override guard (D-254) resolves a
+# DEFAULT config at <home>/.config/opencode/opencode.json when the caller passes
+# no -AgentPinConfigPath; on a host with a local-model pin that hard-BLOCKS every
+# gate CLI call. Point USERPROFILE at an empty temp home so the default config is
+# absent -> "no agents => no pins => PASS" regardless of host pins (env restored
+# in the finally block).
+$prevUserProfile = $env:USERPROFILE
+$fakeHome = Join-Path $work 'fake-home'
+New-Item -ItemType Directory -Force -Path $fakeHome | Out-Null
+$env:USERPROFILE = $fakeHome
 # Hermetic turbo-OFF fixture: CLI invocations must never inherit the repo-committed
 # or host-runtime tools/dispatch-turbo.json (T499 / #642).
 $turboOff = Join-Path $work 'dispatch-turbo-off.json'
@@ -577,7 +597,7 @@ try {
     Write-Host 'L. 2026-12-23 evidence replay fixture (T447 / #541)'
     # Live evidence: gate GO at cpu=71% (cutoff 75), 102 wave threads / 28
     # logical CPUs, 6GB free of 32GB, Pages Input/sec ~2283, Memory Compression
-    # 1.37GB, basalt.exe 10.7GB. Replayed exactly; must HOLD now.
+    # 1.37GB, resident-model process 10.7GB. Replayed exactly; must HOLD now.
     $evidenceThrash = Join-Path $work 'snapshot-2026-12-23-thrash.json'
     $evidenceObj = [ordered]@{
         at                  = $now
@@ -591,7 +611,7 @@ try {
         memoryCompressionMB = 1400
         baselinePids        = @(4, 100, 200)
         waveProcesses       = @(
-            [ordered]@{ ProcessId = 4242; Name = 'basalt.exe'; ThreadCount = 67; MB = 10960 },
+            [ordered]@{ ProcessId = 4242; Name = ($residentProvider + '.exe'); ThreadCount = 67; MB = 10960 },
             [ordered]@{ ProcessId = 5555; Name = 'Memory Compression'; ThreadCount = 20; MB = 1400 },
             [ordered]@{ ProcessId = 6666; Name = 'pwsh'; ThreadCount = 15; MB = 210 }
         )
@@ -717,8 +737,8 @@ try {
 
     # ========================================================================
     Write-Host 'O. T946 / #873 Get-DispatchTaskWeight classifier (pure, fail closed)'
-    $remoteSel = [ordered]@{ selected_model = 'commandcode/z-ai/glm-5.3-flash'; selected_category = 'free' }
-    $localSel = [ordered]@{ selected_model = 'llama-local/qwen3.5-9b'; selected_category = 'local' }
+    $remoteSel = [ordered]@{ selected_model = $remoteModel; selected_category = 'free' }
+    $localSel = [ordered]@{ selected_model = $localModel; selected_category = 'local' }
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'explore'; verify = @(1, 6); files = @() }) -ModelLocality $remoteSel
     Assert 'O1 read-only explore role -> light' ($w.class -eq 'light' -and (-not $w.localModel) -and (-not $w.gpuLocal) -and $w.predictedCpuThreads -eq 2 -and $w.predictedRamMB -gt 0 -and $w.source) "class=$($w.class) src=$($w.source)"
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'plan' })
@@ -738,8 +758,8 @@ try {
     Assert 'O8 serve taskKind -> heavy / serve profile' ($w.class -eq 'heavy' -and $w.predictedCpuThreads -eq 12 -and $w.predictedRamMB -eq 512) "class=$($w.class) threads=$($w.predictedCpuThreads) ram=$($w.predictedRamMB)"
     $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $localSel
     Assert 'O9 local GPU model -> heavy, localModel/gpuLocal true' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal -and $w.predictedRamMB -ge 12288) "class=$($w.class) local=$($w.localModel) gpu=$($w.gpuLocal) ram=$($w.predictedRamMB)"
-    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel 'basalt/qwen4-local' -SelectedCategory 'local'
-    Assert 'O10 basalt local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
+    $w = Get-DispatchTaskWeight -Task $codingTask -SelectedModel $residentModel -SelectedCategory 'local'
+    Assert 'O10 resident local model token -> heavy' ($w.class -eq 'heavy' -and $w.localModel -and $w.gpuLocal) "class=$($w.class)"
     $w = Get-DispatchTaskWeight
     Assert 'O11 missing metadata/model -> fail closed standard (not light)' ($w.class -eq 'standard' -and $w.source -match 'fail-closed') "class=$($w.class) src=$($w.source)"
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'mystery-role'; verify = @(1, 6) }) -ModelLocality $remoteSel
@@ -753,16 +773,16 @@ try {
     $w = Get-DispatchTaskWeight -Task ([ordered]@{ agent = 'implementer'; verify = @(1, 2, 6); childKind = 'light' }) -ModelLocality $localSel
     Assert 'O16 caller childKind light cannot downgrade local model' ($w.class -eq 'heavy' -and (-not (Get-Command Get-DispatchTaskWeight).Parameters.ContainsKey('ChildKind'))) "class=$($w.class)"
     $probeSel = [ordered]@{
-        selected_model    = 'opencode-go/hy4-flash'
+        selected_model    = $freeModel
         selected_category = 'free'
-        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @('llama-local/qwen3.5-9b'); reason = 'resident_conflict: llama-local/qwen3.5-9b excluded' }
+        resident_conflict = [ordered]@{ checked = $true; endpoint = 'http://127.0.0.1:8080'; loaded_models = @(); gpu_local_opt_in = $false; excluded = @($localModel); reason = ('resident_conflict: {0} excluded' -f $localModel) }
     }
     $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $probeSel
     Assert 'O17 remote selection with excluded-local probe stays light (no false heavy)' ($w.class -eq 'light' -and (-not $w.localModel)) "class=$($w.class) src=$($w.source)"
-    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'opencode-go/hy4-flash'; selected_category = 'free' }) -ResidentConflict $true
+    $w = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = $freeModel; selected_category = 'free' }) -ResidentConflict $true
     Assert 'O18 explicit resident_conflict signal -> heavy' ($w.class -eq 'heavy' -and $w.localModel) "class=$($w.class)"
     $wRemote = Get-DispatchTaskWeight -Task $codingTask -ModelLocality $remoteSel
-    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = 'llama-local/qwen3.5-4b'; selected_category = 'local'; swapped_from = 'commandcode/z-ai/glm-5.3-flash' })
+    $wLocal = Get-DispatchTaskWeight -Task $codingTask -ModelLocality ([ordered]@{ selected_model = $localModelSmall; selected_category = 'local'; swapped_from = $remoteModel })
     Assert 'O19 429 remote->local swap reclassifies light -> heavy' ($wRemote.class -eq 'light' -and $wLocal.class -eq 'heavy' -and $wLocal.localModel -and $wLocal.gpuLocal) "remote=$($wRemote.class) local=$($wLocal.class)"
 
     # ========================================================================
@@ -848,7 +868,7 @@ try {
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'P9 CLI light extreme CPU 96 -> exit 2 HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'light') "exit=$code verdict=$($j.verdict)"
     $taskJson = '{"agent":"implementer","verify":[1,2,6],"files":["src/app.py"]}'
-    $locJson = '{"selected_model":"commandcode/z-ai/glm-5.3-flash","selected_category":"free"}'
+    $locJson = ('{"selected_model":"' + $remoteModel + '","selected_category":"free"}')
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 8 -LogicalCpus 28 -TaskJson $taskJson -ModelLocalityJson $locJson -StatePath (New-StatePath 't947-cli-remote') -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'P10 CLI remote-model coding -> light GO delay 1' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1) "exit=$code class=$($j.taskClass) reason=$($j.reason)"
@@ -859,6 +879,10 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -Agent implementer -Verify 3 -Files src/app.py -StatePath $spH -Now (Get-ClockSec 1) -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'Q15 second heavy dispatch held on reservation headroom (24 + 24 > 32)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -match 'headroom 32' -and $j.activeHeavyThreads -eq 24) "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    $fixture = Join-Path $work 't947-resident-loaded.json'
+    [System.IO.File]::WriteAllText($fixture, ('{"data":[{"id":"' + $residentModel + '","status":{"value":"loaded"}}]}'), (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -RequestedModel $localModelSmall -RequestedProvider $localGpuProvider -BasaltModelsFixturePath $fixture -Agent implementer -Verify 3 -StatePath (New-StatePath 't947-gpu') -Now $now -Json 2>&1 | Out-String
+
     $fixture = Join-Path $work 't947-basalt-loaded.json'
     [System.IO.File]::WriteAllText($fixture, '{"data":[{"id":"basalt/qwen4-local","status":{"value":"loaded"}}]}', (New-Object System.Text.UTF8Encoding($false)))
     # T1116/#1099: hermetic configured-provider fixture so the model-ref BLOCK
@@ -915,10 +939,79 @@ try {
     $d = Invoke-DispatchThrottleDecision -CpuPercent 10 -WaveProcs 1 -WaveThreads 10 -LogicalCpus 16 -TaskWeight $wHeavy12 -StatePath $spR -Now $now -LockTimeoutMs 60
     Remove-Item -LiteralPath "$spR.lock" -Force -ErrorAction SilentlyContinue
     Assert 'R9 lock timeout fails closed to HOLD with no write' ($d.Verdict -eq 'HOLD' -and $d.Reason -match 'lock unavailable' -and (-not (Test-Path -LiteralPath $spR))) "verdict=$($d.Verdict) reason=$($d.Reason)"
+
+    # ========================================================================
+    Write-Host 'S. T1176 remote-wave admission (remote/vercel-routed lightweight waves)'
+    $rwGuard = Join-Path $env:TEMP 'no-such-guard.ps1'
+    $rwFastGate = Join-Path $PSScriptRoot 'dispatch-gate-fast.ps1'
+    $rwVercel = '{"selected_model":"vercel/deepseek/deepseek-v4.1-flash-1214"}'
+    $rwStdTask = '{"agent":"implementer","files":["src/app.py"]}'
+    # S1: -RemoteWave + vercel evidence + standard (metadata lacks verify) -> light GO, fast preset.
+    $spS1 = New-StatePath 't1176-remote'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 20 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath $spS1 -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S1 CLI -RemoteWave vercel-routed standard metadata -> light GO delay 1, fast-preset thresholds' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWave -eq $true -and $j.remoteWaveApplied -eq $true -and $j.thresholds.maxLoadPercent -eq 95 -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.staggerSec -eq 2 -and $j.thresholds.holdDelaySec -eq 8 -and $j.thresholds.rampWindowSec -eq 45 -and $j.thresholds.rampCpuDelta -eq 25 -and $j.thresholds.rampThreadsDelta -eq 40) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+    $stS1 = Get-State $spS1
+    Assert 'S2 remote-wave light GO records no heavy lease and no reservation' (@($stS1.leases).Count -eq 0 -and @($stS1.reservations).Count -eq 0) "leases=$(@($stS1.leases).Count) res=$(@($stS1.reservations).Count)"
+    # S3: control - identical inputs WITHOUT -RemoteWave stay on legacy standard safety.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 20 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -StatePath (New-StatePath 't1176-control') -Now $now -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S3 control: same inputs without -RemoteWave -> standard HOLD at MaxWaveProcs 6' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'standard' -and $j.remoteWave -eq $false -and $j.remoteWaveApplied -eq $false -and $j.reason -match '20 new heavy process trees >= threshold 6') "exit=$code verdict=$($j.verdict) class=$($j.taskClass) reason=$($j.reason)"
+    # S4: 40-way fan-out via -SelectedModel evidence at CPU 80 (above legacy 75, below fast 95).
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-40way') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S4 CLI -RemoteWave 40-way fan-out at CPU 80 -> light GO delay 1 (not capped below MaxParallel=40)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWaveApplied -eq $true -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.maxLoadPercent -eq 95) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+    # S5: explicit caller parameter wins over the remote-wave preset default.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -MaxWaveProcs 12 -MaxLoadPercent 90 -StatePath (New-StatePath 't1176-override') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S5 explicit -MaxWaveProcs/-MaxLoadPercent overrides reported verbatim; light still GO' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.thresholds.maxWaveProcs -eq 12 -and $j.thresholds.maxLoadPercent -eq 90 -and $j.remoteWaveApplied -eq $true) "exit=$code verdict=$($j.verdict) thresholds=$($j.thresholds | ConvertTo-Json -Compress)"
+    # S6: light-class extreme-CPU backstop retained even for an applied remote wave.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 96 -WaveThreads 40 -WaveProcs 1 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-cpu96') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S6 remote wave still held at extreme CPU 96 (backstop armed)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'light' -and $j.remoteWaveApplied -eq $true -and $j.reason -match 'extreme CPU saturation 96%') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    # S7: memory-thrash backstop retained even for an applied remote wave.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 28 -PagesInputPerSec 2283 -AvailableMB 6144 -TotalMB 32768 -MemoryCompressionMB 1400 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-thrash') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S7 remote wave still held on memory thrash (backstop armed)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.memoryThrash -eq $true -and $j.remoteWaveApplied -eq $true -and $j.reason -match 'light-class emergency backstop') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    # S8: local-heavy metadata (verify stage 3 + harness file) -> -RemoteWave INERT, heavy admission.
+    $rwHeavyTask = '{"agent":"implementer","verify":[3],"files":["tools/x.ps1"]}'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 28 -TaskJson $rwHeavyTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath (New-StatePath 't1176-heavy') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S8 local-heavy metadata: -RemoteWave inert, heavy HOLD at CPU 80 (legacy safety kept)' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'heavy' -and $j.remoteWave -eq $true -and $j.remoteWaveApplied -eq $false -and $j.remoteWaveReason -match 'ineligible: task weight is heavy' -and $j.reason -match 'CPU load 80%') "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveReason) reason=$($j.reason)"
+    # S9: local model token -> -RemoteWave INERT, heavy/local classification.
+    $rwLightTask = '{"agent":"implementer","verify":[1,2,6],"files":["src/app.py"]}'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 28 -TaskJson $rwLightTask -ModelLocalityJson '{"selected_model":"llama-local/qwen3.5-4b"}' -RemoteWave -StatePath (New-StatePath 't1176-local') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S9 local model token: -RemoteWave inert, heavy/local weight, gpuLocal true' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'heavy' -and $j.gpuLocal -eq $true -and $j.remoteWaveApplied -eq $false -and $j.remoteWaveReason -match 'ineligible') "exit=$code verdict=$($j.verdict) class=$($j.taskClass) gpu=$($j.gpuLocal) rw=$($j.remoteWaveReason)"
+    # S10: explicit -GpuLocal flag -> -RemoteWave INERT even with light metadata.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 28 -TaskJson $rwLightTask -GpuLocal -RemoteWave -StatePath (New-StatePath 't1176-gpuf') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S10 -GpuLocal flag: -RemoteWave inert (local/GPU model flag set)' ($code -eq 0 -and $j.taskClass -eq 'heavy' -and $j.gpuLocal -eq $true -and $j.remoteWaveApplied -eq $false -and $j.remoteWaveReason -match 'local/GPU model flag set') "exit=$code class=$($j.taskClass) rw=$($j.remoteWaveReason)"
+    # S11: heavy child kind -> -RemoteWave INERT, legacy wave-proc HOLD.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 8 -LogicalCpus 16 -Agent implementer -Verify 1 -Files src/app.py -ChildKind godot -RemoteWave -StatePath (New-StatePath 't1176-godot') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S11 heavy child kind godot: -RemoteWave inert, HOLD at MaxWaveProcs 6' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.remoteWaveApplied -eq $false -and $j.remoteWaveReason -match "heavy child kind 'godot'" -and $j.reason -match '8 new heavy process trees >= threshold 6') "exit=$code verdict=$($j.verdict) rw=$($j.remoteWaveReason) reason=$($j.reason)"
+    # S12: no remote evidence (no metadata, no locality) -> -RemoteWave fail closed.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 8 -LogicalCpus 16 -ChildKind standard -RemoteWave -StatePath (New-StatePath 't1176-noev') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S12 no remote-routing evidence: -RemoteWave inert, standard HOLD' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'standard' -and $j.remoteWaveApplied -eq $false -and $j.remoteWaveReason -match 'no remote-routing evidence') "exit=$code verdict=$($j.verdict) rw=$($j.remoteWaveReason)"
+    # S13: light task weight alone (explore) is remote-wave eligible at 40 trees / CPU 94.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 94 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent explore -RemoteWave -StatePath (New-StatePath 't1176-explore') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S13 explore light weight: -RemoteWave applied via task weight light, GO delay 1 at 40 trees' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWaveApplied -eq $true -and $j.remoteWaveReason -match 'task weight light') "exit=$code verdict=$($j.verdict) delay=$($j.recommendedDelaySec) rw=$($j.remoteWaveReason)"
+    # S14: -ChildKind light + remote evidence -> eligible (caller-declared lightweight child).
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 40 -WaveProcs 20 -LogicalCpus 28 -ChildKind light -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-lightkind') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S14 -ChildKind light + vercel evidence: -RemoteWave applied, GO' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.remoteWaveApplied -eq $true) "exit=$code verdict=$($j.verdict) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+    # S15: dispatch-gate-fast.ps1 forwards -RemoteWave verbatim.
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $rwFastGate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath (New-StatePath 't1176-fast') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'S15 dispatch-gate-fast.ps1 forwards -RemoteWave -> light GO 40-way' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.remoteWaveApplied -eq $true -and $j.recommendedDelaySec -eq 1) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
 }
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath
     $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId
+    $env:USERPROFILE = $prevUserProfile
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
