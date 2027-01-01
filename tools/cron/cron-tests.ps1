@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # cron-tests.ps1 - hermetic tests for cron-export.ps1 / cron-run.ps1 (T1175).
 param()
 $ErrorActionPreference = 'Stop'
