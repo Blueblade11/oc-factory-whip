@@ -272,6 +272,16 @@
                       "sha256":  "F56D63C5727B34898625A3463E36CCF4B8780574B54006061BCCC2F83ECA5339"
                   },
                   {
+                      "src":  "tools/model-schedule-automations-tests.ps1",
+                      "dest":  "tools/model-schedule-automations-tests.ps1",
+                      "sha256":  "7DB1DC06E53DA494EB38BFFBC489BC8EEBE8853E1BAC4C2567441CCB2D0268D7"
+                  },
+                  {
+                      "src":  "tools/model-schedule-automations.ps1",
+                      "dest":  "tools/model-schedule-automations.ps1",
+                      "sha256":  "7D649EC21EC3FA12999341F6D811A1C4B84A15DD864D0BF52269592EBDB1FE1A"
+                  },
+                  {
                       "src":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
                       "dest":  "tools/model-schedule-peak-target-drift-check-tests.ps1",
                       "sha256":  "F4CBC3694DDC1EA30A28B00EE95E6626AE10708076E6A08CAF2506763AD85587"

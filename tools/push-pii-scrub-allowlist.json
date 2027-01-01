@@ -71,5 +71,11 @@
       "contains": "test@example.invalid",
       "reason": "hermetic T1020 delta-mode test fixture sets git user.email to the repo-standard .invalid fake domain; no real or real-looking identity"
     }
+    ,
+    {
+      "rule": "home-path-windows",
+      "path": "**/model-schedule-automations-tests.ps1",
+      "reason": "hermetic test fixture (T1098/#1074): model-schedule-automations-tests.ps1 simulates stale factory-live commands with synthetic Windows user-profile paths; per-commit diff scan still reports the pre-fix literals from branch commits 0d4e43c/6553b1f, HEAD fixture replaced with a benign C:\\Temp placeholder"
+    }
   ]
 }
