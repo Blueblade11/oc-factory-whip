@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Hermetic tests for tools/night-supervisor.ps1 (T1151 / #1284).

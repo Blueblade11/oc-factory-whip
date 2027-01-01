@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Start a night-supervisor (Nathan) shift with one command (T1151 / #1284).
