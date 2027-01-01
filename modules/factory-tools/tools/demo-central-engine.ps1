@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     C005 / mission test 7: multi-project central-engine demonstration.
@@ -21,7 +21,7 @@
         pwsh tools/demo-central-engine.ps1
 
 .NOTES
-    Compatibility: Windows PowerShell 5.1 and PowerShell 7. See
+    Compatibility: PowerShell 7 (pwsh) only (T402/#494). See
     docs/features/central-engine-design.md (mission test 7).
 #>
 [CmdletBinding()]
@@ -43,8 +43,9 @@ $srcEngine = Join-Path $repoRoot 'modules\factory-core\engine'
 $realEngine = Join-Path $srcEngine 'harness.ps1'
 if (-not (Test-Path -LiteralPath $realEngine)) { throw "Repo engine not found at $realEngine" }
 # Native invocation (separate process): sets $LASTEXITCODE reliably and isolates
-# the engine from this script's ErrorActionPreference.
-$psExe = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' })
+# the engine from this script's ErrorActionPreference. PS7-only (#Requires 7.0):
+# the child host is always pwsh (T402/#494).
+$psExe = Join-Path $PSHOME 'pwsh.exe'
 $srcVersion = (Select-String -LiteralPath $realEngine -Pattern "EngineVersion\s*=\s*'([^']+)'" | Select-Object -First 1).Matches[0].Groups[1].Value
 
 # --- fixture -------------------------------------------------------------------------

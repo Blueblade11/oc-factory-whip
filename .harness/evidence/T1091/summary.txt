@@ -1,0 +1,7 @@
+pdg-backfill-audit: probeTime=2026-12-31T15:35:24Z base=d046c73b
+registry: entries=12 exists=12 missing=0 withHarness=12 withoutHarness=0 withPdgArtefacts=0
+registry probes: emptyGraphs=12 of 12 existing
+factory: moduleManifests=9 verify=True ([factory-modules] PASS: 9 module(s) verified (factory-adapters, factory-agents, factory-commands, factory-config, factory-core, factory-monitor, factory-skills, factory-themes, factory-tools))
+shippedBaseline: packages=13 edges=19 violations=0 cycles=1 bodySha256=AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574
+configRebuild: packages=14 edges=21 violations=1 cycles=1 bodySha256=25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D
+structureOnly: packages=9 edges=7 violations=0 cycles=0 bodySha256=D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3 pinnedId=oc-factory-whip

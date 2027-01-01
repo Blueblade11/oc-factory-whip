@@ -1096,9 +1096,9 @@ class TestFailClosedSubprocess(unittest.TestCase):
 BASELINE_CONFIG = {
     "theme": "dark",
     "providers": {
-        "basalt": {
+        "custom-provider": {
             "options": {
-                "baseURL": "http://127.0.0.1:8080/v1",
+                "baseURL": "http://127.0.0.1:8790/v1",
                 "apiKey": "{file:C:/fake/not/a/secret}",
             },
             "npm": "@ai-sdk/openai-compatible",
@@ -1162,8 +1162,8 @@ class TestSetGateScript(unittest.TestCase):
                 self.assertEqual(
                     cfg["providers"]["deepseek"]["settings"]["baseURL"],
                     GATE_BASE_URL)
-                # Everything else preserved (deep equality of the fake basalt block)
-                self.assertEqual(cfg["providers"]["basalt"], BASELINE_CONFIG["providers"]["basalt"])
+                # Everything else preserved (deep equality of the fake custom-provider block)
+                self.assertEqual(cfg["providers"]["custom-provider"], BASELINE_CONFIG["providers"]["custom-provider"])
                 self.assertEqual(cfg["theme"], "dark")
                 # Backup created, byte-identical to the pre-edit file
                 backups = self.backups()
@@ -1230,8 +1230,8 @@ class TestSetGateScript(unittest.TestCase):
                 with open(self.config_path, "r", encoding="utf-8-sig") as handle:
                     parsed = json.load(handle)
                 self.assertNotIn("deepseek", parsed.get("providers", {}))
-                self.assertEqual(parsed["providers"]["basalt"],
-                                 BASELINE_CONFIG["providers"]["basalt"])
+                self.assertEqual(parsed["providers"]["custom-provider"],
+                                 BASELINE_CONFIG["providers"]["custom-provider"])
                 os.remove(self.config_path)
                 for name in self.backups():
                     os.remove(os.path.join(self.tmp.name, name))

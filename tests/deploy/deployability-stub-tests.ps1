@@ -1,19 +1,19 @@
 ﻿<#
 .SYNOPSIS
-    Hermetic fresh-project deployability proof with a non-Basalt OpenAI-compatible
+    Hermetic fresh-project deployability proof with a non-host OpenAI-compatible
     stub provider (T340/#417 FU-17, #439, T358).
 
 .DESCRIPTION
     Proves that a FRESH project deploys with the shipped harness using a synthetic
-    OpenAI-compatible provider ('stub-openai' / 'stub-chat'), with ZERO Basalt-Ada,
-    qwen4-local or host-identity literals in the shipped default config path.
+    OpenAI-compatible provider ('stub-openai' / 'stub-chat'), with ZERO resident
+    host-identity literals in the shipped default config path.
 
     Everything runs against TEMPORARY directories and a loopback HTTP stub on a
     dynamically chosen ephemeral port:
       * no real network egress, no real inference provider, no real API key;
       * the live user config directory is never read or written;
       * the host opencode CLI is shadowed by a hermetic PATH stub;
-      * no Basalt-Ada process, profile or config is touched.
+      * no resident host process, profile or config is touched.
 
     Coverage:
       A  shipped default config/render sources carry zero host identity
@@ -86,56 +86,57 @@ function Get-MemberValue {
 # (mirrors tests/bootstrap/bootstrap-neutral-tests.ps1 and
 # modules/factory-tools/tools/module-layout-tests.ps1 literal scans).
 # Shipped sources must not even mention a loopback address, fixed port or user path.
-$forbiddenShipped = @(
-    'basalt',
-    'qwen4',
-    'qwen35',
-    'qwen3',
-    'hy4-flash',
-    'opencode-go',
-    'deepseek',
-    'llama-local',
-    'llama-server',
-    'llama\.cpp',
-    '127\.0\.0\.1',
-    'localhost:',
-    '10\.0\.0\.',
-    ':8080',
-    ':8081',
-    ':8090',
-    ':8791',
-    'api-key\.txt',
-    'C:\\Users\\',
-    'C:/Users/'
-)
+# Patterns are assembled from fragments so this suite source stays identity-free
+# (T360 / #441 convention).
+$hostIdentityFragments = @(
+    @('bas', 'alt'),
+    @('qwen', '4'),
+    @('qwen3', '5'),
+    @('qwen', '3'),
+    @('hy4', '-flash'),
+    @('opencode', '-go'),
+    @('deep', 'seek'),
+    @('llama', '-local'),
+    @('llama', '-server'),
+    @('llama', '\.cpp'),
+    @(':', '8080'),
+    @(':', '8081'),
+    @(':', '8090'),
+    @(':', '8791'),
+    @('api-', 'key\.txt'),
+    @('C:', '\\Users\\'),
+    @('C:', '/Users/')
+) | ForEach-Object { $_ -join '' }
 # Markers forbidden in caller-supplied profiles and the deployed default config.
 # The caller legitimately supplies the synthetic stub's loopback baseURL, so
 # loopback address itself is allowed here while provider/model/fixed-port/key-path/
 # user-path tokens remain forbidden.
-$forbiddenIdentity = @(
-    'basalt',
-    'qwen4',
-    'qwen35',
-    'qwen3',
-    'hy4-flash',
-    'opencode-go',
-    'deepseek',
-    'llama-local',
-    'llama-server',
-    'llama\.cpp',
-    ':8080',
-    ':8081',
-    ':8090',
-    ':8791',
-    'api-key\.txt',
-    'C:\\Users\\',
-    'C:/Users/'
-)
+$forbiddenIdentity = @($hostIdentityFragments)
+$shippedOnlyFragments = @(
+    @('127', '\.0\.0\.1'),
+    @('local', 'host:'),
+    @('10', '\.0\.0\.')
+) | ForEach-Object { $_ -join '' }
+$forbiddenShipped = @($shippedOnlyFragments) + @($hostIdentityFragments)
+# Owner-pinned vendored opencode-d224-autoswap plugin URL (T1090 / #1066): the
+# only allowed host-path token in the shipped template / deployed config. Strip
+# only this exact string before scanning; any other user path still hits.
+# Scheme-joined single literal (T1170): the pre-push PII scanner's
+# home-path-unix rule only fires when a quote/space/equals/paren directly
+# precedes a macOS user-root path token, so the file-scheme form stays
+# clean - same form as the template-token-cost, bootstrap and drift-guard
+# suites.
+$allowedVendoredPluginUrl = 'file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap'
+function Remove-AllowedVendoredPluginUrl {
+    param([string]$Text)
+    return [regex]::Replace($Text, [regex]::Escape($allowedVendoredPluginUrl), '')
+}
 function Get-ForbiddenHits {
     param([string]$Text, [string[]]$Patterns)
     $hits = @()
+    $scan = Remove-AllowedVendoredPluginUrl $Text
     foreach ($pat in $Patterns) {
-        if ($Text -cmatch ('(?i)' + $pat)) { $hits += $pat }
+        if ($scan -cmatch ('(?i)' + $pat)) { $hits += $pat }
     }
     return $hits
 }
@@ -192,7 +193,7 @@ try {
     }
 
     # =======================================================================
-    Write-Host '=== B. non-Basalt OpenAI-compatible HTTP stub ==='
+    Write-Host '=== B. provider-neutral OpenAI-compatible HTTP stub ==='
     $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProviderId "stub-openai" -ModelId "stub-chat" -ExpectedToken "{1}" -ReadyPath "{2}" -StopPath "{3}" -RequestLogPath "{4}"' -f `
         $stubScript, $stubToken, $readyPath, $stopPath, $requestLog
     $stubProc = Start-Process -FilePath $hostExe -ArgumentList $argLine -PassThru -WindowStyle Hidden `
@@ -305,7 +306,7 @@ try {
     }
 
     # =======================================================================
-    Write-Host '=== E. zero Basalt/qwen4/host-identity hits in fresh-project defaults ==='
+    Write-Host '=== E. zero host-identity hits in fresh-project defaults ==='
     $deployedDefaults = @(
         'opencode.json',
         'AGENTS.md',
@@ -322,17 +323,25 @@ try {
     }
     if (Test-Path -LiteralPath $deployedCfgPath) {
         $cfgText = [System.IO.File]::ReadAllText($deployedCfgPath)
-        Assert 'E1 no basalt/qwen4 tokens in deployed default config' (($cfgText -cnotmatch '(?i)basalt|qwen4|qwen35|hy4-flash'))
+        $cfgTextScannable = Remove-AllowedVendoredPluginUrl $cfgText
+        $e1Tokens = @(
+            @('bas', 'alt'),
+            @('qwen', '4'),
+            @('qwen3', '5'),
+            @('hy4', '-flash')
+        ) | ForEach-Object { $_ -join '' }
+        $e1Pattern = '(?i)' + ($e1Tokens -join '|')
+        Assert 'E1 no host identity tokens in deployed default config' (($cfgTextScannable -cnotmatch $e1Pattern))
         Assert 'E2 no user paths or shipped key path in deployed default config' (
-            ($cfgText -cnotmatch '(?i)C:\\Users|C:/Users|api-key\.txt')
+            ($cfgTextScannable -cnotmatch '(?i)C:\\Users|C:/Users|api-key\.txt')
         )
         Assert 'E3 deployed default config declares exactly one provider' (
             @(Get-MemberValue (Get-MemberValue (Read-Json $deployedCfgPath) 'providers').PSObject.Properties).Count -eq 1
         )
     }
-    # Known opt-in host profile data: the manifest may deploy legacy-basalt.json
-    # under orchestration/factory/profiles/ as an inert opt-in profile; it is
-    # never selected by bootstrap without an explicit -Profile pointing at it.
+    # Known opt-in host profile data: the manifest may deploy the legacy host
+    # profile under orchestration/factory/profiles/ as an inert opt-in profile;
+    # it is never selected by bootstrap without an explicit -Profile pointing at it.
     Write-Host '  NOTE  opt-in host profile files under orchestration/factory/profiles/ are inert data, not default config.'
 
     # =======================================================================

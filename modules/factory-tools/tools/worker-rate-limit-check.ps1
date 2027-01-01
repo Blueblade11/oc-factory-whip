@@ -67,6 +67,17 @@
     session-running. Each emitted directive also yields a swap_audit entry
     (model, reason, timestamp) for the D-224 swap log.
 
+    Weekly/plan caps (T1148, issue #1248): weekly usage-cap error text
+    (e.g. "You've reached your weekly usage limit for your plan ... resets at
+    2027-01-02T02:22:06Z") is classified distinctly from minute-scale 429s as
+    error_class 'quota.weekly-cap'. The stated reset timestamp ("resets at
+    <ISO>", "resets <ISO>", optional fractional seconds / timezone offsets) is
+    parsed and the model is cooled off until that reset - never shortened by
+    CooldownMinutes/MaxRetryAfterMinutes and not gated by corroboration (the
+    reset window is explicit). A weekly-cap message without a parseable future
+    reset fails closed: a conservative -WeeklyCapFallbackMinutes cooldown
+    (default 72h) plus a warning note.
+
     -DispatchLedgerPath <file> optionally points at the orchestrator's
     dispatch/retry ledger (JSON, read-only; schema in
     docs/workflow/worker-model-allocation.md). Per sessionID it supplies the
@@ -88,6 +99,7 @@ param(
     [int]$CorroborateSessions = 2,        # T1104: distinct sessions required for a hard 429 cooldown
     [int]$MaxRetryAfterMinutes = 15,      # T1104: plausible provider retry_after ceiling (clamped + logged)
     [int]$SoftBackoffMinutes = 5,         # T1104: soft/one-shot backoff window for non-corroborated 429s
+    [int]$WeeklyCapFallbackMinutes = 4320, # T1148 (#1248): conservative weekly-cap cooldown when the stated reset is unparseable or already past
     [string]$Now = $null,
     [string]$OpenCodeBin = $null,
     [string]$SessionsFixturePath = $null,
@@ -159,6 +171,7 @@ if ($CorroborateSessions -lt 1) { $CorroborateSessions = 1 }
 if ($MaxRetryAfterMinutes -lt 1) { $MaxRetryAfterMinutes = 1 }
 if ($MaxRetryAfterMinutes -gt $CooldownMinutes) { $MaxRetryAfterMinutes = $CooldownMinutes }
 if ($SoftBackoffMinutes -lt 1) { $SoftBackoffMinutes = 1 }
+if ($WeeklyCapFallbackMinutes -lt 1) { $WeeklyCapFallbackMinutes = 1 }
 $maxProviderRetryMs = [double]$MaxRetryAfterMinutes * 60.0 * 1000.0
 $lookbackStart = $utc.AddMinutes(-1 * $LookbackMinutes)
 $timeoutStart = $utc.AddMinutes(-1 * $TimeoutMinutes)
@@ -239,6 +252,8 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
                         if ($p.Value.PSObject.Properties['corroborated']) { $corr = [bool]$p.Value.corroborated }
                         $clamped = $false
                         if ($p.Value.PSObject.Properties['retry_after_clamped']) { $clamped = [bool]$p.Value.retry_after_clamped }
+                        $weeklyResetAtVal = $null
+                        if ($p.Value.PSObject.Properties['weekly_cap_reset_at']) { $weeklyResetAtVal = $p.Value.weekly_cap_reset_at }
                         $models[$name] = [ordered]@{
                             model = $name
                             rate_limited_at = (Iso $at)
@@ -249,6 +264,7 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
                             corroborated = $corr
                             sessions = @($sessArr)
                             retry_after_clamped = $clamped
+                            weekly_cap_reset_at = $weeklyResetAtVal
                         }
                     }
                 }
@@ -433,7 +449,11 @@ function Get-CoolSeconds {
 
 function Add-Cooldown {
     param([string]$ModelId, [double]$RetryAfterMs, [string]$Source, [object]$Status = $null, [int]$DurationSeconds = 0,
-          [string[]]$Sessions = @(), [bool]$Corroborated = $true, [bool]$RetryClamped = $false)
+          [string[]]$Sessions = @(), [bool]$Corroborated = $true, [bool]$RetryClamped = $false,
+          # NOTE: named $CoolUntil (not $Until) - PowerShell variable names are
+          # case-insensitive, so an $Until parameter would collide with the $until
+          # local computed below and be clobbered before the override is read (T1148).
+          [object]$CoolUntil = $null, [string]$WeeklyResetAt = $null)
     if (-not $ModelId) { return $false }
     $blockedCat = Test-LastRoutableBlocked $ModelId
     if ($blockedCat) {
@@ -457,6 +477,11 @@ function Add-Cooldown {
     $dur = Get-CoolSeconds $RetryAfterMs
     if ($DurationSeconds -gt 0) { $dur = [Math]::Min($DurationSeconds, $maxCoolSeconds) }
     $until = $utc.AddSeconds($dur)
+    # T1148 (#1248): an explicit cool-off-until (weekly-cap reset) is NEVER
+    # shortened by the CooldownMinutes/MaxRetryAfterMinutes clamps; it only ever
+    # extends the cooldown (an existing later expiry still wins below).
+    $untilOverride = ConvertTo-UtcOrNull $CoolUntil
+    if ($untilOverride -and $untilOverride -gt $until) { $until = $untilOverride }
     $rateAt = $utc
     $prevSessions = New-Object System.Collections.Generic.List[string]
     if ($models.ContainsKey($ModelId)) {
@@ -479,6 +504,7 @@ function Add-Cooldown {
         corroborated = [bool]$Corroborated
         sessions = @($prevSessions.ToArray())
         retry_after_clamped = [bool]$RetryClamped
+        weekly_cap_reset_at = $WeeklyResetAt
     }
     if (-not ($newCooledKeys -contains $ModelId)) { $newCooledKeys.Add($ModelId) }
     # hard cooldown supersedes any soft backoff record for the same model
@@ -607,6 +633,7 @@ function Get-MessageId {
 
 $sessionsScanned = 0
 $rateLimitsDetected = 0
+$weeklyCapsDetected = 0
 $timeoutsDetected = 0
 $stalledSessions = New-Object System.Collections.Generic.List[object]
 $scannedIds = New-Object System.Collections.Generic.List[string]
@@ -623,11 +650,28 @@ $stuckBySession = @{}
 # D-224 (#1064): swap-triggering provider errors, same path as HTTP 429.
 # Deterministic case-insensitive match on type/status/message; unknown errors
 # return $null and are ignored (existing non-429 behaviour unchanged).
+function Get-WeeklyCapReset {
+    # T1148 (#1248): parse the stated reset timestamp out of weekly-cap text.
+    # Robust to the observed variants: "resets at <ISO>" and "resets <ISO>",
+    # with optional fractional seconds and Z or +/-HH[:]?mm offsets. Returns
+    # $null when no parseable timestamp is present (caller fails closed).
+    param([string]$ErrMessage)
+    if ([string]::IsNullOrWhiteSpace($ErrMessage)) { return $null }
+    $rm = [regex]::Match($ErrMessage, '(?i)resets?(?:\s+(?:at|on)?\s*)(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))')
+    if (-not $rm.Success) { return $null }
+    return (ConvertTo-UtcOrNull $rm.Groups[1].Value)
+}
 function Get-SwapErrorClass {
     param([string]$ErrType, [string]$ErrStatus, [string]$ErrMessage)
     $t = [string]$ErrType
     $s = [string]$ErrStatus
     $m = [string]$ErrMessage
+    # T1148 (#1248): weekly/plan usage caps are a distinct quota class from
+    # minute-scale 429s - the message states a reset window. Checked BEFORE the
+    # generic rate-limit match (weekly-cap text also contains "usage limit").
+    if ($m -match '(?i)\bweekly\b' -and $m -match '(?i)\b(limit|quota|cap|usage)\b') {
+        return [pscustomobject]@{ error_class = 'quota.weekly-cap'; reason = 'weekly/plan usage cap' }
+    }
     if ($s -eq '429' -or $t -match '(?i)rate.?limit' -or $m -match '(?i)\b429\b|rate.?limit|too many requests|quota exceeded|usage limit') {
         return [pscustomobject]@{ error_class = 'rate-limit'; reason = 'HTTP 429 / rate limit' }
     }
@@ -868,7 +912,33 @@ if (-not $SkipDetection) {
             }
             $statusVal = 429
             if ($swapClass.error_class -ne 'rate-limit') { $statusVal = $swapClass.error_class }
-            if ($corrSessions.Count -ge $CorroborateSessions) {
+            # T1148 (#1248): weekly/plan caps carry an explicit reset window.
+            # They hard-cool DIRECTLY (no corroboration gate) until the stated
+            # reset - never shortened by MaxRetryAfterMinutes. An unparseable or
+            # already-past reset fails closed with a conservative fallback + warning.
+            $isWeeklyCap = ($swapClass.error_class -eq 'quota.weekly-cap')
+            $weeklyResetAt = $null
+            $weeklyResetIso = $null
+            $weeklyUntil = $null
+            if ($isWeeklyCap) {
+                $weeklyCapsDetected++
+                $weeklyResetAt = Get-WeeklyCapReset -ErrMessage ([string]$err.message)
+                if ($weeklyResetAt) { $weeklyResetIso = (Iso $weeklyResetAt) }
+                if ($weeklyResetAt -and $weeklyResetAt -gt $utc) {
+                    $weeklyUntil = $weeklyResetAt
+                    $notes.Add("weekly-cap detected for ${modelKey}; cooled off until stated reset $weeklyResetIso (T1148/#1248)")
+                } else {
+                    $weeklyUntil = $utc.AddMinutes($WeeklyCapFallbackMinutes)
+                    if ($weeklyResetAt) {
+                        $notes.Add("weekly-cap reset in the past for ${modelKey} ($weeklyResetIso); conservative ${WeeklyCapFallbackMinutes}-minute cooldown recorded (T1148/#1248)")
+                    } else {
+                        $notes.Add("weekly-cap reset unparseable for ${modelKey}; conservative ${WeeklyCapFallbackMinutes}-minute cooldown recorded (T1148/#1248)")
+                    }
+                }
+            }
+            if ($isWeeklyCap) {
+                $null = Add-Cooldown -ModelId $modelKey -RetryAfterMs 0 -Source "session:$sid" -Status $statusVal -Sessions $corrSessions.ToArray() -Corroborated $true -CoolUntil $weeklyUntil -WeeklyResetAt $weeklyResetIso
+            } elseif ($corrSessions.Count -ge $CorroborateSessions) {
                 $cooled = Add-Cooldown -ModelId $modelKey -RetryAfterMs $retryMs -Source "session:$sid" -Status $statusVal -Sessions $corrSessions.ToArray() -Corroborated $true -RetryClamped $retryClamped
                 if ($cooled) { $notes.Add("$($swapClass.error_class) corroborated for $modelKey ($($corrSessions.Count) sessions >= $CorroborateSessions); hard cooldown recorded (T1104)") }
             } else {
@@ -885,6 +955,7 @@ if (-not $SkipDetection) {
                 retry_after_clamped = $retryClamped
                 error_class = $swapClass.error_class
                 reason = $swapClass.reason
+                weekly_reset_at = $weeklyResetIso
             })
         }
     }
@@ -957,6 +1028,8 @@ $stateObj = [ordered]@{
         soft_backoff_minutes = $SoftBackoffMinutes
         sessions_scanned = $sessionsScanned
         rate_limits_detected = $rateLimitsDetected
+        weekly_caps_detected = $weeklyCapsDetected
+        weekly_cap_fallback_minutes = $WeeklyCapFallbackMinutes
         timeouts_detected = $timeoutsDetected
         stalled_sessions = $stalledSessions.ToArray()
         cooled_this_check = $cooledThis
@@ -1228,6 +1301,8 @@ $result = [ordered]@{
     sessions_scanned = $sessionsScanned
     scanned_sessions = @($scannedIds)
     rate_limits_detected = $rateLimitsDetected
+    weekly_caps_detected = $weeklyCapsDetected
+    weekly_cap_fallback_minutes = $WeeklyCapFallbackMinutes
     timeouts_detected = $timeoutsDetected
     stalled_sessions = $stalledSessions.ToArray()
     cooled_this_check = $cooledThis

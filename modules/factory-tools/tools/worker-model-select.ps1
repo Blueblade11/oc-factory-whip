@@ -216,6 +216,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Shared paid-spend ledger helper (T1114/#1097): lock, tolerant read, atomic
+# write and last_drop record shared with paid-routing-guard.ps1. Fail closed
+# if the module file is missing.
+$paidLedgerLibPath = Join-Path $PSScriptRoot 'paid-spend-ledger-lib.ps1'
+if (-not (Test-Path -LiteralPath $paidLedgerLibPath -PathType Leaf)) { throw "paid-spend ledger lib not found: $paidLedgerLibPath" }
+. $paidLedgerLibPath
+
 function Get-UtcNow {
     if ($Now) { return [DateTime]::Parse($Now, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal) }
     return [DateTime]::UtcNow
@@ -1948,81 +1955,12 @@ if (-not $NoPaidRoutingGuard) {
     }
     function Save-PrLedgerDrop {
         # Record the routing drop decision (paid -> free/local) on the UTC-day
-        # ledger entry. Cross-process lock ($Path.lock, FileShare.None) + atomic
-        # temp/move so concurrent guard recorders never lose data.
+        # ledger entry. Shared helper (T1114/#1097): cross-process lock
+        # ($Path.lock, FileShare.None) + atomic temp/move lives in
+        # paid-spend-ledger-lib.ps1 (same helper as paid-routing-guard.ps1).
         param([string]$Path, [long]$NowMsEpoch, [string]$DayKey, [string]$Reason, [string[]]$Dropped, [string[]]$Free, [string[]]$Local, [string]$Selected)
-        $dir = Split-Path -Parent $Path
-        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-        $lockPath = "$Path.lock"
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $fs = $null
-        while ($null -eq $fs) {
-            try { $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None) }
-            catch {
-                if ($sw.ElapsedMilliseconds -ge 20000) { throw "paid-spend ledger lock timeout: $lockPath" }
-                Start-Sleep -Milliseconds 15
-            }
-        }
-        try {
-            $ledger = [ordered]@{ schema_version = '1.0'; currency = 'USD'; updated_at = $null; days = [ordered]@{} }
-            $raw = $null
-            for ($a = 0; $a -lt 25; $a++) {
-                if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $raw = $null; break }
-                try { $raw = [System.IO.File]::ReadAllText($Path); break }
-                catch [System.IO.IOException] { Start-Sleep -Milliseconds 20 }
-                catch [System.UnauthorizedAccessException] { Start-Sleep -Milliseconds 20 }
-            }
-            if ($raw -and -not [string]::IsNullOrWhiteSpace($raw)) {
-                try {
-                    $obj = $raw | ConvertFrom-Json
-                    $daysNode = Get-JsonPropertyValue $obj 'days'
-                    if ($null -ne $daysNode) {
-                        foreach ($dp in $daysNode.PSObject.Properties) {
-                            $d = $dp.Value
-                            $provs = [ordered]@{}
-                            $pn = Get-JsonPropertyValue $d 'providers'
-                            if ($null -ne $pn) { foreach ($x in $pn.PSObject.Properties) { $provs[[string]$x.Name] = [double]$x.Value } }
-                            $evs = @()
-                            $en = Get-JsonPropertyValue $d 'events'
-                            if ($null -ne $en) { $evs = @($en) }
-                            $evTotal = 0.0
-                            $et = Get-JsonPropertyValue $d 'events_total_usd'
-                            if ($null -ne $et) { $evTotal = [double]$et }
-                            $ledger.days[[string]$dp.Name] = [ordered]@{
-                                date = [string]$dp.Name
-                                events_total_usd = $evTotal
-                                providers = $provs
-                                events = $evs
-                                measured = (Get-JsonPropertyValue $d 'measured')
-                                last_drop = (Get-JsonPropertyValue $d 'last_drop')
-                                updated_at = (Get-JsonPropertyValue $d 'updated_at')
-                            }
-                        }
-                    }
-                } catch { }
-            }
-            if (-not $ledger.days.Contains($DayKey)) {
-                $ledger.days[$DayKey] = [ordered]@{ date = $DayKey; events_total_usd = 0.0; providers = [ordered]@{}; events = @(); measured = $null; last_drop = $null; updated_at = $null }
-            }
-            $at = ([DateTimeOffset]::FromUnixTimeMilliseconds($NowMsEpoch)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-            $ledger.days[$DayKey].last_drop = [ordered]@{
-                at = $at
-                day = $DayKey
-                reason = $Reason
-                on_exceed = $true
-                dropped_models = @($Dropped)
-                routed_to_free = @($Free)
-                routed_to_local = @($Local)
-                selected_model = $Selected
-            }
-            $ledger.days[$DayKey].updated_at = [DateTimeOffset]::UtcNow.ToString('o')
-            $ledger['updated_at'] = [DateTimeOffset]::UtcNow.ToString('o')
-            $tmp = "$Path.tmp-$PID-$([Guid]::NewGuid().ToString('n'))"
-            [System.IO.File]::WriteAllText($tmp, ($ledger | ConvertTo-Json -Depth 14), (New-Object System.Text.UTF8Encoding($false)))
-            Move-Item -LiteralPath $tmp -Destination $Path -Force
-        } finally {
-            if ($fs) { $fs.Dispose() }
-        }
+        # Statement call: the drop record is not emitted on the selector stdout.
+        $null = Set-PaidLedgerDrop -Path $Path -NowMsEpoch $NowMsEpoch -Reason $Reason -Dropped $Dropped -Free $Free -Local $Local -Selected $Selected
     }
 
     # Budget check (UTC-day daily + session + task). DB read is fail-soft; the
@@ -2044,36 +1982,17 @@ if (-not $NoPaidRoutingGuard) {
         $prLedgerFound = $false
         $prDbSpendRead = $false
         if (Test-Path -LiteralPath $prLedgerPath -PathType Leaf) {
-            for ($la = 0; $la -lt 25; $la++) {
-                try {
-                    $lr = [System.IO.File]::ReadAllText($prLedgerPath)
-                    if (-not [string]::IsNullOrWhiteSpace($lr)) {
-                        $lo = $lr | ConvertFrom-Json
-                        $daysP = $lo.PSObject.Properties['days']
-                        if ($daysP -and $daysP.Value) {
-                            $dayP = $daysP.Value.PSObject.Properties[$prUtcDay]
-                            if ($dayP -and $dayP.Value) {
-                                $prLedgerFound = $true
-                                $dd = $dayP.Value
-                                $evP = $dd.PSObject.Properties['events_total_usd']
-                                if ($evP -and $null -ne $evP.Value) { $prLedgerUsd = [double]$evP.Value }
-                                $mvP = $dd.PSObject.Properties['measured']
-                                if ($mvP -and $mvP.Value) {
-                                    $mcP = $mvP.Value.PSObject.Properties['cost_usd']
-                                    if ($mcP -and $null -ne $mcP.Value -and [double]$mcP.Value -gt $prLedgerUsd) { $prLedgerUsd = [double]$mcP.Value }
-                                }
-                            }
-                        }
-                    }
-                    break
-                } catch [System.IO.IOException] {
-                    Start-Sleep -Milliseconds 20
-                } catch [System.UnauthorizedAccessException] {
-                    Start-Sleep -Milliseconds 20
-                } catch {
-                    $reasons.Add("paid routing guard: ledger unreadable ($($_.Exception.Message))")
-                    break
+            try {
+                $prLedgerDoc = Read-PaidLedgerFile -Path $prLedgerPath
+                if ($prLedgerDoc.days.Contains($prUtcDay)) {
+                    $prLedgerFound = $true
+                    $dd = $prLedgerDoc.days[$prUtcDay]
+                    $prLedgerUsd = [double]$dd.events_total_usd
+                    $mCost = Get-PaidLedgerJsonProperty $dd.measured 'cost_usd'
+                    if ($null -ne $mCost -and [double]$mCost -gt $prLedgerUsd) { $prLedgerUsd = [double]$mCost }
                 }
+            } catch {
+                $reasons.Add("paid routing guard: ledger unreadable ($($_.Exception.Message))")
             }
         }
         $paidRoutingGuard.ledger_usd = [math]::Round($prLedgerUsd, 6)

@@ -66,8 +66,12 @@ try {
         @{ n = 'destructive: git clean -f';       a = 'shell'; r = 'git clean -f*';                   e = 'deny' },
         @{ n = 'publish/merge: force push';      a = 'shell'; r = 'git push --force*';               e = 'deny' },
         @{ n = 'publish/merge: gh pr merge';     a = 'shell'; r = 'gh pr merge*';                    e = 'deny' },
-        @{ n = 'deploy: any deploy command';     a = 'shell'; r = '*deploy*';                        e = 'deny' },
-        @{ n = 'publish: any publish command';   a = 'shell'; r = '*publish*';                       e = 'deny' },
+        @{ n = 'deploy: command-position deploy'; a = 'shell'; r = 'deploy *';                        e = 'deny' },
+        @{ n = 'deploy: deploy prefix';           a = 'shell'; r = 'deploy-*';                         e = 'deny' },
+        @{ n = 'publish: command-position publish'; a = 'shell'; r = 'publish *';                     e = 'deny' },
+        @{ n = 'publish: publish prefix';         a = 'shell'; r = 'publish-*';                        e = 'deny' },
+        @{ n = 'publish/merge: npm publish';      a = 'shell'; r = 'npm publish *';                    e = 'deny' },
+        @{ n = 'publish/merge: bare npm publish'; a = 'shell'; r = 'npm publish';                    e = 'deny' },
         @{ n = 'secret read: .env*';             a = 'read';  r = '.env*';                           e = 'deny' },
         @{ n = 'secret read: *.pem';             a = 'read';  r = '*.pem';                           e = 'deny' },
         @{ n = 'secret read: *.key';             a = 'read';  r = '*.key';                           e = 'deny' },
@@ -85,6 +89,11 @@ try {
         }).Count -gt 0
         Assert "T101 deny: $($want.n)" $hit
     }
+
+    # AC2 (T1141/#1161): the broad substring deploy/publish globs were narrowed
+    # to command-position globs and must not come back.
+    $broadDeny = @($rules | Where-Object { $_.action -eq 'shell' -and $_.effect -eq 'deny' -and ($_.resource -eq '*deploy*' -or $_.resource -eq '*publish*') })
+    Assert 'T101-e broad substring deploy/publish denies removed' ($broadDeny.Count -eq 0) "count=$($broadDeny.Count)"
 
     # Fail closed: no rule may explicitly allow a secret read / destructive shell.
     $badAllow = @($rules | Where-Object {

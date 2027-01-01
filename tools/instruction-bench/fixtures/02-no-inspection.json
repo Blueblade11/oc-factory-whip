@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "run_id": "F02-no-inspection",
-  "model_id": "opencode-go/hy4-flash",
+  "model_id": "demo-provider/demo-model",
   "tier": "mid",
   "condition": "control",
   "category": "bugfix",
