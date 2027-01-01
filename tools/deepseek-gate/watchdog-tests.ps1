@@ -7,7 +7,7 @@ Proves:
 - start-proxy.ps1 works with no -ConfigPath under Windows PowerShell 5.1
   (default config path resolved in script body, not param default)
 
-Does NOT touch port 8791, the real proxy, Basalt-Ada, or any unrelated process.
+Does NOT touch port 8791, the real proxy, the resident host service, or any unrelated process.
 Uses a temp copy of the gate dir on a random localhost port.
 #>
 [CmdletBinding()]

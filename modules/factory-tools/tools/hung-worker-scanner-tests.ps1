@@ -1,6 +1,8 @@
 ﻿# hung-worker-scanner-tests.ps1 - hermetic tests for hung-worker-scanner.ps1
-# (T403 / #495). Temp fixtures only; no real project state, no live PIDs unless
-# the opt-in process-snapshot block runs against the test process itself.
+# (T403 / #495, T405 / #497 enrichment: process metadata + read-only session_v2
+# metadata). Temp fixtures only; no real project state, no live PIDs unless the
+# opt-in process-snapshot block runs against the test process itself. SQLite
+# session fixtures are created in the temp dir via python's stdlib sqlite3.
 #
 # Run with either edition:
 #   pwsh modules/factory-tools/tools/hung-worker-scanner-tests.ps1
@@ -15,6 +17,17 @@ $ErrorActionPreference = 'Stop'
 
 $scannerScript = Join-Path $PSScriptRoot 'hung-worker-scanner.ps1'
 $hostExe = (Get-Process -Id $PID).Path
+
+$script:PythonExe = ''
+foreach ($candName in @('python', 'python3')) {
+    if (-not $script:PythonExe) {
+        $cmd = Get-Command $candName -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd -and $cmd.Source) { $script:PythonExe = $cmd.Source }
+    }
+}
+if (-not $script:PythonExe -and (Test-Path -LiteralPath 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe')) {
+    $script:PythonExe = 'C:\Users\Blu\AppData\Local\Programs\Python\Python312\python.exe'
+}
 
 $script:Pass = 0
 $script:Fail = 0
@@ -153,6 +166,72 @@ function Invoke-ScannerCli {
         '-HarnessDir', $Fixture.Harness, '-BudgetPath', $Fixture.Budget, '-Now', $script:NowIso) + $Extra
     $out = & $hostExe @cliArgs | Out-String
     return [ordered]@{ Out = $out; Code = $LASTEXITCODE }
+}
+
+function ConvertTo-FixtureUnixMs {
+    param([string]$Iso)
+    $dto = [DateTimeOffset]::Parse($Iso, [System.Globalization.CultureInfo]::InvariantCulture)
+    $epochUtc = [DateTime]::SpecifyKind([DateTime]'1970-01-01T00:00:00', [DateTimeKind]::Utc)
+    return [long](($dto.UtcDateTime - $epochUtc).TotalMilliseconds)
+}
+
+function New-SessionDbFixture {
+    param(
+        [string]$Path,
+        [object[]]$Sessions = @(),
+        [string[]]$Sentinels = @(),
+        [switch]$Minimal
+    )
+    if (-not $script:PythonExe) { throw 'python not found for session db fixture' }
+    $specPath = $Path + '.spec.json'
+    Write-JsonFile -Path $specPath -Object ([ordered]@{
+        sessions  = @($Sessions)
+        sentinels = @($Sentinels)
+        minimal   = [bool]$Minimal
+    })
+    $pyPath = Join-Path $work 'make-session-db.py'
+    $scriptText = @'
+import json, sqlite3, sys
+db_path = sys.argv[1]
+spec_path = sys.argv[2]
+with open(spec_path, 'r', encoding='utf-8') as fh:
+    spec = json.load(fh)
+con = sqlite3.connect(db_path)
+cur = con.cursor()
+minimal = bool(spec.get('minimal'))
+if minimal:
+    cur.execute("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, agent text, model text, title text, time_updated integer NOT NULL, time_busy integer, time_idle integer)")
+else:
+    cur.execute("CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL, directory text NOT NULL, title text, version text NOT NULL, metadata text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL, tokens_output integer DEFAULT 0 NOT NULL, agent text, model text, time_created integer NOT NULL, time_updated integer NOT NULL, time_busy integer, time_idle integer, permission text)")
+    cur.execute("CREATE TABLE session_message (id text PRIMARY KEY, session_id text, data text)")
+    cur.execute("CREATE TABLE session_part (id text PRIMARY KEY, data text)")
+    cur.execute("CREATE TABLE credential (id text PRIMARY KEY, data text)")
+    cur.execute("CREATE TABLE env_secret (id text PRIMARY KEY, data text)")
+for s in spec.get('sessions', []):
+    row = dict(s)
+    if minimal:
+        cur.execute("INSERT INTO session_v2 (id, parent_id, agent, model, title, time_updated, time_busy, time_idle) VALUES (?,?,?,?,?,?,?,?)",
+            (row['id'], row.get('parent_id'), row.get('agent'), row.get('model'), row.get('title'), row['time_updated'], row.get('time_busy'), row.get('time_idle')))
+    else:
+        cur.execute("INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, metadata, cost, tokens_input, tokens_output, agent, model, time_created, time_updated, time_busy, time_idle, permission) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (row['id'], row.get('project_id', 'p1'), row.get('parent_id'), row.get('slug', 's'), row.get('directory', 'd'), row.get('title'), '2', row.get('metadata'), row.get('cost', 0), row.get('tokens_input', 0), row.get('tokens_output', 0), row.get('agent'), row.get('model'), row.get('time_created', row['time_updated']), row['time_updated'], row.get('time_busy'), row.get('time_idle'), row.get('permission')))
+if not minimal:
+    for i, sentinel in enumerate(spec.get('sentinels', [])):
+        cur.execute("INSERT INTO session_message (id, session_id, data) VALUES (?,?,?)", ('m%d' % i, 'ses_decoy', sentinel))
+        cur.execute("INSERT INTO session_part (id, data) VALUES (?,?)", ('p%d' % i, sentinel))
+        cur.execute("INSERT INTO credential (id, data) VALUES (?,?)", ('c%d' % i, sentinel))
+        cur.execute("INSERT INTO env_secret (id, data) VALUES (?,?)", ('e%d' % i, sentinel))
+con.commit()
+con.close()
+'@
+    [System.IO.File]::WriteAllText($pyPath, $scriptText, (New-Object System.Text.UTF8Encoding($false)))
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = & $script:PythonExe $pyPath $Path $specPath 2>&1 }
+    finally { $ErrorActionPreference = $prevEap }
+    $code = $LASTEXITCODE
+    Remove-Item -LiteralPath $specPath -Force -ErrorAction SilentlyContinue
+    if ($code -ne 0) { throw ("session db fixture creation failed ({0}): {1}" -f $code, ($out | Out-String)) }
 }
 
 . $scannerScript
@@ -580,6 +659,196 @@ try {
     Write-HealthyJournal $f
     $r = Get-HungWorkerScan -TasksPath $f.Tasks -BudgetPath $f.Budget -Now $script:NowIso
     Assert '36a sibling journal found' ($r.inputs.journal.readable)
+
+    # ================================================================ 37. T405 process metadata
+    Write-Host '37. T405: process snapshot enrichment carries metadata only (no command line)'
+    $liveStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+    $f = New-Fixture 'process-meta'
+    Write-BoardFile $f @(New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T09:00:00Z' -WorkerPid $PID -WorkerPidStart $liveStart -AgentSlot 'slot-a')
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeProcessSnapshot = $true }
+    $pmeta = $r.tasks[0].process
+    Assert '37a process metadata attached to task row' ($null -ne $pmeta -and $pmeta.pid -eq $PID)
+    Assert '37b command_name is the process name' ($null -ne $pmeta -and $pmeta.command_name -eq (Get-Process -Id $PID).ProcessName) "got=$($pmeta.command_name)"
+    Assert '37c cpu_seconds numeric >= 0' ($null -ne $pmeta -and $null -ne $pmeta.cpu_seconds -and [double]$pmeta.cpu_seconds -ge 0)
+    Assert '37d threads >= 1' ($null -ne $pmeta -and $null -ne $pmeta.threads -and [int]$pmeta.threads -ge 1)
+    Assert '37e start_time present + identity verified' ($null -ne $pmeta -and $pmeta.start_time -and $pmeta.identity -eq 'verified')
+    $fs = Get-Finding $r 'task-worker-alive-stale' 'T001'
+    Assert '37f finding evidence carries enriched fields' ($fs.Count -eq 1 -and $fs[0].evidence.command_name -and $fs[0].evidence.start_time -and $null -ne $fs[0].evidence.cpu_seconds -and $null -ne $fs[0].evidence.threads)
+    $json37 = $r | ConvertTo-Json -Depth 12
+    Assert '37g no command line / arguments exposed' (($json37 -notmatch 'CommandLine') -and ($json37 -notmatch 'command_line') -and ($json37 -notmatch '"arguments"'))
+
+    # ================================================================ 38. T405 session meta busy stale
+    Write-Host '38. T405: opt-in session_v2 metadata enriches active task (busy stale, heuristic)'
+    $f = New-Fixture 'session-busy'
+    $db38 = Join-Path $f.Root 'opencode-fixture.db'
+    $sentinels = @('SENTINEL_MSG_PAYLOAD', 'SENTINEL_PART_PAYLOAD', 'SENTINEL_CREDENTIAL', 'SENTINEL_ENV_SECRET', 'SENTINEL_META_SECRET')
+    New-SessionDbFixture -Path $db38 -Sentinels $sentinels -Sessions @(
+        [ordered]@{
+            id = 'ses_busy'; parent_id = 'ses_parent'; agent = 'implementer'
+            model = '{"id":"test/model","providerID":"test"}'; title = 'T001 busy session'
+            metadata = '{"secret":"SENTINEL_META_SECRET"}'; tokens_input = 424242; tokens_output = 7
+            permission = 'SENTINEL_PERMISSION'; cost = 13.37
+            time_updated = (ConvertTo-FixtureUnixMs '2026-01-01T10:00:00Z')
+            time_busy = (ConvertTo-FixtureUnixMs '2026-01-01T10:00:00Z')
+            time_idle = $null
+        }
+    )
+    $task38 = New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task38['sessionID'] = 'ses_busy'
+    Write-BoardFile $f @($task38)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db38; PythonPath = $script:PythonExe }
+    Assert '38a settings.session_meta true' ($r.settings.session_meta -eq $true)
+    Assert '38b session meta readable, 1 record, 1 matched' ($r.inputs.session_meta.readable -and $r.inputs.session_meta.records -eq 1 -and $r.inputs.session_meta.matched_tasks -eq 1) "records=$($r.inputs.session_meta.records) matched=$($r.inputs.session_meta.matched_tasks) err=$($r.inputs.session_meta.error)"
+    $smeta = $r.tasks[0].session
+    Assert '38c session correlated by explicit sessionID' ($null -ne $smeta -and $smeta.id -eq 'ses_busy' -and $smeta.parent_id -eq 'ses_parent')
+    Assert '38d non-secret columns exposed' ($null -ne $smeta -and $smeta.agent -eq 'implementer' -and $smeta.model -eq '{"id":"test/model","providerID":"test"}' -and $smeta.title -eq 'T001 busy session' -and $smeta.state -eq 'busy')
+    $fs = Get-Finding $r 'task-session-busy-stale' 'T001'
+    Assert '38e busy-stale flagged heuristic warning' ($fs.Count -eq 1 -and $fs[0].severity -eq 'warning' -and $fs[0].confidence -eq 'heuristic')
+    Assert '38f suspect T001 confidence heuristic' ($r.summary.suspects -contains 'T001' -and $r.suspects[0].confidence -eq 'heuristic')
+    $json38 = $r | ConvertTo-Json -Depth 12
+    $leaked = @($sentinels | Where-Object { $json38 -match [regex]::Escape($_) })
+    Assert '38g no payload/credential/secret-column sentinel in report' ($leaked.Count -eq 0) ("leaked=" + ($leaked -join ','))
+    Assert '38h report omits forbidden column names' (($json38 -notmatch '"tokens_input"') -and ($json38 -notmatch '"tokens_output"') -and ($json38 -notmatch '"metadata"') -and ($json38 -notmatch '"permission"'))
+    Assert '38i boundary declares no db write / payload / credential read' ($r.boundary.session_db_mutation -eq $false -and $r.boundary.session_payload_read -eq $false -and $r.boundary.credential_read -eq $false)
+
+    # ================================================================ 39. T405 session idle
+    Write-Host '39. T405: idle session while task still InProgress (heuristic)'
+    $f = New-Fixture 'session-idle'
+    $db39 = Join-Path $f.Root 'opencode-fixture.db'
+    New-SessionDbFixture -Path $db39 -Sessions @(
+        [ordered]@{
+            id = 'ses_idle'; parent_id = 'ses_parent'; agent = 'implementer'; model = 'm'; title = 'T001 idle'
+            time_updated = (ConvertTo-FixtureUnixMs '2026-01-01T08:00:00Z')
+            time_busy = (ConvertTo-FixtureUnixMs '2026-01-01T07:00:00Z')
+            time_idle = (ConvertTo-FixtureUnixMs '2026-01-01T08:00:00Z')
+        }
+    )
+    $task39 = New-TaskRecord -Status 'InProgress' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task39['sessionID'] = 'ses_idle'
+    Write-BoardFile $f @($task39)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db39; PythonPath = $script:PythonExe }
+    $fs = Get-Finding $r 'task-session-idle' 'T001'
+    Assert '39a idle session flagged heuristic warning' ($fs.Count -eq 1 -and $fs[0].severity -eq 'warning' -and $fs[0].confidence -eq 'heuristic')
+    Assert '39b row state idle' ($r.tasks[0].session.state -eq 'idle')
+
+    # ================================================================ 40. T405 session missing
+    Write-Host '40. T405: recorded sessionID absent from session_v2 (info)'
+    $f = New-Fixture 'session-missing'
+    $db40 = Join-Path $f.Root 'opencode-fixture.db'
+    New-SessionDbFixture -Path $db40 -Sessions @(
+        [ordered]@{
+            id = 'ses_other'; parent_id = $null; agent = 'implementer'; model = 'm'; title = 'other'
+            time_updated = (ConvertTo-FixtureUnixMs '2026-01-01T11:50:00Z'); time_busy = $null; time_idle = $null
+        }
+    )
+    $task40 = New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task40['sessionID'] = 'ses_ghost'
+    Write-BoardFile $f @($task40)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db40; PythonPath = $script:PythonExe }
+    $fs = Get-Finding $r 'task-session-missing' 'T001'
+    Assert '40a session-missing info heuristic' ($fs.Count -eq 1 -and $fs[0].severity -eq 'info' -and $fs[0].confidence -eq 'heuristic')
+    Assert '40b task row session null' ($null -eq $r.tasks[0].session)
+    Assert '40c verdict stays ok' ($r.summary.verdict -eq 'ok') "got=$($r.summary.verdict)"
+
+    # ================================================================ 41. T405 session meta off by default
+    Write-Host '41. T405: session meta stays off by default (no DB access)'
+    $f = New-Fixture 'session-off'
+    $task41 = New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task41['sessionID'] = 'ses_busy'
+    Write-BoardFile $f @($task41)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ SessionDbPath = (Join-Path $f.Root 'does-not-exist.db') }
+    Assert '41a settings.session_meta false' ($r.settings.session_meta -eq $false)
+    Assert '41b inputs.session_meta disabled' ($r.inputs.session_meta.enabled -eq $false -and $r.inputs.session_meta.path -eq $null -and $r.inputs.session_meta.readable -eq $false)
+    Assert '41c task row session null' ($null -eq $r.tasks[0].session)
+    Assert '41d verdict ok (bogus db path ignored)' ($r.summary.verdict -eq 'ok') "got=$($r.summary.verdict)"
+    Assert '41e no session findings' (@($r.findings | Where-Object { $_.code -like 'task-session-*' }).Count -eq 0)
+
+    # ================================================================ 42. T405 session db fail-safe
+    Write-Host '42. T405: missing session db fails safe (input-error, exit 2)'
+    $f = New-Fixture 'session-db-missing'
+    Write-BoardFile $f @(New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a')
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $missingDb = Join-Path $f.Root 'nope\opencode.db'
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $missingDb; PythonPath = $script:PythonExe }
+    Assert '42a verdict input-error' ($r.summary.verdict -eq 'input-error') "got=$($r.summary.verdict)"
+    Assert '42b session_meta unreadable reported' (-not $r.inputs.session_meta.readable -and $r.inputs.session_meta.error -eq 'file not found')
+    Assert '42c board still scanned' ($r.summary.active_tasks -eq 1)
+    Assert '42d input_errors mentions session_meta' (@($r.summary.input_errors | Where-Object { $_ -like 'session_meta:*' }).Count -eq 1)
+    $cli = Invoke-ScannerCli $f @('-Json', '-IncludeOpenCodeSessionMeta', '-SessionDbPath', $missingDb, '-PythonPath', $script:PythonExe)
+    Assert '42e CLI exit 2' ($cli.Code -eq 2) "got=$($cli.Code)"
+
+    # ================================================================ 43. T405 read-only session db
+    Write-Host '43. T405: session metadata scan never writes the sqlite db or inputs'
+    $f = New-Fixture 'session-readonly'
+    $db43 = Join-Path $f.Root 'opencode-fixture.db'
+    New-SessionDbFixture -Path $db43 -Sessions @(
+        [ordered]@{
+            id = 'ses_ro'; parent_id = $null; agent = 'implementer'; model = 'm'; title = 'T001 ro'
+            time_updated = (ConvertTo-FixtureUnixMs '2026-01-01T11:55:00Z')
+            time_busy = (ConvertTo-FixtureUnixMs '2026-01-01T11:55:00Z')
+            time_idle = $null
+        }
+    )
+    $task43 = New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task43['sessionID'] = 'ses_ro'
+    Write-BoardFile $f @($task43)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $hashBefore = @(Get-FileHash -LiteralPath $db43, $f.Tasks, $f.Budget, $f.Journal -Algorithm SHA256 | ForEach-Object { $_.Hash }) -join '|'
+    $filesBefore = @(Get-ChildItem -LiteralPath $f.Root -File | Sort-Object Name | ForEach-Object { $_.Name }) -join '|'
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db43; PythonPath = $script:PythonExe }
+    Assert '43a session row read-only matched' ($r.inputs.session_meta.readable -and $r.inputs.session_meta.matched_tasks -eq 1)
+    $cli = Invoke-ScannerCli $f @('-Json', '-IncludeOpenCodeSessionMeta', '-SessionDbPath', $db43, '-PythonPath', $script:PythonExe)
+    Assert '43b CLI exit 0 (fresh busy session is not stale)' ($cli.Code -eq 0) "got=$($cli.Code)"
+    $hashAfter = @(Get-FileHash -LiteralPath $db43, $f.Tasks, $f.Budget, $f.Journal -Algorithm SHA256 | ForEach-Object { $_.Hash }) -join '|'
+    $filesAfter = @(Get-ChildItem -LiteralPath $f.Root -File | Sort-Object Name | ForEach-Object { $_.Name }) -join '|'
+    Assert '43c db + inputs byte-identical after scans' ($hashBefore -eq $hashAfter)
+    Assert '43d no sidecar files created next to db' ($filesBefore -eq $filesAfter) "before=$filesBefore after=$filesAfter"
+
+    # ================================================================ 44. T405 minimal session_v2 schema
+    Write-Host '44. T405: session query touches only the non-secret session_v2 columns'
+    $f = New-Fixture 'session-minimal'
+    $db44 = Join-Path $f.Root 'opencode-minimal.db'
+    New-SessionDbFixture -Path $db44 -Minimal -Sessions @(
+        [ordered]@{
+            id = 'ses_min'; parent_id = 'ses_parent'; agent = 'verifier'; model = 'm2'; title = 'T001 minimal'
+            time_updated = (ConvertTo-FixtureUnixMs '2026-01-01T10:00:00Z')
+            time_busy = (ConvertTo-FixtureUnixMs '2026-01-01T10:00:00Z')
+            time_idle = $null
+        }
+    )
+    $task44 = New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a'
+    $task44['sessionID'] = 'ses_min'
+    Write-BoardFile $f @($task44)
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db44; PythonPath = $script:PythonExe }
+    Assert '44a readable against minimal session_v2 (no other columns/tables needed)' ($r.inputs.session_meta.readable -and $r.inputs.session_meta.records -eq 1) "err=$($r.inputs.session_meta.error)"
+    Assert '44b minimal row correlated + busy-stale flagged' ($r.tasks[0].session.id -eq 'ses_min' -and (Get-Finding $r 'task-session-busy-stale' 'T001').Count -eq 1)
+    Assert '44c no session meta error' ($r.summary.verdict -ne 'input-error')
+
+    # ================================================================ 45. T405 no correlatable tasks
+    Write-Host '45. T405: session meta on with no active sessionID still runs clean'
+    $f = New-Fixture 'session-nomatch'
+    $db45 = Join-Path $f.Root 'opencode-fixture.db'
+    New-SessionDbFixture -Path $db45 -Minimal -Sessions @()
+    Write-BoardFile $f @(New-TaskRecord -Status 'Assigned' -ClaimedAt '2026-01-01T11:30:00Z' -WorkerPid 4242 -AgentSlot 'slot-a')
+    Write-BudgetFile $f @(New-BudgetSlot -LeaseExpiresAt '2026-01-01T13:00:00Z')
+    Write-HealthyJournal $f
+    $r = Invoke-Scan $f @{ IncludeOpenCodeSessionMeta = $true; SessionDbPath = $db45; PythonPath = $script:PythonExe }
+    Assert '45a session meta readable with 0 records' ($r.inputs.session_meta.readable -and $r.inputs.session_meta.records -eq 0 -and $r.inputs.session_meta.matched_tasks -eq 0)
+    Assert '45b verdict ok and no session findings' ($r.summary.verdict -eq 'ok' -and @($r.findings | Where-Object { $_.code -like 'task-session-*' }).Count -eq 0) "got=$($r.summary.verdict)"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

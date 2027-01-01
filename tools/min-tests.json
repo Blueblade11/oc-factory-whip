@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "floor": 94,
+  "justification_file": "tools/min-tests-justification.json",
+  "quarantine_reference": "tools/check.ps1 ($script:QuarantinedSuites; #703 / T537)",
+  "scopes": {}
+}

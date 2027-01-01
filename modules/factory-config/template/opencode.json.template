@@ -14,6 +14,18 @@
 		"max_bytes": 8192
 	},
 	"permissions": [
+		{ "action": "shell", "resource": "rm -rf *", "effect": "deny" },
+		{ "action": "shell", "resource": "Remove-Item -Recurse -Force *", "effect": "deny" },
+		{ "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+		{ "action": "shell", "resource": "git clean -f*", "effect": "deny" },
+		{ "action": "shell", "resource": "git push --force*", "effect": "deny" },
+		{ "action": "shell", "resource": "gh pr merge*", "effect": "deny" },
+		{ "action": "shell", "resource": "deploy *", "effect": "deny" },
+		{ "action": "shell", "resource": "deploy-*", "effect": "deny" },
+		{ "action": "shell", "resource": "publish *", "effect": "deny" },
+		{ "action": "shell", "resource": "publish-*", "effect": "deny" },
+		{ "action": "shell", "resource": "npm publish *", "effect": "deny" },
+		{ "action": "shell", "resource": "npm publish", "effect": "deny" },
 		{ "action": "read", "resource": "*api-key*", "effect": "ask" },
 		{ "action": "read", "resource": "*.pem", "effect": "ask" },
 		{ "action": "read", "resource": "*.key", "effect": "ask" },
@@ -50,7 +62,6 @@
 		{ "action": "shell", "resource": "choco *", "effect": "ask" },
 		{ "action": "shell", "resource": "Invoke-Expression *", "effect": "ask" },
 		{ "action": "shell", "resource": "iex *", "effect": "ask" },
-		{ "action": "shell", "resource": "npm publish *", "effect": "ask" },
 		{ "action": "shell", "resource": "scp *", "effect": "ask" },
 		{ "action": "shell", "resource": "ssh *", "effect": "ask" }
 	],
@@ -62,6 +73,13 @@
 			"package": "github:KelpHect/opencode-worktrees#v0.2.2",
 			"options": {
 				"isolatedAgents": ["implementer", "general", "build"]
+			}
+		},
+		{
+			"package": "file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap",
+			"options": {
+				"maxSwapsPerSession": 3,
+				"onlyChildSessions": true
 			}
 		}
 	]

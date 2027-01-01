@@ -12,6 +12,13 @@
     decision_ref, statement changed without approval), advisory vs
     -FailOnFindings exit codes, JSON output and missing-root usage error.
 
+    T1145 (#1244) adds the CI-ratchet tests: the committed approved-registry
+    baseline tools/.policy-registry-baseline.json exists and matches the live
+    registry, the CI preflight step wires -Baseline to it, and removing or
+    weakening ANY baseline entry (dropped consumer, mode downgrade, cleared
+    fail_closed) fails closed against that real baseline. A missing explicit
+    -Baseline also fails closed.
+
     Run with either edition:
       pwsh -NoProfile -File tools/policy-registry-validator-tests.ps1
       powershell -NoProfile -ExecutionPolicy Bypass -File tools/policy-registry-validator-tests.ps1
@@ -202,6 +209,106 @@ try {
     # V16: plain-text output includes summary.
     $r = Invoke-Validator @{ Root = $work; Registry = $regPath; Json = $false }
     Assert 'V16 plain output summary' ($r.Output -match 'policy-registry-validator:') $r.Output
+
+    # --- T1145 (#1244): committed baseline + effective CI ratchet ---------
+    $realRegistry = Join-Path $repoRoot 'tools/policy-registry.json'
+    $realBaseline = Join-Path $repoRoot 'tools/.policy-registry-baseline.json'
+    $ciFile = Join-Path $repoRoot '.github/workflows/ci.yml'
+
+    $hasBaseline = Test-Path -LiteralPath $realBaseline -PathType Leaf
+    Assert 'W1 committed baseline exists beside the registry' $hasBaseline $realBaseline
+
+    if ($hasBaseline -and (Test-Path -LiteralPath $realRegistry -PathType Leaf)) {
+        $canon = {
+            param([string]$Path)
+            return ([System.IO.File]::ReadAllText($Path) | ConvertFrom-Json | ConvertTo-Json -Depth 12)
+        }
+        $regCanon = & $canon $realRegistry
+        $baseCanon = & $canon $realBaseline
+        Assert 'W2 committed baseline matches the approved registry' ($regCanon -eq $baseCanon) 'baseline drifted from tools/policy-registry.json'
+    }
+
+    $ciRaw = ''
+    if (Test-Path -LiteralPath $ciFile -PathType Leaf) { $ciRaw = [System.IO.File]::ReadAllText($ciFile) }
+    $ciWired = ($ciRaw -match "tools/\.policy-registry-baseline\.json") -and ($ciRaw -match '-Baseline\s+\$baseline')
+    Assert 'W3 CI preflight wires -Baseline to the committed baseline' $ciWired 'ci.yml does not pass -Baseline tools/.policy-registry-baseline.json'
+
+    $realRun = Invoke-Validator @{ Root = $repoRoot; Registry = $realRegistry; Baseline = $realBaseline; Json = $true; FailOnFindings = $true }
+    Assert 'W4 real registry passes against committed baseline' ($realRun.Code -eq 0 -and $realRun.Json.status -eq 'PASS' -and [string]$realRun.Json.baseline -match 'policy-registry-baseline\.json') $realRun.Output
+
+    function Read-RealRegistry {
+        return ([System.IO.File]::ReadAllText($realRegistry) | ConvertFrom-Json)
+    }
+    function Invoke-MutatedRegistry {
+        param($Object)
+        $tmp = Join-Path $work ('mutated-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+        [System.IO.File]::WriteAllText($tmp, ($Object | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
+        return Invoke-Validator @{ Root = $repoRoot; Registry = $tmp; Baseline = $realBaseline; Json = $true; FailOnFindings = $true }
+    }
+
+    if ($hasBaseline) {
+        $ids = @((Read-RealRegistry).policies | ForEach-Object { [string]$_.policy_id })
+
+        # W5: removing ANY baseline entry fails closed.
+        $removedFails = 0
+        $removedDetail = ''
+        foreach ($id in $ids) {
+            $obj = Read-RealRegistry
+            $obj.policies = @($obj.policies | Where-Object { [string]$_.policy_id -ne $id })
+            $m = Invoke-MutatedRegistry $obj
+            $hit = $false
+            if ($m.Json -and $m.Json.findings) {
+                foreach ($f in @($m.Json.findings)) {
+                    if ([string]$f.id -eq 'R6' -and [string]$f.policy_id -eq $id -and ([string]$f.message -match 'baseline policy removed')) { $hit = $true }
+                }
+            }
+            if ($m.Code -eq 1 -and $hit) { $removedFails++ } else { $removedDetail = "entry $id did not fail closed" }
+        }
+        Assert "W5 removing any baseline entry fails closed ($($ids.Count) entries)" ($ids.Count -gt 0 -and $removedFails -eq $ids.Count) $removedDetail
+
+        # W6: weakening ANY baseline entry (dropped consumer) fails closed.
+        $weakenedFails = 0
+        $weakenedDetail = ''
+        foreach ($id in $ids) {
+            $obj = Read-RealRegistry
+            foreach ($p in @($obj.policies)) {
+                if ([string]$p.policy_id -ne $id) { continue }
+                $cons = @($p.enforcement.consumers)
+                if ($cons.Count -gt 0) { $p.enforcement.consumers = @($cons | Select-Object -Skip 1) }
+            }
+            $m = Invoke-MutatedRegistry $obj
+            $hit = $false
+            if ($m.Json -and $m.Json.findings) {
+                foreach ($f in @($m.Json.findings)) {
+                    if ([string]$f.id -eq 'R6' -and [string]$f.policy_id -eq $id -and ([string]$f.message -match 'consumer dropped')) { $hit = $true }
+                }
+            }
+            if ($m.Code -eq 1 -and $hit) { $weakenedFails++ } else { $weakenedDetail = "entry $id did not fail closed on dropped consumer" }
+        }
+        Assert "W6 weakening any baseline entry fails closed ($($ids.Count) entries)" ($ids.Count -gt 0 -and $weakenedFails -eq $ids.Count) $weakenedDetail
+
+        # W7: mode downgrade on a block-mode entry fails closed.
+        $obj = Read-RealRegistry
+        $downgraded = $false
+        foreach ($p in @($obj.policies)) {
+            if ([string]$p.enforcement.mode -eq 'block') { $p.enforcement.mode = 'warn'; $downgraded = $true; break }
+        }
+        $m = Invoke-MutatedRegistry $obj
+        Assert 'W7 mode downgrade fails closed' ($downgraded -and $m.Code -eq 1 -and $m.Output -match 'mode downgraded') $m.Output
+
+        # W8: clearing check.fail_closed on a fail-closed entry fails closed.
+        $obj = Read-RealRegistry
+        $cleared = $false
+        foreach ($p in @($obj.policies)) {
+            if ($p.enforcement.check.fail_closed -eq $true) { $p.enforcement.check.fail_closed = $false; $cleared = $true; break }
+        }
+        $m = Invoke-MutatedRegistry $obj
+        Assert 'W8 clearing fail_closed fails closed' ($cleared -and $m.Code -eq 1 -and $m.Output -match 'fail_closed cleared') $m.Output
+    }
+
+    # W9: an explicitly supplied but missing baseline fails closed.
+    $r = Invoke-Validator @{ Root = $work; Registry = $regPath; Baseline = (Join-Path $work 'no-such-baseline.json'); Json = $true; FailOnFindings = $true }
+    Assert 'W9 missing explicit baseline fails closed' ($r.Code -eq 1 -and ($r.Output -match 'baseline not found')) $r.Output
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

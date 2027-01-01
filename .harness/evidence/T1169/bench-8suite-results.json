@@ -1,0 +1,20 @@
+[
+  {
+    "label": "serial-p1",
+    "wall_ms": 14078.0,
+    "exit": 1,
+    "sha": "1895CCCDC54D8B16"
+  },
+  {
+    "label": "parallel-p4-a",
+    "wall_ms": 6032.0,
+    "exit": 1,
+    "sha": "1895CCCDC54D8B16"
+  },
+  {
+    "label": "parallel-p4-b",
+    "wall_ms": 4753.0,
+    "exit": 1,
+    "sha": "1895CCCDC54D8B16"
+  }
+]

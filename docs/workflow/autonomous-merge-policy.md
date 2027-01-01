@@ -123,12 +123,25 @@ auto-approves and merges via the PR merge API only — no ledger, no owner promp
   a forbidden push attempt; G6 is therefore satisfied by configuration
   semantics + readback, and is upgraded to "observed" only if a legitimate
   push rejection occurs and is recorded.
-- **G7 Scope whitelist:** autonomous scope = engine
-  (`orchestration/harness/harness.ps1`, `harness-tests.ps1`, harness README),
-  docs, and repo tooling **except** the approval-required paths below.
-  **Human-approval-required (never autonomous):** `.github/**`,
+- **G7 Scope whitelist (mechanical since T1084 / issue #1060):** autonomous
+  scope = engine (`orchestration/harness/harness.ps1`, `harness-tests.ps1`,
+  harness README), docs, and repo tooling **except** the approval-required
+  paths below. **Human-approval-required (never autonomous):** `.github/**`,
   `tools/bootstrap.ps1`, `tools/backup.ps1`, `tools/restore.ps1`,
-  `tools/doctor.ps1`, `config/opencode.json.template`, `agents/**`.
+  `tools/doctor.ps1`, `config/opencode.json.template`, `agents/**`, plus their
+  module-side mirrors (`modules/factory-tools/tools/bootstrap.ps1`,
+  `modules/factory-tools/tools/backup.ps1`,
+  `modules/factory-tools/tools/restore.ps1`,
+  `modules/factory-tools/tools/doctor.ps1`,
+  `modules/factory-config/template/opencode.json.template`,
+  `modules/factory-agents/agents/**`). The canonical machine-readable list is
+  `modules/factory-tools/tools/g7-paths.json`; `tools/merge-readiness.ps1`
+  evaluates every changed path, prints a per-path verdict, and fails closed if
+  any G7 path lacks `-G7ApprovalRef <human-auth id>` resolving to an
+  Approved/Consumed/Completed human-auth ledger grant bound to that PR by the
+  owner (`-HumanAuthStateDir` overrides the default ledger directory). A
+  missing/unreadable path list or a truncated changed-file list (>=100 files)
+  also fails closed.
 - **G8 Audit:** every autonomous merge produces: (a) an issue comment with the
   G1–G7 checklist, evidence links, and the merge commit SHA; (b) an
   `logs/oscar_activity.log` entry; (c) a board `event` journal entry.
@@ -182,12 +195,16 @@ gh pr view <n> --json mergeable,mergeStateStatus,baseRefName
 ## Merge readiness checklist (run per PR; `tools/merge-readiness.ps1`)
 
 1. `tools/merge-readiness.ps1 -Pr <n> -ExpectedFiles <f1,f2,...> -Project <p>
-   -AdmissionTask <id> -AdmissionRef <ref>` — the REQUIRED admission-record
+   -AdmissionTask <id> -AdmissionRef <ref>` - the REQUIRED admission-record
    gate (fail closed; produced by `harness.ps1 merge-admission`, see above) +
    G3/G4/G5 GitHub-side checks (base match, mergeable/clean, review state,
-   check rollup, diff-scope containment).
+   check rollup, diff-scope containment) + G7 changed-path whitelist (pass
+   `-G7ApprovalRef <human-auth id>` when a human-approval-required path is
+   touched).
 2. G1 board + G2 suite evidence: confirm on the board and in evidence archives.
-3. G7 path check: every changed file inside autonomous scope.
+3. G7 path check: mechanical per-path verdict from `tools/merge-readiness.ps1`
+   (every changed file inside autonomous scope, or a recorded owner approval
+   reference for each G7 path).
 4. G6: protection verified (above) and PR merged **via API only**.
 5. G8: post the audit comment + log + board event with the merge SHA.
 
