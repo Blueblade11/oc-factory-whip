@@ -274,7 +274,7 @@
                   {
                       "src":  "tools/model-schedule-automations-tests.ps1",
                       "dest":  "tools/model-schedule-automations-tests.ps1",
-                      "sha256":  "1A526D5382EFDD3E3EA0AD4A5188AF403E550DB640AA05CBA4D35B7CC64875D4"
+                      "sha256":  "7DB1DC06E53DA494EB38BFFBC489BC8EEBE8853E1BAC4C2567441CCB2D0268D7"
                   },
                   {
                       "src":  "tools/model-schedule-automations.ps1",

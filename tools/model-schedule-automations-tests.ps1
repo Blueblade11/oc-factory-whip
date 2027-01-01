@@ -188,7 +188,7 @@ try {
     Write-Host 'T06 -Audit stale local-main + factory-live commands -> DRIFT'
     $staleItems = @()
     foreach ($c in @($spec.crons)) {
-        $staleCmd = 'pwsh -NoProfile -File "F:\Opencode Projects\oc-factory-whip\tools\model-schedule\sync-factory-live.ps1" -Quiet && pwsh -NoProfile -File "C:\Users\Blu\.config\opencode\factory-live\tools\model-schedule\set-time-routed-model.ps1" -AgentIds ''time-routed,orchestrator,build,implementer'' -AtBoundary -Quiet'
+        $staleCmd = 'pwsh -NoProfile -File "F:\Opencode Projects\oc-factory-whip\tools\model-schedule\sync-factory-live.ps1" -Quiet && pwsh -NoProfile -File "C:\Temp\factory-live\tools\model-schedule\set-time-routed-model.ps1" -AgentIds ''time-routed,orchestrator,build,implementer'' -AtBoundary -Quiet'
         if (-not [bool]$c.atBoundary) { $staleCmd = $staleCmd.Replace(' -AtBoundary', '') }
         $staleItems += (New-Automation -Id ([string]$c.id) -Name ([string]$c.name) -Cron ([string]$c.cron) -Command $staleCmd)
     }
