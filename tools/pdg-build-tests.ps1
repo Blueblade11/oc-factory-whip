@@ -55,6 +55,9 @@ function New-MiniRepo {
     Write-JsonFile -Path (Join-Path $Root 'modules\beta\manifest.json') -Content '{"name":"beta","version":"1.0.0","schema":1,"kind":"tools","requires":["alpha@>=1.0"],"files":[]}'
 }
 
+# Preserve the repo root across dot-sourcing: pdg-build.ps1 declares a
+# $RepoRoot parameter, which would otherwise clobber $repoRoot in this scope.
+$driftGuardRepoRoot = $repoRoot
 . $tool
 
 Write-Host "== pdg-build tests =="
@@ -197,6 +200,63 @@ try {
     Assert-Eq -Name 'config-only baseline package count' -Actual $names.Count -Expected 1
     Assert-True -Name 'config-only package present' -Condition ($names -contains 'solo')
 } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+
+# 8) factory baseline drift guard (T1077 / #1053): the checked-in 9-module
+#    baseline + lock must match a rebuild from the factory config with zero
+#    layer-inversion violations.
+$factoryConfigPath = Join-Path $driftGuardRepoRoot 'orchestration\harness\pdg.factory.config.json'
+$factoryBaselinePath = Join-Path $driftGuardRepoRoot 'orchestration\harness\pdg.baseline.json'
+$factoryLockPath = Join-Path $driftGuardRepoRoot 'orchestration\harness\pdg.baseline.lock.json'
+Assert-True -Name 'factory config exists' -Condition (Test-Path -LiteralPath $factoryConfigPath)
+Assert-True -Name 'factory baseline exists' -Condition (Test-Path -LiteralPath $factoryBaselinePath)
+Assert-True -Name 'factory baseline lock exists' -Condition (Test-Path -LiteralPath $factoryLockPath)
+if ((Test-Path -LiteralPath $factoryConfigPath) -and (Test-Path -LiteralPath $factoryBaselinePath) -and (Test-Path -LiteralPath $factoryLockPath)) {
+    $factoryConfig = Read-PdgJsonFile $factoryConfigPath
+    $factoryBaseline = Read-PdgJsonFile $factoryBaselinePath
+    $factoryLock = Read-PdgJsonFile $factoryLockPath
+    $genRaw = $factoryBaseline.metadata.generatedAt
+    if ($genRaw -is [datetime]) { $baselineStamp = $genRaw.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) }
+    else { $baselineStamp = [string]$genRaw }
+    $lockRaw = $factoryLock.lockedAt
+    if ($lockRaw -is [datetime]) { $lockStamp = $lockRaw.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) }
+    else { $lockStamp = [string]$lockRaw }
+    $rebuilt = Build-PdgGraph -RepoRoot $driftGuardRepoRoot -Config $factoryConfig -Now $baselineStamp
+    Assert-Eq -Name 'baseline bodySha256 matches factory rebuild' -Actual $factoryBaseline.metadata.bodySha256 -Expected $rebuilt.BodySha256
+    Assert-Eq -Name 'lock bodySha256 matches baseline bodySha256' -Actual $factoryLock.bodySha256 -Expected $factoryBaseline.metadata.bodySha256
+    Assert-Eq -Name 'lock baselineSha256 matches baseline bodySha256' -Actual $factoryLock.baselineSha256 -Expected $factoryBaseline.metadata.bodySha256
+    Assert-Eq -Name 'lock lockedAt matches baseline generatedAt' -Actual $lockStamp -Expected $baselineStamp
+    Assert-Eq -Name 'baseline has 14 packages' -Actual @($factoryBaseline.packages).Count -Expected 14
+    Assert-Eq -Name 'baseline has 21 edges' -Actual @($factoryBaseline.edges).Count -Expected 21
+    Assert-Eq -Name 'baseline has 9 module packages' -Actual @($factoryBaseline.packages | Where-Object { $_.kind -eq 'module' }).Count -Expected 9
+    Assert-Eq -Name 'baseline has zero violations' -Actual @($factoryBaseline.metrics.violations).Count -Expected 0
+    Assert-Eq -Name 'baseline keeps one platform cycle' -Actual @($factoryBaseline.metrics.cycles).Count -Expected 1
+    Assert-Eq -Name 'baseline cycle severity is platform' -Actual @($factoryBaseline.metrics.cycles)[0].severity -Expected 'platform'
+
+    $monitorPkg = @($factoryBaseline.packages | Where-Object { $_.name -eq 'factory-monitor' })
+    Assert-Eq -Name 'factory-monitor package present' -Actual $monitorPkg.Count -Expected 1
+    if ($monitorPkg.Count -eq 1) {
+        Assert-Eq -Name 'factory-monitor layer is 4' -Actual $monitorPkg[0].layer -Expected 4
+        Assert-True -Name 'factory-monitor layer is overridden' -Condition ([bool]$monitorPkg[0].layerOverride)
+    }
+    $monitorEdges = @($factoryBaseline.edges | Where-Object { $_.from -eq 'factory-monitor' -and $_.to -eq 'factory-tools' -and $_.type -eq 'runtime' })
+    Assert-Eq -Name 'factory-monitor -> factory-tools runtime edge present' -Actual $monitorEdges.Count -Expected 1
+    if ($monitorEdges.Count -eq 1) {
+        Assert-True -Name 'factory-monitor -> factory-tools edge is layer legal' -Condition ([bool]$monitorEdges[0].layerLegal)
+    }
+
+    # Every module manifest must be represented with its current version (no stale config overrides).
+    $manifestDirs = @(Get-ChildItem -LiteralPath (Join-Path $driftGuardRepoRoot 'modules') -Directory | Sort-Object Name)
+    foreach ($dir in $manifestDirs) {
+        $manifestPath = Join-Path $dir.FullName 'manifest.json'
+        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
+        $manifest = Read-PdgJsonFile $manifestPath
+        $pkg = @($factoryBaseline.packages | Where-Object { $_.name -eq [string]$manifest.name })
+        Assert-Eq -Name ("baseline includes module {0}" -f $manifest.name) -Actual $pkg.Count -Expected 1
+        if ($pkg.Count -eq 1) {
+            Assert-Eq -Name ("baseline version matches manifest for {0}" -f $manifest.name) -Actual $pkg[0].version -Expected ([string]$manifest.version)
+        }
+    }
+}
 
 Write-Host ""
 Write-Host ("Results: {0} passed, {1} failed" -f $script:pass, $script:fail)
