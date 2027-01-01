@@ -626,6 +626,31 @@ function Test-StateSchema {
             if (-not $t.Contains($k)) { return "task '$($t['id'])' is missing required field '$k'" }
             if (-not ($t[$k] -is [System.Array])) { return "task '$($t['id'])' field '$k' is not a JSON array" }
         }
+        # T1286 (#1286): issue/issueRepo must be scalars. A JSON array here
+        # (e.g. a hand-edited "issue": [26]) deserializes to System.Object[],
+        # passes every check above, and reaches the raw [int] casts in
+        # Sync-Issues/Link-Issue, crashing with #1286's bare conversion error.
+        # Reject non-scalar values so the snapshot takes the journal-derived
+        # rebuild path (IMP-005) instead; the reason names the task, the field
+        # and the required shape (same style as the integer checks above).
+        foreach ($k in @('issue', 'issueRepo')) {
+            if (-not $t.Contains($k)) { continue }
+            $v = $t[$k]
+            if ($null -eq $v) { continue }
+            if ($k -eq 'issueRepo') {
+                if ($v -isnot [string]) {
+                    $got = if ($v -is [System.Array]) { 'Object[]' } else { $v.GetType().Name }
+                    return "task '$($t['id'])' field 'issueRepo' is not a scalar string (got $got); required shape: string or null"
+                }
+                continue
+            }
+            $isScalarInt = ($v -is [int]) -or ($v -is [long]) -or ($v -is [string])
+            $n = 0
+            if (-not $isScalarInt -or -not [int]::TryParse([string]$v, [ref]$n)) {
+                $got = if ($v -is [System.Array]) { 'Object[]' } else { $v.GetType().Name }
+                return "task '$($t['id'])' field 'issue' is not a scalar integer (got $got); required shape: integer or null"
+            }
+        }
     }
     return $null
 }
@@ -1788,7 +1813,17 @@ function Add-Task {
     if ($effectiveIssue -ne 0) {
         if ($effectiveIssue -lt 0) { throw "Issue number must be a positive integer: $effectiveIssue" }
         $issueNum = [int]$effectiveIssue
-        $dup = @($State.tasks | Where-Object { $_.id -ne $taskId -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+        # T1286 (#1286): dup-mapping scan must not bare-cast a non-scalar issue
+        # field (a JSON array deserializes to System.Object[] and [int] on it
+        # throws #1286's conversion error). Such tasks cannot match the incoming
+        # issue number and are skipped here; the schema/rebuild path upstream is
+        # what rejects corrupt snapshots fail-closed.
+        $dup = @()
+        foreach ($o in @($State.tasks)) {
+            if (-not $o -or $o.id -eq $taskId -or $null -eq $o.issue) { continue }
+            if ($o.status -in @('Completed', 'Failed')) { continue }
+            try { if ((ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)) -eq $issueNum) { $dup += $o } } catch { continue }
+        }
         if ($dup.Count -gt 0) {
             $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
             throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
@@ -1879,6 +1914,16 @@ function Sync-Issues {
     $harnessDir = Resolve-HarnessDir $ProjectPath
     Assert-TaskScopeBoard -ProjectPath $ProjectPath
     $State = Read-State $harnessDir
+    # T1286 (#1286): validate every task's issue linkage BEFORE any mutation
+    # (Sync-Statuses promotions, issue creation, journal/state writes) so a
+    # non-scalar issue field fails closed with a field-level diagnostic and
+    # leaves the board byte-identical. Test-StateSchema normally rebuilds such
+    # snapshots from the journal first; this is the runtime safety net for
+    # values that still reach us.
+    foreach ($t in @($State.tasks)) {
+        $ti = Get-TaskField -Task $t -Name 'issue'
+        if ($null -ne $ti -and [string]$ti -ne '') { $null = ConvertTo-SafeIssueNumber $ti 'issue' ([string](Get-TaskField -Task $t -Name 'id')) }
+    }
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
 
@@ -1889,7 +1934,7 @@ function Sync-Issues {
 
     $issues = @(Get-HarnessIssueList -Repo $tracker.repo)
     $byNumber = @{}
-    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[[int]$it.number] = $it } }
+    foreach ($it in $issues) { if ($it -and $it.number) { $byNumber[(ConvertTo-SafeIssueNumber $it.number 'number')] = $it } }
 
     $created = New-Object System.Collections.Generic.List[object]
     $mismatches = New-Object System.Collections.Generic.List[string]
@@ -1899,7 +1944,7 @@ function Sync-Issues {
     foreach ($t in @($State.tasks)) {
         $tid = [string]$t.id
         $issueNum = 0
-        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = [int]$t.issue }
+        if ($null -ne $t.issue -and [string]$t.issue -ne '') { $issueNum = ConvertTo-SafeIssueNumber $t.issue 'issue' $tid }
 
         if ($issueNum -le 0) {
             $missing.Add($tid) | Out-Null
@@ -2392,7 +2437,11 @@ function Get-HarnessIssueDupCandidates {
     foreach ($it in @($issues)) {
         if (-not $it) { continue }
         $candTitle = [string]$it.title
-        $candNum = [int]$it.number
+        # T1286 (#1286): heuristic candidate scan - skip items whose number is
+        # not a scalar integer instead of bare-casting (a System.Object[] cast
+        # throws #1286's conversion error; this function stays tolerant).
+        $candNum = 0
+        try { $candNum = ConvertTo-SafeIssueNumber $it.number 'number' } catch { continue }
         if ($candNum -le 0) { continue }
         $candText = [regex]::Replace($candTitle, '(?i)\bT\d{2,5}\b', ' ')
         $candTokens = @($candText.ToLowerInvariant() -split '[^a-z0-9.+#]+' | Where-Object { $_.Length -ge 3 -and ($stop -notcontains $_) } | Select-Object -Unique)
@@ -2433,7 +2482,10 @@ function Get-HarnessIssueList {
     $out = @()
     foreach ($it in @($items)) {
         if ($null -eq $it) { continue }
-        $out += @{ number = [int]$it.number; state = [string]$it.state; title = [string]$it.title }
+        # T1286 (#1286): gh output is untrusted input - a "number" that
+        # deserializes as System.Object[] must fail closed with a diagnostic
+        # instead of the bare [int] conversion crash (#1286).
+        $out += @{ number = (ConvertTo-SafeIssueNumber $it.number 'number'); state = [string]$it.state; title = [string]$it.title }
     }
     return ,$out
 }
@@ -2479,6 +2531,27 @@ function Resolve-TaskIssueNumber {
         }
     }
     return 0
+}
+
+function ConvertTo-SafeIssueNumber {
+    # T1286 (#1286): array-safe issue-number normalization for values that may
+    # deserialize as System.Object[] (e.g. "issue": [26] in tasks.json or
+    # "number": [26] in gh issue-list output). Mirrors Resolve-TaskIssueNumber's
+    # [string]+TryParse pattern, but fails CLOSED with a field-level diagnostic
+    # instead of degrading: a bare [int] cast on an array throws #1286's
+    # "Cannot convert the System.Object[] ..." error, and silently coercing to
+    # 0 would hide corrupt linkage. Scalar integers (including 0 = "unlinked")
+    # pass through; everything else throws naming the source, the field, the
+    # offending shape and the required shape.
+    param($Value, [string]$Field = 'issue', [string]$TaskId = '')
+    $isCollection = ($Value -is [System.Array]) -or (($Value -is [System.Collections.IEnumerable]) -and ($Value -isnot [string]))
+    if (-not $isCollection) {
+        $n = 0
+        if ([int]::TryParse([string]$Value, [ref]$n)) { return $n }
+    }
+    $where = if ($TaskId) { "task '$TaskId'" } else { 'issue-list output' }
+    $got = if ($null -eq $Value) { 'null' } elseif ($isCollection) { 'Object[]' } else { $Value.GetType().Name }
+    throw "T1286 (#1286): $where field '$Field' is not a scalar integer (got $got); required shape: integer or null. Refusing to guess: repair the field to an integer (or null), or run a state-changing command to trigger the journal-derived rebuild of tasks.json from journal.jsonl."
 }
 
 function Resolve-TaskIssueRepo {
@@ -3151,7 +3224,20 @@ function Get-TaskScopeDecision {
                     if (-not $ids.Count) { $bad += "$boardPath (empty board)"; continue }
                     $boardKnown = $true
                     $boardIds = $ids
-                    $issueNums = @($board.tasks | Where-Object { $null -ne $_ -and $null -ne $_.issue -and ([string]$_.issue) -match '^\d+$' } | ForEach-Object { [int]$_.issue } | Sort-Object -Unique)
+                    # T1286 (#1286): this scan reads tasks.json directly (no schema
+                    # gate), so a non-scalar issue field must be skipped instead of
+                    # bare-cast - [int] on System.Object[] throws #1286's error.
+                    # Same accepted shapes as before: non-negative integer scalars
+                    # only (the old regex was ^\d+$); anything else is skipped.
+                    $issueNums = @()
+                    foreach ($o in @($board.tasks)) {
+                        if (-not $o -or $null -eq $o.issue) { continue }
+                        try {
+                            $n = ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)
+                            if ($n -ge 0) { $issueNums += $n }
+                        } catch { continue }
+                    }
+                    $issueNums = @($issueNums | Sort-Object -Unique)
                     $canonRoot = $rp
                     break
                 }
@@ -6711,12 +6797,23 @@ function Link-Issue {
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
     $old = $null
-    if ($null -ne $t.issue -and [int]$t.issue -gt 0) { $old = [int]$t.issue }
+    # T1286 (#1286): normalize through the array-safe helper. A non-scalar issue
+    # field (JSON array -> System.Object[]) fails closed with a field-level
+    # diagnostic instead of the bare [int] conversion crash (#1286).
+    if ($null -ne $t.issue) { $cur = ConvertTo-SafeIssueNumber $t.issue 'issue' $Id; if ($cur -gt 0) { $old = $cur } }
     if ($old -eq $issueNum) {
         Write-Output "$Id unchanged: issue already #$issueNum; no journal or state write."
         return
     }
-    $dup = @($State.tasks | Where-Object { $_.id -ne $Id -and $null -ne $_.issue -and [int]$_.issue -eq $issueNum -and $_.status -notin @('Completed', 'Failed') })
+    # T1286 (#1286): dup-mapping scan skips non-scalar issue fields instead of
+    # bare-casting them (#1286's conversion error); schema/rebuild upstream
+    # rejects corrupt snapshots fail-closed.
+    $dup = @()
+    foreach ($o in @($State.tasks)) {
+        if (-not $o -or $o.id -eq $Id -or $null -eq $o.issue) { continue }
+        if ($o.status -in @('Completed', 'Failed')) { continue }
+        try { if ((ConvertTo-SafeIssueNumber $o.issue 'issue' ([string]$o.id)) -eq $issueNum) { $dup += $o } } catch { continue }
+    }
     if ($dup.Count -gt 0) {
         $dupIds = ($dup | ForEach-Object { [string]$_.id }) -join ','
         throw "Issue #$issueNum is already linked to open task(s): $dupIds (duplicate mapping refused)"
@@ -7091,7 +7188,15 @@ function Get-IssueCommentTransitions {
         $task = $null
         if ($taskById.ContainsKey($taskId)) { $task = $taskById[$taskId] }
         $issueNum = $null
-        if ($task -and $null -ne $task.issue -and [int]$task.issue -gt 0) { $issueNum = [int]$task.issue }
+        # T1286 (#1286): array-safe normalization for the timeline's issue filter.
+        # A non-scalar issue field is skipped (report-only path) instead of
+        # bare-casting to #1286's conversion error; mutation paths fail closed.
+        if ($task -and $null -ne $task.issue) {
+            try {
+                $issueNum = ConvertTo-SafeIssueNumber $task.issue 'issue' ([string]$task.id)
+                if ($issueNum -le 0) { $issueNum = $null }
+            } catch { $issueNum = $null }
+        }
         if (-not $issueNum) { continue }
 
         if ($null -ne $sinceAt) {
