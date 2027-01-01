@@ -74,12 +74,12 @@
                   {
                       "src":  "tools/context-budget-lint-tests.ps1",
                       "dest":  "tools/context-budget-lint-tests.ps1",
-                      "sha256":  "C927247B64D94F0C9E4DD820839ABDFC7A82EBA7A5FC373E75FAD2ED711E26CD"
+                      "sha256":  "C9ADDD0D380DEDD0D435C79736766D2FF422B3BA0E3B647D7BBF01B22C871911"
                   },
                   {
                       "src":  "tools/context-budget-lint.ps1",
                       "dest":  "tools/context-budget-lint.ps1",
-                      "sha256":  "5482F150E8B96C3E923118E9BACCB31565D4E9DFE629C95285305C9B161E027D"
+                      "sha256":  "B9CE0FD5535F23283E0F90461F0C25FBC932059306C6FEB50BD6A6F52773F47C"
                   },
                   {
                       "src":  "tools/demo-central-engine.ps1",
