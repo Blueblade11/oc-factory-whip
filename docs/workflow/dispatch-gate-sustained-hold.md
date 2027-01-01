@@ -70,8 +70,9 @@ force a dispatch: the exempt wrapper is scoped to deterministic test dispatches
 Fix 4 above applies to resource-saturation HOLDs only. When the gate returns
 `OWNER-CONFLICT` (exit 2) because a different live session owns the board
 lease, the waiting session must NOT escalate, re-poll in-turn, or re-acquire:
-go **zero-token idle** until the lease holder explicitly announces release
-(D-248: never take over a live lease). The wait runs through
+go **zero-token idle** until wake-up — the holder's explicit release
+announcement OR the lease's idle expiry (an idle holder's lease auto-expires;
+D-248: never take over a live lease). The wait runs through
 `tools/dispatch-gate-watch.ps1 -Once` / a `type: shell` automation so no LLM
 turns are spent. See `docs/workflow/harness-owner-lease.md`.
 

@@ -31,10 +31,11 @@ without writing state.
 
 The monitor never wakes or dequeues on an `OWNER-CONFLICT` (or `NO-OWNER`) verdict: those
 are fail-closed owner-lease stands, not resource-saturation HOLDs. A session that stands down
-on `OWNER-CONFLICT` goes **zero-token idle** (no in-turn re-polling, no dispatches) until the
-lease holder explicitly announces release; the wait runs through `tools/dispatch-gate-watch.ps1
--Once` / a `type: shell` automation. Never re-acquire a live lease (D-248). See
-`docs/workflow/harness-owner-lease.md`.
+on `OWNER-CONFLICT` goes **zero-token idle** (no in-turn re-polling, no dispatches) until wake-up
+— the lease holder's explicit release announcement OR the lease's idle expiry (an idle holder's
+lease auto-expires and the next mutation auto-acquires, so no announcement is required); the
+wait runs through `tools/dispatch-gate-watch.ps1 -Once` / a `type: shell` automation. Never
+re-acquire a live lease (D-248). See `docs/workflow/harness-owner-lease.md`.
 
 ## Tests
 ```powershell

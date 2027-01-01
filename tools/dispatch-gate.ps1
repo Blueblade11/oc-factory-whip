@@ -263,7 +263,7 @@ param(
     # session identity is compared against the lease without an explicit flag.
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default (3 min since last harness write)
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
     [string]$ModelDriftConfigPath = '',
@@ -326,6 +326,13 @@ param(
     [int]$RemoteWaveMaxWaveProcs = 40
 )
 $ErrorActionPreference = 'Stop'
+# T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
+# identically) and warn on sub-1 input - a zero/negative window would make every
+# holder look instantly stale.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    $OwnerTtlMinutes = 1
+}
 # T947 / #874: reservation release mode runs first (before residency/owner/
 # exempt/turbo guards and host probing): a caller or agent-budget slot release
 # must always be able to free its heavy reservation. Atomic (lock + TTL).
@@ -791,7 +798,7 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
         } else {
             $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
                 elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
-                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+                else { "owner heartbeat is idle-stale ($([Math]::Round([double]$hbAgeMin,2))m since last harness write > ${OwnerTtlMinutes}m idle TTL)" }
             $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }
@@ -799,10 +806,12 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
     $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
-    # T1028 / #991: the stand-down message carries the zero-token-idle rule so the
-    # mechanical verdict itself enforces the owner directive (2026-12-30): wait for
-    # the holder's explicit release announcement; never re-acquire a live lease (D-248).
-    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle until the holder announces release (no re-poll, no dispatches; DECISION-REQUIRED). Never re-acquire a live lease (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
+    # T1028 / #991 + T1192/D5 (#1208): the stand-down message carries the
+    # zero-token-idle rule so the mechanical verdict itself enforces the owner
+    # directive (2026-12-30): the lease is an IDLE TTL - an idle holder's lease
+    # auto-expires after the window, so no release announcement is required; a
+    # LIVE lease is still never force-handed off (D-248).
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle (no re-poll, no dispatches; DECISION-REQUIRED). The board lease is an idle TTL: it expires ${OwnerTtlMinutes}m after the holder's last board write, so an idle holder's lease auto-expires and the next mutation auto-acquires - no release announcement is required. A LIVE lease is never force-handed off (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
     if ($Json) {
         [ordered]@{
             verdict             = 'OWNER-CONFLICT'
