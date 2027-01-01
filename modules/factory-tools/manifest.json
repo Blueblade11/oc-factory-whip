@@ -254,12 +254,12 @@
                   {
                       "src":  "tools/merge-train-tests.ps1",
                       "dest":  "tools/merge-train-tests.ps1",
-                      "sha256":  "E33F846E34A30BF8920011B3C43C73688839A24F869C247A3377BF09809E4851"
+                      "sha256":  "FBAC4841C5B358FAD1D07BA16AC0B56D2609502207A745A3D5A018741E6556FD"
                   },
                   {
                       "src":  "tools/merge-train.ps1",
                       "dest":  "tools/merge-train.ps1",
-                      "sha256":  "B36AE4E6FF68E41605D8750B7C918601633FBC2DB1167E0ED3EB6098CDA6F21C"
+                      "sha256":  "B8067AFE3A8E8E2931BB4E708159FED8DAB3DDE3F16BE3650018EFF127200C51"
                   },
                   {
                       "src":  "tools/model-drift-guard-tests.ps1",

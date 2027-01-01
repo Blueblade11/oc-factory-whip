@@ -22,6 +22,8 @@
       - T6  G7 approval-required paths skipped
       - T7  -DryRun selects/pre-flights without merging or writing state
       - T8  405 merge API failure logs raw body, exits 1, clears pending
+      - T9  -Fetch refreshes refs: stale head skipped without fetch (T1155 /
+            #1291), merged once the fetched refs resolve the head locally
 
     Run with PowerShell 7:
       pwsh -NoProfile -File tools/merge-train-tests.ps1
@@ -529,6 +531,44 @@ $st8 = Read-State -Dir $m8
 Assert 'T8 merge failure exit 1' ($r8.Code -eq 1) ("exit={0} out={1}" -f $r8.Code, $r8.Out)
 Assert 'T8 logged MERGE-FAILED with http 405 and raw body' ($r8.Out -match 'MERGE-FAILED: PR #1 http=405' -and $r8.Out -match 'Base branch was modified') $r8.Out
 Assert 'T8 state pending cleared and nothing merged' ($null -ne $st8 -and $null -eq $st8.pending -and @(Get-StateMergeNumbers $st8).Count -eq 0) ($st8 | ConvertTo-Json -Depth 5)
+
+# ========================================================================
+Write-Host 'T9. -Fetch refreshes refs so stale heads merge (T1155 / #1291)'
+$origin9 = Join-Path $work 'origin-t9.git'
+New-Item -ItemType Directory -Force -Path $origin9 | Out-Null
+Invoke-TestGit $origin9 @('init', '-q', '--bare', '-b', 'main') | Out-Null
+$repo9 = New-TestRepo 't9'
+Invoke-TestGit $repo9 @('remote', 'add', 'origin', $origin9) | Out-Null
+Invoke-TestGit $repo9 @('push', '-q', 'origin', 'main') | Out-Null
+# A second machine pushes a PR branch head that $repo9 has never fetched:
+# the head object is absent locally until a fetch brings it in.
+$dev9 = Join-Path $work 'repo-t9-dev'
+Invoke-TestGit $work @('clone', '-q', $origin9, $dev9) | Out-Null
+Invoke-TestGit $dev9 @('config', 'user.email', 'test@example.invalid') | Out-Null
+Invoke-TestGit $dev9 @('config', 'user.name', 'Test') | Out-Null
+Invoke-TestGit $dev9 @('config', 'commit.gpgsign', 'false') | Out-Null
+Invoke-TestGit $dev9 @('checkout', '-q', '-b', 'pr1', 'main') | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $dev9 'pr1.txt'), "pr1`n", [System.Text.Encoding]::ASCII)
+Invoke-TestGit $dev9 @('add', '-A') | Out-Null
+Invoke-TestGit $dev9 @('commit', '-q', '-m', 'pr1') | Out-Null
+$h9 = (Invoke-TestGit $dev9 @('rev-parse', 'HEAD')).Output
+Invoke-TestGit $dev9 @('push', '-q', 'origin', 'pr1') | Out-Null
+$m9 = New-Scenario 't9'
+Write-FixtureJson (Join-Path $m9 'prlist.json') @((New-PrFixture 1 $h9 'pr1'))
+Set-Checks $m9 $h9 @(New-CheckRunFixture -HeadSha $h9)
+Set-Files $m9 1 @('docs/a.md')
+
+# Stale refs (no -Fetch): head object missing -> candidate skipped, nothing merged.
+$r9a = Invoke-Train -RepoPath $repo9 -MockDir $m9 -ExtraArgs @('-Once')
+Assert 'T9 stale refs skip head, no merge' ($r9a.Code -eq 0 -and @(Get-MergeOrder -Dir $m9).Count -eq 0 -and $r9a.Out -match 'not present in local repo') ("exit={0} out={1}" -f $r9a.Code, $r9a.Out)
+
+# With -Fetch: refs refresh, the head resolves locally, and the PR merges.
+$r9b = Invoke-Train -RepoPath $repo9 -MockDir $m9 -ExtraArgs @('-Fetch', '-Once')
+$order9 = @(Get-MergeOrder -Dir $m9)
+Assert 'T9 -Fetch logs the ref refresh' ($r9b.Out -match 'FETCH: refreshing refs') $r9b.Out
+Assert 'T9 -Fetch merges the previously stale PR' ($r9b.Code -eq 0 -and ($order9 -join ',') -eq '1') ("exit={0} order={1} out={2}" -f $r9b.Code, ($order9 -join ','), $r9b.Out)
+$st9 = Read-State -Dir $m9
+Assert 'T9 state merged=[1]' ((@(Get-StateMergeNumbers $st9) -join ',') -eq '1') ($st9 | ConvertTo-Json -Depth 5)
 
 # ========================================================================
 Write-Host ''

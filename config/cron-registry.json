@@ -112,6 +112,88 @@
       "doc": "docs/workflow/hung-worker-scan-automation.md",
       "status": "pending-orchestrator-registration",
       "note": "T408 / #500: zero-token report-only hung-worker scan every 15 min; writes JSON evidence to .harness/evidence/hung-worker-scan/ (latest.json + append-only history.jsonl). No destructive actions. Orchestrator creates the shell cron post-merge and records the returned id here; optional legacy Windows Scheduled Task fallback via tools/hung-worker-scan-scheduler.ps1."
+    },
+    {
+      "name": "merge-train",
+      "id": null,
+      "cron": "*/30 * * * *",
+      "shell": "tools/merge-train.ps1 -Repo Blueblade11/oc-factory-whip -RepoPath . -Fetch -DryRun -Once",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "pending-orchestrator-registration",
+      "note": "T1155 / #1291: registered shell cron (0 model tokens) for the batched merge-train driver. -Fetch refreshes refs before the first pass (git fetch origin main + --prune; fixes stale-ref 'head not present' skips — shadow-merge-queue.ps1 never fetches and the origin-main mirror refreshes only 05:15Z daily). Registered invocation is harmless: -DryRun selects/pre-flights batches without merge API calls or state writes. stack-queue remains the single routine CLEAN-PR merge driver; real batch merges are orchestrator/owner-driven runs without -DryRun that persist state at .harness/merge-train-state.json (default -StatePath). Cron must run with the repo root as working directory (or pass -RepoPath explicitly). Orchestrator creates the cron post-merge and records the returned id here."
+    },
+    {
+      "name": "stack-queue",
+      "id": "aut_2cc904088001atoUcPz8lUdjvr",
+      "cron": "*/5 * * * *",
+      "shell": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"F:\\Opencode Projects\\oc-factory-whip\\.harness\\scripts\\stack-queue.ps1\" -Rounds 1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'oc-factory-whip manual merge-queue stacker (*/5)'. THE single routine merge driver: merges every CLEAN PR per round via the PR merge API (main checkout .harness/scripts, untracked — absolute path is the live spec, not portable for the other-machine migration). Do not run concurrently with a non-DryRun merge-train on the same repo."
+    },
+    {
+      "name": "stack-queue-arm-only",
+      "id": "aut_2ce81509a001rbCchVCzvvVg9F",
+      "cron": "* * * * *",
+      "shell": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"F:\\Opencode Projects\\oc-factory-whip\\.harness\\scripts\\stack-queue.ps1\" -Rounds 1 -ArmOnly",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'oc-factory-whip merge-queue armer (*/1, -ArmOnly)'. Arm-at-push coverage: every minute, arms auto-merge for non-CLEAN PRs so a PR that greens between */5 stacker ticks merges without waiting. Already-CLEAN PRs cannot be armed ('Pull request is in clean status') and are merged by stack-queue's API call. Created 2026-12-31 as a shift-scoped armer; still active at back-fill time."
+    },
+    {
+      "name": "swarm-merge-queue-drain",
+      "id": "aut_2cc1a5413001WlbjupKmkYIRBF",
+      "cron": "*/5 * * * *",
+      "shell": "pwsh -NoProfile -File \"F:\\Opencode Projects\\oc-factory-whip.worktrees\\general-gy588p\\tools\\merge-queue.ps1\" -RepoPath \"F:\\Opencode Projects\\oc-factory-whip\" -Repo Blueblade11/oc-factory-whip -Once",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "paused",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'Swarm merge-queue drain (0-token, */5)'. Paused (superseded by stack-queue as the merge driver); command references a task worktree that may be removed. Recorded for inventory completeness; do not re-enable without checking the single-merge-driver rule."
+    },
+    {
+      "name": "factory-watchdog",
+      "id": "aut_2ce42e2a0001FcTeGciZQ7MqnC",
+      "cron": "*/10 * * * *",
+      "shell": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"F:\\Opencode Projects\\oc-factory-whip\\.harness\\scripts\\factory-watchdog.ps1\"",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'factory-watchdog (zero-token, 10 min)'. Zero-token watchdog on the main checkout .harness/scripts (untracked — absolute path is the live spec, not portable for the other-machine migration)."
+    },
+    {
+      "name": "factory-status-digest",
+      "id": "aut_2cd604e7d0018A71JsfSD4bMTL",
+      "cron": "*/30 * * * *",
+      "shell": "pwsh -NoProfile -File \"F:\\Opencode Projects\\oc-factory-whip\\.harness\\scripts\\status-digest.ps1\"",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'Factory status digest (STATUS.md)'. Live trigger is 'every 30 minutes'; the cron expression is the equivalent */30 cadence. Writes the STATUS.md digest from the main checkout .harness/scripts (untracked — absolute path is the live spec)."
+    },
+    {
+      "name": "factory-supervisor-tick",
+      "id": "aut_2ce42e2ab001TJed3xc6bB99R6",
+      "cron": "*/30 * * * *",
+      "shell": null,
+      "action": "prompt",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'factory supervisor tick (30 min)'. Prompt-type automation (session ses_d31bd2d75ffel2fNjSjmPK98bg), NOT a 0-token shell cron — listed for inventory completeness per the acceptance criteria; excluded from the other-machine migration payload."
+    },
+    {
+      "name": "factory-supervisor-morning-report",
+      "id": "aut_2ce42ed18001Z7ZzURUYlXR4uQ",
+      "cron": null,
+      "shell": null,
+      "action": "prompt",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/cron-registry.md#merge-drivers-and-arm-at-push",
+      "status": "active",
+      "note": "T1155 / #1291 inventory back-fill. Live name: 'factory supervisor morning report (05:30Z)'. One-shot prompt automation (at 2027-01-01T06:00:00Z, session ses_d31bd2d75ffel2fNjSjmPK98bg), fires once then done; listed for inventory completeness, not a periodic cron and excluded from the other-machine migration payload."
     }
   ]
 }

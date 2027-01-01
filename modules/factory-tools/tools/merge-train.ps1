@@ -8,6 +8,16 @@
     Zero-inference, fail-closed, Windows-native driver for the local merge
     train (the GitHub-native merge queue is unavailable on a user-owned repo).
 
+    With -Fetch (the registered cron invocation passes it), the run first
+    refreshes refs: `git fetch origin main` (integration base currency) then
+    `git fetch origin --prune` (every branch ref, so PR head commits resolve
+    locally). shadow-merge-queue.ps1 never fetches and the origin-main mirror
+    refreshes only 05:15Z daily, so without this every candidate skips
+    "head not present" (T1155 / #1291). Fetch failures are logged and the run
+    continues: merge decisions are gated by GitHub-side truth (CLEAN state,
+    exact-head selftest, pre-merge recheck), so stale refs can only cause
+    skips, never a bad merge; selection still fails closed per candidate.
+
     Each train pass:
       1. Re-reads open PRs (gh pr list) and selects the next batch of at most
          -MaxBatch (1..3) mergeable candidates: not a draft, target branch
@@ -95,11 +105,19 @@
 .PARAMETER ResetState
     Discard any existing state file before starting.
 
+.PARAMETER Fetch
+    Refresh refs before the first pass: `git fetch origin <base branch>` then
+    `git fetch origin --prune` (T1155 / #1291). The registered cron invocation
+    passes this switch. Fetch failures are logged and the run continues with
+    current refs.
+
 .PARAMETER GhExe
     gh executable (test seam; default gh).
 
 .EXAMPLE
     pwsh tools/merge-train.ps1 -Repo Blueblade11/oc-factory-whip -RepoPath . -MaxBatch 3 -DryRun
+.EXAMPLE
+    pwsh tools/merge-train.ps1 -Repo Blueblade11/oc-factory-whip -RepoPath . -Fetch -MaxMerge 10
 #>
 [CmdletBinding()]
 param(
@@ -123,6 +141,7 @@ param(
     [switch]$DryRun,
     [switch]$Once,
     [switch]$ResetState,
+    [switch]$Fetch,
     [string]$GhExe = 'gh'
 )
 
@@ -141,6 +160,7 @@ $script:PollMaxSeconds = $PollMaxSeconds
 $script:WaitTimeoutSeconds = $WaitTimeoutSeconds
 $script:MergedThisRun = 0
 $script:HostExe = (Get-Process -Id $PID).Path
+$script:Fetch = $Fetch
 
 $script:DefaultG7Patterns = @(
     '.github/*',
@@ -158,6 +178,39 @@ $script:DefaultG7Patterns = @(
     'modules/factory-agents/agents/*'
 )
 if (@($G7Patterns).Count -gt 0) { $script:G7Patterns = @($G7Patterns) } else { $script:G7Patterns = @($script:DefaultG7Patterns) }
+
+function Invoke-PreRunFetch {
+    # -Fetch (T1155 / #1291): refresh refs before the first pass.
+    # shadow-merge-queue.ps1 never fetches and the origin-main mirror refreshes
+    # only 05:15Z daily, so stale refs make every candidate skip "head not
+    # present". Fetch failures are logged and the run continues with current
+    # refs: merge decisions are gated by GitHub-side truth (CLEAN state,
+    # exact-head selftest, pre-merge recheck), so stale refs can only cause
+    # skips, never a bad merge.
+    if (-not $script:Fetch) { return }
+    Write-Host ('FETCH: refreshing refs (git fetch origin {0}; git fetch origin --prune)' -f $script:BaseBranch)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($fetchArgs in @(
+            @('fetch', 'origin', $script:BaseBranch),
+            @('fetch', 'origin', '--prune')
+        )) {
+            $out = & git -C $RepoPath @fetchArgs 2>&1
+            $code = $LASTEXITCODE
+            foreach ($item in @($out)) { Write-Host ('[merge-train] git: {0}' -f $item) }
+            if ($code -ne 0) {
+                Write-Warning ("[merge-train] fetch failed (exit {0}); continuing with current refs." -f $code)
+            }
+        }
+    }
+    catch {
+        Write-Warning ("[merge-train] fetch failed: {0}; continuing with current refs." -f $_.Exception.Message)
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
 
 function Get-ObjectProperty {
     param($Object, [string]$Name, $Default = $null)
@@ -750,6 +803,8 @@ catch {
 $batches = 0
 $iterations = 0
 $exitCode = 0
+
+Invoke-PreRunFetch
 
 while ($true) {
     if ($script:MaxMerges -gt 0 -and $script:MergedThisRun -ge $script:MaxMerges) { break }
