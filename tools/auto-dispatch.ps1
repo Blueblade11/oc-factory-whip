@@ -827,7 +827,7 @@ function Get-AutoDispatchPlan {
     elseif ($entries.Count -gt 0) { $gateVerdict = 'HOLD' }
     else { $gateVerdict = 'GO' }
 
-    if (-not $Now) { $Now = (Get-Date).ToUniversalTime().ToString('o') }
+    if (-not $Now) { $Now = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o') }   # T1158: tz-immune UTC
 
     # T407 (#499): advisory/report-only hung-worker preflight. Recorded in the
     # plan so the orchestrator can review deterministic stuck-risk evidence and
