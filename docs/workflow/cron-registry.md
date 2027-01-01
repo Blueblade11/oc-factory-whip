@@ -5,7 +5,7 @@ Owner directive 2026-12-24: harness periodic work runs as **OpenCode crons**
 original scheduled tasks were registered on a different machine; this registry
 is the authoritative inventory for this machine (Basalt-Ada).
 
-Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.json).
+Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.json). Linux port: [`linux-cron-port.md`](linux-cron-port.md).
 
 ## Registered crons (UTC)
 
