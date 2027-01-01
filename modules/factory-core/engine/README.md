@@ -108,6 +108,21 @@ Same-agent verification remains refused after reassignment.
 evidence. `skip` verdicts require a written justification; acceptance
 criteria are never downgraded to manufacture success.
 
+**Board compaction (`compact`, T458 / issue #586).**
+`harness.ps1 compact -Project <path> [-Keep N]` (default 20) archives older
+Completed task records (full record verbatim, merged by id) into
+`.harness/tasks-archive.json` and replaces them on the board with schema-valid
+stubs (`id`, `status: Completed`, `title`, attempts/priority/maxAttempts,
+empty `deps`/`files`/`verify`/`verification`/`deliverables`, `archived: true`).
+Stubs stay `Completed`, so dependency promotion for Pending/Ready tasks and the
+`-Deps` checks keep resolving; non-Completed records are never touched. The
+archive is written atomically before the stubbed board, journal-first
+(`compact` event), re-running is idempotent (already-archived stubs are
+skipped), and journal-derived recovery treats `compact` as journal-only: a
+rebuild restores the FULL records from `journal.jsonl`, so compaction is a
+size optimisation, never data loss. Mutating verb (`ordinary write`),
+owner-lease enforced.
+
 ## Verification stages
 
 1. Implementation verification (files/modifications present, nothing incomplete)
@@ -455,7 +470,7 @@ The engine decides this deterministically and fail-closed: every state/journal
 mutation verb (`add`, `claim`, `start`, `impl-done`, `doc-fix`, `verify`,
 `verify-batch`, `complete`, `fail`, `reopen`, `reassign`, `block`, `unblock`,
 `pause`, `resume`, `retitle`, `link-issue`, `receipt`, `merge-admission`,
-`restore`, `claims-check`) and the board-wide `sync`/`reap` refuse a `Tnnn` id that exists
+`restore`, `claims-check`) and the board-wide `sync`/`reap`/`compact` refuse a `Tnnn` id that exists
 on the canonical board and refuse canonical-repo issue targets when the project
 is a project-local harness copy. The inputs are injectable and hermetic (project
 path, git remote, `.harness/engine-pin`, `.factory/factory.json`,
@@ -616,7 +631,7 @@ operation is an error, never a silent pass (`Get-OperationRiskClass`).
 | external | health probe (`next -HealthUrl`) | read-only admission probe; no state mutation |
 | deployment-publishing | `update` | **safe-boundary scan** in `Invoke-EngineUpdate` (refuses while any registered board has unpaused Assigned/InProgress work; unreadable board refuses) ΓÇö unchanged, referenced from the table |
 | configuration-dependency | `init -Register` | atomic registry write, intent journalled FIRST (`register` event, replay-validated; I85D); corrupted registry refused, never guessed over |
-| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `reassign`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E) |
+| ordinary write | `add`, `claim`, `start`, `impl-done`, `verify`, `verify-batch`, `complete`, `reopen`, `reassign`, `unblock`, `pause`, `resume`, `retitle`, `sync`, `event`, `checkpoint`, `compact`, `restore` | normal transition gates (status guards, verification gating, single-writer lock); `restore` additionally fail-closed on manifest/identity and refuses dirty owned files (I85E); `compact` writes the archive atomically before the stubbed board, journal-first, idempotent |
 
 - **Worker-death gate** ΓÇö `block`/`fail` refuse while the task's recorded
   worker pid (`claim -WorkerPid`) is alive with a matching start time: a
@@ -1006,7 +1021,7 @@ any write, naming the primary checkout expectation.
   `start`, `impl-done`, `doc-fix`, `verify`, `verify-batch`, `complete`,
   `auto-dispatch`, `fail`, `reopen`, `reassign`, `block`, `unblock`, `pause`,
   `resume`, `retitle`, `link-issue`, `checkpoint`, `event`, `receipt`,
-  `merge-admission`, `restore`, `reap`, `state-index`, `migrate` (write modes), and
+  `merge-admission`, `restore`, `reap`, `state-index`, `compact`, `migrate` (write modes), and
   `owner` actions other than `status`.
 - **Allowed (read-only):** `list`, `next`, `report`, `stats`, `digest`, `issue-map`,
   `issue-comments`, `claims-check`, `help`, `owner -Action status`, `migrate -Check`
@@ -1100,9 +1115,9 @@ Rules for a billable session:
 
 `pwsh harness.ps1 help` prints all commands: `init, add, list, next, claim,
 start, impl-done, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause, resume,
-retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, sync`. Self-tests:
+retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, compact, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 829 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 947 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
@@ -1211,7 +1226,7 @@ suite-reported count (I85F).
   - `heartbeat`: refreshes heartbeat for the same live owner.
   - `release`: removes lease for the same owner (idempotent when no lease).
   - `takeover`: replaces a **stale/dead** owner only; requires `-Reason` (destructive/bypass class). Refuses a live different owner (fail closed).
-- **Enforcement (T569/#748 — default-on, fail closed):** identity resolves from `-SessionID`, falling back to `$env:OPENCODE_SESSION_ID`. Board-mutating verbs (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue`, plus `sync|sync-from-github` guarded at the dispatcher and `merge-admission|restore|reap` guarded in-function — T1192/D4) auto-acquire `owner.json` when absent/stale (atomic write + journalled `owner-acquire`, `source=auto`) and heartbeat the caller's live lease on later guarded mutations (silent; `acquiredAt` preserved). Journal/internal writes (`event`, `receipt`, `checkpoint`, `report`) and read-only paths deliberately do NOT renew. A LIVE different owner refuses with `OWNER-CONFLICT` naming the owning session/host before any state change. An unresolvable identity fails closed with `OWNER-LEASE REQUIRED` (set `OPENCODE_SESSION_ID` or pass `-SessionID`).
+- **Enforcement (T569/#748 - default-on, fail closed):** identity resolves from `-SessionID`, falling back to `$env:OPENCODE_SESSION_ID`. Board-mutating verbs (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue|compact`, plus `sync|sync-from-github` guarded at the dispatcher and `merge-admission|restore|reap` guarded in-function - T1192/D4) auto-acquire `owner.json` when absent/stale (atomic write + journalled `owner-acquire`, `source=auto`) and heartbeat the caller's live lease on later guarded mutations (silent; `acquiredAt` preserved). Journal/internal writes (`event`, `receipt`, `checkpoint`, `report`) and read-only paths deliberately do NOT renew. A LIVE different owner refuses with `OWNER-CONFLICT` naming the owning session/host before any state change. An unresolvable identity fails closed with `OWNER-LEASE REQUIRED` (set `OPENCODE_SESSION_ID` or pass `-SessionID`).
 - **Claim session identity:** `claim` records `sessionID` and `host` on the task record and in the journal (`claim` detail includes `sessionID='..' host='..'`), backward-compatible with legacy records. `claim` also refuses when the task is `Assigned`/`InProgress`/`AwaitingVerification` under a different LIVE `sessionID`.
 - **Staleness (idle TTL — T1208/#1208):** stale when heartbeat age > `OwnerTtlMinutes` (default 3; sub-1 values clamped to 1 with a warning) or heartbeat missing/unparseable, or when a tracked `pid` (>0) is dead. The lease expires after the holder's LAST guarded write; after idle expiry the next mutation auto-acquires (no release/handoff needed). A LIVE lease is never force-handed off (D-248).
 - **Dispatch gate:** `tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) for a different live owner and `NO-OWNER` (exit 2, HOLD by design) when the lease is missing or stale/not live; `-SessionID` defaults to `$env:OPENCODE_SESSION_ID`. `-OwnerStatePath` overrides the owner file for hermetic tests. `tools/dispatch-gate-exempt.ps1` honours both verdicts (owner check runs before the D-238 exempt short-circuit; never bypassed).
