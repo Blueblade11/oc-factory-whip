@@ -1,6 +1,6 @@
 {
   "name": "factory-core",
-  "version": "2.2.9",
+  "version": "2.3.0",
   "schema": 1,
   "kind": "core",
   "install": {
