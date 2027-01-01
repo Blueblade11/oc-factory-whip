@@ -4786,6 +4786,11 @@ function Release-TaskCompleteGuard {
     if (-not $guardScript -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
     $guardArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-HarnessDir',$HarnessDir)
     if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
+    # #1279/#1256: Start-Process joins -ArgumentList tokens WITHOUT quoting, so
+    # space-bearing tokens (e.g. paths under "...\Opencode Projects\...") split the
+    # child's -File args and the guard never starts. Quote them (the surrounding
+    # try/catch keeps the release best-effort: failure stays silent, non-fatal).
+    $guardArgs = @($guardArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
     try { Start-Process -FilePath $psExe -ArgumentList $guardArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e | Out-Null } catch { }

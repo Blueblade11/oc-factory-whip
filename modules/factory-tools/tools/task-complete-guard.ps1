@@ -62,6 +62,10 @@ if (-not (Test-Path -LiteralPath $guardState)) { Write-Output "no-inflight:$Task
 $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
 $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState,'-Release')
 if ($GateVerdictFixture) { $gArgs += @('-GateVerdictFixture',$GateVerdictFixture) }
+# #1279/#1256: Start-Process joins -ArgumentList tokens WITHOUT quoting, so
+# space-bearing tokens (e.g. paths under "...\Opencode Projects\...") split the
+# child's -File/-StatePath args and the guard never starts. Quote them.
+$gArgs = @($gArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
 $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
 try {
     $p = Start-Process -FilePath $psExe -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e

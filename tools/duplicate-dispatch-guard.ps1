@@ -40,6 +40,10 @@ function Invoke-Budget([string[]]$Arguments) {
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$abShim) + $Arguments
     if ($GateVerdictFixture) { $argList += @('-GateVerdictFixture',$GateVerdictFixture) }
     if ($arguments -notcontains '-StatePath') { $argList += @('-StatePath',(Resolve-GuardBudgetStatePath -Explicit $BudgetStatePath -StatePath $StatePath -InFlightEntry $null)) }
+    # #1279/#1256: Start-Process joins -ArgumentList tokens WITHOUT quoting, so
+    # space-bearing tokens (e.g. paths under "...\Opencode Projects\...") split
+    # the child's -File/-StatePath args and the shim never starts. Quote them.
+    $argList = @($argList | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
     try {
         $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e

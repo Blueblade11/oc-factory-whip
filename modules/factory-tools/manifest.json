@@ -124,7 +124,7 @@
                   {
                       "src":  "tools/duplicate-dispatch-guard.ps1",
                       "dest":  "tools/duplicate-dispatch-guard.ps1",
-                      "sha256":  "0496C2425298DF6A3B8D888255F97F0F638ADA0F94691FD7FE55998D94CA848F"
+                      "sha256":  "A2806488E3963734B9153A33F5380C422F4854445DEFCE6A592964CEE103DCD7"
                   },
                   {
                       "src":  "tools/factory-lifecycle-tests.ps1",
@@ -489,7 +489,7 @@
                   {
                       "src":  "tools/task-complete-guard.ps1",
                       "dest":  "tools/task-complete-guard.ps1",
-                      "sha256":  "65EAC928D0F3CECE74790037C5422BA001010E72AAF96BF52A8F046DB8780858"
+                      "sha256":  "B5ACE3EC466015261C954CF7EFA20E1557209EE1A83993DCB023497A0C8C9DCA"
                   },
                   {
                       "src":  "tools/worker-model-allocation-tests.ps1",

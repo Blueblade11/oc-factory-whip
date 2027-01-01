@@ -783,6 +783,11 @@ try {
             if ($guardBudgetState) { $gArgs += @('-BudgetStatePath',$guardBudgetState) }
             $gateFixture = if ($DuplicateGuardGateVerdictFixture) { $DuplicateGuardGateVerdictFixture } else { $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE }
             if ($gateFixture) { $gArgs += @('-GateVerdictFixture',$gateFixture) }
+            # #1279/#1256: Start-Process joins -ArgumentList tokens WITHOUT quoting,
+            # so space-bearing tokens (e.g. paths under "...\Opencode Projects\...")
+            # split the child's -File/-StatePath args and the guard never starts.
+            # Quote them (non-zero guard exits still fail closed below).
+            $gArgs = @($gArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
             $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
             $go = [System.IO.Path]::GetTempFileName()
             $ge = [System.IO.Path]::GetTempFileName()
