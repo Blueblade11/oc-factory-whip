@@ -7032,6 +7032,222 @@ Assert-True 'T1126b non-DryRun corrupt tasks.json keeps fail-closed semantics an
     (Read-T1081Raw $t1126Tasks) -eq $t1126TasksBefore
 ) "exit=$($r1126Real.Exit) err=$($r1126Real.Err.Trim()) fc=$($t1126Fc.Count) active=$($t1126St.active)"
 
+# ---------------------------------------------------------------- T1286 issue-field hardening (issue #1286)
+# Regression suite for the "Cannot convert the System.Object[] value of type
+# System.Int32" crash: a task's issue field (or a gh issue-list "number") that
+# deserializes as an array must never reach a bare [int] cast. Fix = schema
+# rejection of non-scalar issue/issueRepo (journal-derived rebuild path) +
+# ConvertTo-SafeIssueNumber at every raw cast site. Hermetic: mock gh via -GhExe,
+# scratch boards, zero GitHub calls.
+Write-Host ''
+Write-Host '--- T1286 issue-field hardening (issue #1286) ---'
+
+function New-T1286MockGh {
+    # Hermetic gh mock: 'issue list' emits $st.issuesJson VERBATIM so a test can
+    # feed a malformed shape (e.g. "number": [26]) straight through the engine's
+    # ConvertFrom-Json; 'issue create' increments next and prints a URL. Every
+    # call is logged into $st.calls.
+    param([string]$Dir, [string]$IssuesJson = '[]')
+    $mock = Join-Path $Dir 'mock-gh-t1286.ps1'
+    $state = Join-Path $Dir 'gh-t1286-state.json'
+    @{ next = 700; issuesJson = $IssuesJson; calls = @() } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $state -Encoding UTF8
+    @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
+$statePath = $env:GH_MOCK_STATE
+$st = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+$st.calls = @($st.calls) + ,(@($Args) -join ' ')
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'list') {
+  $st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  $st.issuesJson
+  exit 0
+}
+if ($Args.Count -ge 2 -and $Args[0] -eq 'issue' -and $Args[1] -eq 'create') {
+  $st.next = [int]$st.next + 1
+  $st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+  Write-Output "https://github.com/example/hardened-repo/issues/$($st.next)"
+  exit 0
+}
+$st | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding UTF8
+Write-Error "mock-gh-t1286: unsupported command: $($Args -join ' ')"
+exit 1
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+    return @{ Mock = $mock; State = $state }
+}
+
+# T1286a1: hand-corrupt a task's issue field to a JSON array AND remove the
+# journal -> sync -SyncIssues must fail closed with a field-level diagnostic
+# (task id + field + required shape), never the bare #1286 conversion error,
+# and must not write anything.
+$p1286a1 = New-TestProject 't1286-a1'
+$c1286a1 = New-T1286MockGh -Dir $p1286a1
+$env:GH_MOCK_STATE = $c1286a1.State
+Run-H $p1286a1 @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286a1 @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksA1 = Join-Path $p1286a1 '.harness/tasks.json'
+$rawA1 = Get-Content $tasksA1 -Raw
+if ($rawA1 -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286a1-setup'
+    Write-Host "FAIL  T1286a1-setup - expected scalar issue 26 in tasks.json`n$rawA1"
+}
+else {
+    ($rawA1 -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksA1 -Encoding UTF8
+    Remove-Item -LiteralPath (Join-Path $p1286a1 '.harness/journal.jsonl') -Force
+    $beforeA1 = Get-FileFingerprint $tasksA1
+    $rA1 = Invoke-HInProcess $p1286a1 @('sync', '-SyncIssues', '-GhExe', $c1286a1.Mock)
+    $combinedA1 = "$($rA1.Out)$($rA1.Err)"
+    $backupsA1 = @(Get-ChildItem -LiteralPath (Join-Path $p1286a1 '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    if ($rA1.Threw -and ($combinedA1 -match 'Recovery refused') -and ($combinedA1 -match "field 'issue'") -and
+        ($combinedA1 -match 'T001') -and ($combinedA1 -match 'required shape') -and
+        ($combinedA1 -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $tasksA1) -eq $beforeA1) -and ($backupsA1 -eq 0)) {
+        $script:Pass++; Write-Host 'PASS  T1286a1 array issue + missing journal fails closed with field diagnostic, no writes'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286a1'
+        Write-Host "FAIL  T1286a1 - threw=$($rA1.Threw) exit=$($rA1.Exit) backups=$backupsA1 tasksChanged=$((Get-FileFingerprint $tasksA1) -ne $beforeA1)`nerr=$($rA1.Err)"
+    }
+}
+
+# T1286a2: same corruption but the journal is INTACT -> Test-StateSchema rejects
+# the snapshot, the journal-derived rebuild restores the scalar issue, sync
+# completes on the rebuilt board. The rebuild notification names task + field +
+# required shape; the journal is never written; the corrupt snapshot is preserved.
+$p1286a2 = New-TestProject 't1286-a2'
+$c1286a2 = New-T1286MockGh -Dir $p1286a2 -IssuesJson '[{"number": 26, "state": "open", "title": "T001: Array issue task"}]'
+$env:GH_MOCK_STATE = $c1286a2.State
+Run-H $p1286a2 @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286a2 @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksA2 = Join-Path $p1286a2 '.harness/tasks.json'
+$journalA2 = Join-Path $p1286a2 '.harness/journal.jsonl'
+$rawA2 = Get-Content $tasksA2 -Raw
+if ($rawA2 -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286a2-setup'
+    Write-Host "FAIL  T1286a2-setup - expected scalar issue 26 in tasks.json`n$rawA2"
+}
+else {
+    ($rawA2 -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksA2 -Encoding UTF8
+    $journalBeforeA2 = Get-FileFingerprint $journalA2
+    $rA2 = Invoke-HFile $p1286a2 @('sync', '-SyncIssues', '-GhExe', $c1286a2.Mock)
+    $combinedA2 = "$($rA2.Out)$($rA2.Err)"
+    $stA2 = Read-StateJson $tasksA2
+    $tA2 = if ($stA2) { $stA2.tasks | Where-Object { $_.id -eq 'T001' } | Select-Object -First 1 }
+    $backupsA2 = @(Get-ChildItem -LiteralPath (Join-Path $p1286a2 '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    $rawAfterA2 = Get-Content $tasksA2 -Raw
+    if (-not $rA2.Threw -and $rA2.Exit -eq 0 -and
+        ($combinedA2 -match "field 'issue'") -and ($combinedA2 -match 'T001') -and ($combinedA2 -match 'required shape') -and
+        ($combinedA2 -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $journalA2) -eq $journalBeforeA2) -and
+        ($null -ne $tA2) -and ($tA2.issue -isnot [System.Array]) -and ([int]$tA2.issue -eq 26) -and
+        ($rawAfterA2 -notmatch '"issue":\s*\[') -and ($backupsA2 -ge 1) -and
+        ($rA2.Out -match 'OK: all tasks linked')) {
+        $script:Pass++; Write-Host 'PASS  T1286a2 array issue + intact journal rebuilds to scalar and sync completes (journal untouched)'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286a2'
+        Write-Host "FAIL  T1286a2 - exit=$($rA2.Exit) issue=$($tA2.issue) backups=$backupsA2 journalChanged=$((Get-FileFingerprint $journalA2) -ne $journalBeforeA2)`nout=$($rA2.Out)`nerr=$($rA2.Err)"
+    }
+}
+
+# T1286b: gh issue-list output carries "number": [26] (array) -> the engine must
+# fail closed with a field-level diagnostic instead of the bare #1286 conversion
+# error, and must not mutate board state (no issue creation, no journal/state write).
+$p1286b = New-TestProject 't1286-b'
+$c1286b = New-T1286MockGh -Dir $p1286b -IssuesJson '[{"number": [26], "state": "open", "title": "T001: Array issue task"}]'
+$env:GH_MOCK_STATE = $c1286b.State
+Run-H $p1286b @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286b @('add', '-Title', 'Array issue task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksB = Join-Path $p1286b '.harness/tasks.json'
+$journalB = Join-Path $p1286b '.harness/journal.jsonl'
+$beforeB = @{ tasks = Get-FileFingerprint $tasksB; journal = Get-FileFingerprint $journalB }
+$rB = Invoke-HInProcess $p1286b @('sync', '-SyncIssues', '-GhExe', $c1286b.Mock)
+$combinedB = "$($rB.Out)$($rB.Err)"
+$refusedB = ($rB.Threw -or $rB.Exit -ne 0)
+if ($refusedB -and ($combinedB -match 'T1286') -and ($combinedB -match "field 'number'") -and
+    ($combinedB -match 'not a scalar integer') -and
+    ($combinedB -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+    ((Get-FileFingerprint $tasksB) -eq $beforeB.tasks) -and ((Get-FileFingerprint $journalB) -eq $beforeB.journal)) {
+    $script:Pass++; Write-Host 'PASS  T1286b gh number array fails closed with field diagnostic, board untouched'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286b'
+    Write-Host "FAIL  T1286b - refused=$refusedB exit=$($rB.Exit) tasksChanged=$((Get-FileFingerprint $tasksB) -ne $beforeB.tasks) journalChanged=$((Get-FileFingerprint $journalB) -ne $beforeB.journal)`nout=$($rB.Out)`nerr=$($rB.Err)"
+}
+
+# T1286c: control - scalar issue linkage behaves exactly as before the fix:
+# phase 1 (issue present in tracker) reports OK with exit 0; phase 2 (unlinked
+# task) takes the CREATED path with exit 0. No T1286 diagnostics anywhere.
+$p1286c = New-TestProject 't1286-c'
+$c1286c = New-T1286MockGh -Dir $p1286c -IssuesJson '[{"number": 26, "state": "open", "title": "T001: Control task"}]'
+$env:GH_MOCK_STATE = $c1286c.State
+Run-H $p1286c @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286c @('add', '-Title', 'Control task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$rC1 = Invoke-HInProcess $p1286c @('sync', '-SyncIssues', '-GhExe', $c1286c.Mock)
+$combinedC1 = "$($rC1.Out)$($rC1.Err)"
+if (-not $rC1.Threw -and $rC1.Exit -eq 0 -and
+    ($rC1.Out -match 'sync-issues:') -and ($rC1.Out -match 'missing=0 created=0 mismatches=0') -and
+    ($rC1.Out -match 'OK: all tasks linked and no state mismatches detected\.') -and
+    ($combinedC1 -cnotmatch 'T1286')) {
+    $script:Pass++; Write-Host 'PASS  T1286c1 control: scalar issue present in tracker -> unchanged OK report, exit 0'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286c1'
+    Write-Host "FAIL  T1286c1 - exit=$($rC1.Exit) out=$($rC1.Out) err=$($rC1.Err)"
+}
+Run-H $p1286c @('add', '-Title', 'Unlinked task', '-NoIssueCheck')
+$rC2 = Invoke-HInProcess $p1286c @('sync', '-SyncIssues', '-GhExe', $c1286c.Mock)
+$combinedC2 = "$($rC2.Out)$($rC2.Err)"
+if (-not $rC2.Threw -and $rC2.Exit -eq 0 -and
+    ($rC2.Out -match 'CREATED: T002 -> #701') -and ($combinedC2 -cnotmatch 'T1286')) {
+    $script:Pass++; Write-Host 'PASS  T1286c2 control: unlinked task -> unchanged CREATED path, exit 0'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1286c2'
+    Write-Host "FAIL  T1286c2 - exit=$($rC2.Exit) out=$($rC2.Out) err=$($rC2.Err)"
+}
+
+# T1286d: Link-Issue parity - sibling task carries a hand-corrupted array issue
+# ("issue": [26]) with an intact journal. link-issue -Id <target> -Issue 26 must
+# not crash the dup-mapping scan: the schema rejects the snapshot, the rebuild
+# restores the sibling's scalar issue, and the dup scan then either matches
+# (duplicate refusal) or proceeds - never the bare #1286 conversion error.
+$p1286d = New-TestProject 't1286-d'
+$c1286d = New-T1286MockGh -Dir $p1286d
+$env:GH_MOCK_STATE = $c1286d.State
+Run-H $p1286d @('init', '-IssueRepo', 'example/hardened-repo', '-IssueVisibility', 'public')
+Run-H $p1286d @('add', '-Id', 'T90x', '-Title', 'Target task', '-NoIssueCheck')
+Run-H $p1286d @('add', '-Id', 'T90y', '-Title', 'Sibling task', '-Issue', '26', '-IssueRepo', 'example/hardened-repo', '-NoIssueCheck')
+$tasksD = Join-Path $p1286d '.harness/tasks.json'
+$journalD = Join-Path $p1286d '.harness/journal.jsonl'
+$rawD = Get-Content $tasksD -Raw
+if ($rawD -notmatch '"issue":\s*26') {
+    $script:Fail++; $script:Failures += 'T1286d-setup'
+    Write-Host "FAIL  T1286d-setup - expected scalar issue 26 for T90y`n$rawD"
+}
+else {
+    ($rawD -replace '"issue":\s*26', '"issue": [26]') | Set-Content -LiteralPath $tasksD -Encoding UTF8
+    $journalBeforeD = Get-FileFingerprint $journalD
+    $rD = Invoke-HInProcess $p1286d @('link-issue', '-Id', 'T90x', '-Issue', '26')
+    $combinedD = "$($rD.Out)$($rD.Err)"
+    $rawAfterD = Get-Content $tasksD -Raw
+    $stD = Read-StateJson $tasksD
+    $tDx = if ($stD) { $stD.tasks | Where-Object { $_.id -eq 'T90x' } | Select-Object -First 1 }
+    $tDy = if ($stD) { $stD.tasks | Where-Object { $_.id -eq 'T90y' } | Select-Object -First 1 }
+    $backupsD = @(Get-ChildItem -LiteralPath (Join-Path $p1286d '.harness') -Filter 'tasks.json.corrupt-*' -ErrorAction SilentlyContinue).Count
+    # Sibling was added WITH issue #26, so the rebuild restores 26 and the dup
+    # scan must REFUSE the mapping (T90y already owns #26) - cleanly, not by crash.
+    if ($rD.Threw -and ($combinedD -match 'already linked to open task') -and ($combinedD -match 'T90y') -and
+        ($combinedD -notmatch 'Cannot convert the "System\.Object\[\]"') -and
+        ((Get-FileFingerprint $journalD) -eq $journalBeforeD) -and
+        ($null -ne $tDy) -and ($tDy.issue -isnot [System.Array]) -and ([int]$tDy.issue -eq 26) -and
+        ($rawAfterD -notmatch '"issue":\s*\[') -and ($backupsD -ge 1) -and
+        ($null -ne $tDx) -and ($tDx.issue -isnot [System.Array])) {
+        $script:Pass++; Write-Host 'PASS  T1286d link-issue over array-issue sibling: rebuild + dup refusal, no crash, journal untouched'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1286d'
+        Write-Host "FAIL  T1286d - threw=$($rD.Threw) T90x.issue=$($tDx.issue) T90y.issue=$($tDy.issue) backups=$backupsD journalChanged=$((Get-FileFingerprint $journalD) -ne $journalBeforeD)`nout=$($rD.Out)`nerr=$($rD.Err)"
+    }
+}
 # ---- T1158 (issue #1297): UTC clock-skew immunity --------------------------
 # The lease/board writers used to stamp via the host-tz-dependent Get-Date +
 # ToUniversalTime() pair: on a corrupt tzdata host the stamp lagged true UTC by
