@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "run_id": "F09-no-code-changes",
-  "model_id": "llama-local/qwen3.5-4b",
+  "model_id": "local-provider/local-model",
   "tier": "weak",
   "condition": "control",
   "category": "bugfix",

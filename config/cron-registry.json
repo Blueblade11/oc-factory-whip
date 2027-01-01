@@ -103,6 +103,16 @@
       "doc": "docs/workflow/github-source-of-truth.md",
       "status": "pending-orchestrator-registration",
       "note": "T925 / #847: zero-token read-only audit of Completed tasks with open PRs, open PRs older than N days, and PRs BEHIND/DIRTY. Orchestrator creates the daily shell cron post-merge and records the returned id here."
+    },
+    {
+      "name": "hung-worker-scan-report",
+      "id": null,
+      "cron": "*/15 * * * *",
+      "shell": "tools/hung-worker-scan-report.ps1",
+      "legacyTaskName": null,
+      "doc": "docs/workflow/hung-worker-scan-automation.md",
+      "status": "pending-orchestrator-registration",
+      "note": "T408 / #500: zero-token report-only hung-worker scan every 15 min; writes JSON evidence to .harness/evidence/hung-worker-scan/ (latest.json + append-only history.jsonl). No destructive actions. Orchestrator creates the shell cron post-merge and records the returned id here; optional legacy Windows Scheduled Task fallback via tools/hung-worker-scan-scheduler.ps1."
     }
   ]
 }

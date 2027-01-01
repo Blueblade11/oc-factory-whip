@@ -1,0 +1,20 @@
+{
+  "name": "opencode-d224-autoswap",
+  "version": "1.0.0",
+  "description": "OpenCode v2 server plugin: D-224 automatic in-session model swap for child sessions on swap-eligible provider errors, fail-closed behind the paid routing guard.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

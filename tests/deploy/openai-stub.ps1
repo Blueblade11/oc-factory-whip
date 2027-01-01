@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Hermetic non-Basalt OpenAI-compatible HTTP stub for deployability tests
+    Hermetic OpenAI-compatible HTTP stub for deployability tests
     (T340/#417 FU-17, #439, T358).
 
 .DESCRIPTION
@@ -15,7 +15,7 @@
 
     Uses System.Net.Sockets.TcpListener on an OS-assigned ephemeral loopback port
     (no HTTP.sys URL ACL, no hardcoded port, no real network egress). No real
-    provider, inference server, API key or Basalt-Ada identity is used: the
+    provider, inference server, API key or host identity is used: the
     provider is synthetic ('stub-openai' / 'stub-chat').
 
     Requests are appended as deterministic lines (no timestamps) to

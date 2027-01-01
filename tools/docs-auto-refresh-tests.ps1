@@ -89,9 +89,9 @@ function New-Fixture {
         Write-File (Join-Path $root 'modules\factory-core\manifest.json') '{"name":"factory-core","version":"1.0.0","schema":1,"kind":"core"}'
         Write-File (Join-Path $root 'modules\factory-core\engine\harness.ps1') $engineStub
         Write-File (Join-Path $root 'modules\factory-agents\manifest.json') '{"name":"factory-agents","version":"1.0.0","schema":1,"kind":"agents"}'
-        Write-File (Join-Path $root 'modules\factory-agents\agents\writer.md') "---`nmodel: basalt/qwen4-local`n---`n"
-        Write-File (Join-Path $root 'modules\factory-config\template\opencode.json.template') '{"model":"basalt/qwen4-local"}'
-        Write-File (Join-Path $root 'modules\factory-tools\tools\worker-model-select.ps1') '# rotation: basalt/qwen4-local'
+        Write-File (Join-Path $root 'modules\factory-agents\agents\writer.md') "---`nmodel: demo-provider/demo-model`n---`n"
+        Write-File (Join-Path $root 'modules\factory-config\template\opencode.json.template') '{"model":"demo-provider/demo-model"}'
+        Write-File (Join-Path $root 'modules\factory-tools\tools\worker-model-select.ps1') '# rotation: demo-provider/demo-model'
     }
     if ($Mode -eq 'minor') {
         # Missing bare engine verbs -> low-only MINOR verdict.
@@ -101,7 +101,7 @@ function New-Fixture {
 Canonical paths: modules/factory-core/engine, modules/factory-agents.
 Live agent: writer. Engine version 1.2.3.
 Hyphenated only: pre-init-check, docs-drift-report.json, re-add-note, task-list-view.
-Model: basalt/qwen4-local.
+Model: demo-provider/demo-model.
 '@
     }
     else {
@@ -110,7 +110,7 @@ Model: basalt/qwen4-local.
 
 Canonical paths: modules/factory-core/engine, modules/factory-agents.
 Live agent: writer. Engine version 1.2.3; verbs init, add, list, report.
-Model: basalt/qwen4-local.
+Model: demo-provider/demo-model.
 '@
     }
     Write-File (Join-Path $root 'README.md') $readme

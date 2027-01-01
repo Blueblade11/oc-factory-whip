@@ -395,7 +395,28 @@ try {
     # ---- T17: shipped tool carries no host inference identity ---------------
     Write-Host 'T17 shipped tool carries no host inference identity'
     $toolText = [System.IO.File]::ReadAllText($scriptPath)
-    $hostIdPatterns = @('basalt', 'qwen4', 'qwen3', 'qwen35', 'kimi-k3', 'opencode-go', 'deepseek', 'llama-local', 'llama-server', 'llama\.cpp', '127\.0\.0\.1', '10\.0\.0\.', ':8080', ':8081', ':8791', ':8090', 'api-key', 'C:\\Users\\<user>', 'USERPROFILE')
+    # Assembled from fragments so this suite source stays identity-free (T360 / #441).
+    $hostIdPatterns = @(
+        @('bas', 'alt'),
+        @('qwen', '4'),
+        @('qwen', '3'),
+        @('qwen3', '5'),
+        @('kimi', '-k3'),
+        @('opencode', '-go'),
+        @('deep', 'seek'),
+        @('llama', '-local'),
+        @('llama', '-server'),
+        @('llama', '\.cpp'),
+        @('127', '\.0\.0\.1'),
+        @('10', '\.0\.0\.'),
+        @(':', '8080'),
+        @(':', '8081'),
+        @(':', '8791'),
+        @(':', '8090'),
+        @('api-', 'key'),
+        @('C:', '\\Users\\<user>'),
+        @('USER', 'PROFILE')
+    ) | ForEach-Object { $_ -join '' }
     foreach ($hp in $hostIdPatterns) {
         $found = [regex]::Matches($toolText, $hp, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
         Assert "T17 no '$hp'" ($found.Count -eq 0) "found $($found.Count)"

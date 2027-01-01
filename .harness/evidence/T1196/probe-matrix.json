@@ -1,0 +1,533 @@
+[
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "consumer-dropped(tools/agents-invariant-lint.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "decision_ref-dropped(D-220)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "AGENTS.hard_invariants",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-220",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-220",
+    "probe": "consumer-dropped(modules/factory-tools/tools/merge-readiness.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-220",
+    "probe": "decision_ref-dropped(D-220)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-220",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-220",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-230",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-230",
+    "probe": "consumer-dropped(modules/factory-tools/tools/agent-budget.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-230",
+    "probe": "decision_ref-dropped(D-230)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-230",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-230",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "consumer-dropped(modules/factory-core/engine/harness.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "decision_ref-dropped(D-231)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-231",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "consumer-dropped(tools/dispatch-gate.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "decision_ref-dropped(D-232)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-232",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "consumer-dropped(tools/dispatch-gate-fast.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "decision_ref-dropped(D-236)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-236",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "consumer-dropped(tools/dispatch-gate-exempt.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "decision_ref-dropped(D-238)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-238",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "consumer-dropped(modules/factory-core/engine/harness.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "decision_ref-dropped(D-246)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-246",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "removed-entry",
+    "mutation_class": "removal",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "mode-downgrade(block->record)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "fail_closed-cleared",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "consumer-dropped(tools/policy-registry-validator.ps1)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "decision_ref-dropped(D-255)",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R3,R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "statement-weakened",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  },
+  {
+    "policy_id": "D-255",
+    "probe": "status-expired",
+    "mutation_class": "weaken",
+    "expected_exit": 1,
+    "actual_exit": 1,
+    "finding_ids": "R6",
+    "verdict": "PASS"
+  }
+]

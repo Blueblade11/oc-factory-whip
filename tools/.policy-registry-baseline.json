@@ -1,0 +1,325 @@
+{
+    "schema_version": 1,
+    "registry_version": "1.0.0",
+    "policies": [
+        {
+            "schema_version": 1,
+            "policy_id": "AGENTS.hard_invariants",
+            "decision_refs": ["D-220", "D-230", "D-238", "D-246", "D-255"],
+            "status": "active",
+            "statement": "Every always-loaded AGENTS.md hard invariant and loop step is present, un-weakened and mechanically checked by tools/agents-invariant-lint.ps1 (C1, I1-I7, L1, C3-C7).",
+            "scope": {
+                "applies_to": ["config/AGENTS.md", "modules/factory-config/config/AGENTS.md"],
+                "excluded": [],
+                "conditions": ["always-loaded-agent-contract"]
+            },
+            "enforcement": {
+                "point": "config-load",
+                "mode": "block",
+                "consumers": [
+                    "tools/agents-invariant-lint.ps1",
+                    ".github/workflows/ci.yml"
+                ],
+                "check": {
+                    "script": "tools/agents-invariant-lint.ps1",
+                    "args": ["-Root", ".", "-FailOnFindings"],
+                    "fail_closed": true,
+                    "state_paths": []
+                }
+            },
+            "drift_guard": {
+                "test": "tools/agents-invariant-lint-tests.ps1",
+                "assertion": "Deleting/weakening an invariant line, drifting the module mirror, or adding a forbidden bypass phrase fails the lint; -FailOnFindings makes the CI step blocking.",
+                "wired_in": ".github/workflows/ci.yml"
+            },
+            "evidence": [
+                {"path": "docs/workflow/agents-invariant-enforcement.md", "lines": "1-55", "note": "T1014 enforcement inventory"},
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "1-167", "note": "T1097 policy map"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-220",
+            "decision_refs": ["D-220"],
+            "status": "active",
+            "statement": "G7 paths and owner decisions require explicit human review before merge.",
+            "scope": {
+                "applies_to": [".github/**", "bootstrap", "backup", "restore", "doctor", "config/opencode.json.template", "agents/**"],
+                "excluded": [],
+                "conditions": ["merge-gate"]
+            },
+            "enforcement": {
+                "point": "merge",
+                "mode": "block",
+                "consumers": [
+                    "modules/factory-tools/tools/merge-readiness.ps1",
+                    "modules/factory-tools/tools/merge-proof.ps1",
+                    "modules/factory-skills/skills/human-auth/human-auth.ps1"
+                ],
+                "check": {
+                    "script": "modules/factory-tools/tools/merge-readiness.ps1",
+                    "args": ["-G7ApprovalRef", "<human-auth-id>"],
+                    "fail_closed": true,
+                    "state_paths": ["modules/factory-tools/tools/g7-paths.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "tools/merge-readiness-tests.ps1",
+                "assertion": "G7 changed-path whitelist is evaluated per path by merge-readiness; a G7 path without a recorded owner-approved human-auth grant bound to the PR fails closed, non-G7 merges pass unchanged, and list truncation/missing ledger fail closed.",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "31", "note": "T1097 classification: process gate"},
+                {"path": "modules/factory-tools/tools/g7-paths.json", "lines": "1-20", "note": "T1084 machine-readable G7 changed-path whitelist"}
+            ],
+            "owner_approved_at": "2026-12-30",
+            "notes": "T1084/#1060: mechanical G7 path routing landed in merge-readiness.ps1 (changed-path whitelist + recorded human-auth grant reference); G1/G2/G8 remain process gates."
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-230",
+            "decision_refs": ["D-230", "D-249"],
+            "status": "active",
+            "statement": "Global worker slots default to 20 (MaxTotal/MaxParallel) and remain scoped to global/remote allowance, not local concurrency.",
+            "scope": {
+                "applies_to": ["dispatch.worker_slots", "agent-budget"],
+                "excluded": ["local-concurrency-cap"],
+                "conditions": ["global-remote-allowance"]
+            },
+            "enforcement": {
+                "point": "pre-dispatch",
+                "mode": "record",
+                "consumers": [
+                    "modules/factory-tools/tools/agent-budget.ps1",
+                    "modules/factory-core/engine/harness.ps1",
+                    "tools/auto-dispatch.ps1"
+                ],
+                "check": {
+                    "script": "modules/factory-tools/tools/agent-budget.ps1",
+                    "args": [],
+                    "fail_closed": false,
+                    "state_paths": [".harness/agent-budget.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "tools/agent-budget-tests.ps1",
+                "assertion": "Agent-budget MaxTotal default is 20 and per-parent child cap remains 2; local cap-2 enforcement (D-249) is tracked separately.",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "32", "note": "T1097 classification: mechanical default + state drift"}
+            ],
+            "owner_approved_at": "2026-12-30",
+            "notes": "Live state maxTotal=50 drifted from the code default (operator-configured, not code)."
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-231",
+            "decision_refs": ["D-231"],
+            "status": "active",
+            "statement": "Ready tasks are auto-promoted when dependencies complete and dispatch follows ready-task planning and gate verdicts.",
+            "scope": {
+                "applies_to": ["task-promotion", "dispatch"],
+                "excluded": [],
+                "conditions": ["queue"]
+            },
+            "enforcement": {
+                "point": "pre-dispatch",
+                "mode": "block",
+                "consumers": [
+                    "modules/factory-core/engine/harness.ps1",
+                    "tools/auto-dispatch.ps1"
+                ],
+                "check": {
+                    "script": "modules/factory-core/engine/harness.ps1",
+                    "args": ["sync"],
+                    "fail_closed": true,
+                    "state_paths": [".harness/tasks.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "orchestration/harness/harness-tests.ps1",
+                "assertion": "Pending->Ready promotion journals the transition; auto-dispatch uses ready-task planning, not stale queue state.",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "33", "note": "T1097 classification: mechanical (queue) / partial"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-232",
+            "decision_refs": ["D-232"],
+            "status": "active",
+            "statement": "Dispatch is gated on host headroom and owner lease; no dispatch without an active owner lease.",
+            "scope": {
+                "applies_to": ["dispatch.gate"],
+                "excluded": [],
+                "conditions": ["host-load", "owner-lease"]
+            },
+            "enforcement": {
+                "point": "pre-dispatch",
+                "mode": "block",
+                "consumers": ["tools/dispatch-gate.ps1", "tools/dispatch-gate-fast.ps1"],
+                "check": {
+                    "script": "tools/dispatch-gate.ps1",
+                    "args": ["-Action", "status"],
+                    "fail_closed": true,
+                    "state_paths": ["tools/dispatch-gate-state.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "tools/dispatch-gate-tests.ps1",
+                "assertion": "Gate refuses dispatch on missing owner lease and reports host-load state deterministically.",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "34", "note": "T1097 classification"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-236",
+            "decision_refs": ["D-236", "D-238"],
+            "status": "active",
+            "statement": "Fast dispatch preset (load/wave/stagger/ramp), deterministic FIFO queue and syntax guard are the mechanical dispatch path; light/remote work dispatches freely while local heavy work queues on headroom.",
+            "scope": {
+                "applies_to": ["dispatch.preset", "dispatch.queue"],
+                "excluded": ["D-238-deterministic-test-scope"],
+                "conditions": ["fast-preset"]
+            },
+            "enforcement": {
+                "point": "pre-dispatch",
+                "mode": "block",
+                "consumers": [
+                    "tools/dispatch-gate-fast.ps1",
+                    "tools/dispatch-queue.ps1",
+                    "tools/syntax-guard.ps1"
+                ],
+                "check": {
+                    "script": "tools/dispatch-gate-fast.ps1",
+                    "args": [],
+                    "fail_closed": true,
+                    "state_paths": ["tools/dispatch-queue.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "tools/dispatch-queue-tests.ps1",
+                "assertion": "Queue preserves FIFO order and the fast preset constants remain the gating values; fast preset header is attributed to D-236 (not D-234) and admission labels encode the 2026-12-27 policy (light/remote free in parallel, local-heavy queued).",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "38", "note": "T1097 classification: mechanical code path, drifted label/scope"}
+            ],
+            "owner_approved_at": "2026-12-30",
+            "notes": "T1109 (#1085): exemption labels corrected to D-238 deterministic-test exemption (task-agnostic, cap 20 via agent-budget); stale D-236 remote-inference label removed; fast preset attributed to D-236."
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-238",
+            "decision_refs": ["D-238"],
+            "status": "active",
+            "statement": "Deterministic-test work is dispatched through the exempt path (cap 20) without a queue wait; the exemption is task-agnostic and records a single-use scope.",
+            "scope": {
+                "applies_to": ["deterministic-task-dispatch"],
+                "excluded": ["inference-heavy-dispatch"],
+                "conditions": ["deterministic-task-exception"]
+            },
+            "enforcement": {
+                "point": "pre-dispatch",
+                "mode": "block",
+                "consumers": ["tools/dispatch-gate-exempt.ps1", "tools/dispatch-exempt.json"],
+                "check": {
+                    "script": "tools/dispatch-gate-exempt.ps1",
+                    "args": [],
+                    "fail_closed": true,
+                    "state_paths": ["tools/dispatch-exempt.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "tools/dispatch-exempt-tests.ps1",
+                "assertion": "Exempt path cap is 20, the policy file records only deterministic-test scope, no task/child-kind allowlist exists, and the emitted label cites D-238 deterministic-test (task-agnostic, not D-236 remote inference).",
+                "wired_in": "tools/check.ps1"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "127", "note": "T1097 consumers row"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-246",
+            "decision_refs": ["D-246"],
+            "status": "active",
+            "statement": "GitHub Issues are authoritative for claims/status; the local tasks file is a mirror and claim propagation is fail-closed with an explicit offline bypass that warns.",
+            "scope": {
+                "applies_to": ["board.claims", "board.status", "harness-sync"],
+                "excluded": ["explicit-offline-bypass"],
+                "conditions": ["github-issues-authoritative"]
+            },
+            "enforcement": {
+                "point": "claim",
+                "mode": "block",
+                "consumers": [
+                    "modules/factory-core/engine/harness.ps1",
+                    "tools/board-reconcile.ps1"
+                ],
+                "check": {
+                    "script": "modules/factory-core/engine/harness.ps1",
+                    "args": ["sync-from-github"],
+                    "fail_closed": true,
+                    "state_paths": [".harness/tasks.json"]
+                }
+            },
+            "drift_guard": {
+                "test": "orchestration/harness/harness-tests.ps1",
+                "assertion": "Claim refusal when an issue-backed task lacks a linked issue; -LocalOnlyClaim bypass warns rather than silently passing.",
+                "wired_in": ".github/workflows/ci.yml"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "48", "note": "T1097 classification: mechanical"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        },
+        {
+            "schema_version": 1,
+            "policy_id": "D-255",
+            "decision_refs": ["D-255"],
+            "status": "active",
+            "statement": "Routine enforcement and shift-left checks are deterministic 0-inference (scripts, hooks, CI, lint, cron); inference is used only when automation is impossible and the reason is recorded.",
+            "scope": {
+                "applies_to": ["verification", "shift-left", "automation"],
+                "excluded": ["owner-directed-inference-investigation"],
+                "conditions": ["zero-token-enforcement"]
+            },
+            "enforcement": {
+                "point": "ci",
+                "mode": "block",
+                "consumers": [
+                    "tools/policy-registry-validator.ps1",
+                    "tools/agents-invariant-lint.ps1",
+                    "tools/docs-drift-check.ps1"
+                ],
+                "check": {
+                    "script": "tools/policy-registry-validator.ps1",
+                    "args": ["-Registry", "tools/policy-registry.json", "-Baseline", "tools/.policy-registry-baseline.json", "-FailOnFindings"],
+                    "fail_closed": true,
+                    "state_paths": []
+                }
+            },
+            "drift_guard": {
+                "test": "tools/policy-registry-validator-tests.ps1",
+                "assertion": "Registry entries cannot be weakened or removed without owner approval; invalid entries fail closed.",
+                "wired_in": ".github/workflows/ci.yml"
+            },
+            "evidence": [
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "9-26", "note": "T1097 method: deterministic policy control"},
+                {"path": "docs/investigation/decision-policy-enforcement-map.md", "lines": "60-78", "note": "T1097 schema v1"}
+            ],
+            "owner_approved_at": "2026-12-30"
+        }
+    ]
+}

@@ -78,9 +78,10 @@ that boundary instant** (gate config remains the single source of truth;
 `gate.py` and `gate-config.json` are unchanged):
 
 - **Pre-peak triggers (00:59, 05:59)** match a window START boundary; start
-  is inclusive, so the decision is PEAK → `commandcode/deepseek/deepseek-v4.1-flash`.
+  is inclusive, so the decision is PEAK → `vercel/deepseek/deepseek-v4.1-flash-1214`
+  (owner-approved peak target, 2026-12-31; switcher default).
 - **Post-peak triggers (04:01, 10:01)** match a window END boundary; end is
-  exclusive, so the decision is OFF-PEAK → `opencode-go/deepseek-v4.1-flash`.
+  exclusive, so the decision is OFF-PEAK → `commandcode/deepseek/deepseek-v4.1-flash`.
 - **Covered CN holidays still override:** at a holiday pre-peak instant the
   boundary is found but evaluation yields `holiday_exempt` → off-peak
   (deepseek), per the holiday-exemption rule above.
@@ -192,11 +193,24 @@ action.
 
 ## Scheduled trigger and boundary tolerance (`-AtBoundary`)
 
-**Canonical registration (this machine):** OpenCode shell cron
-`time-routed-model-boundary` (`1 1,4,6,10 * * 1-5`, UTC) — see
-[`config/cron-registry.json`](../config/cron-registry.json) and
-[`docs/workflow/cron-registry.md`](workflow/cron-registry.md). Legacy Windows
-Scheduled Task name: **`Time-Routed Model Boundary`**.
+**Canonical registration (this machine, T1098 / #1074):** the live OpenCode
+Model Schedule automations are three UTC crons (`59 0,5 * * 1-5`,
+`1 4,10 * * 1-5`, and the weekend reconcile `0 19 * * 0,6`) that run the
+**origin-main mirror** switcher shim
+`F:\Opencode Projects\oc-factory-whip.worktrees\origin-main\tools\model-schedule\set-time-routed-model.ps1`
+with `-AgentIds 'time-routed,orchestrator,build,implementer' -ScheduleOwnedOnly`
+(plus `-AtBoundary` on the two weekday boundary crons). The canonical contract
+(ids, crons, commands, targets) lives in
+[`config/model-schedule-automations.json`](../config/model-schedule-automations.json)
+and is validated/diffed by `tools/model-schedule-automations.ps1`
+(`-CheckSpec`, `-Audit -InventoryPath`, `-PrintUpdatePayload`). Never point the
+automations back at the stale local main checkout, `sync-factory-live.ps1`, or
+the `factory-live` runtime copy. Owner-approved targets (2026-12-31): off-peak
+`commandcode/deepseek/deepseek-v4.1-flash`, peak
+`vercel/deepseek/deepseek-v4.1-flash-1214` (both switcher defaults;
+`tools/model-schedule-peak-target-drift-check.ps1` checks repo-vs-deployed
+drift). Legacy Windows Scheduled Task name: **`Time-Routed Model Boundary`**;
+`config/cron-registry.json` ID backfill is tracked in #1075.
 
 `tools/model-schedule/set-time-routed-model.ps1` supports a boundary-triggered
 mode for cron/scheduled-task use (`-AtBoundary`). When `-AtBoundary` is set,

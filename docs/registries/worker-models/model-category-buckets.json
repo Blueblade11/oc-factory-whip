@@ -44,7 +44,7 @@
       ],
       "source": "infinite-quota-registry.json eligible+fresh entries (provider-filtered to providers above); this list supplies the default thinking variant per free model id",
       "entries": [
-        {
+{
           "model": "opencode-go/beam-contributor",
           "provider": "opencode-go",
           "variants": [
@@ -59,7 +59,7 @@
           "cost_output_per_1m": 0,
           "source_url": "https://opencode.ai/inference/go/v1/models"
         },
-        {
+{
           "model": "opencode-go/iceman-contributor-free",
           "provider": "opencode-go",
           "variants": [],
@@ -77,7 +77,7 @@
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
           "source_url": "https://api.commandcode.ai/provider/v1/models",
-          "note": "Command Code free tier (:free id); Flint 1.1, ctx 262144; no thinking variants exposed (T584/#775)"
+          "note": "Command Code free tier (:free id); Flint 1.1, ctx 262144; no thinking variants exposed (T584 daily diff)"
         },
         {
           "model": "commandcode/reflection/beam-contributor:free",
@@ -87,17 +87,7 @@
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
           "source_url": "https://api.commandcode.ai/provider/v1/models",
-          "note": "Command Code free tier (:free id); Beam 1.0 Contributor, ctx 1048576; no thinking variants exposed (T584/#775)"
-        },
-        {
-          "model": "commandcode/stealth/glyph-cluster:free",
-          "provider": "commandcode",
-          "variants": [],
-          "default_variant": null,
-          "cost_input_per_1m": 0,
-          "cost_output_per_1m": 0,
-          "source_url": "https://api.commandcode.ai/provider/v1/models",
-          "note": "Command Code free tier (:free id); Glyph Cluster, ctx 256000; no thinking variants exposed (T584/#775)"
+          "note": "Command Code free tier (:free id); Beam 1.0 Contributor, ctx 1048576; no thinking variants exposed (T584 daily diff)"
         },
         {
           "model": "commandcode/stealth/crux-alpha:free",
@@ -107,7 +97,17 @@
           "cost_input_per_1m": 0,
           "cost_output_per_1m": 0,
           "source_url": "https://api.commandcode.ai/provider/v1/models",
-          "note": "Command Code free tier (:free id); Crux Alpha, ctx 1048576; free only until 00:00 UTC 2026-01-05 (daily diff treats expiry as a normal diff; T584/#775)"
+          "note": "Command Code free tier (:free id); Crux Alpha, ctx 1048576; no thinking variants exposed (T584 daily diff)"
+        },
+        {
+          "model": "commandcode/stealth/glyph-cluster:free",
+          "provider": "commandcode",
+          "variants": [],
+          "default_variant": null,
+          "cost_input_per_1m": 0,
+          "cost_output_per_1m": 0,
+          "source_url": "https://api.commandcode.ai/provider/v1/models",
+          "note": "Command Code free tier (:free id); Glyph Cluster, ctx 256000; no thinking variants exposed (T584 daily diff)"
         }
       ]
     },

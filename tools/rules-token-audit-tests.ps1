@@ -366,6 +366,65 @@ try {
     $outG2 = (& $hostExe -NoProfile -File $audit -Project $fxA.Root -LiveAgents $fxA.Live -Date 'bogus-date' 2>&1 | Out-String)
     Assert 'G2 invalid -Date exits 2' ($LASTEXITCODE -eq 2) "exit=$LASTEXITCODE out=$outG2"
     Assert 'G3 invalid date created no bogus report' (-not (Test-Path -LiteralPath (Join-Path $fxA.OutDir 'bogus-date.md')) -and @(Get-ChildItem -LiteralPath $fxA.OutDir -File).Count -eq 1)
+
+    # =====================================================================
+    Write-Host 'H. Advisory -> actionable ledger emission (T1020/#992)'
+    # =====================================================================
+    $ledgerScript = Join-Path $scriptDir 'advisory-ledger.ps1'
+    $guardScript = Join-Path $scriptDir 'advisory-action-guard.ps1'
+    $fxH = New-Fixture -Name 'advisory' -LiveText $baselineLive
+    $ledgerH = Join-Path $fxH.Root '.harness\state\advisory-ledger.json'
+    $flagArgs = @('-MaxAgentsBytes', '100', '-MaxSkillIndexBytes', '10', '-MaxEventChunkTokens', '20', '-MaxAlwaysLoadedTokens', '50')
+
+    # DryRun flagged: exit 1 but no ledger written (side-effect-free).
+    $rH0 = Invoke-Audit -Fixture $fxH -Date '2026-12-28' -ExtraArgs ($flagArgs + @('-DryRun'))
+    Assert 'H1 flagged DryRun exits 1' ($rH0.Code -eq 1) "exit=$($rH0.Code) out=$($rH0.Output)"
+    Assert 'H2 DryRun writes no advisory ledger' (-not (Test-Path -LiteralPath $ledgerH)) $ledgerH
+
+    # Non-dry flagged run: one open advisory per flag, deduped, exit 1 preserved.
+    $rH = Invoke-Audit -Fixture $fxH -Date '2026-12-28' -ExtraArgs $flagArgs
+    $snapH = Get-ReportSnapshot (Join-Path $fxH.OutDir '2026-12-28.md')
+    $flagCountH = @($snapH.flags).Count
+    Assert 'H3 flagged run still exits 1' ($rH.Code -eq 1 -and $flagCountH -ge 1) "exit=$($rH.Code) flags=$flagCountH out=$($rH.Output)"
+    Assert 'H4 ledger file written under .harness/state' (Test-Path -LiteralPath $ledgerH -PathType Leaf) $ledgerH
+    $docH = (Get-FileText $ledgerH) | ConvertFrom-Json
+    $entriesH = @($docH.entries)
+    Assert 'H5 one open entry per flag' ($entriesH.Count -eq $flagCountH) "entries=$($entriesH.Count) flags=$flagCountH"
+    Assert 'H6 entries tool=rules-token-audit status=open' (@($entriesH | Where-Object { [string]$_.tool -eq 'rules-token-audit' -and [string]$_.status -eq 'open' }).Count -eq $flagCountH)
+    Assert 'H7 entry payload_hash is 64-hex sha256 and ts set' (@($entriesH | Where-Object { ([string]$_.payload_hash) -match '^[0-9a-f]{64}$' -and -not [string]::IsNullOrWhiteSpace([string]$_.ts) }).Count -eq $flagCountH)
+    Assert 'H8 stdout reports recorded advisory ids' ($rH.Output -match 'advisory: rules-token-audit::[0-9a-f]{12} \(recorded\)') $rH.Output
+
+    # Rerun same flags: idempotent dedupe, no duplicate open entries.
+    $rH2 = Invoke-Audit -Fixture $fxH -Date '2026-12-28' -ExtraArgs $flagArgs
+    $docH2 = (Get-FileText $ledgerH) | ConvertFrom-Json
+    Assert 'H9 rerun keeps same entry count (dedupe)' (@($docH2.entries).Count -eq $entriesH.Count) "count=$(@($docH2.entries).Count) exp=$($entriesH.Count)"
+    Assert 'H10 rerun reports dedupe verdicts' ($rH2.Code -eq 1 -and $rH2.Output -match 'advisory: rules-token-audit::[0-9a-f]{12} \(dedupe\)') $rH2.Output
+
+    # Emitted records are consumable by the T1140 guard (fresh PASS, overdue FAIL).
+    $gFresh = (& $hostExe -NoProfile -File $guardScript -Root $fxH.Root -Json 2>&1 | Out-String)
+    $codeFresh = $LASTEXITCODE
+    $parsedFresh = $null; try { $parsedFresh = $gFresh | ConvertFrom-Json } catch { $parsedFresh = $null }
+    Assert 'H11 guard sees fresh emitted advisories as PASS' ($codeFresh -eq 0 -and $null -ne $parsedFresh -and [string]$parsedFresh.status -eq 'PASS' -and [int]$parsedFresh.open -eq $entriesH.Count) "exit=$codeFresh out=$gFresh"
+    $future = (Get-Date).ToUniversalTime().AddHours(48).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $gOverdue = (& $hostExe -NoProfile -File $guardScript -Root $fxH.Root -Now $future -Json 2>&1 | Out-String)
+    $codeOverdue = $LASTEXITCODE
+    $parsedOverdue = $null; try { $parsedOverdue = $gOverdue | ConvertFrom-Json } catch { $parsedOverdue = $null }
+    Assert 'H12 guard flags emitted advisories past TTL' ($codeOverdue -eq 1 -and $null -ne $parsedOverdue -and [int]$parsedOverdue.overdue.Count -eq $entriesH.Count) "exit=$codeOverdue out=$gOverdue"
+
+    # Close path: resolve one with ActionRef, rest with NoActionReason; guard clears.
+    $first = $true
+    foreach ($e in $entriesH) {
+        if ($first) {
+            $null = & $ledgerScript -Verb resolve -Root $fxH.Root -Id ([string]$e.id) -ActionRef '#992'
+            $first = $false
+        }
+        else {
+            $null = & $ledgerScript -Verb resolve -Root $fxH.Root -Id ([string]$e.id) -NoActionReason 'fixture no-action'
+        }
+    }
+    $gClosed = (& $hostExe -NoProfile -File $guardScript -Root $fxH.Root -Now $future -Json 2>&1 | Out-String)
+    $codeClosed = $LASTEXITCODE
+    Assert 'H13 resolving emitted advisories clears the overdue guard' ($codeClosed -eq 0) "exit=$codeClosed out=$gClosed"
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

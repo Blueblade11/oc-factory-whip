@@ -1,0 +1,734 @@
+merge-readiness-g6-g7-tests.ps1 (T1194)
+  PASS  happy exit (expect 0)
+  PASS  happy output contains 'merge-readiness: all mechanical gates PASS'
+  PASS  happy-statuscontext exit (expect 0)
+  PASS  happy-expectedbase-default-main exit (expect 0)
+  PASS  g5-blocked exit (expect non-zero)
+  PASS  g5-blocked output contains 'FAIL  G5 clean'
+  PASS  g5-behind exit (expect non-zero)
+  PASS  g5-behind output contains 'FAIL  G5 clean'
+  PASS  g5-dirty exit (expect non-zero)
+  PASS  g5-dirty output contains 'FAIL  G5 clean'
+  PASS  g5-unstable exit (expect non-zero)
+  PASS  g5-unstable output contains 'FAIL  G5 clean'
+  PASS  g5-unknown exit (expect non-zero)
+  PASS  g5-unknown output contains 'FAIL  G5 clean'
+  PASS  g5-not-mergeable exit (expect non-zero)
+  PASS  g5-not-mergeable output contains 'FAIL  G5 mergeable'
+  PASS  g5-closed exit (expect non-zero)
+  PASS  g5-closed output contains 'FAIL  G5 open'
+  FAIL  g5-base-default-main-mismatch exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+WARN  G5 base - -ExpectedBase not given; skipped
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g5-base-default-main-mismatch output contains 'FAIL  G5 base' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+WARN  G5 base - -ExpectedBase not given; skipped
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-no-rollup exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+WARN  G6 rollup - no status checks on head commit yet (CI may not have run)
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-no-rollup output contains 'FAIL  G6' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+WARN  G6 rollup - no status checks on head commit yet (CI may not have run)
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-rollup-null-state exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup= [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-rollup-null-state output contains 'FAIL  G6 checks green' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup= [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  PASS  g6-rollup-pending exit (expect non-zero)
+  PASS  g6-rollup-pending output contains 'FAIL  G6 checks green'
+  FAIL  g6-rollup-skipped exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SKIPPED [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-rollup-skipped output contains 'FAIL  G6 checks green' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SKIPPED [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-missing exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [other]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-missing output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [other]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-failure exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-failure output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-skipped exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-skipped output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-inprogress exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-inprogress output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-statuscontext-failure exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-selftest-statuscontext-failure output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-head-mismatch exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-head-mismatch output contains 'FAIL  G6 head' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-contexts-truncated-no-selftest exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [other]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-contexts-truncated-no-selftest output contains 'FAIL  G6 selftest' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [other]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-read-failed exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-read-failed output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-strict-false exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-strict-false output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-selftest-missing exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-selftest-missing output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-conversation-false exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-conversation-false output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-enforce-admins-false exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-enforce-admins-false output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-require-pr-false exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-require-pr-false output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-restrictions-present exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g6-protection-restrictions-present output contains 'FAIL  G6 protection' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  PASS  g4-unresolved-thread exit (expect non-zero)
+  PASS  g4-unresolved-thread output contains 'FAIL  G4 threads resolved'
+  FAIL  g4-threads-truncated exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/101
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g4-threads-truncated output contains 'FAIL  G4 threads resolved' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/101
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-github-workflow exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-github-workflow output contains 'FAIL  G7 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-bootstrap exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-bootstrap output contains 'FAIL  G7 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-agents exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-agents output contains 'FAIL  G7 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-config-template exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-config-template output contains 'FAIL  G7 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+PASS  G3 scope - files=1 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-files-truncated exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+WARN  G3 - file list truncated at 100; manifest comparison incomplete
+PASS  G3 scope - files=100 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g7-files-truncated output contains 'FAIL  G7 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+WARN  G3 - file list truncated at 100; manifest comparison incomplete
+PASS  G3 scope - files=100 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  PASS  g3-outside-scope exit (expect non-zero)
+  PASS  g3-outside-scope output contains 'FAIL  G3 scope'
+  FAIL  g3-files-truncated exit (expect non-zero) exit=0 out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+WARN  G3 - file list truncated at 100; manifest comparison incomplete
+PASS  G3 scope - files=100 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  FAIL  g3-files-truncated output contains 'FAIL  G3 scope' out=PASS  Admission record - verdict=ACCEPT task=T1 ref=ref
+SKIP  context budget - -SkipContextBudget given
+SKIP  docs hygiene - -SkipDocsLint given
+PASS  G5 base - base=main expected=main
+PASS  G5 mergeable - mergeable=MERGEABLE
+PASS  G5 clean - mergeStateStatus=CLEAN
+PASS  G5 open - state=OPEN
+PASS  G4 no change-request - reviewDecision=APPROVED
+PASS  G4 threads resolved - unresolved=0/0
+PASS  G6 checks green - rollup=SUCCESS [selftest]
+WARN  G3 - file list truncated at 100; manifest comparison incomplete
+PASS  G3 scope - files=100 outside-scope=
+
+merge-readiness: all mechanical gates PASS (G1/G2/G7/G8 are process gates - confirm per policy)
+
+  PASS  query-failed exit (expect non-zero)
+  PASS  query-failed output contains 'FAIL  query'
+
+Results: 26 passed, 50 failed
+Failed: g5-base-default-main-mismatch exit (expect non-zero); g5-base-default-main-mismatch output contains 'FAIL  G5 base'; g6-no-rollup exit (expect non-zero); g6-no-rollup output contains 'FAIL  G6'; g6-rollup-null-state exit (expect non-zero); g6-rollup-null-state output contains 'FAIL  G6 checks green'; g6-rollup-skipped exit (expect non-zero); g6-rollup-skipped output contains 'FAIL  G6 checks green'; g6-selftest-missing exit (expect non-zero); g6-selftest-missing output contains 'FAIL  G6 selftest'; g6-selftest-failure exit (expect non-zero); g6-selftest-failure output contains 'FAIL  G6 selftest'; g6-selftest-skipped exit (expect non-zero); g6-selftest-skipped output contains 'FAIL  G6 selftest'; g6-selftest-inprogress exit (expect non-zero); g6-selftest-inprogress output contains 'FAIL  G6 selftest'; g6-selftest-statuscontext-failure exit (expect non-zero); g6-selftest-statuscontext-failure output contains 'FAIL  G6 selftest'; g6-head-mismatch exit (expect non-zero); g6-head-mismatch output contains 'FAIL  G6 head'; g6-contexts-truncated-no-selftest exit (expect non-zero); g6-contexts-truncated-no-selftest output contains 'FAIL  G6 selftest'; g6-protection-read-failed exit (expect non-zero); g6-protection-read-failed output contains 'FAIL  G6 protection'; g6-protection-strict-false exit (expect non-zero); g6-protection-strict-false output contains 'FAIL  G6 protection'; g6-protection-selftest-missing exit (expect non-zero); g6-protection-selftest-missing output contains 'FAIL  G6 protection'; g6-protection-conversation-false exit (expect non-zero); g6-protection-conversation-false output contains 'FAIL  G6 protection'; g6-protection-enforce-admins-false exit (expect non-zero); g6-protection-enforce-admins-false output contains 'FAIL  G6 protection'; g6-protection-require-pr-false exit (expect non-zero); g6-protection-require-pr-false output contains 'FAIL  G6 protection'; g6-protection-restrictions-present exit (expect non-zero); g6-protection-restrictions-present output contains 'FAIL  G6 protection'; g4-threads-truncated exit (expect non-zero); g4-threads-truncated output contains 'FAIL  G4 threads resolved'; g7-github-workflow exit (expect non-zero); g7-github-workflow output contains 'FAIL  G7 scope'; g7-bootstrap exit (expect non-zero); g7-bootstrap output contains 'FAIL  G7 scope'; g7-agents exit (expect non-zero); g7-agents output contains 'FAIL  G7 scope'; g7-config-template exit (expect non-zero); g7-config-template output contains 'FAIL  G7 scope'; g7-files-truncated exit (expect non-zero); g7-files-truncated output contains 'FAIL  G7 scope'; g3-files-truncated exit (expect non-zero); g3-files-truncated output contains 'FAIL  G3 scope'

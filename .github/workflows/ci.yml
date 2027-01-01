@@ -26,9 +26,12 @@ on:
 permissions:
   contents: read
 
+# T1153 (#1287): ref-based group for pushes — one active run per ref, superseded
+# runs cancelled (kills main-push pile-up bursts). PR behaviour unchanged: PR
+# number-keyed group with cancel-in-progress. merge_group keeps cancel off.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   changes:
@@ -108,6 +111,23 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Pre-push secret/PII diff scan (T986 / #953)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scanner = Join-Path $env:GITHUB_WORKSPACE 'tools/push-pii-scrub-scan.ps1'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Range "origin/${{ github.base_ref }}...HEAD"
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Range '${{ github.sha }}'
+            } else {
+              & $scanner -RepoRoot $env:GITHUB_WORKSPACE -Base '${{ github.event.before }}' -Head '${{ github.sha }}'
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Defender forbidden-op guard (T1111 / #1087)
         shell: pwsh
         run: |
@@ -118,6 +138,7 @@ jobs:
           $sw.Stop()
           Write-Host ("defender-forbidden-op-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+
       - name: Decision-ID citation guard (T1133 / #1140)
         shell: pwsh
         run: |
@@ -127,6 +148,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sw.Stop()
           Write-Host ("decision-citation-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: README drift check (T1137 / #1035)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/readme-drift-check.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("readme-drift-check completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
       - name: PowerShell syntax / BOM / native-stderr guard (changed .ps1)
         shell: pwsh
@@ -154,6 +185,70 @@ jobs:
           $sw.Stop()
           Write-Host ("syntax guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Markdown token-delta gate (changed .md, T1020/#992)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Keyed explicitly on changed *.md (md-only changes classify docs_only
+          # in select-ci-scope, so this step must not depend on scope flags).
+          # Base/diff handling mirrors the PS1 syntax guard above.
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $base = "origin/${{ github.base_ref }}"
+            $changed = @(git diff --name-only "$base...HEAD")
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            $base = '${{ github.event.merge_group.base_sha }}'
+            $changed = @(git diff --name-only "$base...HEAD")
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              $changed = @(git ls-tree -r --name-only HEAD)
+              $base = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+            } else {
+              $base = $before
+              $changed = @(git diff --name-only "$before..${{ github.sha }}")
+            }
+          }
+          $md = @($changed | Where-Object { $_.ToLower().EndsWith('.md') })
+          if ($md.Count -eq 0) { Write-Host 'md-token-gate: no changed .md files'; exit 0 }
+          Write-Host ("md-token-gate: {0} changed .md file(s); base={1}" -f $md.Count, $base)
+          # FAIL on always-loaded budget breach; on-demand docs WARN (exit 0).
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/context-budget-lint.ps1') -Root $env:GITHUB_WORKSPACE -SkipGlobalAgents -ChangedOnly -BaseRef $base
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Issue dedup guard tests (hermetic, no network)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/issue-create-dedup-tests.ps1') 2>&1 |
+            Tee-Object -FilePath issue-create-dedup-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'issue-create-dedup-tests FAILED'; exit 1 }
+
+      # T1009 (#980): deterministic 0-token min_tests test-count floor guard.
+      # Fails closed when suites are deleted/quarantined or the declared floor is
+      # lowered without a recorded, issue-linked justification
+      # (docs/workflow/min-tests-floor.md).
+      - name: min_tests test-count floor guard (T1009/#980)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/min-tests-guard.ps1') -Root $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("min-tests-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
+      - name: min_tests guard self-tests (T1009/#980)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          pwsh -NoProfile -File (Join-Path $env:GITHUB_WORKSPACE 'tools/min-tests-guard-tests.ps1') 2>&1 |
+            Tee-Object -FilePath min-tests-guard-tests.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'min-tests-guard-tests FAILED'; exit 1 }
+          $sw.Stop()
+          Write-Host ("min-tests-guard tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       - name: Shell command preflight guard tests (T1141 / #1161)
         shell: pwsh
         run: |
@@ -164,6 +259,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host 'shell-command-preflight-tests FAILED'; exit 1 }
           $sw.Stop()
           Write-Host ("shell-command-preflight tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
+
       # T1142 (#996): deterministic 0-token UTF-8 BOM guard self-tests
       # (fail-closed: a nonzero suite exit or throw fails the preflight job).
       - name: PS1 BOM guard self-tests (T1142/#996)
@@ -180,12 +276,25 @@ jobs:
       # T1140 (#1152): deterministic 0-token policy gates in fast preflight.
       # Each step is fail-closed; where a gate has an advisory burn-in mode the
       # step says so explicitly instead of masking the exit code.
-      - name: Policy registry validator (T1140/#1152)
+      # T1145 (#1244): the committed approved-registry baseline is passed
+      # explicitly so the R6 ratchet is active in CI (removing or weakening any
+      # policy fails closed; a missing baseline is itself a finding).
+      - name: Policy registry validator (T1140/#1152, ratchet T1145/#1244)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -FailOnFindings
+          $baseline = Join-Path $env:GITHUB_WORKSPACE 'tools/.policy-registry-baseline.json'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry-validator.ps1') -Root $env:GITHUB_WORKSPACE -Registry (Join-Path $env:GITHUB_WORKSPACE 'tools/policy-registry.json') -Baseline $baseline -FailOnFindings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Shift-left idle-capacity guard: deterministic 0-token suite, fail-closed.
+      - name: Swarm idle-capacity guard tests (PS 7, fail-closed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/swarm-idle-guard-tests.ps1 2>&1 |
+            Tee-Object -FilePath swarm-idle-guard-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'swarm-idle-guard (PS 7) FAILED'; exit 1 }
 
       - name: AGENTS invariant lint (T1014/#985, blocking)
         shell: pwsh
@@ -241,7 +350,10 @@ jobs:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from the preflight gate so heavy jobs start in
+    # parallel with preflight. Fail-closed is preserved by the `selftest`
+    # aggregator, which still requires preflight to have succeeded.
+    needs: [changes]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -307,7 +419,9 @@ jobs:
     name: Dispatch suites (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -335,6 +449,18 @@ jobs:
           $ErrorActionPreference = 'Continue'
           pwsh -NoProfile -File tools/dispatch-gate-owner-tests.ps1 2>&1 | Tee-Object -FilePath dispatch-gate-owner-pwsh7.log
           if ($LASTEXITCODE -ne 0) { Write-Host 'dispatch-gate-owner (PS 7) FAILED'; exit 1 }
+      - name: Swarm queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/swarm-queue-tests.ps1 2>&1 | Tee-Object -FilePath swarm-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'swarm-queue (PS 7) FAILED'; exit 1 }
+      - name: Merge queue tests (PS 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/merge-queue-tests.ps1 2>&1 | Tee-Object -FilePath merge-queue-pwsh7.log
+          if ($LASTEXITCODE -ne 0) { Write-Host 'merge-queue (PS 7) FAILED'; exit 1 }
       - name: Archive dispatch logs (PS 7)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -345,13 +471,17 @@ jobs:
             dispatch-gate-pwsh7.log
             dispatch-turbo-pwsh7.log
             dispatch-gate-owner-pwsh7.log
+            swarm-queue-pwsh7.log
+            merge-queue-pwsh7.log
           if-no-files-found: warn
 
   targeted_tool_tests:
     name: Targeted tool suites
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

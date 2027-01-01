@@ -64,7 +64,7 @@
     {
       "src": "adapters/deepseek-gate/test_gate.py",
       "dest": "factory/adapters/deepseek-gate/test_gate.py",
-      "sha256": "B9B899DB4A1B78E038FB3EF812AB14ED061E2E6BF5ECC525BA501B847A7788B2"
+      "sha256": "03E52ECE6885206F83916B9E163835B11B3647F05BD4212EBD4A8BFAC1691B99"
     },
     {
       "src": "adapters/deepseek-gate/usage-audit.py",

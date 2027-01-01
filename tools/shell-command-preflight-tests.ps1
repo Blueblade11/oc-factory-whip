@@ -101,7 +101,7 @@ try {
     # A. Project config deny rules.
     # ---------------------------------------------------------------
     $projectRules = @(Get-ShellDenyRules -ConfigFilePath $script:ProjectConfigPath)
-    Assert 'T1141-A1 project opencode.json yields 8 shell deny rules' ($projectRules.Count -eq 8) "count=$($projectRules.Count)"
+    Assert 'T1141-A1 project opencode.json yields 12 shell deny rules' ($projectRules.Count -eq 12) "count=$($projectRules.Count)"
 
     $expectedResources = @(
         'rm -rf *',
@@ -110,19 +110,30 @@ try {
         'git clean -f*',
         'git push --force*',
         'gh pr merge*',
-        '*deploy*',
-        '*publish*'
+        'deploy *',
+        'deploy-*',
+        'publish *',
+        'publish-*',
+        'npm publish *',
+        'npm publish'
     )
     foreach ($res in $expectedResources) {
         $present = @($projectRules | Where-Object { $_.Resource -eq $res }).Count -eq 1
         Assert "T1141-A2 project rule present: $res" $present
     }
 
+    # AC2 regression: the broad substring deploy/publish globs must stay gone.
+    $broad = @($projectRules | Where-Object { $_.Resource -eq '*deploy*' -or $_.Resource -eq '*publish*' })
+    Assert 'T1141-A2b broad substring deploy/publish globs removed' ($broad.Count -eq 0) "count=$($broad.Count)"
+
     $rxMerge = ConvertTo-ShellDenyRegex -Glob 'gh pr merge*'
     Assert 'T1141-A3 deny regex is case-insensitive' ($rxMerge.IsMatch('GH PR MERGE 12'))
     Assert 'T1141-A4 deny regex is anchored at start' (-not $rxMerge.IsMatch('Write-Output gh pr merge 12'))
-    $rxDeploy = ConvertTo-ShellDenyRegex -Glob '*deploy*'
-    Assert 'T1141-A5 star matches anywhere in sub-command' ($rxDeploy.IsMatch('npm run DEPLOY --now'))
+    $rxDeploy = ConvertTo-ShellDenyRegex -Glob 'deploy *'
+    Assert 'T1141-A5 command-position glob matches a deploy command' ($rxDeploy.IsMatch('DEPLOY --now'))
+    Assert 'T1141-A5b command-position glob ignores deploy as data' (-not $rxDeploy.IsMatch('Write-Output deployed now'))
+    $rxDeployDash = ConvertTo-ShellDenyRegex -Glob 'deploy-*'
+    Assert 'T1141-A5c deploys prefix glob matches deploy-tool' ($rxDeployDash.IsMatch('deploy-tool.ps1'))
     $rxRm = ConvertTo-ShellDenyRegex -Glob 'rm -rf *'
     Assert 'T1141-A6 trailing star requires the trailing space' (-not $rxRm.IsMatch('rm -rf'))
 
@@ -143,7 +154,11 @@ try {
         'Write-Output ''it''''s fine''; Write-Output "say `"hi`""',
         'Get-ChildItem tools # if (x) { y } | z',
         'if ($true) { Write-Output x }',
-        'Write-Output (1 + 2)'
+        'Write-Output (1 + 2)',
+        'Select-String -Pattern ''Deploy'' -Path tools',
+        'Write-Output ''deployed ok''',
+        'Write-Output ''Publish test''',
+        'npm run deploy'
     )
     $idx = 0
     foreach ($cmd in $cleanCommands) {
@@ -279,11 +294,12 @@ try {
         @{ Cmd = 'git clean -fdx'; Rule = 'git clean -f*'; Hint = 'not sanctioned' },
         @{ Cmd = 'git push --force origin main'; Rule = 'git push --force*'; Hint = 'not sanctioned' },
         @{ Cmd = 'gh pr merge 1161 --squash'; Rule = 'gh pr merge*'; Hint = 'gh api repos/<owner>/<repo>/pulls/<n>/merge -X PUT' },
-        @{ Cmd = 'npm run deploy'; Rule = '*deploy*'; Hint = "keep the literal 'deploy' substring" },
-        @{ Cmd = 'Select-String -Pattern ''Deploy'' -Path tools'; Rule = '*deploy*'; Hint = "keep the literal 'deploy' substring" },
-        @{ Cmd = 'Write-Output ''deployed ok'''; Rule = '*deploy*'; Hint = "keep the literal 'deploy' substring" },
-        @{ Cmd = 'npm publish --access public'; Rule = '*publish*'; Hint = "keep the literal 'publish' substring" },
-        @{ Cmd = 'Write-Output ''Publish test'''; Rule = '*publish*'; Hint = "keep the literal 'publish' substring" },
+        @{ Cmd = 'deploy tool.ps1'; Rule = 'deploy *'; Hint = 'not sanctioned' },
+        @{ Cmd = 'deploy-tool.ps1'; Rule = 'deploy-*'; Hint = 'not sanctioned' },
+        @{ Cmd = 'publish --now'; Rule = 'publish *'; Hint = 'not sanctioned' },
+        @{ Cmd = 'publish-npm'; Rule = 'publish-*'; Hint = 'not sanctioned' },
+        @{ Cmd = 'npm publish --access public'; Rule = 'npm publish *'; Hint = 'not sanctioned' },
+        @{ Cmd = 'npm publish'; Rule = 'npm publish'; Hint = 'not sanctioned' },
         @{ Cmd = 'GH PR MERGE 7'; Rule = 'gh pr merge*'; Hint = 'gh api repos/<owner>/<repo>/pulls/<n>/merge -X PUT' },
         @{ Cmd = 'REMOVE-ITEM -RECURSE -FORCE C:\x'; Rule = 'Remove-Item -Recurse -Force *'; Hint = '\[System\.IO\.Directory\]::Delete' }
     )
@@ -450,7 +466,7 @@ try {
     # ---------------------------------------------------------------
     # O. Output is always ASCII-only, even for non-ASCII deny snippets.
     # ---------------------------------------------------------------
-    $mixed = 'npm run deploy ' + [string][char]0x2014
+    $mixed = 'deploy --now ' + [string][char]0x2014
     $r = Invoke-Preflight @('-Command', $mixed)
     Assert 'T1141-O mixed opaque+deny exit 1' ($r.Code -eq 1) "exit=$($r.Code)"
     Assert 'T1141-O mixed output is ASCII-only' (Test-AsciiOnly -Text $r.Output) "out=$($r.Output)"

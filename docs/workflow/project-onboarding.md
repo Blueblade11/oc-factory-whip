@@ -146,6 +146,10 @@ When a factory change alters a **per-project contract** (templates, policies,
 agent defs), repeat steps 4–5 for every registered project — the registry is
 the discovery list.
 
+PDG backfill readiness (per-project `.harness/pdg.config.json` prerequisite,
+factory baseline refresh and stale-registry cleanup): see
+[`pdg-backfill.md`](pdg-backfill.md).
+
 ## One-off projects: deterministic issue/board preflight (#530 / T430)
 
 Projects registered in the central registry
