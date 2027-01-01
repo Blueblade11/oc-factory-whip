@@ -21,8 +21,10 @@ lanes: waiting for a check must never stop a dispatch pass.
 
 ## Capacity scope (owner-approved)
 
-- Owner-approved `MaxParallel=20` is the dispatch slot ceiling used by the
-  board and agent budget (`effective_slots` from `swarm-queue.ps1`).
+- Owner-approved `MaxParallel=40` is the dispatch slot ceiling used by the
+  board and agent budget (`effective_slots` from `swarm-queue.ps1`); the
+  owner-raised live value is read from the host/board config (`maxParallel`),
+  never a hardcoded constant.
 - D-249's cap of 2 is scoped to **host-local model/worker slots** (the local
   resident server's max-running/slots=2), not to the swarm board's
   `MaxParallel` or the guard's `effective_slots`. Do not re-apply a cap-2

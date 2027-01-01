@@ -31,5 +31,15 @@ Two orchestrator sessions on the same `<project>\.harness` board can race `claim
 ## Dispatch gate
 `tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) when `.harness/owner.json` indicates a different live owner, and verdict `NO-OWNER` (exit 2, HOLD by design) when the lease is missing or stale/not live. `-SessionID` defaults to `$env:OPENCODE_SESSION_ID`. `tools/dispatch-gate-exempt.ps1` forwards to the gate and honours both OWNER-CONFLICT and NO-OWNER (owner check runs before the D-238 exempt short-circuit). Use `-OwnerStatePath` for hermetic tests.
 
+## Zero-token idle on OWNER-CONFLICT (T1028 / #991, owner directive 2026-12-30)
+
+While another session holds the board lease, the waiting session goes **zero-token idle**: no in-turn re-polling of the lease or dispatch gate, no dispatches, no turns, until the lease holder explicitly announces release. The holder's explicit release announcement is the only wake-up signal.
+
+- **Stand down, do not re-poll in-turn.** On `OWNER-CONFLICT` (gate verdict, exit 2) or a board mutation refused by the engine, the session spends nothing until the announcement. The 2026-12-30 incident (peer `ses_d52d...` held the lease; the other session kept running in-turn lease/gate checks and asked for lease windows) is the anti-pattern.
+- **Waiting is mechanical, never in-session.** Use `tools/dispatch-gate-watch.ps1 -Once` (exit 0=GO / 2=HOLD) or a `type: shell` automation / the dispatch-gate monitor; the LLM session stays idle (zero tokens) while waiting.
+- **Never re-acquire a lease the holder has not released** (D-248: never take over a live lease). `owner -Action takeover` is only for a stale/dead owner, requires `-Reason`, and explicit coordination.
+- **Wake-up:** on the holder's explicit release announcement, check `owner -Action status` once, then `owner -Action acquire` (or let the first mutation auto-acquire) if the lease is free; resume the loop.
+- The gate's `OWNER-CONFLICT` message carries this rule verbatim ("stand down - zero-token idle until the holder announces release"), and `tools/agents-invariant-lint.ps1` check I8 pins it in `config/AGENTS.md` invariant 8.
+
 ## Orchestrator preflight (config/AGENTS.md hard rule)
-Before any board mutation or dispatch: resolve your session identity (`OPENCODE_SESSION_ID` / `-SessionID`), check `owner -Action status`; if a different live session owns the board, **stand down** (DECISION-REQUIRED). With no/stale lease, acquire (or let the first mutation auto-acquire) and heartbeat; never bypass `OWNER-CONFLICT` or `NO-OWNER`.
+Before any board mutation or dispatch: resolve your session identity (`OPENCODE_SESSION_ID` / `-SessionID`), check `owner -Action status`; if a different live session owns the board, **stand down** (DECISION-REQUIRED) and go zero-token idle until the holder announces release (see above). With no/stale lease, acquire (or let the first mutation auto-acquire) and heartbeat; never bypass `OWNER-CONFLICT` or `NO-OWNER`.
