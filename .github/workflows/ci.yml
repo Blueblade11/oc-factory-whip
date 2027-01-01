@@ -26,9 +26,12 @@ on:
 permissions:
   contents: read
 
+# T1153 (#1287): ref-based group for pushes — one active run per ref, superseded
+# runs cancelled (kills main-push pile-up bursts). PR behaviour unchanged: PR
+# number-keyed group with cancel-in-progress. merge_group keeps cancel off.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   changes:
@@ -315,7 +318,10 @@ jobs:
     name: Self-tests (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from the preflight gate so heavy jobs start in
+    # parallel with preflight. Fail-closed is preserved by the `selftest`
+    # aggregator, which still requires preflight to have succeeded.
+    needs: [changes]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -381,7 +387,9 @@ jobs:
     name: Dispatch suites (PowerShell 7)
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.dispatch == 'true' || needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -439,7 +447,9 @@ jobs:
     name: Targeted tool suites
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: [changes, preflight]
+    # T1153 (#1287): decoupled from preflight; the `selftest` aggregator still
+    # fails closed when preflight fails.
+    needs: [changes]
     if: ${{ needs.changes.outputs.targeted_tools == 'true' || needs.changes.outputs.full_fallback == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
