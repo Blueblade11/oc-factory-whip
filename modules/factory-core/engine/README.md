@@ -993,6 +993,27 @@ Coding subagents run in their own git worktree + branch via the global
   task evidence dir into the main checkout (from the worktree on impl-done, or from
   linked worktrees when impl-done/merge runs in the main checkout).
 
+## Linked-worktree board-write guard (T980, issue #945)
+
+A linked git worktree has a `.git` FILE containing a `gitdir:` pointer (the primary
+checkout's `.git` is a directory), so `.harness/` inside it is a separate/stale
+mirror (e.g. the `origin-main` worktree copy used for dispatch-gate cwd
+resolution). Board-mutating commands invoked with `-Project` resolving to a linked
+worktree refuse fail-closed with `LINKED-WORKTREE REFUSED` before the state lock or
+any write, naming the primary checkout expectation.
+
+- **Refused without the flag:** `init`, `add`, `sync`, `sync-from-github`, `claim`,
+  `start`, `impl-done`, `doc-fix`, `verify`, `verify-batch`, `complete`,
+  `auto-dispatch`, `fail`, `reopen`, `reassign`, `block`, `unblock`, `pause`,
+  `resume`, `retitle`, `link-issue`, `checkpoint`, `event`, `receipt`,
+  `merge-admission`, `restore`, `reap`, `state-index`, `migrate` (write modes), and
+  `owner` actions other than `status`.
+- **Allowed (read-only):** `list`, `next`, `report`, `stats`, `digest`, `issue-map`,
+  `issue-comments`, `claims-check`, `help`, `owner -Action status`, `migrate -Check`
+  / `migrate -VerifyMirror`.
+- **Escape flag:** `-AllowLinkedWorktree` opts in to deliberately writing the
+  linked-worktree mirror (e.g. the T234 worktree-evidence self-test).
+
 ## Evidence claims-check (I85F, issue #327 / T235)
 
 Numeric findings in evidence summaries must be **rendered from the analysis
