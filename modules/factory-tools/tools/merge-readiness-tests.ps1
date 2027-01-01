@@ -45,9 +45,19 @@ function New-GhStub {
     $dir = Join-Path $work ("gh-" + $Name)
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $dir 'response.json'), $ResponseJson, (New-Object System.Text.UTF8Encoding($false)))
+    # G6 branch-protection readback fixture (REST call `gh api repos/.../branches/<base>/protection`):
+    # fully strict protection on the base branch so the hermetic G6 protection gate passes.
+    $protectionJson = '{"required_status_checks":{"strict":true,"contexts":["selftest"],"checks":[]},"required_conversation_resolution":{"enabled":true},"enforce_admins":{"enabled":true},"required_pull_request_reviews":{"required_approving_review_count":0},"restrictions":null}'
+    [System.IO.File]::WriteAllText((Join-Path $dir 'protection.json'), $protectionJson, (New-Object System.Text.UTF8Encoding($false)))
     $stubPs1 = @'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-Get-Content -LiteralPath (Join-Path $dir 'response.json') -Raw | Write-Output
+$invoked = @($args | Where-Object { $_ }) -join ' '
+if ($invoked -match 'protection') {
+    Get-Content -LiteralPath (Join-Path $dir 'protection.json') -Raw | Write-Output
+}
+else {
+    Get-Content -LiteralPath (Join-Path $dir 'response.json') -Raw | Write-Output
+}
 exit 0
 '@
     Set-Content -LiteralPath (Join-Path $dir 'gh_stub.ps1') -Value $stubPs1 -Encoding ASCII
@@ -60,12 +70,16 @@ function New-PrJson {
     param([string[]]$Files)
     $nodes = @()
     foreach ($f in $Files) { $nodes += [ordered]@{ path = $f } }
-    $contexts = [ordered]@{ nodes = @([ordered]@{ __typename = 'CheckRun'; name = 'selftest' }) }
+    # G6 exact-head fixture: the single head commit carries the PR headRefOid and a
+    # COMPLETED/SUCCESS `selftest` CheckRun so the hardened G6 gates see a healthy head.
+    $headOid = 'abcdef0123456789abcdef0123456789abcdef01'
+    $contexts = [ordered]@{ nodes = @([ordered]@{ __typename = 'CheckRun'; name = 'selftest'; status = 'COMPLETED'; conclusion = 'SUCCESS' }) }
     $rollup = [ordered]@{ state = 'SUCCESS'; contexts = $contexts }
-    $commit = [ordered]@{ commit = [ordered]@{ statusCheckRollup = $rollup } }
+    $commit = [ordered]@{ commit = [ordered]@{ oid = $headOid; statusCheckRollup = $rollup } }
     $thread = [ordered]@{ isResolved = $true }
     $pr = [ordered]@{
         baseRefName       = 'main'
+        headRefOid        = $headOid
         mergeable         = 'MERGEABLE'
         mergeStateStatus  = 'CLEAN'
         reviewDecision    = 'APPROVED'
