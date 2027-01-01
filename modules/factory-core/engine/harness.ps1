@@ -154,8 +154,9 @@ param(
     [string]$CanonicalSource,
     # T500 (#645): deterministic single-session project-board owner lease.
     # T1208 (#1208): the lease is an IDLE TTL - it expires this many minutes
-    # after the holder's LAST harness write (every mutating verb renews the
-    # heartbeat stamp atomically); clamped to >= 1 minute.
+    # after the holder's LAST guarded board-state mutation (those renew the
+    # heartbeat stamp atomically; journal/internal writes do not renew - see
+    # T1192/D4); clamped to >= 1 minute.
     [string]$SessionID,       # caller session identity (owner lease + claim records)
     [string]$OwnerHost,       # host override (default: local machine name)
     [int]$OwnerTtlMinutes = 3, # owner-lease idle-TTL window in minutes (idle-stamp age; clamped >= 1)
@@ -233,13 +234,26 @@ if ([string]::IsNullOrWhiteSpace($SessionID)) { $SessionID = $script:CallerSessi
 # scope (clamped >= 1) so every consumer - owner verbs, Assert-HarnessOwner,
 # Invoke-OwnerAutoLease, claim guards - sees the SAME window regardless of
 # invocation mode (& / -File / dot-source). The lease is a time slice, not a
-# token: it expires $script:OwnerIdleTtlDefaultMinutes minutes after the holder's
-# LAST harness write - every mutating verb renews the stamp atomically (no
+# token: it expires OwnerTtlMinutes (default 3) after the holder's LAST harness
+# write - every GUARDED board-state mutation renews the stamp atomically (no
 # separate heartbeat call), so an idle holder never blocks another session's
 # mutation beyond the idle window and the next mutation auto-acquires with no
-# release/handoff. Takeover policy unchanged (D-248): a LIVE lease is never
-# force-handed off; idle expiry is the only path.
-$script:OwnerIdleTtlDefaultMinutes = 3
+# release/handoff. Guarded verbs: add/claim/start/impl-done/doc-fix/verify/
+# verify-batch/complete/fail/reopen/reassign/block/unblock/pause/resume/retitle/
+# link-issue (inside their functions) plus sync/sync-from-github (dispatcher
+# cases) and merge-admission/restore/reap (function guards, T1192/D4).
+# Journal/internal writes deliberately do NOT renew - they never mutate board
+# state: event (journal-only telemetry), receipt (journal-first evidence
+# store), checkpoint (manifest artifact), report (derived REPORT.md), and the
+# read-only paths (list/next/claims-check/auto-dispatch forwarder).
+# Takeover policy unchanged (D-248): a LIVE lease is never force-handed off;
+# idle expiry is the only path.
+# T1192/D2: THIS is the single clamp point - the sub-1 warning fires here. The
+# former duplicate clamp inside Invoke-OwnerCommand was dead code because this
+# script-scope variable is already clamped by the time any verb runs.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+}
 $script:OwnerTtlMinutes = [Math]::Max(1, [int]$OwnerTtlMinutes)
 
 # ---------------------------------------------------------------- utilities
@@ -368,8 +382,9 @@ function Test-OwnerPidAlive {
 function Get-OwnerStaleness {
     # Returns @{ stale=[bool]; reason=[string]; idleMinutes=[double|$null] }.
     # T1208 (#1208): IDLE TTL - "stale" means the holder's last harness write
-    # (heartbeatAt, the idle stamp) is older than the window. Every mutating verb
-    # renews the stamp atomically, so an idle holder expires automatically and
+    # (heartbeatAt, the idle stamp) is older than the window. Every GUARDED
+    # board-state mutation renews the stamp atomically (journal/internal writes
+    # do not renew - T1192/D4), so an idle holder expires automatically and
     # the next mutation by any session auto-acquires (D-248 unchanged: a LIVE
     # lease is never force-handed off; idle expiry is the only takeover path).
     param($OwnerObj, [int]$TtlMinutes = 3)
@@ -457,8 +472,9 @@ function Invoke-OwnerAutoLease {
     # (defence in depth: Assert-HarnessOwner already checked, but the re-check
     # guards against callers that skip it). Silent on success: mutating verbs
     # own their output streams (some emit -Json).
-    # T1208 (#1208): IDLE TTL - this call IS the renewal. Every mutating verb
-    # re-stamps heartbeatAt (the idle stamp) atomically with the lease write -
+    # T1208 (#1208): IDLE TTL - this call IS the renewal. Every GUARDED
+    # board-state mutation re-stamps heartbeatAt (the idle stamp) atomically with
+    # the lease write -
     # no separate heartbeat call is required - so an idle holder expires after
     # the idle window without a further write, and a different session's next
     # mutation auto-acquires (idle expiry only; D-248: no force handoff).
@@ -3603,7 +3619,7 @@ $script:OperationRiskTable = [ordered]@{
     'claim-force'   = 'destructive'              # guard: Claim-Task - -Force requires -Reason, journalled
     'block'         = 'destructive'              # guard: Block-Task - worker-death gate (Assert-WorkerDead)
     'fail'          = 'destructive'              # guard: Fail-Task - worker-death gate (Assert-WorkerDead)
-    'reap'          = 'destructive'              # guard: Reap-StaleTasks - pid+start-time identity, fail-safe holds
+    'reap'          = 'destructive'              # guard: Reap-StaleTasks - pid+start-time identity, fail-safe holds; T1192/D4: owner-lease guarded
     'update'        = 'deployment-publishing'    # guard: Invoke-EngineUpdate - safe-boundary scan (unchanged)
     'init-register' = 'configuration-dependency' # guard: Init-Harness -Register - atomic registry write, corrupt refused
     'health-probe'  = 'external'                 # read-only dispatch admission probe (next); no mutation
@@ -3622,16 +3638,19 @@ $script:OperationRiskTable = [ordered]@{
     'resume'        = 'ordinary write'
     'retitle'       = 'ordinary write'   # T308/#341: title/description update, journal-first
     'link-issue'    = 'ordinary write'   # T239/#331: cross-link a task to a GitHub issue, journal-first
-    'sync'          = 'ordinary write'
+    'sync'          = 'ordinary write'   # T1192/D4 (#1208): owner-lease guarded at the dispatcher (promotions + tracker links mutate the board)
+    'sync-from-github' = 'ordinary write' # T1192/D4 (#1208): explicit GH->board reconciliation; owner-lease guarded at the dispatcher
     'event'         = 'ordinary write'
     'receipt'       = 'ordinary write' # T032/#84: journal-only evidence record (the 'receipt' event IS
                                        # the authoritative store); validation precedes any write; read
                                        # mode (no -Op) never journals
     'checkpoint'    = 'ordinary write'
     'merge-admission' = 'ordinary write' # guard: Invoke-MergeAdmission - board read-only; persists the admission
-                                        # record (artifact), journals only on ACCEPT; REJECT throws (exit 1)
+                                        # record (artifact), journals only on ACCEPT; REJECT throws (exit 1);
+                                        # T1192/D4: owner-lease guarded (a stale lease cannot admit)
     'restore'       = 'ordinary write'   # guard: Restore-TaskChanges (I85E) - board read-only; fail-closed
-                                        # manifest/identity gates; dirty-owned-file refusal; journal-only event
+                                        # manifest/identity gates; dirty-owned-file refusal; journal-only event;
+                                        # T1192/D4: owner-lease guarded
     'restore-force' = 'destructive'      # guard: Restore-TaskChanges - -Force requires -Reason (conflict
                                         # bypass), reason journalled with the restore event (I85B pattern)
 }
@@ -3791,6 +3810,11 @@ function Invoke-MergeAdmission {
     if (-not $Id) { throw 'merge-admission requires -Id (the owning board task the admission record is linked to).' }
     if (-not $Ref) { throw 'merge-admission requires -Ref (the diff reference: branch name or diff id).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - admission decisions gate merges,
+    # so a stale/idle lease must not be able to admit. Auto-acquires/heartbeats
+    # like every other guarded mutation; a live DIFFERENT owner throws
+    # OWNER-CONFLICT here (before any record is persisted).
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'merge-admission'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -4258,6 +4282,10 @@ function Restore-TaskChanges {
     param([string]$ProjectPath)
     if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - restore re-applies task-owned
+    # work into the tree, so it must run under a held lease (a live DIFFERENT
+    # owner throws OWNER-CONFLICT before any file is touched).
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'restore'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -4912,12 +4940,12 @@ function Invoke-OwnerCommand {
     $act = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action.Trim().ToLowerInvariant() }
     $sid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
     $hostName = Resolve-OwnerHost -ExplicitHost $OwnerHost
-    # T1208 (#1208): clamp instead of throwing - the idle-TTL window is an
-    # operational knob; a sub-1 value is clamped to 1 with a warning.
-    $ttl = [Math]::Max(1, [int]$OwnerTtlMinutes)
-    if ([int]$OwnerTtlMinutes -lt 1) {
-        Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
-    }
+    # T1208 (#1208): the idle-TTL window is clamped >= 1 ONCE at script scope
+    # (with a warning on sub-1 input, see the clamp block near the top); use the
+    # resolved value so every consumer sees the SAME window. The former local
+    # clamp + warning here was dead code: $OwnerTtlMinutes resolves to the
+    # already-clamped script-scope variable (T1192/D2).
+    $ttl = $script:OwnerTtlMinutes
     $owner = Read-OwnerState -HarnessDir $harnessDir
     $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
     $label = Format-OwnerLabel $owner
@@ -7533,6 +7561,10 @@ function Reap-StaleTasks {
     # never marked completed here. Every decision is journalled. Idempotent.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
+    # T1192/D4 (issue #1208): owner-lease guard - reap requeues board claims
+    # (a board-state mutation), so it runs under a held lease; a live DIFFERENT
+    # owner throws OWNER-CONFLICT before any requeue.
+    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'reap'
     # T361 (issue #442): board-wide mutation - refuse a project-local board
     # carrying canonical harness task ids.
     Assert-TaskScopeBoard -ProjectPath $ProjectPath
@@ -8325,10 +8357,22 @@ try {
         'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
         'add'        { Add-Task -ProjectPath $Project }
         'sync'       {
+            # T1192/D4 (issue #1208): owner-lease guard - 'sync' mutates board
+            # state (Pending -> Ready promotions are journalled; -SyncIssues also
+            # creates/links tracker issues). Guard at the dispatcher so the read
+            # paths that call the sync helpers directly stay untouched.
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync'
             if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
             else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
         }
-        'sync-from-github' { Sync-FromGitHub -ProjectPath $Project }
+        'sync-from-github' {
+            # T1192/D4 (issue #1208): owner-lease guard for the EXPLICIT board
+            # reconciliation verb. The read paths (list/next/claim) call
+            # Sync-FromGitHub directly on purpose - they are read-oriented and
+            # claim is already guarded; this guard covers the explicit mutation.
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync-from-github'
+            Sync-FromGitHub -ProjectPath $Project
+        }
         # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
         # hashtable otherwise leaks into the success stream and corrupts `-Json` output
         # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
@@ -8438,8 +8482,9 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
   owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
             -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3 (idle TTL)] [-Reason <why>]
             T500/#645: single-session project-board owner lease (cross-session guard);
-            T1208/#1208: IDLE TTL - lease expires 3 min after the holder's LAST harness
-            write (every mutating verb renews the stamp); next mutation auto-acquires
+            T1208/#1208: IDLE TTL - lease expires 3 min after the holder's LAST guarded
+            write (every GUARDED board-state mutation renews the stamp; journal/internal
+            writes do not); next mutation auto-acquires
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
             registry (default <engine>/../state/projects.json) for update discovery

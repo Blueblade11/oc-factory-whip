@@ -52,6 +52,7 @@
 .PARAMETER OwnerTtlMinutes
     Owner lease idle-TTL in minutes (default 3, same as the engine: the lease
     expires this many minutes after the holder's last harness write; T1208/#1208).
+    Sub-1 values are clamped to 1 with a warning (T1192/D7).
 
 .PARAMETER MaxParallel
     Optional cap on the board maxParallel (0 = board value).
@@ -111,6 +112,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:SwarmToolsDir = $PSScriptRoot
+# T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
+# identically) and warn on sub-1 input - a zero/negative window would make every
+# holder look instantly stale.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    $OwnerTtlMinutes = 1
+}
 
 function Get-SwarmRepoRoot {
     return [System.IO.Path]::GetFullPath((Join-Path $script:SwarmToolsDir '..'))

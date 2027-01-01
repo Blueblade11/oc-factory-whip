@@ -6721,10 +6721,12 @@ else {
     Write-Host "FAIL  T1208d - exit=$($r1208d.Exit) out=$($r1208d.Out.Trim())"
 }
 
-# e: sub-1 TTL is clamped to 1 (operational knob; no throw)
+# e: sub-1 TTL is clamped to 1 (operational knob; no throw) AND the clamp
+# warns - T1192/D2: the warning fires at the SINGLE script-scope clamp point
+# (the former duplicate clamp inside Invoke-OwnerCommand was dead code).
 $r1208e = Invoke-HFile $p1208 @('owner', '-Action', 'status', '-OwnerTtlMinutes', '0')
-if ($r1208e.Exit -eq 0 -and $r1208e.Out -match 'owner\.ttlMinutes=1') {
-    $script:Pass++; Write-Host 'PASS  T1208e -OwnerTtlMinutes 0 clamped to 1 (no throw)'
+if ($r1208e.Exit -eq 0 -and $r1208e.Out -match 'owner\.ttlMinutes=1' -and $r1208e.Out -match 'clamped to 1 minute') {
+    $script:Pass++; Write-Host 'PASS  T1208e -OwnerTtlMinutes 0 clamped to 1 with warning (no throw)'
 }
 else {
     $script:Fail++; $script:Failures += 'T1208e'
