@@ -384,7 +384,7 @@
                   {
                       "src":  "tools/pdg-backfill-audit-tests.ps1",
                       "dest":  "tools/pdg-backfill-audit-tests.ps1",
-                      "sha256":  "6DEE576DCAFE7157746184A48677E896E0966990290389D1F15B238C15317362"
+                      "sha256":  "F6F8D82514ACEF713922E8FC896B5284CE6E8E019D99CCF838C48E39A828A7DB"
                   },
                   {
                       "src":  "tools/perry-fallback-tests.ps1",
