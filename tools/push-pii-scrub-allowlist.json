@@ -177,5 +177,12 @@
       "path":  "docs/investigation/archive/worker-model-allocation-swap-retry-mechanics.md",
       "reason":  "verbatim T332/#400 redaction mechanics cite the blocked https://user:pass@host shape as the example redacted in outputs; documentation example, not a credential (same posture as the push-pii-scrub-scan.md entry)"
     }
+    ,
+    {
+      "rule":  "email",
+      "path":  "modules/factory-core/engine/harness-tests.ps1",
+      "contains":  "test@test.local",
+      "reason":  "T980(#945) linked-worktree guard hermetic git fixture sets user.email to a .local-TLD fake-domain email (same posture as the guard@test.local entry); not a real identity"
+    }
   ]
 }
