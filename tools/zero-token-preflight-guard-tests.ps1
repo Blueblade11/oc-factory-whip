@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Covers:
-      A  real .github/workflows/ci.yml preflight audit: 13 steps classified
-         (1 pinned checkout + 12 deterministic scripts), 0 violations,
+      A  real .github/workflows/ci.yml preflight audit: 20 steps classified
+         (1 pinned checkout + 19 deterministic scripts), 0 violations,
          0 exceptions
       B  forbidden markers in a preflight step fail closed (inference
          endpoint, HTTP client, decision-gate.ps1 -Enabled, secrets access,
@@ -14,7 +14,8 @@
       C  fail-closed classification: renamed/unknown step, undeclared script,
          missing script reference, unpinned uses, uses-with-run, non-pwsh
          shell, missing run, missing name, missing script file, missing
-         steps, missing preflight job
+         steps, missing preflight job; unknown-step detail names the
+         classification table (C14)
       D  documented exceptions: reason suppresses + is recorded, missing
          reason fails closed, stale exception fails closed, wildcard step
       E  invoked-script content scan: malicious script fails, comment-only
@@ -111,7 +112,7 @@ try {
     $block = Get-ZeroTokenPreflightBlock -Content $ciRaw
     Assert 'A1 preflight job found' ([bool]$block.Found)
     $rawSteps = @(Get-ZeroTokenRawSteps -BlockLines $block.Lines)
-    Assert 'A2 13 preflight steps parsed' ($rawSteps.Count -eq 13) ("parsed=" + $rawSteps.Count)
+    Assert 'A2 20 preflight steps parsed' ($rawSteps.Count -eq 20) ("parsed=" + $rawSteps.Count)
 
     $real = Test-ZeroTokenPreflight -Content $ciRaw -RepoRoot $repoRoot
     Assert 'A3 real preflight is clean (0 violations)' ([bool]$real.Ok -and @($real.Violations).Count -eq 0) ((Get-Rules -Result $real) -join '; ')
@@ -119,11 +120,11 @@ try {
     $usesSteps = @($real.Steps | Where-Object { $_.Kind -eq 'uses' })
     $scriptSteps = @($real.Steps | Where-Object { $_.Kind -eq 'script' })
     Assert 'A5 one pinned checkout uses step' ($usesSteps.Count -eq 1 -and $usesSteps[0].Uses -match '^actions/checkout@[0-9a-f]{40}') ("uses=" + $usesSteps.Count)
-    Assert 'A6 twelve deterministic script steps' ($scriptSteps.Count -eq 12) ("scripts=" + $scriptSteps.Count)
+    Assert 'A6 nineteen deterministic script steps' ($scriptSteps.Count -eq 19) ("scripts=" + $scriptSteps.Count)
     Assert 'A7 every script step runs under pwsh' (@($scriptSteps | Where-Object { $_.Shell -ne 'pwsh' }).Count -eq 0)
     $declaredCount = 0
     foreach ($s in $scriptSteps) { $declaredCount += @($s.Scripts).Count }
-    Assert 'A8 every script step declares its deterministic script' ($declaredCount -eq 12) ("declared=" + $declaredCount)
+    Assert 'A8 every script step declares its deterministic script' ($declaredCount -eq 19) ("declared=" + $declaredCount)
     Assert 'A9 all steps passed' (@($real.Steps | Where-Object { $_.Status -ne 'pass' }).Count -eq 0)
 
     Write-Host 'B. forbidden inference markers fail closed'
@@ -194,6 +195,11 @@ try {
     $c8Content = New-SyntheticCi -StepLines @('      - name: Namespace + local synthetic script', '        shell: pwsh', '        run: |', '          Write-Host ''x''')
     $r = Test-ZeroTokenPreflight -Content $c8Content -RepoRoot $repoRoot
     Assert 'C8 unknown named step fails closed' (Test-HasRule -Result $r -Rule 'unknown-step') ((Get-Rules -Result $r) -join '; ')
+
+    # C14: the unknown-step violation must point the author at the
+    # classification table so the fix is actionable without reading the guard.
+    $r = Test-ZeroTokenPreflight -Content $c8Content -RepoRoot $repoRoot
+    Assert 'C14 unknown-step detail names the classification table' (Test-HasRuleDetail -Result $r -Rule 'unknown-step' -Text 'tools/zero-token-preflight-guard.ps1') ((Get-Rules -Result $r) -join '; ')
 
     $emptyRoot = Join-Path $work 'empty-root'
     New-Item -ItemType Directory -Path $emptyRoot -Force | Out-Null
@@ -294,12 +300,12 @@ try {
 
     Write-Host 'F. CLI contract'
     $f1 = Invoke-GuardCli -Arguments @()
-    Assert 'F1 CLI real repo exit 0' ($f1.Code -eq 0 -and $f1.Output -match '13 steps audited, 0 violations, 0 exceptions') ("code=" + $f1.Code + " out=" + $f1.Output)
+    Assert 'F1 CLI real repo exit 0' ($f1.Code -eq 0 -and $f1.Output -match '20 steps audited, 0 violations, 0 exceptions') ("code=" + $f1.Code + " out=" + $f1.Output)
 
     $f2 = Invoke-GuardCli -Arguments @('-Json')
     $parsed = $null
     try { $parsed = $f2.Output | ConvertFrom-Json } catch { }
-    Assert 'F2 CLI -Json exit 0 and ok=true' ($f2.Code -eq 0 -and $null -ne $parsed -and $parsed.ok -eq $true -and $parsed.step_count -eq 13 -and @($parsed.steps).Count -eq 13 -and @($parsed.violations).Count -eq 0) ("code=" + $f2.Code)
+    Assert 'F2 CLI -Json exit 0 and ok=true' ($f2.Code -eq 0 -and $null -ne $parsed -and $parsed.ok -eq $true -and $parsed.step_count -eq 20 -and @($parsed.steps).Count -eq 20 -and @($parsed.violations).Count -eq 0) ("code=" + $f2.Code)
 
     $badWf = Join-Path $work 'repo\.github\workflows\bad-ci.yml'
     [System.IO.File]::WriteAllText($badWf, "name: bad`njobs:`n  changes:`n    runs-on: windows-latest`n", $utf8)

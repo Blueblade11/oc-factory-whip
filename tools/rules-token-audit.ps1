@@ -24,10 +24,16 @@
       - lists offload candidates: long always-loaded sections matching the
         T522 / #680 deterministic trigger table ("when X -> load Y")
 
-    Read-only with respect to live config and the repository: the ONLY file it
-    may create is the dated report under the output directory (and nothing at
-    all with -DryRun). It never calls a model, the network, gh, or automation
-    APIs. Any proposed rules change is a repo PR with G7 owner review.
+    Read-only with respect to live config and repository sources. Files it may
+    create: the dated report under the output directory, plus (T1020 / #992,
+    when flags are raised and -DryRun is not set) one durable open advisory
+    per flag in the T1140 advisory ledger
+    (<Project>\.harness\state\advisory-ledger.json via tools\advisory-ledger.ps1,
+    deduped by tool + payload hash; consumers resolve it with
+    -Verb resolve -ActionRef "<issue-or-task-id>" or -NoActionReason "<reason>",
+    and tools\advisory-action-guard.ps1 flags overdue open entries).
+    -DryRun writes nothing at all. It never calls a model, the network, gh, or
+    automation APIs. Any proposed rules change is a repo PR with G7 owner review.
 
 .PARAMETER Project
     Repository root to audit (default: parent of this script's tools/ dir).
@@ -50,8 +56,9 @@
     backfills and deterministic trend checks. -Date takes precedence.
 
 .PARAMETER DryRun
-    Measure and print the verdict only; writes no report and creates no
-    directory. Never modifies live config either way.
+    Measure and print the verdict only; writes no report, creates no
+    directory and records no advisory ledger entries. Never modifies live
+    config either way.
 
 .PARAMETER Json
     Print the machine-readable snapshot JSON to stdout instead of the summary
@@ -88,7 +95,7 @@
 
 .OUTPUTS
     Exit 0 = no flags (BASELINE or OK), 1 = growth/threshold flag raised,
-    2 = usage or IO error.
+    2 = usage or IO error (including an advisory-ledger record failure).
 
 .NOTES
     Token estimate = round(chars / 4), the heuristic cited by the T522
@@ -114,6 +121,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-FlagPayloadHash {
+    # Canonical SHA-256 hex of a flag identity (kind + message): stable across
+    # runs so the advisory ledger dedupes one open entry per unique flag.
+    param([string]$Kind, [string]$Message)
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes("$Kind`n$Message")
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+    return ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+}
 
 # ---------------------------------------------------------------------------
 # Paths / date validation
@@ -798,6 +815,40 @@ if (-not $DryRun) {
     [System.IO.File]::WriteAllText($reportPath, $reportText, $utf8NoBom)
 }
 
+# --- Durable advisory -> actionable records (T1020/#992) ---------------------
+# Every raised flag becomes one open entry in the T1140 advisory ledger so it
+# is never silently unconsumed; the ledger dedupes by (tool, payload_hash) and
+# tools/advisory-action-guard.ps1 fails overdue open entries. -DryRun is
+# side-effect-free (CI runs the audit with -DryRun).
+$advisoryResults = @()
+$advisoryFailures = 0
+if (-not $DryRun -and $flags.Count -gt 0) {
+    $ledgerScript = Join-Path $PSScriptRoot 'advisory-ledger.ps1'
+    if (-not (Test-Path -LiteralPath $ledgerScript -PathType Leaf)) {
+        Write-Output "ERROR: advisory-ledger.ps1 not found at $ledgerScript; raised flags cannot be recorded"
+        exit 2
+    }
+    foreach ($f in $flags) {
+        $payloadHash = Get-FlagPayloadHash -Kind ([string]$f.kind) -Message ([string]$f.message)
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $raw = (& $ledgerScript -Verb record -Root $projectFull -Tool 'rules-token-audit' -PayloadHash $payloadHash -TtlHours 24 -Json 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+        }
+        finally { $ErrorActionPreference = $prevEap }
+        $parsed = $null
+        try { $parsed = ($raw | ConvertFrom-Json) } catch { $parsed = $null }
+        if ($code -ne 0 -or $null -eq $parsed -or [string]::IsNullOrWhiteSpace([string]$parsed.id)) {
+            $advisoryFailures++
+            $errText = "ERROR: advisory-ledger record failed (exit=$code) for flag [$($f.kind)] $($f.message)"
+            if ($Json) { Write-Host $errText } else { Write-Output $errText }
+            continue
+        }
+        $advisoryResults += [pscustomobject]@{ id = [string]$parsed.id; verdict = [string]$parsed.verdict }
+    }
+}
+
 if ($Json) {
     Write-Output ($snapshot | ConvertTo-Json -Depth 12)
 }
@@ -807,7 +858,9 @@ else {
     else { $line += " -> $reportPath" }
     Write-Output $line
     foreach ($f in $flags) { Write-Output "  [$($f.kind)] $($f.message)" }
+    foreach ($a in $advisoryResults) { Write-Output "  advisory: $($a.id) ($($a.verdict))" }
 }
 
+if ($advisoryFailures -gt 0) { exit 2 }
 if ($flags.Count -gt 0) { exit 1 }
 exit 0

@@ -654,8 +654,12 @@ Run-H $p @('init')
 Run-H $p @('add', '-Title', 'race target')   # T001 -> Ready
 $outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot 'raceA.err'
 $outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
-$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
-$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+# Quote path-bearing args: Start-Process joins the array without quoting, so a
+# worktree path containing spaces would split the script path.
+$quotedHarness = '"' + $script:Harness + '"'
+$quotedProject = '"' + $p + '"'
+$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
 $procA.WaitForExit(); $procB.WaitForExit()
 # Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
 # exactly one child may print the success line; the other must be refused.
@@ -3721,6 +3725,52 @@ $stReap | ConvertTo-Json -Depth 12 | Set-Content $stPath -Encoding utf8
 Run-H $p @('reap', '-ThresholdMinutes', '1')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B7 reap releases slot' (@($bs.slots).Count -eq 0)
+
+# ---------------------------------------------------------------- T1107 (#1083) D-249 host-local cap
+# Host-local worker cap (local=2) enforced consistently by harness next + claim;
+# remote dispatch keeps the global slots and is never throttled by local cap.
+$budgetLocal = Join-Path $env:TEMP "harness-budget-local-$PID.json"
+$env:AGENT_BUDGET_STATE_PATH = $budgetLocal
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetLocal
+
+# D1: next bounds local dispatch to 2; remote/default candidates keep global slots
+$p = New-TestProject 'proj-d249-next'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "l$n", '-Files', "f$n.txt") }
+$nextLocRaw = & $script:Harness next -Project $p -Json -Locality local 2>&1 | Out-String
+$nextLoc = try { $nextLocRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249a next -Locality local bounds dispatch to 2 tasks' ($null -ne $nextLoc -and @($nextLoc.tasks).Count -eq 2) "out=$nextLocRaw"
+Assert-True 'D249a next exposes local telemetry' ($null -ne $nextLoc -and [int]$nextLoc.localMax -eq 2 -and [int]$nextLoc.localSlots -eq 2)
+$nextRemRaw = & $script:Harness next -Project $p -Json 2>&1 | Out-String
+$nextRem = try { $nextRemRaw | ConvertFrom-Json } catch { $null }
+Assert-True 'D249b next default (remote) not throttled by local cap' ($null -ne $nextRem -and @($nextRem.tasks).Count -eq 4) "out=$nextRemRaw"
+
+# D2: claim enforces local cap (third local refused), remote still admitted
+$p = New-TestProject 'proj-d249-claim'
+Run-H $p @('init', '-MaxParallel', '5')
+foreach ($n in 1..4) { Run-H $p @('add', '-Title', "c$n", '-Files', "c$n.txt") }
+Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-Locality', 'local')
+Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-Locality', 'local')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c two local claims acquire 2 local slots' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2)
+$threwLoc = $false
+try { Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer', '-Locality', 'local') } catch { $threwLoc = $true }
+Assert-True 'D249c third local claim refused' $threwLoc
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249c refused local claim leaks no slot' (@($bsLoc.slots).Count -eq 2)
+Run-H $p @('claim', '-Id', 'T003', '-Agent', 'implementer')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249d remote claim allowed while local cap full' (@($bsLoc.slots).Count -eq 3 -and @($bsLoc.slots | Where-Object { $_.locality -eq 'remote' }).Count -eq 1)
+# releasing a local slot frees local capacity; requested local model is classified local
+Run-H $p @('start', '-Id', 'T001')
+Run-H $p @('fail', '-Id', 'T001', '-Reason', 'd249-test')
+Run-H $p @('claim', '-Id', 'T004', '-Agent', 'implementer', '-RequestedModel', 'basalt/qwen4-local')
+$bsLoc = Get-Content $budgetLocal -Raw | ConvertFrom-Json
+Assert-True 'D249e local capacity freed after release (requested local model)' (@($bsLoc.slots | Where-Object { $_.locality -eq 'local' }).Count -eq 2 -and @($bsLoc.slots).Count -eq 3)
+
+# restore suite default state
+@{ version=1; maxTotal=1000; maxChildrenPerParent=2; maxLocal=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState
+$env:AGENT_BUDGET_STATE_PATH = $budgetState
 
 
 # T234 (#326): canonical worktree evidence root + auto-collect to main checkout
