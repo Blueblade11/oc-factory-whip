@@ -115,7 +115,7 @@
       "exemptReason": null,
       "from": "factory-monitor",
       "layerExempt": false,
-      "layerLegal": false,
+      "layerLegal": true,
       "to": "factory-tools",
       "type": "runtime",
       "uncertain": false
@@ -305,7 +305,7 @@
     {
       "id": 4,
       "label": "Interfaces & content",
-      "rationale": "commands/skills/shims/tests consume tools/core"
+      "rationale": "commands/skills/shims/tests/monitor dashboard consume tools/core"
     },
     {
       "id": 5,
@@ -314,12 +314,12 @@
     }
   ],
   "metadata": {
-    "bodySha256": "25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D",
-    "generatedAt": "2026-12-30T00:00:00Z",
+    "bodySha256": "818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2",
+    "generatedAt": "2026-12-31T00:00:00Z",
     "generator": "pdg-build.ps1",
     "generatorVersion": "1.0.0",
     "immutable": true,
-    "sourceRevision": "d4b7750c"
+    "sourceRevision": "730b48f3"
   },
   "metrics": {
     "blastRadius": {
@@ -628,13 +628,7 @@
       "factory-skills",
       "factory-themes"
     ],
-    "violations": [
-      {
-        "detail": "runtime edge points upward or same-layer: factory-monitor(3) -> factory-tools(3)",
-        "edge": "factory-monitor->factory-tools",
-        "kind": "layer-inversion"
-      }
-    ],
+    "violations": [],
     "widestBlastRadius": [
       "factory-config",
       "factory-adapters",
@@ -675,7 +669,7 @@
       "name": "factory-adapters",
       "path": "modules/factory-adapters",
       "sha256": "",
-      "version": "1.0.0"
+      "version": "0.1.0"
     },
     {
       "kind": "module",
@@ -715,12 +709,12 @@
       "name": "factory-core",
       "path": "modules/factory-core",
       "sha256": "",
-      "version": "2.2.5"
+      "version": "2.2.9"
     },
     {
       "kind": "module",
-      "layer": 3,
-      "layerOverride": false,
+      "layer": 4,
+      "layerOverride": true,
       "manifest": "modules/factory-monitor/manifest.json",
       "name": "factory-monitor",
       "path": "modules/factory-monitor",
@@ -735,7 +729,7 @@
       "name": "factory-skills",
       "path": "modules/factory-skills",
       "sha256": "",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "kind": "module",

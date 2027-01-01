@@ -26,6 +26,7 @@ param(
     [double]$MarkRetryAfterMs = 0,
     [string[]]$MarkTimeout = @(),
     [int]$MarkTimeoutMinutes = 5,
+    [int]$WeeklyCapFallbackMinutes = 4320,   # T1148 (#1248): forwarded to the module source (weekly-cap fallback cooldown)
     [string]$RegistryDir = $null,
     [string]$RotationStatePath = $null,
     [string]$HostProfilePath = $null,

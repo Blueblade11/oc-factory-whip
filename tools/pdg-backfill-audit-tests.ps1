@@ -7,9 +7,12 @@
     Covers:
       A. registry inventory semantics on a temp fixture registry
          (exists / missing / .harness / pdg artefacts / per-project probe)
-      B. factory tree figures computed live from this repo and asserted against
-         the figures cited in docs/reports/2026-12-30-pdg-backfill-audit.md
-         (fails whenever the report drifts from reproducible state)
+      B. factory tree figures computed live from this repo, asserted against the
+         current sanctioned state (post-T1077 baseline refresh, #1053: shipped
+         baseline == config rebuild, 14/21/0 violations) and against the
+         historical record in docs/reports/2026-12-30-pdg-backfill-audit.md
+         (the dated report cites its audit-time figures; those literals are
+         pinned here so the record cannot be silently rewritten)
       C. recorded T1091 evidence snapshot consistency with the report
 
     Read-only: temp fixture registry/dirs only; probes write temp baseline files.
@@ -119,7 +122,7 @@ finally {
 }
 
 # ---------------------------------------------------------------------------
-Write-Host "B. repo figures match report (regression)"
+Write-Host "B. repo figures match sanctioned state + dated report record"
 # ---------------------------------------------------------------------------
 $tmp2 = Join-Path ([System.IO.Path]::GetTempPath()) ('pdg-audit-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp2 | Out-Null
@@ -131,21 +134,26 @@ try {
     Assert-Eq -Name 'B1 module manifest count' -Actual $fac.moduleManifestCount -Expected 9
     Assert-True -Name 'B2 factory-modules verify PASS 9 modules' -Condition ($fac.modulesVerify.ok -and ($fac.modulesVerify.summary -match 'PASS: 9 module\(s\) verified'))
 
+    # T1077 (#1053) refreshed the shipped baseline to match the 9-module tree
+    # rebuild (14 packages / 21 edges, 0 violations): the pre-refresh figures
+    # (13/19, AC0D0A68...) are historical and live only in the dated report.
     $sb = $fac.shippedBaseline
-    Assert-Eq -Name 'B3 shipped baseline packages' -Actual $sb.packages -Expected 13
-    Assert-Eq -Name 'B4 shipped baseline edges' -Actual $sb.edges -Expected 19
+    Assert-Eq -Name 'B3 shipped baseline packages' -Actual $sb.packages -Expected 14
+    Assert-Eq -Name 'B4 shipped baseline edges' -Actual $sb.edges -Expected 21
     Assert-Eq -Name 'B5 shipped baseline violations' -Actual $sb.violations -Expected 0
     Assert-Eq -Name 'B6 shipped baseline cycles' -Actual $sb.cycles -Expected 1
-    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected 'AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574'
+    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
 
     $cr = $fac.configRebuild
     Assert-Eq -Name 'B8 config rebuild packages' -Actual $cr.packages -Expected 14
     Assert-Eq -Name 'B9 config rebuild edges' -Actual $cr.edges -Expected 21
-    Assert-Eq -Name 'B10 config rebuild violations' -Actual $cr.violations -Expected 1
+    Assert-Eq -Name 'B10 config rebuild violations' -Actual $cr.violations -Expected 0
     Assert-Eq -Name 'B11 config rebuild cycles' -Actual $cr.cycles -Expected 1
-    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected '25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D'
-    $v = @($cr.violationDetails)[0]
-    Assert-True -Name 'B13 config rebuild violation is factory-monitor layer inversion' -Condition ($v.kind -eq 'layer-inversion' -and $v.edge -eq 'factory-monitor->factory-tools' -and $v.detail -match 'factory-monitor\(3\) -> factory-tools\(3\)')
+    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
+    # T1077 resolved the factory-monitor->factory-tools layer inversion by
+    # pinning factory-monitor to layer 4; the rebuild must now be clean.
+    $inv = @($cr.violationDetails | Where-Object { $_.kind -eq 'layer-inversion' -and $_.edge -eq 'factory-monitor->factory-tools' })
+    Assert-True -Name 'B13 T1077 layer-4 config clears factory-monitor inversion' -Condition ($inv.Count -eq 0)
 
     $so = $fac.structureOnly
     Assert-Eq -Name 'B14 structure-only packages' -Actual $so.packages -Expected 9
@@ -157,8 +165,11 @@ try {
 
     Assert-True -Name 'B20 report exists' -Condition (Test-Path -LiteralPath $reportPath -PathType Leaf) -Detail $reportPath
     $report = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8
-    Assert-True -Name 'B21 report cites shipped baseline hash' -Condition $report.Contains($sb.bodySha256)
-    Assert-True -Name 'B22 report cites config rebuild hash' -Condition $report.Contains($cr.bodySha256)
+    # The dated report is a historical record: it cites the audit-time figures
+    # (pre-T1077 refresh), not the current live hashes. Pin those literals so
+    # the record stays intact; C12-C13 cross-check the T1091 evidence snapshot.
+    Assert-True -Name 'B21 report cites audit-time shipped baseline hash' -Condition $report.Contains('AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574')
+    Assert-True -Name 'B22 report cites audit-time config rebuild hash' -Condition $report.Contains('25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D')
     Assert-True -Name 'B23 report cites structure-only hash' -Condition $report.Contains($so.bodySha256)
     Assert-True -Name 'B24 report cites baseline counts' -Condition $report.Contains('13 packages / 19 edges')
     Assert-True -Name 'B25 report cites config rebuild counts' -Condition $report.Contains('14 packages / 21 edges')
