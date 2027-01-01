@@ -171,5 +171,11 @@
       "contains":  "guard@test.local",
       "reason":  "hermetic min-tests-guard git fixture uses a .local-TLD fake-domain email; not a real identity"
     }
+    ,
+    {
+      "rule":  "url-userinfo",
+      "path":  "docs/investigation/archive/worker-model-allocation-swap-retry-mechanics.md",
+      "reason":  "verbatim T332/#400 redaction mechanics cite the blocked https://user:pass@host shape as the example redacted in outputs; documentation example, not a credential (same posture as the push-pii-scrub-scan.md entry)"
+    }
   ]
 }
