@@ -108,6 +108,7 @@ Source: `config/AGENTS.md` hard invariants and `modules/factory-core/engine/READ
 | [`INSTALLATION.md`](INSTALLATION.md), [`MIGRATION.md`](MIGRATION.md), [`BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) | Install, migrate, back up, restore |
 | [`orchestration/harness/HARNESS_AUDIT_REPORT.md`](orchestration/harness/HARNESS_AUDIT_REPORT.md) | Historical 2026-12-14 audit (not re-verified) |
 | [`docs/workflow/hung-worker-scanner.md`](docs/workflow/hung-worker-scanner.md) | Report-only hung-worker scanner contract (T406): signals, confidence, exit codes/JSON schema, safe vs forbidden actions (no kill/interrupt) |
+| [`docs/workflow/reasoning-effort-policy.md`](docs/workflow/reasoning-effort-policy.md) | Reasoning-effort policy, measured token impact, rollback (T391 / T379) |
 
 ## Factory Monitor Dashboard
 

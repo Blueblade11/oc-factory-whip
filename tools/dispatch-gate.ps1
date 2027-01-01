@@ -799,7 +799,10 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
     $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
-    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down (DECISION-REQUIRED) or takeover stale owner via harness.ps1 owner -Action takeover."
+    # T1028 / #991: the stand-down message carries the zero-token-idle rule so the
+    # mechanical verdict itself enforces the owner directive (2026-12-30): wait for
+    # the holder's explicit release announcement; never re-acquire a live lease (D-248).
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle until the holder announces release (no re-poll, no dispatches; DECISION-REQUIRED). Never re-acquire a live lease (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
     if ($Json) {
         [ordered]@{
             verdict             = 'OWNER-CONFLICT'

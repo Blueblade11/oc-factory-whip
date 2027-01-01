@@ -27,12 +27,21 @@ counted: `.git/`, `.harness/evidence/**`, `.harness/journal.jsonl`,
 ```powershell
 pwsh tools/context-budget-lint.ps1 -Root .
 pwsh tools/context-budget-lint.ps1 -Root . -Json
+# T1020/#992: per-file bytes + chars/4 token delta for changed *.md vs base
+pwsh tools/context-budget-lint.ps1 -Root . -SkipGlobalAgents -ChangedOnly -BaseRef origin/main
 ```
 
 Read-only and deterministic. One line per target with the PASS/FAIL ratio, and
 on FAIL the remediation (`context-budget-compact.ps1 -Apply` for the decision
 log, the file to edit otherwise). Exit codes: `0` PASS (warnings allowed),
 `1` violation, `2` usage/IO error. Missing targets are skipped, never failed.
+
+`-ChangedOnly -BaseRef <sha>` reports per changed `*.md` file: bytes, chars/4
+token estimate, and delta vs the merge-base with base. In this mode
+always-loaded budget breaches FAIL; on-demand doc budget breaches WARN (exit 0)
+so the signal is visible without blocking unrelated doc work. Wired in CI
+preflight (keyed on changed `*.md`) and `.githooks/pre-push` (warn-only; install
+`git config core.hooksPath .githooks`).
 
 It also checks decision ids: an id whose entry appears in BOTH
 `.harness/DECISIONS.md` and `docs/DECISIONS.md` is a warning, and the same id
