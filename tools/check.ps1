@@ -362,10 +362,30 @@ function Get-ChangedPathList {
     }
     $split = @()
     foreach ($o in $out) {
-        foreach ($part in ($o -split ',')) {
+        # Split on comma and/or whitespace. Whitespace split is required because
+        # PowerShell can coerce a [string[]] into one space-joined element when a
+        # script is invoked in-process with an unknown named param captured by
+        # ValueFromRemainingArguments (CI: -ChangedFiles $pathsArray). Comma-split
+        # remains for the documented comma-joined form. Tokens containing embedded
+        # whitespace are therefore not representable as a single path here; repo
+        # paths are space-free.
+        $hadWhitespaceCoercion = ($o -match '\s') -and ($o -match '[,/]') -and ($o -notmatch '[\r\n]')
+        $parts = @($o -split '[,\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($hadWhitespaceCoercion -and $parts.Count -gt 1) {
+            # Visible warning (not fatal): signals the array-coercion shape was seen.
+            Write-Host "check: WARN -ChangedFiles received a space-joined blob; split into $($parts.Count) path(s) (pass paths as separate args or a comma-joined string to avoid coercion)"
+        }
+        foreach ($part in $parts) {
             $t = $part.Trim()
             if ($t) { $split += $t }
         }
+    }
+    # Fail closed on unparseable blobs: a token that still contains whitespace
+    # after split (should not happen) or is empty is ignored by the split above;
+    # a non-empty original that yielded nothing is unparseable.
+    $nonEmptyIn = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($nonEmptyIn.Count -gt 0 -and $split.Count -eq 0) {
+        throw "check: FAIL - ChangedFiles value(s) were unparseable (no path tokens after split)"
     }
     return @($split | Select-Object -Unique)
 }
@@ -397,16 +417,57 @@ function Map-ChangedFilesToSuites {
     return @{ Suites = @($mapped | Sort-Object -Unique); UnknownPs1 = $unknownPs1 }
 }
 
+function Get-OrderedSuites {
+    # Deterministic fail-fast ordering (issue #1405): suites directly targeted by
+    # the changed-file mapping run FIRST (most likely to fail on the triggering
+    # change), then remaining suites cheap-first by file size (bytes) so a red PR
+    # surfaces in minutes rather than after the alphabet tail. Tie-break: relative
+    # path (ordinal) for full determinism. No random/hash-of-time key.
+    param(
+        [string]$Base,
+        [string[]]$Suites,
+        [string[]]$PrioritySuites = @()
+    )
+    $prioSet = @{}
+    foreach ($p in @($PrioritySuites)) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $prioSet[$p.ToLowerInvariant()] = $true
+    }
+    $decorated = @()
+    foreach ($s in @($Suites)) {
+        if ([string]::IsNullOrWhiteSpace($s)) { continue }
+        $isPrio = $prioSet.ContainsKey($s.ToLowerInvariant())
+        $len = [long]0
+        try { $len = [long](Get-Item -LiteralPath $s -ErrorAction Stop).Length } catch { $len = [long]0 }
+        $rel = $s
+        if ($s.StartsWith($Base, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $s.Substring($Base.Length).TrimStart('\', '/')
+        }
+        $decorated += [pscustomobject]@{
+            Path       = $s
+            IsPriority = $isPrio
+            Length     = $len
+            Rel        = ($rel -replace '\\', '/')
+        }
+    }
+    $ordered = @(
+        $decorated |
+            Sort-Object -Property @{ Expression = { if ($_.IsPriority) { 0 } else { 1 } } }, @{ Expression = { $_.Length } }, @{ Expression = { $_.Rel } } |
+            ForEach-Object { $_.Path }
+    )
+    return @($ordered)
+}
+
 $mode = 'all'
 $selectedSuites = @()
 $fullFallback = $false
 
 if ($Suites.Count -gt 0) {
     $mode = 'suites'
-    # T1159/#1299: -Suites accepts the same comma-joined form as -ChangedFiles.
+    # T1159/#1299: -Suites accepts the same comma/whitespace-joined form as -ChangedFiles.
     $suiteNames = @()
     foreach ($s in $Suites) {
-        foreach ($part in ($s -split ',')) {
+        foreach ($part in ($s -split '[,\s]+')) {
             $t = $part.Trim()
             if ($t) { $suiteNames += $t }
         }
@@ -428,9 +489,14 @@ if ($Suites.Count -gt 0) {
     $map = Map-ChangedFilesToSuites -Base $Root -Changed $changed
     if ($map.UnknownPs1) {
         $fullFallback = $true
-        $selectedSuites = @(Get-CheckSuites -Base $Root)
+        $all = @(Get-CheckSuites -Base $Root)
+        # Keep directly-mapped suites first even on fallback (fail-fast finds
+        # regressions in the changed area before the rest of the fallback set).
+        $selectedSuites = @(Get-OrderedSuites -Base $Root -Suites $all -PrioritySuites $map.Suites)
     } else {
-        $selectedSuites = @($map.Suites)
+        # Changed-mode: only mapped suites selected; order deterministically
+        # (cheap-first, name tie-break) for fail-fast.
+        $selectedSuites = @(Get-OrderedSuites -Base $Root -Suites $map.Suites -PrioritySuites $map.Suites)
     }
 } else {
     $selectedSuites = @(Get-CheckSuites -Base $Root)
