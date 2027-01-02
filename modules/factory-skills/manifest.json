@@ -31,7 +31,7 @@
     {
       "src": "skills/human-auth/human-auth.ps1",
       "dest": "skills/human-auth/human-auth.ps1",
-      "sha256": "1AF44FD88F3923402FB5F60D45EE7F93787E1BCFEB0CD240480F2ED2F196C5A2"
+      "sha256": "A3CFCFA9D65EAFFC7FFB918D1DF2789F15B39D2280699323FB3BCDACADA1A852"
     },
     {
       "src": "skills/human-auth/references/github-merge-example.md",

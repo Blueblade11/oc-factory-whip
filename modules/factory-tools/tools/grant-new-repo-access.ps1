@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Keeps OscarOcHarness granted collaborator access to new repositories owned by
@@ -62,7 +62,7 @@
     pwsh tools/grant-new-repo-access.ps1                 # scheduled runs
 
 .NOTES
-    Compatibility: Windows PowerShell 5.1 and PowerShell 7. Exit 0 = success
+    Compatibility: PowerShell 7 (pwsh) only (T400/#492). Exit 0 = success
     (including "nothing new"), 1 = failure. See docs/workflow/github-identity.md.
 #>
 [CmdletBinding()]

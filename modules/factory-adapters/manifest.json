@@ -84,7 +84,7 @@
     {
       "src": "adapters/llama-swap/basalt-hold.ps1",
       "dest": "factory/adapters/llama-swap/basalt-hold.ps1",
-      "sha256": "307EDDD2F5BA1D7DC75D9D67C454B340A5EFECE4D70A6C31FD668041C3F167DC"
+      "sha256": "3AC82F6AE2FA8D6F75ABEFB4840143F4D22FF5AC6BFDA4E772647F7DFBD10438"
     },
     {
       "src": "adapters/llama-swap/conn-sampler.ps1",
@@ -109,12 +109,12 @@
     {
       "src": "adapters/llama-swap/start-llama-swap.ps1",
       "dest": "factory/adapters/llama-swap/start-llama-swap.ps1",
-      "sha256": "847B8CB7F466A44A55491ADAAD57A7085230FD4A0F16B3A74B33CD00CE08EDF6"
+      "sha256": "DFFA9EE76DF17F4BC4489EE057257A65FF47EA0966FD75A21E8B403E9211FF6D"
     },
     {
       "src": "adapters/llama-swap/stop-llama-swap.ps1",
       "dest": "factory/adapters/llama-swap/stop-llama-swap.ps1",
-      "sha256": "9C63DD709CA5299D4FCE674F9540AA8CD4DBA6356B1DF5103D5A164137F2A068"
+      "sha256": "1FBE1A6C77133201E5D04AFA4A8335AD9982F2BFB9C0A8C05A4E1067A1E7C6DA"
     },
     {
       "src": "adapters/llama-swap/swap.yaml",
