@@ -452,6 +452,21 @@ function Get-FactoryProjectPlan {
             }
             $files += [pscustomobject]@{ Rel = ('engine/' + $entry.Dest); Bytes = [System.IO.File]::ReadAllBytes($entry.Src); Origin = 'engine' }
         }
+        # T1396 (#1408): harness.ps1 resolves board maxParallel through the shared
+        # board-max-parallel.ps1 resolver. Ship that runtime dependency beside
+        # the vendored engine (tools/ under the engine root, matching the
+        # installed-layout lookup) so the copy runs standalone without a repo
+        # checkout or global Factory install.
+        $resolverSrc = $null
+        foreach ($cand in @(
+            (Join-Path $PSScriptRoot 'board-max-parallel.ps1'),
+            (Join-Path (Join-Path $SourceRoot 'tools') 'board-max-parallel.ps1'),
+            (Join-Path (Join-Path (Join-Path $SourceRoot 'modules') 'factory-tools') 'tools\board-max-parallel.ps1')
+        )) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $resolverSrc = $cand; break }
+        }
+        if (-not $resolverSrc) { throw 'vendored engine requires shared resolver source: board-max-parallel.ps1 not found' }
+        $files += [pscustomobject]@{ Rel = 'engine/tools/board-max-parallel.ps1'; Bytes = [System.IO.File]::ReadAllBytes($resolverSrc); Origin = 'engine' }
     }
 
     $modules = @()

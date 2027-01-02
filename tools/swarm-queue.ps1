@@ -115,6 +115,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:SwarmToolsDir = $PSScriptRoot
+
+# T1396 (#1408): board .harness/tasks.json maxParallel is the single source of
+# truth for the concurrency cap, resolved through the shared resolver.
+$script:SwarmBoardResolver = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\board-max-parallel.ps1'
+if (-not (Test-Path -LiteralPath $script:SwarmBoardResolver -PathType Leaf)) {
+    throw "swarm-queue: required shared resolver not found: $script:SwarmBoardResolver"
+}
+. $script:SwarmBoardResolver
 # T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
 # identically) and warn on sub-1 input - a zero/negative window would make every
 # holder look instantly stale.
@@ -359,14 +367,17 @@ function Get-SwarmOwnerLease {
 }
 
 function Get-SwarmBudgetStatus {
-    param([string]$Path, [DateTimeOffset]$Now)
+    param([string]$Path, [DateTimeOffset]$Now, [int]$BoardMax = 0)
+    # T1396 (#1408): the cap is the board maxParallel (supplied by the shared
+    # resolver); a stored maxTotal in the budget state is never authoritative.
+    $cap = if ($BoardMax -gt 0) { $BoardMax } else { [int](Get-BoardMaxParallel) }
     $r = [ordered]@{
         statePath = $Path
         exists    = $false
         corrupt   = $false
         active    = 0
-        maxTotal  = 20
-        slots     = 20
+        maxTotal  = $cap
+        slots     = $cap
     }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $r }
     $r.exists = $true
@@ -386,11 +397,6 @@ function Get-SwarmBudgetStatus {
         $r.slots = 0
         return $r
     }
-    $maxTotal = 20
-    $mt = Get-SwarmProp $obj 'maxTotal' $null
-    if ($null -ne $mt) {
-        try { if ([int]$mt -gt 0) { $maxTotal = [int]$mt } } catch { $maxTotal = 20 }
-    }
     $slotList = @()
     $rawSlots = Get-SwarmProp $obj 'slots' $null
     if ($null -ne $rawSlots) { $slotList = @($rawSlots) }
@@ -408,8 +414,8 @@ function Get-SwarmBudgetStatus {
         $active++
     }
     $r.active = $active
-    $r.maxTotal = $maxTotal
-    $r.slots = [Math]::Max(0, $maxTotal - $active)
+    $r.maxTotal = $cap
+    $r.slots = [Math]::Max(0, $cap - $active)
     return $r
 }
 
@@ -628,8 +634,9 @@ function Invoke-SwarmQueuePass {
     $refusedVal = Get-SwarmProp $nextObj 'refused' $false
     $inFlight = 0
     try { $inFlight = [int](Get-SwarmProp $nextObj 'inFlight' 0) } catch { $inFlight = 0 }
-    $boardMax = 0
-    try { $boardMax = [int](Get-SwarmProp $nextObj 'maxParallel' 0) } catch { $boardMax = 0 }
+    # T1396 (#1408): the board maxParallel comes from the shared resolver reading
+    # <board>/.harness/tasks.json (single source of truth).
+    $boardMax = [int](Get-BoardMaxParallel -Project $ProjectPath)
     $nextTasks = @()
     $rawTasks = Get-SwarmProp $nextObj 'tasks' $null
     if ($null -ne $rawTasks) { $nextTasks = @($rawTasks) }
@@ -655,7 +662,7 @@ function Invoke-SwarmQueuePass {
         $effectiveMax = $MaxParallelCap
     }
 
-    $budget = Get-SwarmBudgetStatus -Path $BudgetStatePathResolved -Now $clock
+    $budget = Get-SwarmBudgetStatus -Path $BudgetStatePathResolved -Now $clock -BoardMax $boardMax
     $out.budget = $budget
 
     $flightSlots = [Math]::Max(0, $effectiveMax - $inFlight)
@@ -864,7 +871,10 @@ if ($MyInvocation.InvocationName -ne '.') {
             $budgetPathResolved = $env:AGENT_BUDGET_STATE_PATH
         }
         if ([string]::IsNullOrWhiteSpace($budgetPathResolved)) {
-            $budgetPathResolved = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
+            # T1396 (#1408): board-scoped agent-budget state path.
+            $swarmBoardRoot = Resolve-BoardRoot -Project $projectFull
+            $budgetBase = if ($swarmBoardRoot) { $swarmBoardRoot } else { $repoRoot }
+            $budgetPathResolved = Join-Path $budgetBase 'orchestration\state\agent-budget.json'
         }
         $budgetPathResolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($budgetPathResolved)
 

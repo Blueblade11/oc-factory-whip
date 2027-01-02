@@ -13,9 +13,14 @@
 #   pwsh tools/agent-budget.ps1 -ReleaseAll -Force [-Reason "..."] [-StatePath <path>]
 #
 # Parameters:
-#   -StatePath        durable state file (default: orchestration/state/agent-budget.json
-#                     resolved relative to the repo root of this script)
-#   -MaxTotal         global cap (default 20)
+#   -StatePath        durable state file (default: <boardRoot>\orchestration\state\agent-budget.json
+#                     when a board root resolves, else <repoRoot>\orchestration\state\agent-budget.json)
+#   -MaxTotal         global cap from the board .harness/tasks.json maxParallel
+#                     (documented fallback 20, T1396 / #1408). An explicit positive
+#                     -MaxTotal is a non-persistent override for capacity checks;
+#                     the state file always mirrors the board value (board wins).
+#   -Project / -OwnerStatePath  optional board-locating hints forwarded to the
+#                     shared board-max-parallel resolver.
 #   -MaxChildrenPerParent  per-parent child cap (default 2)
 #   -MaxLocal         host-local worker cap (default 2, D-249 / T1107 #1083).
 #                     Counts acquired slots classified local (explicit -Locality
@@ -47,7 +52,9 @@ param(
     [string]$Slot,
     [string]$Reason,
     [string]$StatePath,
-    [int]$MaxTotal = 20,
+    [string]$Project,
+    [string]$OwnerStatePath,
+    [int]$MaxTotal = 0,
     [int]$MaxChildrenPerParent = 2,
     [int]$MaxLocal = 2,
     [int]$LeaseSeconds = 3600,
@@ -79,8 +86,32 @@ if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
 }
 if (-not $repoRoot) { $repoRoot = (Resolve-Path '.').Path }
 
+# T1396 (#1408): ONE shared resolver (mandatory, no stub fallback) for board
+# root, board maxParallel and state path: board-max-parallel.ps1.
+$sharedBoardResolver = Join-Path $PSScriptRoot 'board-max-parallel.ps1'
+if (-not (Test-Path -LiteralPath $sharedBoardResolver -PathType Leaf)) {
+    throw "agent-budget: required shared resolver not found: $sharedBoardResolver"
+}
+. $sharedBoardResolver
+
+$boardRoot = Resolve-BoardRoot -Project $Project -OwnerStatePath $OwnerStatePath
+$resolvedMaxTotal = Get-BoardMaxParallel -Project $Project -OwnerStatePath $OwnerStatePath
+if ($null -eq $resolvedMaxTotal -or [int]$resolvedMaxTotal -le 0) { $resolvedMaxTotal = 20 }
+$resolvedMaxTotal = [int]$resolvedMaxTotal
+
+# Explicit positive -MaxTotal is a non-persistent capacity override. The state
+# file's maxTotal always mirrors the board/resolver value (board wins); stored
+# maxTotal is never authoritative.
+$explicitMaxTotal = $PSBoundParameters.ContainsKey('MaxTotal') -and $MaxTotal -gt 0
+$effectiveMaxTotal = if ($explicitMaxTotal) { [int]$MaxTotal } else { $resolvedMaxTotal }
+$MaxTotal = $resolvedMaxTotal
+
 if (-not $StatePath) {
-    $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
+    if ($boardRoot) {
+        $StatePath = Join-Path $boardRoot 'orchestration\state\agent-budget.json'
+    } else {
+        $StatePath = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
+    }
 }
 
 $lockPath = "$StatePath.lock"
@@ -401,14 +432,15 @@ $lock = Acquire-Lock -Path $lockPath
 try {
     $state = Read-StateFile -Path $StatePath
 
-    # honor persisted caps unless overridden? Use persisted if present else param
-    # (params act as defaults; persisted values win for consistency)
-    if (-not $state.maxTotal) { $state.maxTotal = $MaxTotal }
+    if ($state.maxTotal -and [int]$state.maxTotal -ne $MaxTotal) {
+        # T1396: emit the conflict notice on stderr as plain text. The JSON
+        # status (and slot-id output) stdout stays machine-parseable, and
+        # host-dependent ANSI colouring of Write-Warning cannot pollute it.
+        [Console]::Error.WriteLine("WARNING: stored maxTotal $($state.maxTotal) != board maxParallel $MaxTotal; board wins")
+    }
+    $state.maxTotal = $MaxTotal
     if (-not $state.maxChildrenPerParent) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
     if ($null -eq $state.maxLocal) { $state.maxLocal = $MaxLocal }
-    # allow explicit override via param when differs? Keep persisted authoritative to avoid drift;
-    # but if caller passes non-default, apply.
-    if ($MaxTotal -ne 20) { $state.maxTotal = $MaxTotal }
     if ($MaxChildrenPerParent -ne 2) { $state.maxChildrenPerParent = $MaxChildrenPerParent }
     if ($MaxLocal -ne 2) { $state.maxLocal = $MaxLocal }
 
@@ -552,12 +584,12 @@ try {
                 }
             }
 
-            # global capacity
-            if (@($state.slots).Count -ge $state.maxTotal) {
+            # global capacity (explicit positive -MaxTotal overrides for checks only)
+            if (@($state.slots).Count -ge $effectiveMaxTotal) {
                 # T948 corrective: release reservation before failing capacity.
                 Release-GateReservationBestEffort -ReservationId ([string]$gateReservationId)
                 Write-StateFile -Path $StatePath -State $state
-                Write-Error "capacity exhausted: global active-agent budget ($($state.maxTotal)) full"
+                Write-Error "capacity exhausted: global active-agent budget ($effectiveMaxTotal) full"
                 exit 1
             }
 

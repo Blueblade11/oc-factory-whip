@@ -14,12 +14,12 @@
     {
       "src": "tools/agent-budget-tests.ps1",
       "dest": "tools/agent-budget-tests.ps1",
-      "sha256": "2E21C6CC1A5B63D990FFBDD0BB6F91EB221A8207D17CA8EA6EF552174B1A9383"
+      "sha256": "6C69F4A2A507A9A30396E2485ED7A8106508055F563D74DECBC2C520349A16ED"
     },
     {
       "src": "tools/agent-budget.ps1",
       "dest": "tools/agent-budget.ps1",
-      "sha256": "706242CB9732609EFB6939AB5CD70BE6136BD4037520F8D9FFE6885C88BBCED2"
+      "sha256": "21954683DA8860F4E4F1E244D8A58F72A5EDDAC6872D5243A5F2AEDF33C85974"
     },
     {
       "src": "tools/agent-session-gc-tests.py",
@@ -35,6 +35,11 @@
       "src": "tools/backup.ps1",
       "dest": "tools/backup.ps1",
       "sha256": "CDEFBEC2F10FDFD4C8F47286E80DC7049D76EB5A2FF2B5102E35B4F9E71541C9"
+    },
+    {
+      "src": "tools/board-max-parallel.ps1",
+      "dest": "tools/board-max-parallel.ps1",
+      "sha256": "0825C85E35D9B418A7993BA26E47D8C417DE7175BFA1C2E7727A368C11B1E2B2"
     },
     {
       "src": "tools/board-reconcile.ps1",
@@ -129,7 +134,7 @@
     {
       "src": "tools/duplicate-dispatch-guard.ps1",
       "dest": "tools/duplicate-dispatch-guard.ps1",
-      "sha256": "661B1974A2D952CD3E5A161558D5F2EBAD1296ED2F706A65CB72680A0E811144"
+      "sha256": "0D4F196D88F2550157139EBD92426F62D10B9F8FCB0CEAC1F4713E77C1912254"
     },
     {
       "src": "tools/factory-lifecycle-tests.ps1",
@@ -154,7 +159,7 @@
     {
       "src": "tools/factory.ps1",
       "dest": "tools/factory.ps1",
-      "sha256": "4005C20A69710862303D2982661D6279DFBE57120ADD9DCA748519BBC2A9CBA9"
+      "sha256": "6A7E0A366AA43BAC3104039C342D85AAF267DBE052410335E0747DD1B0C1D60C"
     },
     {
       "src": "tools/g7-paths.json",

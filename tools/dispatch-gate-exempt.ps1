@@ -7,7 +7,8 @@
     Task-agnostic always-GO dispatch gate. Depends ONLY on -DispatchExempt or
     tools/dispatch-exempt.json {"dispatch_exempt": true}. Never inspects task ID,
     ticket, brief, priority, agent role, child kind, cost class, or file claims.
-    Records no lease/state, kills no processes; cap 20 enforced by agent-budget.ps1.
+    Records no lease/state, kills no processes; the concurrency cap is the board
+    maxParallel enforced by agent-budget.ps1.
     Forwards all arguments to tools/dispatch-gate.ps1 -DispatchExempt.
     T500 (#645): OWNER-CONFLICT is NEVER bypassed by exempt mode - dispatch-gate.ps1
     evaluates the owner lease before the exempt short-circuit (fail closed).

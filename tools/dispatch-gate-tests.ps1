@@ -955,11 +955,17 @@ try {
     $rwFastGate = Join-Path $PSScriptRoot 'dispatch-gate-fast.ps1'
     $rwVercel = '{"selected_model":"vercel/deepseek/deepseek-v4.1-flash-1214"}'
     $rwStdTask = '{"agent":"implementer","files":["src/app.py"]}'
+    # T1396 (#1408): the remote-wave wave-procs cap derives from the board
+    # maxParallel via the shared resolver. Pin a hermetic board at 40 so the
+    # fast-preset remote-wave assertions stay board-derived (not a code literal).
+    $rwBoard40 = Join-Path $work 'rw-board-40'
+    New-Item -ItemType Directory -Force -Path (Join-Path $rwBoard40 '.harness') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $rwBoard40 '.harness\tasks.json'), '{"maxParallel":40,"tasks":[]}', (New-Object System.Text.UTF8Encoding($false)))
     # S1: -RemoteWave + vercel evidence + standard (metadata lacks verify) -> light GO, fast preset.
     $spS1 = New-StatePath 't1176-remote'
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 20 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath $spS1 -Now $now -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -Project $rwBoard40 -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 70 -WaveThreads 102 -WaveProcs 20 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath $spS1 -Now $now -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
-    Assert 'S1 CLI -RemoteWave vercel-routed standard metadata -> light GO delay 1, fast-preset thresholds' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWave -eq $true -and $j.remoteWaveApplied -eq $true -and $j.thresholds.maxLoadPercent -eq 95 -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.staggerSec -eq 2 -and $j.thresholds.holdDelaySec -eq 8 -and $j.thresholds.rampWindowSec -eq 45 -and $j.thresholds.rampCpuDelta -eq 25 -and $j.thresholds.rampThreadsDelta -eq 40) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+    Assert 'S1 CLI -RemoteWave vercel-routed standard metadata -> light GO delay 1, fast-preset thresholds derived from board maxParallel' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWave -eq $true -and $j.remoteWaveApplied -eq $true -and $j.boardMaxParallel -eq 40 -and $j.thresholds.maxLoadPercent -eq 95 -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.staggerSec -eq 2 -and $j.thresholds.holdDelaySec -eq 8 -and $j.thresholds.rampWindowSec -eq 45 -and $j.thresholds.rampCpuDelta -eq 25 -and $j.thresholds.rampThreadsDelta -eq 40) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) boardMax=$($j.boardMaxParallel) maxWaveProcs=$($j.thresholds.maxWaveProcs) reason=$($j.reason)"
     $stS1 = Get-State $spS1
     Assert 'S2 remote-wave light GO records no heavy lease and no reservation' (@($stS1.leases).Count -eq 0 -and @($stS1.reservations).Count -eq 0) "leases=$(@($stS1.leases).Count) res=$(@($stS1.reservations).Count)"
     # S3: control - identical inputs WITHOUT -RemoteWave stay on legacy standard safety.
@@ -967,9 +973,9 @@ try {
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'S3 control: same inputs without -RemoteWave -> standard HOLD at MaxWaveProcs 6' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.taskClass -eq 'standard' -and $j.remoteWave -eq $false -and $j.remoteWaveApplied -eq $false -and $j.reason -match '20 new heavy process trees >= threshold 6') "exit=$code verdict=$($j.verdict) class=$($j.taskClass) reason=$($j.reason)"
     # S4: 40-way fan-out via -SelectedModel evidence at CPU 80 (above legacy 75, below fast 95).
-    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-40way') -Now $now -NoRecord -Json 2>&1 | Out-String
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -Project $rwBoard40 -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -StatePath (New-StatePath 't1176-40way') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
-    Assert 'S4 CLI -RemoteWave 40-way fan-out at CPU 80 -> light GO delay 1 (not capped below MaxParallel=40)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWaveApplied -eq $true -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.maxLoadPercent -eq 95) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+    Assert 'S4 CLI -RemoteWave 40-way fan-out at CPU 80 -> light GO delay 1 (not capped below board maxParallel 40)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.recommendedDelaySec -eq 1 -and $j.remoteWaveApplied -eq $true -and $j.boardMaxParallel -eq 40 -and $j.thresholds.maxWaveProcs -eq 40 -and $j.thresholds.maxLoadPercent -eq 95) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) boardMax=$($j.boardMaxParallel) maxWaveProcs=$($j.thresholds.maxWaveProcs) reason=$($j.reason)"
     # S5: explicit caller parameter wins over the remote-wave preset default.
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -Agent implementer -SelectedModel 'vercel/deepseek/deepseek-v4.1-flash-1214' -RemoteWave -MaxWaveProcs 12 -MaxLoadPercent 90 -StatePath (New-StatePath 't1176-override') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
@@ -1075,10 +1081,10 @@ try {
     $t1393B = Join-Path $work 't1393-b'
     New-Item -ItemType Directory -Force -Path (Join-Path $t1393A '.harness'), (Join-Path $t1393B '.harness') | Out-Null
     # Board A: in-flight task claims shared.txt
-    @{ version=1; tasks=@(@{ id='TA1'; status='InProgress'; files=@('shared.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393A '.harness\tasks.json') -Encoding UTF8
+    @{ version=1; maxParallel=20; tasks=@(@{ id='TA1'; status='InProgress'; files=@('shared.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393A '.harness\tasks.json') -Encoding UTF8
     @{ version=1; sessionID='ses-a'; host='h'; pid=1; acquiredAt='2026-01-01T00:00:00Z'; heartbeatAt='2099-01-01T00:00:00Z' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $t1393A '.harness\owner.json') -Encoding UTF8
     # Board B: no overlap
-    @{ version=1; tasks=@(@{ id='TB1'; status='InProgress'; files=@('other.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393B '.harness\tasks.json') -Encoding UTF8
+    @{ version=1; maxParallel=20; tasks=@(@{ id='TB1'; status='InProgress'; files=@('other.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393B '.harness\tasks.json') -Encoding UTF8
     $taskOverlap = Join-Path $work 't1393-overlap.json'
     @{ id='TX1'; files=@('shared.txt') } | ConvertTo-Json | Set-Content -LiteralPath $taskOverlap -Encoding UTF8
 

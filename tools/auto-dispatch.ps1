@@ -75,6 +75,40 @@ function Read-AdState {
 
 function Get-AdRepoRoot { return (Split-Path -Parent $script:AdToolsDir) }
 
+# T1396 (#1408): the concurrency cap comes from ONE shared resolver reading the
+# board's .harness/tasks.json maxParallel. Mandatory - no stub fallback.
+$script:AdBoardResolver = Join-Path (Get-AdRepoRoot) 'modules\factory-tools\tools\board-max-parallel.ps1'
+if (-not (Test-Path -LiteralPath $script:AdBoardResolver -PathType Leaf)) {
+    throw "auto-dispatch: required shared resolver not found: $script:AdBoardResolver"
+}
+. $script:AdBoardResolver
+
+function Get-AdBoardRootFromHarnessDir {
+    param([string]$HarnessDir)
+    if ([string]::IsNullOrWhiteSpace($HarnessDir)) { return '' }
+    $trimmed = $HarnessDir.TrimEnd('\', '/')
+    if ([System.IO.Path]::GetFileName($trimmed) -eq '.harness') {
+        return (Split-Path -Parent $trimmed)
+    }
+    return ''
+}
+
+function Resolve-AdBoardRoot {
+    param([string]$Project = '', [string]$HarnessDir = '')
+    if (-not [string]::IsNullOrWhiteSpace($Project)) {
+        return (Resolve-BoardRoot -Project $Project)
+    }
+    $hdBoard = Get-AdBoardRootFromHarnessDir $HarnessDir
+    if ($hdBoard) { return (Resolve-BoardRoot -Project $hdBoard) }
+    return (Resolve-BoardRoot)
+}
+
+function Get-AdBoardMaxParallel {
+    param([string]$BoardRoot = '')
+    if ($BoardRoot) { return [int](Get-BoardMaxParallel -Project $BoardRoot) }
+    return [int](Get-BoardMaxParallel)
+}
+
 function Get-AdGlobalPausePath {
     return (Join-Path (Get-AdRepoRoot) 'orchestration\state\global-pause.json')
 }
@@ -223,14 +257,19 @@ function Test-AdFileConflict {
 }
 
 function Get-AdAgentBudgetStatePath {
-    # Mirrors harness.ps1 Get-AgentBudgetStatePath: env override, else one global
-    # budget beside the engine's orchestration dir.
+    # T1396 (#1408): env override, else board-scoped state beside the board
+    # (resolved through the shared board resolver), else legacy repo root.
+    param([string]$BoardRoot = '')
     if ($env:AGENT_BUDGET_STATE_PATH) { return $env:AGENT_BUDGET_STATE_PATH }
+    $br = $BoardRoot
+    if (-not $br) { $br = Resolve-BoardRoot }
+    if ($br) { return (Join-Path $br 'orchestration\state\agent-budget.json') }
     return (Join-Path (Get-AdRepoRoot) 'orchestration\state\agent-budget.json')
 }
 
 function Get-AdAgentBudgetActive {
-    $p = Get-AdAgentBudgetStatePath
+    param([string]$BoardRoot = '')
+    $p = Get-AdAgentBudgetStatePath -BoardRoot $BoardRoot
     if (-not (Test-Path -LiteralPath $p)) { return 0 }
     try {
         $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
@@ -242,21 +281,16 @@ function Get-AdAgentBudgetActive {
 }
 
 function Get-AdAgentBudgetMax {
-    $max = 20
-    $p = Get-AdAgentBudgetStatePath
-    if (Test-Path -LiteralPath $p) {
-        try {
-            $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
-            $o = $raw | ConvertFrom-Json
-            if ($o.maxTotal) { $max = [int]$o.maxTotal }
-        } catch {}
-    }
-    return $max
+    # The cap is the board maxParallel via the shared resolver; stored maxTotal
+    # in the budget state file is never authoritative.
+    param([string]$BoardRoot = '')
+    return (Get-AdBoardMaxParallel -BoardRoot $BoardRoot)
 }
 
 function Get-AdAgentBudgetLocalActive {
     # T1107 (#1083) / D-249: count active slots classified host-local.
-    $p = Get-AdAgentBudgetStatePath
+    param([string]$BoardRoot = '')
+    $p = Get-AdAgentBudgetStatePath -BoardRoot $BoardRoot
     if (-not (Test-Path -LiteralPath $p)) { return 0 }
     try {
         $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
@@ -268,8 +302,9 @@ function Get-AdAgentBudgetLocalActive {
 
 function Get-AdAgentBudgetLocalMax {
     # T1107 (#1083) / D-249: local cap from budget state (default 2).
+    param([string]$BoardRoot = '')
     $max = 2
-    $p = Get-AdAgentBudgetStatePath
+    $p = Get-AdAgentBudgetStatePath -BoardRoot $BoardRoot
     if (Test-Path -LiteralPath $p) {
         try {
             $o = (Get-Content -LiteralPath $p -Raw -Encoding UTF8) | ConvertFrom-Json
@@ -524,7 +559,11 @@ function Invoke-AdHungWorkerPreflight {
         if ($HarnessDir) { $JournalPath = Join-Path $HarnessDir 'journal.jsonl' }
         else { $JournalPath = Join-Path (Split-Path -Parent $TasksPath) 'journal.jsonl' }
     }
-    if (-not $BudgetPath) { $BudgetPath = Get-AdAgentBudgetStatePath }
+    if (-not $BudgetPath) {
+        $hdBoard = Get-AdBoardRootFromHarnessDir $HarnessDir
+        if ($hdBoard) { $BudgetPath = Get-AdAgentBudgetStatePath -BoardRoot $hdBoard }
+        else { $BudgetPath = Get-AdAgentBudgetStatePath }
+    }
 
     $scan = $null
     try {
@@ -709,19 +748,20 @@ function Get-AutoDispatchPlan {
         }
     }
 
-    $maxParallel = 20
-    try { if ($State.maxParallel) { $maxParallel = [int]$State.maxParallel } } catch {}
+    $boardRoot = Resolve-AdBoardRoot -HarnessDir ([string]$HarnessDir)
+    if (-not $boardRoot) { $boardRoot = '' }
+    $maxParallel = Get-AdBoardMaxParallel -BoardRoot $boardRoot
     $inFlight = Get-AdInFlight $State
     $slots = [Math]::Max(0, $maxParallel - $inFlight.Count)
-    $budgetActive = Get-AdAgentBudgetActive
-    $budgetMax = Get-AdAgentBudgetMax
+    $budgetActive = Get-AdAgentBudgetActive -BoardRoot $boardRoot
+    $budgetMax = Get-AdAgentBudgetMax -BoardRoot $boardRoot
     $slots = [Math]::Min($slots, [Math]::Max(0, $budgetMax - $budgetActive))
     if ($Count -gt 0) { $slots = [Math]::Min($slots, $Count) }
 
     # T1107 (#1083) / D-249: host-local worker cap (default 2). Only local
     # tickets consume local slots; remote/light tickets keep the global slots.
-    $localActive = Get-AdAgentBudgetLocalActive
-    $localMax = Get-AdAgentBudgetLocalMax
+    $localActive = Get-AdAgentBudgetLocalActive -BoardRoot $boardRoot
+    $localMax = Get-AdAgentBudgetLocalMax -BoardRoot $boardRoot
     $localSlots = [Math]::Max(0, $localMax - $localActive)
 
     $candidates = @()
@@ -838,7 +878,7 @@ function Get-AutoDispatchPlan {
     $hungPreflight = Invoke-AdHungWorkerPreflight `
         -RepoRoot $repoRoot `
         -HarnessDir ([string]$HarnessDir) `
-        -BudgetPath (Get-AdAgentBudgetStatePath) `
+        -BudgetPath (Get-AdAgentBudgetStatePath -BoardRoot $boardRoot) `
         -Now $Now `
         -Skip:$SkipHungPreflight
 

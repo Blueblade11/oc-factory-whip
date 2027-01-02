@@ -197,6 +197,20 @@ $script:EngineVersion = '2.3.0'   # engine version (C001): 2.x = hardening era (
 # (default fail path unchanged, fail closed).
 $script:FailureClassKinds = @('pre-existing', 'flake', 'contention-suspect')
 $script:AgentBudgetScript = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\agent-budget.ps1'
+# T1396 (#1408): board .harness/tasks.json maxParallel is the single source of
+# truth for the concurrency cap, resolved through the shared resolver.
+function Resolve-BoardMaxParallelScript {
+    $candidates = @(
+        (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\board-max-parallel.ps1'),
+        (Join-Path $PSScriptRoot '..\..\factory-tools\tools\board-max-parallel.ps1'),
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'board-max-parallel.ps1')
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return [System.IO.Path]::GetFullPath($c) } }
+    return $null
+}
+$script:BoardMaxParallelScript = Resolve-BoardMaxParallelScript
+if (-not $script:BoardMaxParallelScript) { throw 'harness: required shared resolver not found: board-max-parallel.ps1' }
+. $script:BoardMaxParallelScript
 # T579 (#513): release duplicate-dispatch guard in-flight entry + slot on
 # completion/failure/block/reap so the task is immediately redispatchable.
 # T579 corrective (#513): robust repo-root resolution (source layout:
@@ -2362,12 +2376,10 @@ function Get-NextTasks {
     $inFlight = @(Get-InFlightTasks $State)
     $slots = [Math]::Max(0, $State.maxParallel - $inFlight.Count)
     # T076 (#168): also respect global active-agent budget.
+    # T1396 (#1408): the cap is the board .harness/tasks.json maxParallel via the
+    # shared resolver; a stored maxTotal in the budget state is never authoritative.
     $budgetActive = Get-AgentBudgetActiveCount -HarnessDir $harnessDir
-    $budgetStatePath = Get-AgentBudgetStatePath -HarnessDir $harnessDir
-    $budgetMax = 20
-    if (Test-Path $budgetStatePath) {
-        try { $bo = Get-Content $budgetStatePath -Raw | ConvertFrom-Json; if ($bo.maxTotal) { $budgetMax = [int]$bo.maxTotal } } catch {}
-    }
+    $budgetMax = [int](Get-BoardMaxParallel -Project $ProjectPath)
     $budgetSlots = [Math]::Max(0, $budgetMax - $budgetActive)
     $slots = [Math]::Min($slots, $budgetSlots)
     # T1107 (#1083) / D-249: host-local worker cap (default 2). Local candidates
@@ -5119,10 +5131,23 @@ function Record-Receipt {
     Write-Output "$($t.id): receipt recorded op=$Op kind=$Kind status=$statusV"
 }
 
+function Resolve-HarnessBoardRoot {
+    param([string]$HarnessDir)
+    if (-not [string]::IsNullOrWhiteSpace($HarnessDir)) {
+        $hd = [System.IO.Path]::GetFullPath($HarnessDir).TrimEnd('\', '/')
+        if ((Split-Path -Leaf $hd) -ieq '.harness') { return (Split-Path -Parent $hd) }
+        return (Resolve-BoardRoot -OwnerStatePath (Join-Path $hd 'tasks.json'))
+    }
+    return (Resolve-BoardRoot)
+}
+
 function Get-AgentBudgetStatePath {
     param([string]$HarnessDir)
     if ($env:AGENT_BUDGET_STATE_PATH) { return $env:AGENT_BUDGET_STATE_PATH }
-    # one global budget (beside the engine's orchestration dir), not per-project
+    # T1396 (#1408): board-scoped agent-budget state path.
+    $boardRoot = Resolve-HarnessBoardRoot -HarnessDir $HarnessDir
+    if ($boardRoot) { return (Join-Path $boardRoot 'orchestration\state\agent-budget.json') }
+    # Fallback (no board root): beside the engine's orchestration dir (legacy layout).
     return (Join-Path (Split-Path -Parent $PSScriptRoot) 'state\agent-budget.json')
 }
 

@@ -12,12 +12,13 @@
       - HoldDelaySec    8 (down from 30)
       - RampWindowSec  45, RampCpuDelta 25, RampThreadsDelta 40
     Additional args are forwarded verbatim to dispatch-gate.ps1.
-    Cap stays 20; advisory only (exit 0 GO, exit 2 HOLD); never kills processes.
+    The concurrency cap is the board maxParallel (shared resolver, T1396);
+    advisory only (exit 0 GO, exit 2 HOLD); never kills processes.
     For read-only verifier dispatch during wave-proc HOLD, pass -ChildKind light
     together with -NoRecord (lightweight dispatch records no heavy-child lease).
     T1176: -RemoteWave forwards through and treats remote/vercel-routed
-    lightweight waves as fast-preset eligible (40-way fan-out; local-heavy work
-    keeps the legacy host-load safety).
+    lightweight waves as fast-preset eligible (fan-out up to the board
+    maxParallel; local-heavy work keeps the legacy host-load safety).
 #>
 [CmdletBinding()]
 param(

@@ -4,8 +4,10 @@
     Host-load-aware dispatch gate for parallel worker launches (D-232 / #386).
 
 .DESCRIPTION
-    Parallel agents are allowed (cap 20). What must be avoided is firing several
-    heavy child-process trees in the same instant, which drives wave-shaped CPU
+    Parallel agents are allowed (the cap is the board .harness/tasks.json
+    maxParallel via the shared resolver / agent-budget.ps1; T1396). What must be
+    avoided is firing several heavy child-process trees in the same instant,
+    which drives wave-shaped CPU
     spikes (Godot headless 34-38 threads each, pwsh harness trees 15-28 threads,
     opencode serve ~100% of a core).
 
@@ -22,7 +24,8 @@
         gate recommends HOLD instead of adding another child to the burst.
 
     Advisory only: exit 2 = HOLD, exit 0 = GO. The gate never kills processes
-    and never mutates harness state; the parallel cap stays 20.
+    and never mutates harness state; the parallel cap is the board maxParallel
+    derived via the shared resolver and enforced by agent-budget.ps1.
 
     Sustained-HOLD escalation (T541 / #695 item 4): when the gate HOLDs for
     30+ minutes and the result shows waveProcessTreesIdle dominating
@@ -229,7 +232,8 @@
     provider/category/locality in the model locality metadata) - otherwise it
     is INERT and the legacy host-load safety applies unchanged. When applied,
     the fast-preset limits take effect for parameters the caller did not bind
-    (MaxLoadPercent 95, MaxWaveProcs RemoteWaveMaxWaveProcs=40, StaggerSec 2,
+    (MaxLoadPercent 95, MaxWaveProcs RemoteWaveMaxWaveProcs or the board
+    maxParallel when RemoteWaveMaxWaveProcs is 0, StaggerSec 2,
     HoldDelaySec 8, RampWindowSec 45, RampCpuDelta 25, RampThreadsDelta 40) and
     the wave is evaluated with the light-class path (wave-procs/ratio/sustained/
     ramp/cooldown HOLDs ignored; memory-thrash, extreme-CPU >= 95% and free-RAM
@@ -359,10 +363,11 @@ param(
     # when the task metadata/locality agree (no heavy/local signal and either a
     # light task weight or remote-routing evidence) the gate evaluates the wave
     # with the tools/dispatch-gate-fast.ps1 preset values and the light-class
-    # path, so a 40-way fan-out is not capped below MaxParallel=40. Local-heavy
-    # work keeps the full legacy host-load safety (-RemoteWave stays inert).
+    # path, so a full remote-wave fan-out is not capped below the board
+    # maxParallel (shared resolver; T1396). Local-heavy work keeps the full
+    # legacy host-load safety (-RemoteWave stays inert).
     [switch]$RemoteWave,
-    [int]$RemoteWaveMaxWaveProcs = 40,
+    [int]$RemoteWaveMaxWaveProcs = 0, # 0 = derive from board maxParallel via the shared resolver
     # ---- T1108 / #1084: high-privacy (D-247) + role-pool admission (hard BLOCK, exit 3) ----
     [switch]$HighPrivacy,
     [string]$Project = '',
@@ -376,6 +381,19 @@ param(
     [string]$RolePoolCooldownStatePath = ''
 )
 $ErrorActionPreference = 'Stop'
+# T1396 (#1408): the concurrency cap is the board .harness/tasks.json maxParallel.
+# Load the ONE shared resolver from the module tree (or the same directory when
+# deployed as a flat tools/ mirror). Required: fail closed when it is missing.
+$gateResolverCandidates = @(
+    (Join-Path $PSScriptRoot 'board-max-parallel.ps1'),
+    (Join-Path $PSScriptRoot '..\modules\factory-tools\tools\board-max-parallel.ps1')
+)
+$gateResolverPath = ''
+foreach ($cand in $gateResolverCandidates) {
+    if (Test-Path -LiteralPath $cand -PathType Leaf) { $gateResolverPath = $cand; break }
+}
+if (-not $gateResolverPath) { throw "dispatch-gate: required shared resolver not found: $($gateResolverCandidates -join '; ')" }
+. $gateResolverPath
 # T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
 # identically) and warn on sub-1 input - a zero/negative window would make every
 # holder look instantly stale.
@@ -1122,6 +1140,15 @@ if ($gateProjectExplicit) {
     [Console]::Error.WriteLine($gateBoardScopeWarning)
 }
 $gateBoardScopePath = $ownerStateResolved
+# T1396 (#1408): derive the board maxParallel from the SAME board the gate scopes
+# to via the shared resolver (explicit inputs win; env is read by the resolver;
+# cwd scope passes the cwd as an explicit project so the resolver never walks up).
+$gateBoardScopeProject = ''
+$gateBoardScopeOwnerState = ''
+if ($gateBoardScopeSource -eq 'project') { $gateBoardScopeProject = [string]$Project }
+elseif ($gateBoardScopeSource -eq 'owner-state-path') { $gateBoardScopeOwnerState = [string]$OwnerStatePath }
+elseif ($gateBoardScopeSource -eq 'cwd') { $gateBoardScopeProject = (Get-Location).Path }
+$gateBoardMaxParallel = [int](Get-BoardMaxParallel -Project $gateBoardScopeProject -OwnerStatePath $gateBoardScopeOwnerState)
 $gateOverlaps = @()
 try {
     $gateClaimFiles = @()
@@ -1195,6 +1222,7 @@ if ($null -ne $gateOverlapReason) {
             boardScopePath       = $gateBoardScopePath
             boardScopeSource     = $gateBoardScopeSource
             boardScopeWarning    = $gateBoardScopeWarning
+            boardMaxParallel     = [int]$gateBoardMaxParallel
             modelDriftWarn       = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
@@ -1210,7 +1238,7 @@ if ($null -ne $gateOverlapReason) {
 # or state/lease/queue mutations. Depends ONLY on -DispatchExempt or
 # tools/dispatch-exempt.json {"dispatch_exempt": true}; never inspects task ID,
 # ticket, brief, priority, queue entry, agent role, child kind, cost class,
-# or file claims. Cap 20 is enforced solely by agent-budget.ps1.
+# or file claims. The concurrency cap is the board maxParallel via agent-budget.ps1.
 $exemptPolicyPath = Join-Path $PSScriptRoot 'dispatch-exempt.json'
 $exemptPolicyOn = $false
 if (Test-Path -LiteralPath $exemptPolicyPath) {
@@ -1220,7 +1248,7 @@ if (Test-Path -LiteralPath $exemptPolicyPath) {
     } catch { $exemptPolicyOn = $false }
 }
 if ($DispatchExempt -or $exemptPolicyOn) {
-    $exemptReason = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap 20 via agent-budget; 2026-12-27 policy; host load ignored)'
+    $exemptReason = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap from board maxParallel via agent-budget; 2026-12-27 policy; host load ignored)'
     if ($Json) {
         [ordered]@{
             verdict             = 'GO'
@@ -1237,6 +1265,7 @@ if ($DispatchExempt -or $exemptPolicyOn) {
             boardScopePath      = $gateBoardScopePath
             boardScopeSource    = $gateBoardScopeSource
             boardScopeWarning   = $gateBoardScopeWarning
+            boardMaxParallel    = [int]$gateBoardMaxParallel
             modelDriftWarn      = $script:modelDriftWarn
             # T1236 (#1366 D2): enforcement reports surface on GO paths too.
             high_privacy          = $hpGateReport
@@ -1537,8 +1566,9 @@ if (-not $gateChildKind -or $gateChildKind.Count -eq 0) { $gateChildKind = @('st
 # local task weight, and remote-routing evidence (light task weight, or a
 # remote provider/category/locality in the locality inputs). When applied the
 # gate uses the fast-preset limits (same values as dispatch-gate-fast.ps1) and
-# the light-class path, so a 40-way fan-out (MaxParallel=40) is not capped at
-# MaxWaveProcs 6/12, ratio 3.5 threads/CPU, sustained or cooldown HOLDs. The
+# the light-class path, so a remote-wave fan-out up to the board maxParallel
+# (shared resolver; fallback when no board) is not capped at MaxWaveProcs 6/12,
+# ratio 3.5 threads/CPU, sustained or cooldown HOLDs. The
 # light-class emergency backstops stay armed (memory thrash, extreme CPU >=
 # LightExtremeCpuPercent, free-RAM floor). FAIL CLOSED: anything else leaves
 # -RemoteWave INERT and the legacy host-load safety applies unchanged.
@@ -1603,7 +1633,10 @@ $effectiveRampThreadsDelta = $RampThreadsDelta
 $effectiveTaskWeight = $taskWeight
 if ($remoteWaveApplied) {
     if (-not $PSBoundParameters.ContainsKey('MaxLoadPercent')) { $effectiveMaxLoadPercent = 95 }
-    if (-not $PSBoundParameters.ContainsKey('MaxWaveProcs')) { $effectiveMaxWaveProcs = [Math]::Max(1, $RemoteWaveMaxWaveProcs) }
+    if (-not $PSBoundParameters.ContainsKey('MaxWaveProcs')) {
+        $rwWaveCap = if ($RemoteWaveMaxWaveProcs -gt 0) { $RemoteWaveMaxWaveProcs } else { $gateBoardMaxParallel }
+        $effectiveMaxWaveProcs = [Math]::Max(1, $rwWaveCap)
+    }
     if (-not $PSBoundParameters.ContainsKey('StaggerSec')) { $effectiveStaggerSec = 2 }
     if (-not $PSBoundParameters.ContainsKey('HoldDelaySec')) { $effectiveHoldDelaySec = 8 }
     if (-not $PSBoundParameters.ContainsKey('RampWindowSec')) { $effectiveRampWindowSec = 45 }
@@ -1782,6 +1815,7 @@ $result = [ordered]@{
     boardScopePath        = $gateBoardScopePath
     boardScopeSource      = $gateBoardScopeSource
     boardScopeWarning     = $gateBoardScopeWarning
+    boardMaxParallel      = [int]$gateBoardMaxParallel
     cpuPercent            = $decision.CpuPercent
     logicalCpus           = $decision.LogicalCpus
     baselinePids          = @($baseline.Pids).Count
