@@ -1,48 +1,57 @@
-# Harness Owner Lease (T500 / #645)
+# Harness Owner Presence (T500 / #645, T1376 / #1376)
 
 ## Why
-Two orchestrator sessions on the same `<project>\.harness` board can race `claim`/`start`/`verify`/`complete` and open conflicting PRs. The owner lease makes the board single-owner by default (fail closed).
+Two orchestrator sessions on the same `<project>\.harness` board must not race the same task or file. The original single-owner lease serialised the whole board; T1376/#1376 relaxes that to **task-scoped concurrency**: sessions work concurrently on non-conflicting tasks, and conflicts are enforced per task and per board-global verb. `owner.json` is now a multi-session **presence registry** (who is live), not a whole-board exclusion gate.
 
-## Lease file
+## Presence file
 - Path: `<project>\.harness/owner.json`
-- Schema: `{ "sessionID": "<id>", "host": "<machine>", "pid": <int>, "acquiredAt": "<ISO8601>", "heartbeatAt": "<ISO8601>" }`
-- Atomic write; corrupt/unreadable lease => fail closed.
+- Schema (v2): `{ "version": 2, "sessionID": "<mirror>", "host": "<h>", "pid": <int>, "acquiredAt": "<ISO8601>", "heartbeatAt": "<ISO8601>", "sessions": { "<sid>": { "sessionID": "<sid>", "host": "<h>", "pid": <int>, "acquiredAt": "<ISO8601>", "heartbeatAt": "<ISO8601>" } } }`
+- The top-level fields mirror the most-recently-heartbeated session so single-owner readers keep working.
+- **Legacy single-owner schema** (`{ "sessionID", "host", "pid", "acquiredAt", "heartbeatAt" }`, no `sessions` map) stays readable and is normalized to a one-entry map.
+- Atomic write; corrupt/unreadable presence file is treated as no live presence (fail closed per task conflict check).
+- Presence entries are **liveness only**: each entry expires `OwnerTtlMinutes` (default 3) after that session's last guarded write (T1208/#1208). Idle/dead entries are pruned on the next registration. A live entry is never removed or stolen (D-248).
+
+## Concurrency model (what is exclusive and what is not)
+- **Task-scoped verbs are NOT whole-board exclusive:** `claim, start, impl-done, doc-fix, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause, resume, retitle, link-issue` register/heartbeat the caller's presence entry and run under the short engine state lock. Real conflicts stay refused:
+  - in-flight task ownership: claiming a task `Assigned|InProgress|AwaitingVerification` under a different live `sessionID` throws (`Stand down or coordinate takeover`);
+  - file overlap: `Test-PathOverlap` against in-flight tasks (`Assigned|InProgress`) refuses overlapping file claims.
+- **Board-global verbs are mutually exclusive** via a short cooperative cross-session lock (`<project>\.harness/board-global.lock`, held open `FileShare.None`): `merge-admission`, `merge-readiness`, `sync-from-github`. A second session while a live holder runs fails closed `BOARD-GLOBAL-BUSY`; a crashed holder's OS handle is released automatically. `add`/`reap` need no whole-board lease (atomic under `state.lock`).
+- **Session identity** is still mandatory for why a per-session entry can be recorded: resolved from `-SessionID` then `$env:OPENCODE_SESSION_ID`; missing identity fails closed `OWNER-LEASE REQUIRED` with an actionable message.
 
 ## Commands
 `pwsh -NoProfile -File orchestration/harness/harness.ps1 owner -Project <p> -Action <status|acquire|heartbeat|release|takeover> -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3] [-WorkerPid <pid>] [-Reason <why>]`
 
 The idle-TTL window defaults to 3 minutes (T1208/#1208); sub-1 values are clamped to 1 with a warning.
 
-- `status` — show owner/liveness/TTL.
-- `acquire` — acquire if none/stale; idempotent for same live session (refreshes heartbeat).
-- `heartbeat` — refresh heartbeat for same live owner.
-- `release` — release same owner (idempotent when none).
-- `takeover` — stale/dead owner only; requires `-Reason` (destructive/bypass). Live different owner => refused.
+- `status` — show presence liveness (mirror entry, `sessionCount`, `liveSessionCount`, per-session lines).
+- `acquire` — register/heartbeat the caller's own entry (idempotent when already present, `acquiredAt` preserved).
+- `heartbeat` — refresh the caller's own entry; refuses when no entry exists for the caller.
+- `release` — remove the caller's own entry (idempotent; deletes `owner.json` when no entries remain).
+- `takeover` — requires `-Reason`; refused while any OTHER live session entry exists (D-248). Otherwise prunes stale/dead entries and registers the caller.
 
-## Preflight / stand-down (DECISION-REQUIRED)
-1. `harness.ps1 owner -Project <p> -Action status`
-2. If live owner is a different session/host: **stand down**. Do not dispatch, do not mutate the board. Escalate as DECISION-REQUIRED.
-3. If stale/dead: takeover only with explicit `-Reason` and coordination.
-4. If free/stale: `owner -Action acquire -SessionID <your-session> [-OwnerHost <host>] [-WorkerPid <orchestrator-pid>]` then heartbeat periodically.
+## Preflight / collision handling (DECISION-REQUIRED)
+1. `harness.ps1 owner -Project <p> -Action status` — presence is informational; do not stand down merely because another session is present.
+2. Claim/work different Ready tasks with non-overlapping file claims — concurrent work is the default.
+3. On a genuine conflict (a task claim or file overlap held by another live session, or `BOARD-GLOBAL-BUSY` from a live board-global lock): **stand down** / wait. Do not dispatch or mutate the conflicting task. Escalate as DECISION-REQUIRED if coordination is needed.
+4. On a stale/dead entry: it expires via idle TTL / dead pid; takeover only with `-Reason` and coordination when no other live session entry remains.
 
 ## Enforcement
-- **T569 (#748) default-on:** caller session identity resolves from `-SessionID`, falling back to `$env:OPENCODE_SESSION_ID`. On a board-mutating verb (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue`, plus `sync|sync-from-github` guarded at the dispatcher and `merge-admission|restore|reap` guarded in-function per T1192/D4) the engine auto-acquires the lease when `owner.json` is absent/stale (atomic write + journalled `owner-acquire`, `source=auto`) and heartbeats the caller's live lease on every later guarded mutation (silent, `acquiredAt` preserved).
-- **Idle TTL (T1208/#1208):** the lease is a time slice, not a token — it expires 3 minutes after the holder's LAST harness write. Journal/internal writes (`event`, `receipt`, `checkpoint`, `report`) and read-only paths (`list`, `next`, `claims-check`, `auto-dispatch`) deliberately do NOT renew; only guarded board-state mutations do. After idle expiry the next mutation auto-acquires — no explicit release/handoff needed. A LIVE lease is never force-handed off (D-248).
-- A LIVE different owner is refused with `OWNER-CONFLICT` naming the owning session/host before any state change. An unresolved identity (no `-SessionID` and no `OPENCODE_SESSION_ID`) fails closed with `OWNER-LEASE REQUIRED` and an actionable message.
+- **Presence registration (T1376/#1376):** every guarded mutation (`add|claim|start|impl-done|doc-fix|verify|verify-batch|complete|fail|reopen|reassign|block|unblock|pause|resume|retitle|link-issue`, plus `sync` and the board-global verbs `sync-from-github|merge-admission|merge-readiness`) runs the identity gate and registers/heartbeats the caller's entry (pruning idle-stale/dead entries; `owner-acquire` journalled with `source=auto` only when the entry is new). No `OWNER-CONFLICT` is raised merely because another session is present.
+- **Idle TTL (T1208/#1208):** per-session presence expires 3 minutes after that session's LAST guarded write. Journal/internal writes (`event`, `receipt`, `checkpoint`, `report`) and read-only paths (`list`, `next`, `claims-check`, `auto-dispatch`) do NOT renew. After idle expiry the next mutation registers the caller again — no explicit release/handoff needed. A LIVE entry is never force-handed off (D-248).
+- An unresolved identity (no `-SessionID` and no `OPENCODE_SESSION_ID`) fails closed with `OWNER-LEASE REQUIRED` and an actionable message.
 - `claim` records `sessionID`/`host` on task record + journal; refuses in-flight tasks (`Assigned|InProgress|AwaitingVerification`) owned by a different live `sessionID`.
 
 ## Dispatch gate
-`tools/dispatch-gate.ps1` returns verdict `OWNER-CONFLICT` (exit 2) when `.harness/owner.json` indicates a different live owner, and verdict `NO-OWNER` (exit 2, HOLD by design) when the lease is missing or stale/not live. `-SessionID` defaults to `$env:OPENCODE_SESSION_ID`. `tools/dispatch-gate-exempt.ps1` forwards to the gate and honours both OWNER-CONFLICT and NO-OWNER (owner check runs before the D-238 exempt short-circuit). Use `-OwnerStatePath` for hermetic tests.
+`tools/dispatch-gate.ps1` no longer returns `OWNER-CONFLICT` / `NO-OWNER` merely because another session is present or `owner.json` is missing. It HOLDs (exit 2, verdict `HOLD`) only on a **genuine overlap**: the dispatch's file claims (`-Files` / `-TaskJson.files`) overlap (same path or one inside the other's directory) the `files` of an in-flight board task (`Assigned|InProgress`) in `.harness/tasks.json` next to `-OwnerStatePath`. Host-load / stagger / queue checks run unchanged after this block. `tools/dispatch-gate-exempt.ps1` forwards to the gate; the D-238 exempt short-circuit stays task-agnostic and unchanged. Use `-OwnerStatePath` for hermetic tests.
 
-## Zero-token idle on OWNER-CONFLICT (T1028 / #991, owner directive 2026-12-30)
+## Zero-token idle on genuine collision (T1028 / #991, T1376 / #1376)
+While a genuine collision blocks this session (in-flight task/file claim held by another live session, or a live board-global lock), the waiting session goes **zero-token idle**: no in-turn re-polling of the board or dispatch gate, no dispatches, no turns. The wake-up signals are the holder's explicit release announcement OR idle expiry (presence entry expires after the TTL window, so the next mutation registers again; a board-global lock frees when the holder finishes).
 
-While another session holds the board lease, the waiting session goes **zero-token idle**: no in-turn re-polling of the lease or dispatch gate, no dispatches, no turns. The wake-up signals are the lease holder's explicit release announcement OR the lease's idle expiry: an idle holder's lease auto-expires after the TTL window and the next mutation auto-acquires, so no release announcement is required. A LIVE lease is never force-handed off and never re-acquired before idle expiry (D-248).
-
-- **Stand down, do not re-poll in-turn.** On `OWNER-CONFLICT` (gate verdict, exit 2) or a board mutation refused by the engine, the session spends nothing until wake-up (release announcement or idle expiry). The 2026-12-30 incident (peer `ses_d52d...` held the lease; the other session kept running in-turn lease/gate checks and asked for lease windows) is the anti-pattern.
+- **Stand down, do not re-poll in-turn.** On a refused task claim / overlap HOLD / `BOARD-GLOBAL-BUSY`, the session spends nothing until wake-up. Re-polling in-turn is the anti-pattern.
 - **Waiting is mechanical, never in-session.** Use `tools/dispatch-gate-watch.ps1 -Once` (exit 0=GO / 2=HOLD) or a `type: shell` automation / the dispatch-gate monitor; the LLM session stays idle (zero tokens) while waiting.
-- **Never re-acquire a lease the holder has not released while it is live** (D-248: never take over a live lease). `owner -Action takeover` is only for a stale/dead owner, requires `-Reason`, and explicit coordination.
-- **Wake-up:** on the holder's explicit release announcement OR idle expiry, check `owner -Action status` once, then `owner -Action acquire` (or let the first mutation auto-acquire) if the lease is free; resume the loop.
-- The gate's `OWNER-CONFLICT` message carries this rule (stand down - zero-token idle, idle-TTL auto-expiry, D-248), and `tools/agents-invariant-lint.ps1` check I8 pins it in `config/AGENTS.md` invariant 8.
+- **Never re-acquire a live claim/lease the holder has not released** (D-248). `owner -Action takeover` is only for stale/dead entries, requires `-Reason`, and explicit coordination.
+- **Wake-up:** on the holder's explicit release announcement OR idle expiry, check `owner -Action status` once, then resume for non-conflicting work (or let the first mutation register the session). Re-acquire the previously conflicting claim only after release/expiry.
+- `tools/agents-invariant-lint.ps1` check I8 pins the "idle only on genuine collision" rule in `config/AGENTS.md` invariant 8.
 
 ## Orchestrator preflight (config/AGENTS.md hard rule)
-Before any board mutation or dispatch: resolve your session identity (`OPENCODE_SESSION_ID` / `-SessionID`), check `owner -Action status`; if a different live session owns the board, **stand down** (DECISION-REQUIRED) and go zero-token idle until wake-up (release announcement or idle expiry — see above). With no/stale lease, acquire (or let the first mutation auto-acquire) and heartbeat; never bypass `OWNER-CONFLICT` or `NO-OWNER`.
+Before any board mutation or dispatch: resolve your session identity (`OPENCODE_SESSION_ID` / `-SessionID`) and check `owner -Action status`; another live session present is fine — proceed concurrently on non-conflicting work. Stand down (DECISION-REQUIRED) and go zero-token idle ONLY on a genuine collision (in-flight task/file claim held by another live session, or a live board-global lock) until wake-up (release announcement or idle expiry). Never bypass a refused conflict.

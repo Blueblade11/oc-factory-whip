@@ -222,10 +222,10 @@ $script:SyncFromGitHub = [bool]$SyncFromGitHub -or ($env:HARNESS_GH_AUTHORITATIV
 # T980 (issue #945): linked-worktree board-write guard escape flag (script-scope copy).
 $script:AllowLinkedWorktree = [bool]$AllowLinkedWorktree
 
-# T569 (#748): default-on owner lease - session identity resolution.
+# T569 (#748): default-on session identity resolution.
 # -SessionID wins; $env:OPENCODE_SESSION_ID is the fallback so mutating verbs
 # never run anonymously. The resolved identity is mirrored back into the
-# script-scope $SessionID so every consumer (owner lease, claim records,
+# script-scope $SessionID so every consumer (presence registry, claim records,
 # cross-session claim guards) sees the SAME identity. No identity at all is
 # allowed only for read/verdict paths; mutating verbs fail closed in
 # Assert-HarnessOwnerForMutation with an actionable message.
@@ -238,23 +238,22 @@ if (-not [string]::IsNullOrWhiteSpace($SessionID)) { $script:CallerSessionID = $
 elseif (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SESSION_ID)) { $script:CallerSessionID = ([string]$env:OPENCODE_SESSION_ID).Trim() }
 if ([string]::IsNullOrWhiteSpace($SessionID)) { $SessionID = $script:CallerSessionID }
 
-# T1208 (#1208): owner-lease idle-TTL window, resolved ONCE here into script
-# scope (clamped >= 1) so every consumer - owner verbs, Assert-HarnessOwner,
-# Invoke-OwnerAutoLease, claim guards - sees the SAME window regardless of
-# invocation mode (& / -File / dot-source). The lease is a time slice, not a
-# token: it expires OwnerTtlMinutes (default 3) after the holder's LAST harness
-# write - every GUARDED board-state mutation renews the stamp atomically (no
-# separate heartbeat call), so an idle holder never blocks another session's
-# mutation beyond the idle window and the next mutation auto-acquires with no
-# release/handoff. Guarded verbs: add/claim/start/impl-done/doc-fix/verify/
-# verify-batch/complete/fail/reopen/reassign/block/unblock/pause/resume/retitle/
-# link-issue (inside their functions) plus sync/sync-from-github (dispatcher
-# cases) and merge-admission/restore/reap (function guards, T1192/D4).
+# T1208 (#1208): owner-presence idle-TTL window, resolved ONCE here into script
+# scope (clamped >= 1) so every consumer - owner verbs, presence registration,
+# claim liveness checks - sees the SAME window regardless of invocation mode
+# (& / -File / dot-source). T1376 (#1376): the window is per-session PRESENCE
+# liveness only (not exclusion): each session's entry expires OwnerTtlMinutes
+# (default 3) after its LAST guarded write, so an idle session's entry is
+# pruned and its in-flight tasks are no longer considered live.
+# Guarded verbs: add/claim/start/impl-done/doc-fix/verify/verify-batch/complete/
+# fail/reopen/reassign/block/unblock/pause/resume/retitle/link-issue (inside
+# their functions) plus sync/sync-from-github (dispatcher cases) and
+# merge-admission/restore/reap (function/dispatcher guards, T1192/D4).
 # Journal/internal writes deliberately do NOT renew - they never mutate board
 # state: event (journal-only telemetry), receipt (journal-first evidence
 # store), checkpoint (manifest artifact), report (derived REPORT.md), and the
 # read-only paths (list/next/claims-check/auto-dispatch forwarder).
-# Takeover policy unchanged (D-248): a LIVE lease is never force-handed off;
+# Takeover policy unchanged (D-248): a live entry is never force-handed off;
 # idle expiry is the only path.
 # T1192/D2: THIS is the single clamp point - the sub-1 warning fires here. The
 # former duplicate clamp inside Invoke-OwnerCommand was dead code because this
@@ -395,11 +394,30 @@ function Resolve-OwnerHost {
 }
 
 function ConvertTo-OwnerIsoString {
+    # T1376 (#1376): normalize any stored timestamp value into the canonical
+    # round-trip AT UTC 'Z' wire format (same as Get-UtcNowStamp): PS7's
+    # ConvertFrom-Json materializes Z strings as Kind=Utc DateTimes, whereas
+    # '+00:00' offsets come back Kind=Local (T1158) and would make identical
+    # instants compare unequal across read/write round trips.
     param($Value)
     if ($null -eq $Value) { return '' }
-    if ($Value -is [DateTimeOffset]) { return $Value.ToUniversalTime().ToString('o') }
-    if ($Value -is [DateTime]) { return ([DateTimeOffset]$Value).ToUniversalTime().ToString('o') }
-    return [string]$Value
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($Value -is [DateTimeOffset]) {
+        return $Value.UtcDateTime.ToString('o', $inv)
+    }
+    if ($Value -is [DateTime]) {
+        $d = $Value
+        if ($d.Kind -eq [System.DateTimeKind]::Unspecified) { $d = [System.DateTime]::SpecifyKind($d, [System.DateTimeKind]::Utc) }
+        elseif ($d.Kind -eq [System.DateTimeKind]::Local) { $d = $d.ToUniversalTime() }
+        return $d.ToString('o', $inv)
+    }
+    $s = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($s)) { return '' }
+    $dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($s, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) {
+        return $dto.UtcDateTime.ToString('o', $inv)
+    }
+    return $s
 }
 
 function Read-OwnerState {
@@ -458,6 +476,10 @@ function Remove-OwnerState {
 function Get-OwnerField {
     param($OwnerObj, [string]$Name)
     if ($null -eq $OwnerObj) { return $null }
+    if ($OwnerObj -is [System.Collections.IDictionary]) {
+        if ($OwnerObj.Contains($Name)) { return $OwnerObj[$Name] }
+        return $null
+    }
     $p = $OwnerObj.PSObject.Properties[$Name]
     if ($null -eq $p) { return $null }
     return $p.Value
@@ -518,107 +540,150 @@ function Format-OwnerLabel {
     return "sessionID='$sid' host='$ownerHost' pid='$ownerPid' heartbeatAt='$hb'"
 }
 
-function Assert-HarnessOwner {
-    # Fail closed when a different LIVE owner holds the project board.
-    # No owner file / stale owner => no block here (the caller decides:
-    # T569 mutating verbs auto-acquire via Assert-HarnessOwnerForMutation;
-    # the owner verb allows explicit re-acquire/takeover).
-    # Anonymous caller (no -SessionID) is refused when a live owner exists, because
-    # we cannot prove it is the same session (fail-closed against cross-session races).
-    param(
-        [string]$HarnessDir,
-        [string]$CallerSessionID,
-        [int]$TtlMinutes = 3, # T1208 (#1208): idle-TTL window (callers pass the resolved script-scope value)
-        [string]$Operation = 'mutate'
-    )
-    $owner = Read-OwnerState -HarnessDir $HarnessDir
-    if ($null -eq $owner) { return $null }
-    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $TtlMinutes
-    if ($staleness.stale) { return $null } # stale/expired owner: do not block; owner command can re-acquire
-    $ownerSid = [string](Get-OwnerField $owner 'sessionID')
-    $ownerHost = [string](Get-OwnerField $owner 'host')
-    $label = Format-OwnerLabel $owner
-    if ([string]::IsNullOrWhiteSpace($CallerSessionID)) {
-        throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label). Pass -SessionID '$ownerSid' if this is the owning session, or run: harness.ps1 owner -Project <path> -Action heartbeat -SessionID <id> (if same owner) / -Action takeover -SessionID <id> -Reason '<why>' (if stale owner takeover required)."
+function New-OwnerSessionEntry {
+    # T1376 (#1376): one per-session presence record.
+    param([string]$SessionID, [string]$HostName, [int]$OwnerPid = 0, [string]$AcquiredAt = '', [string]$HeartbeatAt = '')
+    return [ordered]@{
+        sessionID   = $SessionID
+        host        = $HostName
+        pid         = $OwnerPid
+        acquiredAt  = $AcquiredAt
+        heartbeatAt = $HeartbeatAt
     }
-    if ($CallerSessionID.Trim() -ne $ownerSid.Trim()) {
-        throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label); caller sessionID='$CallerSessionID'. Stand down (DECISION-REQUIRED) or coordinate takeover with: harness.ps1 owner -Project <path> -Action takeover -SessionID '$CallerSessionID' -Reason '<why>' (only when the owner is stale/dead)."
-    }
-    # Same session but different host is suspicious; fail closed to avoid ambiguous ownership.
-    $callerHost = Resolve-OwnerHost -ExplicitHost $script:OwnerHost
-    if (-not [string]::IsNullOrWhiteSpace($ownerHost) -and -not [string]::IsNullOrWhiteSpace($callerHost) -and ($ownerHost.Trim() -ne $callerHost.Trim())) {
-        throw "OWNER-CONFLICT: cannot ${Operation}: owner sessionID matches ('$ownerSid') but host differs (owner host='$ownerHost', caller host='$callerHost'). Refusing ambiguous ownership."
-    }
-    return $owner
 }
 
-function Invoke-OwnerAutoLease {
-    # T569 (#748): auto-acquire/heartbeat the project-board owner lease from an
-    # already-resolved session identity. Called ONLY from board-mutating verbs
-    # (inside the single-writer state lock, so the read-check-write is serialised
-    # across sessions). Lease absent or stale => acquire (atomic write +
-    # journalled 'owner-acquire'). Lease live and owned by the caller =>
-    # heartbeat refresh (silent, NOT journalled; acquisition timestamp
-    # preserved). A live DIFFERENT owner throws OWNER-CONFLICT before any write
-    # (defence in depth: Assert-HarnessOwner already checked, but the re-check
-    # guards against callers that skip it). Silent on success: mutating verbs
-    # own their output streams (some emit -Json).
-    # T1208 (#1208): IDLE TTL - this call IS the renewal. Every GUARDED
-    # board-state mutation re-stamps heartbeatAt (the idle stamp) atomically with
-    # the lease write -
-    # no separate heartbeat call is required - so an idle holder expires after
-    # the idle window without a further write, and a different session's next
-    # mutation auto-acquires (idle expiry only; D-248: no force handoff).
+function Get-OwnerSessions {
+    # T1376 (#1376): owner.json -> per-session presence map (sessionID -> entry).
+    # Reads the v2 presence registry ({version:2, sessions:{sid:{...}}}) and
+    # normalizes the LEGACY single-owner schema (top-level sessionID/host/pid/
+    # acquiredAt/heartbeatAt) into the same map so old files stay readable.
+    param($OwnerObj)
+    $map = [ordered]@{}
+    if ($null -eq $OwnerObj) { return $map }
+    $sessionsProp = $OwnerObj.PSObject.Properties['sessions']
+    if ($null -ne $sessionsProp -and $null -ne $sessionsProp.Value) {
+        foreach ($p in $sessionsProp.Value.PSObject.Properties) {
+            $e = $p.Value
+            if ($null -eq $e) { continue }
+            $eSid = [string](Get-OwnerField $e 'sessionID')
+            if ([string]::IsNullOrWhiteSpace($eSid)) { $eSid = [string]$p.Name }
+            if ([string]::IsNullOrWhiteSpace($eSid)) { continue }
+            $ePid = 0
+            try { $ePid = [int](Get-OwnerField $e 'pid') } catch { $ePid = 0 }
+            $entry = New-OwnerSessionEntry -SessionID $eSid.Trim() -HostName ([string](Get-OwnerField $e 'host')) -OwnerPid $ePid `
+                -AcquiredAt (ConvertTo-OwnerIsoString (Get-OwnerField $e 'acquiredAt')) -HeartbeatAt (ConvertTo-OwnerIsoString (Get-OwnerField $e 'heartbeatAt'))
+            $map[$eSid.Trim()] = $entry
+        }
+    }
+    if ($map.Count -eq 0) {
+        # Legacy single-owner schema: the top-level record is the one session.
+        $sid = [string](Get-OwnerField $OwnerObj 'sessionID')
+        if (-not [string]::IsNullOrWhiteSpace($sid)) {
+            $p0 = 0
+            try { $p0 = [int](Get-OwnerField $OwnerObj 'pid') } catch { $p0 = 0 }
+            $entry = New-OwnerSessionEntry -SessionID $sid.Trim() -HostName ([string](Get-OwnerField $OwnerObj 'host')) -OwnerPid $p0 `
+                -AcquiredAt (ConvertTo-OwnerIsoString (Get-OwnerField $OwnerObj 'acquiredAt')) -HeartbeatAt (ConvertTo-OwnerIsoString (Get-OwnerField $OwnerObj 'heartbeatAt'))
+            $map[$sid.Trim()] = $entry
+        }
+    }
+    return $map
+}
+
+function Build-OwnerRegistry {
+    # T1376 (#1376): serialise a session presence map as the v2 registry plus
+    # LEGACY top-level mirror fields (most-recently-heartbeated entry) so
+    # single-owner readers keep working. Empty map -> $null (no presence file).
+    param($SessionMap)
+    if ($null -eq $SessionMap -or $SessionMap.Count -eq 0) { return $null }
+    $mirror = $null
+    $mirrorTs = $null
+    foreach ($k in $SessionMap.Keys) {
+        $e = $SessionMap[$k]
+        if ($null -eq $mirror) { $mirror = $e; continue }
+        try {
+            $ts = [DateTimeOffset]::Parse([string]$e.heartbeatAt)
+            if ($null -eq $mirrorTs) { $mirrorTs = [DateTimeOffset]::Parse([string]$mirror.heartbeatAt) }
+            if ($ts -gt $mirrorTs) { $mirror = $e; $mirrorTs = $ts }
+        } catch { }
+    }
+    $obj = [ordered]@{
+        version     = 2
+        sessionID   = [string]$mirror.sessionID
+        host        = [string]$mirror.host
+        pid         = [int]$mirror.pid
+        acquiredAt  = [string]$mirror.acquiredAt
+        heartbeatAt = [string]$mirror.heartbeatAt
+        sessions    = [ordered]@{}
+    }
+    foreach ($k in $SessionMap.Keys) {
+        $e = $SessionMap[$k]
+        $obj.sessions[$k] = [ordered]@{
+            sessionID   = [string]$e.sessionID
+            host        = [string]$e.host
+            pid         = [int]$e.pid
+            acquiredAt  = [string]$e.acquiredAt
+            heartbeatAt = [string]$e.heartbeatAt
+        }
+    }
+    return $obj
+}
+
+function Test-OwnerSessionLive {
+    # T1376 (#1376): presence liveness only (idle TTL / dead pid), never exclusion.
+    param($Entry, [int]$TtlMinutes = 3)
+    if ($null -eq $Entry) { return $false }
+    $st = Get-OwnerStaleness -OwnerObj $Entry -TtlMinutes $TtlMinutes
+    return (-not $st.stale)
+}
+
+function Invoke-OwnerPresenceRegister {
+    # T1376 (#1376): task-scoped concurrency - owner.json is a multi-session
+    # PRESENCE registry. Every guarded mutation registers/heartbeats the caller's
+    # own entry (pruning idle-stale/dead entries) and NEVER refuses because
+    # another session is present: real conflicts are caught per task (in-flight
+    # ownership + file-overlap checks) and per board-global verb (cooperative
+    # lock). D-248: a live entry is never removed or stolen; entries expire only
+    # by idle TTL / dead pid. Runs under the dispatcher's single-writer lock.
     param([string]$HarnessDir, [string]$SessionID, [string]$Operation)
+    $sid = $SessionID.Trim()
     $owner = Read-OwnerState -HarnessDir $HarnessDir
     $ttl = $script:OwnerTtlMinutes
     $now = Get-UtcNowStamp
     $hostName = Resolve-OwnerHost -ExplicitHost $script:OwnerHost
-    $ownerSid = if ($null -ne $owner) { [string](Get-OwnerField $owner 'sessionID') } else { '' }
-    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
-    $obj = [ordered]@{
-        sessionID   = $SessionID
-        host        = $hostName
-        pid         = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-        acquiredAt  = $now
-        heartbeatAt = $now
+    $sessions = Get-OwnerSessions -OwnerObj $owner
+    foreach ($k in @($sessions.Keys)) {
+        if (-not (Test-OwnerSessionLive -Entry $sessions[$k] -TtlMinutes $ttl)) { $sessions.Remove($k) }
     }
-    if ($null -ne $owner -and -not $staleness.stale) {
-        if ($ownerSid.Trim() -ne $SessionID.Trim()) {
-            $label = Format-OwnerLabel $owner
-            throw "OWNER-CONFLICT: cannot ${Operation}: project board is owned by a different live session ($label); caller sessionID='$SessionID'. Stand down (DECISION-REQUIRED) or coordinate takeover with: harness.ps1 owner -Project <path> -Action takeover -SessionID '$SessionID' -Reason '<why>' (only when the owner is stale/dead)."
-        }
-        # Same live owner: heartbeat refresh, preserve the original acquisition.
-        # Silent and UNJOURNALLED on purpose (T569): mutating verbs own their
-        # output streams (some emit -Json), and the journal is the state-machine
-        # authority - tests assert refused/no-op commands leave it untouched, so
-        # only the lease TRANSITION (acquire) is journalled, not refreshes.
-        $obj.acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
-        Write-OwnerState -HarnessDir $HarnessDir -OwnerObj $obj
-        return
+    $existing = if ($sessions.Contains($sid)) { $sessions[$sid] } else { $null }
+    $acquiredAt = $now
+    if ($null -ne $existing -and -not [string]::IsNullOrWhiteSpace([string](Get-OwnerField $existing 'acquiredAt'))) {
+        $acquiredAt = [string](Get-OwnerField $existing 'acquiredAt')
     }
-    # Absent or stale lease: auto-acquire for the caller.
-    $prev = if ($null -eq $owner) { 'none' } else { "stale:$($staleness.reason)" }
-    Write-OwnerState -HarnessDir $HarnessDir -OwnerObj $obj
-    Write-Journal $HarnessDir 'owner-acquire' '' "sessionID='$SessionID' host='$hostName' pid=$PID previous='$prev' op='$Operation' source=auto"
+    $ownerPid = if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 }
+    $sessions[$sid] = New-OwnerSessionEntry -SessionID $sid -HostName $hostName -OwnerPid $ownerPid -AcquiredAt $acquiredAt -HeartbeatAt $now
+    Write-OwnerState -HarnessDir $HarnessDir -OwnerObj (Build-OwnerRegistry -SessionMap $sessions)
+    if ($null -eq $existing) {
+        Write-Journal $HarnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID op='$Operation' source=auto presence=true"
+    }
 }
 
 function Assert-HarnessOwnerForMutation {
-    # T569 (#748): default-on owner-lease enforcement for board-mutating verbs.
-    # 1. Resolve caller identity from -SessionID / $env:OPENCODE_SESSION_ID
-    #    (done at script start into $script:SessionID).
+    # T569 (#748) identity gate + T1376 (#1376) task-scoped concurrency.
+    # 1. Resolve caller identity from -SessionID / $env:OPENCODE_SESSION_ID (done
+    #    at script start into $script:CallerSessionID).
     # 2. Fail closed with an actionable message when identity is unresolvable.
-    # 3. Live different owner => OWNER-CONFLICT (Assert-HarnessOwner).
-    # 4. Auto-acquire the lease when absent/stale; heartbeat refresh when the
-    #    caller already owns it (Invoke-OwnerAutoLease).
+    # 3. Register/heartbeat the caller's per-session presence entry - liveness
+    #    only, NOT whole-board exclusion (no OWNER-CONFLICT here). Per-task
+    #    in-flight ownership (Claim-Task), file-overlap conflict checks
+    #    (Test-FileConflict), and the board-global cooperative lock enforce real
+    #    conflicts.
     # Runs under the dispatcher's single-writer state lock.
     param([string]$HarnessDir, [string]$Operation)
     $sid = $script:CallerSessionID
     if ([string]::IsNullOrWhiteSpace($sid)) {
-        throw "OWNER-LEASE REQUIRED: cannot ${Operation} without session identity (no -SessionID and no OPENCODE_SESSION_ID env). Set OPENCODE_SESSION_ID (or pass -SessionID <id>); the engine then auto-acquires the board owner lease and heartbeats it on every mutation."
+        throw "OWNER-LEASE REQUIRED: cannot ${Operation} without session identity (no -SessionID and no OPENCODE_SESSION_ID env). Set OPENCODE_SESSION_ID (or pass -SessionID <id>); the engine then auto-registers session presence in .harness/owner.json and heartbeats it on every mutation."
     }
-    Assert-HarnessOwner -HarnessDir $HarnessDir -CallerSessionID $sid -TtlMinutes $script:OwnerTtlMinutes -Operation $Operation | Out-Null
-    Invoke-OwnerAutoLease -HarnessDir $HarnessDir -SessionID $sid -Operation $Operation
+    Invoke-OwnerPresenceRegister -HarnessDir $HarnessDir -SessionID $sid -Operation $Operation
 }
 
 function Convert-JsonToHashtable {
@@ -1473,6 +1538,38 @@ function Release-HarnessLock {
         try { $script:LockStream.Dispose() } catch { }
         $script:LockStream = $null
     }
+}
+
+function Enter-BoardGlobalLock {
+    # T1376 (#1376): short cooperative cross-session mutex for the board-GLOBAL
+    # serialised verbs (merge-admission, merge-readiness, sync-from-github).
+    # The lock file is held open with FileShare.None for the verb's duration; a
+    # second session fails closed (BOARD-GLOBAL-BUSY) while a live holder keeps
+    # it open. A crashed holder's OS handle is released automatically (the
+    # leftover metadata file is overwritten on next open). Runs inside the
+    # dispatcher's single-writer state lock.
+    param([string]$HarnessDir, [string]$Operation, [string]$SessionID = '')
+    if (-not (Test-Path -LiteralPath $HarnessDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $HarnessDir | Out-Null
+    }
+    $lockPath = Join-Path $HarnessDir 'board-global.lock'
+    try {
+        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    }
+    catch [System.IO.IOException] {
+        throw "BOARD-GLOBAL-BUSY: cannot ${Operation}: another session holds the board-global lock ($lockPath). merge-admission, merge-readiness and sync-from-github are mutually exclusive across sessions; retry after the holder finishes. Caller sessionID='$SessionID'."
+    }
+    $meta = [ordered]@{ operation = $Operation; sessionID = $SessionID; pid = $PID; acquiredAt = Get-UtcNowStamp } | ConvertTo-Json -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($meta)
+    $stream.SetLength(0)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    return $stream
+}
+
+function Release-BoardGlobalLock {
+    param($Stream)
+    if ($null -ne $Stream) { try { $Stream.Dispose() } catch { } }
 }
 
 function Remove-OrphanTmpState {
@@ -4109,11 +4206,9 @@ function Invoke-MergeAdmission {
     if (-not $Id) { throw 'merge-admission requires -Id (the owning board task the admission record is linked to).' }
     if (-not $Ref) { throw 'merge-admission requires -Ref (the diff reference: branch name or diff id).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # T1192/D4 (issue #1208): owner-lease guard - admission decisions gate merges,
-    # so a stale/idle lease must not be able to admit. Auto-acquires/heartbeats
-    # like every other guarded mutation; a live DIFFERENT owner throws
-    # OWNER-CONFLICT here (before any record is persisted).
-    Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'merge-admission'
+    # T1376 (#1376): merge-admission is board-GLOBAL and mutually exclusive across
+    # sessions: the dispatcher registers session presence (identity gate) and
+    # holds the cooperative board-global lock for the duration of this call.
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
     $projectRoot = (Get-Item $harnessDir).Parent.FullName
@@ -4581,9 +4676,8 @@ function Restore-TaskChanges {
     param([string]$ProjectPath)
     if (-not $Id) { throw 'restore requires -Id (the task whose checkpoint manifest drives the restore).' }
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # T1192/D4 (issue #1208): owner-lease guard - restore re-applies task-owned
-    # work into the tree, so it must run under a held lease (a live DIFFERENT
-    # owner throws OWNER-CONFLICT before any file is touched).
+    # T1192/D4 (issue #1208) + T1376 (#1376): identity gate + session presence
+    # registration (task-scoped concurrency; no whole-board exclusion here).
     Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'restore'
     # T361 (issue #442): task-scope isolation guard.
     Assert-TaskScope -ProjectPath $ProjectPath -TaskId $Id
@@ -5234,6 +5328,12 @@ function Assert-D224NoDuplicateSession {
     throw "D-224 refusal: task '$TaskId' already has active session '$($e.sessionId)' (status=$($e.status), next_model=$next). Resume that sessionID with the next fallback_chain model instead of spawning a duplicate worker; close the session ledger entry only after terminal completion."
 }
 function Invoke-OwnerCommand {
+    # T1376 (#1376): owner verb operates on the multi-session PRESENCE registry in
+    # owner.json (liveness only, NOT whole-board exclusion). status reports the
+    # mirror (most-recently-heartbeated) session plus session counts; acquire/
+    # heartbeat/release act on the CALLER's own session entry; takeover follows
+    # D-248 (refused while another LIVE session entry is present; only stale/dead
+    # entries are pruned). Legacy single-owner owner.json files stay readable.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
     $act = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action.Trim().ToLowerInvariant() }
@@ -5241,112 +5341,114 @@ function Invoke-OwnerCommand {
     $hostName = Resolve-OwnerHost -ExplicitHost $OwnerHost
     # T1208 (#1208): the idle-TTL window is clamped >= 1 ONCE at script scope
     # (with a warning on sub-1 input, see the clamp block near the top); use the
-    # resolved value so every consumer sees the SAME window. The former local
-    # clamp + warning here was dead code: $OwnerTtlMinutes resolves to the
-    # already-clamped script-scope variable (T1192/D2).
+    # resolved value so every consumer sees the SAME window.
     $ttl = $script:OwnerTtlMinutes
     $owner = Read-OwnerState -HarnessDir $harnessDir
-    $staleness = Get-OwnerStaleness -OwnerObj $owner -TtlMinutes $ttl
-    $label = Format-OwnerLabel $owner
+    $sessions = Get-OwnerSessions -OwnerObj $owner
+    $liveSessions = @{}
+    foreach ($k in @($sessions.Keys)) {
+        if (Test-OwnerSessionLive -Entry $sessions[$k] -TtlMinutes $ttl) { $liveSessions[$k] = $true }
+    }
+    $mirror = $null
+    $mirrorTs = $null
+    foreach ($k in @($sessions.Keys)) {
+        $e = $sessions[$k]
+        if ($null -eq $mirror) { $mirror = $e; continue }
+        try {
+            $ts = [DateTimeOffset]::Parse([string](Get-OwnerField $e 'heartbeatAt'))
+            if ($null -eq $mirrorTs) { $mirrorTs = [DateTimeOffset]::Parse([string](Get-OwnerField $mirror 'heartbeatAt')) }
+            if ($ts -gt $mirrorTs) { $mirror = $e; $mirrorTs = $ts }
+        } catch { }
+    }
+    $mirrorStaleness = if ($null -ne $mirror) { Get-OwnerStaleness -OwnerObj $mirror -TtlMinutes $ttl } else { @{ stale = $true; reason = 'no-owner'; idleMinutes = $null } }
+    $label = Format-OwnerLabel $mirror
+    $ownerPid = if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 }
 
     switch ($act) {
         'status' {
-            $live = $false
-            $reason = 'no-owner'
-            if ($null -ne $owner) { $live = -not $staleness.stale; $reason = $staleness.reason }
             Write-Output "owner.exists=$([bool]($null -ne $owner))"
-            Write-Output "owner.live=$live"
-            Write-Output "owner.reason=$reason"
+            Write-Output "owner.live=$([bool]($null -ne $mirror -and -not $mirrorStaleness.stale))"
+            Write-Output "owner.reason=$($mirrorStaleness.reason)"
             Write-Output "owner.ttlMinutes=$ttl"
-            # T1208 (#1208): idle-window telemetry - minutes since the holder's
-            # last harness write (the idle stamp); $null when unmeasurable.
-            if ($null -ne $owner -and $null -ne $staleness.idleMinutes) {
-                Write-Output "owner.idleMinutes=$([Math]::Round([double]$staleness.idleMinutes, 2))"
+            # T1208 (#1208): idle-window telemetry - minutes since the latest
+            # session's last harness write (the idle stamp); empty when unmeasurable.
+            if ($null -ne $mirror -and $null -ne $mirrorStaleness.idleMinutes) {
+                Write-Output "owner.idleMinutes=$([Math]::Round([double]$mirrorStaleness.idleMinutes, 2))"
             }
             else {
                 Write-Output "owner.idleMinutes="
             }
-            if ($null -ne $owner) {
-                Write-Output "owner.sessionID=$([string](Get-OwnerField $owner 'sessionID'))"
-                Write-Output "owner.host=$([string](Get-OwnerField $owner 'host'))"
-                Write-Output "owner.pid=$([string](Get-OwnerField $owner 'pid'))"
-                Write-Output "owner.acquiredAt=$([string](Get-OwnerField $owner 'acquiredAt'))"
-                Write-Output "owner.heartbeatAt=$([string](Get-OwnerField $owner 'heartbeatAt'))"
+            if ($null -ne $mirror) {
+                Write-Output "owner.sessionID=$([string](Get-OwnerField $mirror 'sessionID'))"
+                Write-Output "owner.host=$([string](Get-OwnerField $mirror 'host'))"
+                Write-Output "owner.pid=$([string](Get-OwnerField $mirror 'pid'))"
+                Write-Output "owner.acquiredAt=$([string](Get-OwnerField $mirror 'acquiredAt'))"
+                Write-Output "owner.heartbeatAt=$([string](Get-OwnerField $mirror 'heartbeatAt'))"
+            }
+            Write-Output "owner.sessionCount=$(@($sessions.Keys).Count)"
+            Write-Output "owner.liveSessionCount=$(@($liveSessions.Keys).Count)"
+            foreach ($k in @($sessions.Keys)) {
+                $e = $sessions[$k]
+                $isLive = $liveSessions.ContainsKey($k)
+                Write-Output "owner.session.$k.live=$isLive"
+                Write-Output "owner.session.$k.heartbeatAt=$([string](Get-OwnerField $e 'heartbeatAt'))"
             }
             return
         }
         'acquire' {
             if (-not $sid) { throw "owner acquire requires -SessionID." }
-            if ($null -ne $owner -and -not $staleness.stale) {
-                $ownerSid = [string](Get-OwnerField $owner 'sessionID')
-                if ($ownerSid.Trim() -eq $sid) {
-                    # Idempotent re-acquire/heartbeat for same live owner.
-                    $now = Get-UtcNowStamp
-                    $updated = [ordered]@{
-                        sessionID = $ownerSid
-                        host = $hostName
-                        pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-                        acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
-                        heartbeatAt = $now
-                    }
-                    Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
-                    Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent"
-                    Write-Output "OWNER-ACQUIRED: idempotent (same live session) sessionID='$sid' host='$hostName' pid=$PID"
-                    return
-                }
-                throw "OWNER-CONFLICT: cannot acquire: project board is owned by a different live session ($label). Stand down or use -Action takeover -SessionID '$sid' -Reason '<why>' only after the owner is stale/dead."
-            }
             $now = Get-UtcNowStamp
-            $obj = [ordered]@{
-                sessionID = $sid
-                host = $hostName
-                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-                acquiredAt = $now
-                heartbeatAt = $now
+            foreach ($k in @($sessions.Keys)) {
+                if (-not $liveSessions.ContainsKey($k)) { $sessions.Remove($k) }
             }
-            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $obj
-            $prev = if ($null -eq $owner) { 'none' } else { "stale:$($staleness.reason)" }
-            Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prev'"
-            Write-Output "OWNER-ACQUIRED: sessionID='$sid' host='$hostName' pid=$PID ttlMinutes=$ttl"
+            $existing = if ($sessions.Contains($sid)) { $sessions[$sid] } else { $null }
+            $prevCount = @($sessions.Keys).Count
+            $acquiredAt = $now
+            if ($null -ne $existing) {
+                $acq = [string](Get-OwnerField $existing 'acquiredAt')
+                if (-not [string]::IsNullOrWhiteSpace($acq)) { $acquiredAt = $acq }
+            }
+            $sessions[$sid] = New-OwnerSessionEntry -SessionID $sid -HostName $hostName -OwnerPid $ownerPid -AcquiredAt $acquiredAt -HeartbeatAt $now
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj (Build-OwnerRegistry -SessionMap $sessions)
+            if ($null -ne $existing) {
+                Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent"
+                Write-Output "OWNER-ACQUIRED: idempotent (same live session) sessionID='$sid' host='$hostName' pid=$PID sessionCount=$(@($sessions.Keys).Count)"
+            }
+            else {
+                $prev = if ($null -eq $owner) { 'none' } else { "presence:$prevCount" }
+                Write-Journal $harnessDir 'owner-acquire' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prev'"
+                Write-Output "OWNER-ACQUIRED: sessionID='$sid' host='$hostName' pid=$PID ttlMinutes=$ttl sessionCount=$(@($sessions.Keys).Count)"
+            }
             return
         }
         'heartbeat' {
             if (-not $sid) { throw "owner heartbeat requires -SessionID." }
-            if ($null -eq $owner) { throw "OWNER-CONFLICT: cannot heartbeat: no owner lease exists. Use -Action acquire -SessionID '$sid'." }
-            $ownerSid = [string](Get-OwnerField $owner 'sessionID')
-            if ($ownerSid.Trim() -ne $sid) {
-                if (-not $staleness.stale) {
-                    throw "OWNER-CONFLICT: cannot heartbeat: project board is owned by a different live session ($label). Caller sessionID='$sid'."
-                }
-                throw "OWNER-CONFLICT: cannot heartbeat stale lease owned by a different session ($label). Use -Action takeover -SessionID '$sid' -Reason '<why>'."
+            if ($null -eq $owner -or -not $sessions.Contains($sid)) {
+                throw "OWNER-CONFLICT: cannot heartbeat: no presence entry for sessionID '$sid' at $(Get-OwnerPath $harnessDir). Use -Action acquire -SessionID '$sid'."
             }
             $now = Get-UtcNowStamp
-            $updated = [ordered]@{
-                sessionID = $ownerSid
-                host = $hostName
-                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-                acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
-                heartbeatAt = $now
+            foreach ($k in @($sessions.Keys)) {
+                if ($k -ne $sid -and -not $liveSessions.ContainsKey($k)) { $sessions.Remove($k) }
             }
-            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
+            $existing = $sessions[$sid]
+            $acq = [string](Get-OwnerField $existing 'acquiredAt')
+            $acquiredAt = if ([string]::IsNullOrWhiteSpace($acq)) { $now } else { $acq }
+            $sessions[$sid] = New-OwnerSessionEntry -SessionID $sid -HostName $hostName -OwnerPid $ownerPid -AcquiredAt $acquiredAt -HeartbeatAt $now
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj (Build-OwnerRegistry -SessionMap $sessions)
             Write-Journal $harnessDir 'owner-heartbeat' '' "sessionID='$sid' host='$hostName' pid=$PID"
             Write-Output "OWNER-HEARTBEAT: sessionID='$sid' host='$hostName' pid=$PID at=$now"
             return
         }
         'release' {
             if (-not $sid) { throw "owner release requires -SessionID." }
-            if ($null -eq $owner) {
-                Write-Output "OWNER-RELEASED: no owner lease present (idempotent)."
+            if ($null -eq $owner -or -not $sessions.Contains($sid)) {
+                Write-Output "OWNER-RELEASED: no presence entry for sessionID '$sid' (idempotent)."
                 return
             }
-            $ownerSid = [string](Get-OwnerField $owner 'sessionID')
-            if ($ownerSid.Trim() -ne $sid) {
-                if (-not $staleness.stale) {
-                    throw "OWNER-CONFLICT: cannot release: project board is owned by a different live session ($label). Caller sessionID='$sid'."
-                }
-                throw "OWNER-CONFLICT: cannot release stale lease owned by a different session ($label). Use -Action takeover with -Reason if takeover is intended."
-            }
-            Remove-OwnerState -HarnessDir $harnessDir
+            $sessions.Remove($sid)
+            $registry = Build-OwnerRegistry -SessionMap $sessions
+            if ($null -eq $registry) { Remove-OwnerState -HarnessDir $harnessDir }
+            else { Write-OwnerState -HarnessDir $harnessDir -OwnerObj $registry }
             Write-Journal $harnessDir 'owner-release' '' "sessionID='$sid' host='$hostName' pid=$PID"
             Write-Output "OWNER-RELEASED: sessionID='$sid' host='$hostName'"
             return
@@ -5354,37 +5456,33 @@ function Invoke-OwnerCommand {
         'takeover' {
             if (-not $sid) { throw "owner takeover requires -SessionID." }
             if (-not $Reason) { throw "owner takeover requires -Reason (destructive/bypass class; justification is mandatory)." }
-            if ($null -ne $owner -and -not $staleness.stale) {
-                $ownerSid = [string](Get-OwnerField $owner 'sessionID')
-                if ($ownerSid.Trim() -eq $sid) {
-                    # Same live owner: treat as heartbeat/idempotent acquire.
-                    $now = Get-UtcNowStamp
-                    $updated = [ordered]@{
-                        sessionID = $ownerSid
-                        host = $hostName
-                        pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-                        acquiredAt = [string](Get-OwnerField $owner 'acquiredAt')
-                        heartbeatAt = $now
-                    }
-                    Write-OwnerState -HarnessDir $harnessDir -OwnerObj $updated
-                    Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent reason='$Reason'"
-                    Write-Output "OWNER-TAKEOVER: idempotent (same live session) sessionID='$sid' host='$hostName'"
-                    return
-                }
-                throw "OWNER-CONFLICT: cannot takeover: project board is owned by a different LIVE session ($label). Takeover is allowed only when the owner is stale/dead. Stop the owning session or wait for TTL expiry."
+            $otherLive = @($liveSessions.Keys | Where-Object { $_ -ne $sid })
+            if ($otherLive.Count -gt 0) {
+                $names = ($otherLive | ForEach-Object { "'$_'" }) -join ', '
+                throw "OWNER-CONFLICT: cannot takeover: project board presence includes another LIVE session ($names; $label). Takeover is allowed only when the other session entries are stale/dead (D-248: a live session is never stolen). Stop the owning session or wait for the idle TTL."
             }
             $now = Get-UtcNowStamp
-            $prev = if ($null -eq $owner) { 'none' } else { $label }
-            $obj = [ordered]@{
-                sessionID = $sid
-                host = $hostName
-                pid = $(if ($WorkerPid -gt 0) { [int]$WorkerPid } else { 0 })
-                acquiredAt = $now
-                heartbeatAt = $now
+            $prevLabel = if ($null -eq $owner) { 'none' } else { $label }
+            $wasPresent = $sessions.Contains($sid)
+            foreach ($k in @($sessions.Keys)) {
+                if (-not $liveSessions.ContainsKey($k)) { $sessions.Remove($k) }
             }
-            Write-OwnerState -HarnessDir $harnessDir -OwnerObj $obj
-            Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prev' reason='$Reason'"
-            Write-Output "OWNER-TAKEOVER: sessionID='$sid' host='$hostName' pid=$PID previous=[$prev] reason='$Reason'"
+            $existing = if ($sessions.Contains($sid)) { $sessions[$sid] } else { $null }
+            $acquiredAt = $now
+            if ($null -ne $existing) {
+                $acq = [string](Get-OwnerField $existing 'acquiredAt')
+                if (-not [string]::IsNullOrWhiteSpace($acq)) { $acquiredAt = $acq }
+            }
+            $sessions[$sid] = New-OwnerSessionEntry -SessionID $sid -HostName $hostName -OwnerPid $ownerPid -AcquiredAt $acquiredAt -HeartbeatAt $now
+            Write-OwnerState -HarnessDir $harnessDir -OwnerObj (Build-OwnerRegistry -SessionMap $sessions)
+            if ($wasPresent) {
+                Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID result=idempotent reason='$Reason'"
+                Write-Output "OWNER-TAKEOVER: idempotent (same live session; stale entries pruned) sessionID='$sid' host='$hostName'"
+            }
+            else {
+                Write-Journal $harnessDir 'owner-takeover' '' "sessionID='$sid' host='$hostName' pid=$PID previous='$prevLabel' reason='$Reason'"
+                Write-Output "OWNER-TAKEOVER: sessionID='$sid' host='$hostName' pid=$PID previous=[$prevLabel] reason='$Reason'"
+            }
             return
         }
         default {
@@ -5415,22 +5513,22 @@ function Claim-Task {
     Sync-Statuses -State $State -HarnessDir $harnessDir | Out-Null
     $State = Read-State $harnessDir
     $t = Find-Task $State $Id
-    # T500 (#645): reject cross-session claim when task is already in-flight under a
-    # different LIVE sessionID (owner lease liveness is the signal).
+    # T500 (#645) / T1376 (#1376): reject cross-session claim when the task is
+    # already in-flight under a different LIVE sessionID. Liveness comes from the
+    # per-session presence registry (owner.json), which drives only the
+    # "is the claiming session still live" signal - not board exclusion.
     $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
     $callerHost = Resolve-OwnerHost -ExplicitHost $OwnerHost
     $taskSid = ''
     if ($null -ne $t.sessionID) { $taskSid = [string]$t.sessionID }
     $ownerState = Read-OwnerState -HarnessDir $harnessDir
-    $ownerLive = $false
-    $ownerSid = ''
-    if ($null -ne $ownerState) {
-        $ownerSid = [string](Get-OwnerField $ownerState 'sessionID')
-        $st = Get-OwnerStaleness -OwnerObj $ownerState -TtlMinutes $script:OwnerTtlMinutes
-        $ownerLive = -not $st.stale
-    }
-    if ($t.status -in @('Assigned', 'InProgress', 'AwaitingVerification') -and -not [string]::IsNullOrWhiteSpace($taskSid) -and $taskSid -ne $callerSid) {
-        $taskSessionLive = $ownerLive -and ($ownerSid.Trim() -eq $taskSid.Trim())
+    $ownerSessions = Get-OwnerSessions -OwnerObj $ownerState
+    if ($t.status -in @('Assigned', 'InProgress', 'AwaitingVerification') -and -not [string]::IsNullOrWhiteSpace($taskSid) -and $taskSid.Trim() -ne $callerSid) {
+        $taskKey = $taskSid.Trim()
+        $taskSessionLive = $false
+        if ($ownerSessions.Contains($taskKey)) {
+            $taskSessionLive = Test-OwnerSessionLive -Entry $ownerSessions[$taskKey] -TtlMinutes $script:OwnerTtlMinutes
+        }
         if ($taskSessionLive) {
             throw "Cannot claim task '$Id': task is $($t.status) under a different live sessionID '$taskSid' (host='$($t.host)'). Caller sessionID='$callerSid'. Stand down or coordinate takeover."
         }
@@ -7890,9 +7988,8 @@ function Reap-StaleTasks {
     # never marked completed here. Every decision is journalled. Idempotent.
     param([string]$ProjectPath)
     $harnessDir = Resolve-HarnessDir $ProjectPath
-    # T1192/D4 (issue #1208): owner-lease guard - reap requeues board claims
-    # (a board-state mutation), so it runs under a held lease; a live DIFFERENT
-    # owner throws OWNER-CONFLICT before any requeue.
+    # T1192/D4 (issue #1208) + T1376 (#1376): identity gate + session presence
+    # registration; reap runs atomically under state.lock (no whole-board lease).
     Assert-HarnessOwnerForMutation -HarnessDir $harnessDir -Operation 'reap'
     # T361 (issue #442): board-wide mutation - refuse a project-local board
     # carrying canonical harness task ids.
@@ -8819,12 +8916,13 @@ try {
             else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
         }
         'sync-from-github' {
-            # T1192/D4 (issue #1208): owner-lease guard for the EXPLICIT board
-            # reconciliation verb. The read paths (list/next/claim) call
-            # Sync-FromGitHub directly on purpose - they are read-oriented and
-            # claim is already guarded; this guard covers the explicit mutation.
+            # T1192/D4 (issue #1208): identity guard for the EXPLICIT board
+            # reconciliation verb. T1376 (#1376): board-GLOBAL verb - presence
+            # registration plus the cooperative cross-session lock (mutually
+            # exclusive; a second live session fails closed BOARD-GLOBAL-BUSY).
             Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync-from-github'
-            Sync-FromGitHub -ProjectPath $Project
+            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'sync-from-github' -SessionID $script:CallerSessionID
+            try { Sync-FromGitHub -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
         }
         # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
         # hashtable otherwise leaks into the success stream and corrupts `-Json` output
@@ -8903,7 +9001,13 @@ try {
         'checkpoint' { Write-Checkpoint -ProjectPath $Project }
         'event'      { Write-Event -ProjectPath $Project }
         'receipt'    { Record-Receipt -ProjectPath $Project }
-        'merge-admission' { Invoke-MergeAdmission -ProjectPath $Project }
+        'merge-admission' {
+            # T1376 (#1376): board-GLOBAL verb - presence registration plus the
+            # cooperative cross-session lock (mutually exclusive).
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'merge-admission'
+            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'merge-admission' -SessionID $script:CallerSessionID
+            try { Invoke-MergeAdmission -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
+        }
         'restore'    { Restore-TaskChanges -ProjectPath $Project }
         'stats'      { Show-Stats -ProjectPath $Project }
         'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$KeepTemp -Json:$Json }
@@ -8935,10 +9039,13 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
             T449/#558: records issue tracker in .harness/PROJECT.md (issue-first enforcement)
   owner     -Project <path> [-Action status|acquire|heartbeat|release|takeover]
             -SessionID <id> [-OwnerHost <host>] [-OwnerTtlMinutes 3 (idle TTL)] [-Reason <why>]
-            T500/#645: single-session project-board owner lease (cross-session guard);
-            T1208/#1208: IDLE TTL - lease expires 3 min after the holder's LAST guarded
-            write (every GUARDED board-state mutation renews the stamp; journal/internal
-            writes do not); next mutation auto-acquires
+            T1376/#1376: owner.json is a multi-session PRESENCE registry (per-session
+            heartbeat + idle TTL = liveness only, NOT exclusion). Sessions work
+            concurrently on non-conflicting tasks; real conflicts are enforced per
+            task (in-flight ownership + file overlap) and per board-global verb
+            (merge-admission/merge-readiness/sync-from-github cooperative lock).
+            Legacy single-owner owner.json files remain readable. D-248: a live
+            entry is never stolen/taken over; only stale/dead entries expire.
             HealthUrl opts into health-aware dispatch admission (opt-in; default unchanged)
             [-Register] [-Registry <path>]  C002: add this project to the central engine
             registry (default <engine>/../state/projects.json) for update discovery

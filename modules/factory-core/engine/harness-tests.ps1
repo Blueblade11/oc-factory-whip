@@ -1,4 +1,4 @@
-﻿# harness-tests.ps1 - deterministic self-tests for harness.ps1.
+# harness-tests.ps1 - deterministic self-tests for harness.ps1.
 # Run after any engine change:  pwsh harness-tests.ps1
 # Exit code 0 = all pass, 1 = at least one failure.
 
@@ -107,6 +107,42 @@ function Read-StateJson {
     # aborting the suite under $ErrorActionPreference='Stop'.
     param([string]$Path)
     try { return (Get-Content $Path -Raw | ConvertFrom-Json) } catch { return $null }
+}
+
+function Get-OwnerSessionEntry {
+    # T1376 (#1376): read one per-session presence entry from a parsed
+    # owner.json registry object (returns $null when absent; handles both the
+    # v2 sessions map and a legacy single-owner top-level record).
+    param($OwnerObj, [string]$Sid)
+    if ($null -eq $OwnerObj) { return $null }
+    $sp = $OwnerObj.PSObject.Properties['sessions']
+    if ($null -ne $sp -and $null -ne $sp.Value) {
+        $ep = $sp.Value.PSObject.Properties[$Sid]
+        if ($null -ne $ep) { return $ep.Value }
+        return $null
+    }
+    if ([string]$OwnerObj.sessionID -eq $Sid) { return $OwnerObj }
+    return $null
+}
+
+function Get-OwnerTimestamp {
+    # T1376 (#1376): normalize an owner timestamp (ISO string / DateTime /
+    # DateTimeOffset, including PS7 ConvertFrom-Json DateTimes whose Kind flips
+    # to Local for offsets) to a UTC DateTimeOffset for edition- and
+    # host-timezone-independent comparisons. $null when absent/unparseable.
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTime]) {
+        $d = $Value
+        if ($d.Kind -eq [System.DateTimeKind]::Unspecified) { $d = [System.DateTime]::SpecifyKind($d, [System.DateTimeKind]::Utc) }
+        return [DateTimeOffset]$d.ToUniversalTime()
+    }
+    $s = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+    try {
+        return [DateTimeOffset]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    } catch { return $null }
 }
 
 function Invoke-HFile {
@@ -6484,7 +6520,7 @@ $r566g = Invoke-HInProcess $p566 @('verify', '-Id', 'T005', '-Stage', '1', '-Res
 $st566g = Read-StateJson (Join-Path $p566 '.harness\tasks.json')
 $t566g = $st566g.tasks | Where-Object { $_.id -eq 'T005' }
 $rec566g = @($t566g.verification | Where-Object { [int]$_.stage -eq 1 })[0]
-$jrnVF566g = @(Get-Content (Join-Path $p566 '.harness\journal.jsonl') | Where-Object { $_ -like '*"cmd":"verify-fail"*"task":"T005"*kind=''flake''*' })
+$jrnVF566g = @(Get-Content (Join-Path $p566 '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.cmd -eq 'verify-fail' -and "$($_.task)" -eq 'T005' -and "$($_.detail)" -match "kind='flake'" })
 if (-not $r566g.Threw -and $t566g.status -eq 'AwaitingVerification' -and [int]$t566g.attempts -eq 0 -and
     $t566g.lastFailureKind -eq 'flake' -and $rec566g -and $rec566g.result -eq 'fail' -and $rec566g.kind -eq 'flake' -and
     $rec566g.evidence -eq $ev566g -and $jrnVF566g.Count -ge 1) {
@@ -6577,49 +6613,59 @@ if ($r566m.Exit -eq 0 -and $t566m.status -eq 'Failed' -and [int]$t566m.attempts 
 }
 else { $script:Fail++; $script:Failures += 'T566m'; Write-Host "FAIL  T566m - exit=$($r566m.Exit) status=$($t566m.status) attempts=$($t566m.attempts)" }
 
-# ============================== T569 (issue #748): default-on owner lease ====
-# Default-on enforcement: session identity resolves from -SessionID, falling
-# back to $env:OPENCODE_SESSION_ID; the first board mutation auto-acquires the
-# lease (journalled owner-acquire), later mutations heartbeat it; a LIVE
-# different owner is refused (OWNER-CONFLICT) BEFORE any state change; a stale
-# lease is auto-taken-over by the next mutation; an unresolvable identity fails
-# closed with an actionable message. The suite-level env session
+# ============================== T569 (issue #748 / T1376 #1376): default-on
+# owner PRESENCE ===============================================================
+# T1376 (#1376): owner.json is a multi-session PRESENCE registry (per-session
+# heartbeat + idle TTL = liveness only, NOT whole-board exclusion). The first
+# mutation auto-registers the caller's session entry (journalled owner-acquire,
+# source=auto presence=true); later mutations heartbeat it; another live session
+# is NEVER refused with OWNER-CONFLICT - it registers its own entry concurrently;
+# stale entries are pruned on the next mutation; an unresolvable identity still
+# fails closed with an actionable message. The suite-level env session
 # ('harness-tests-suite') covers all other sections implicitly.
-Write-Host '--- T569: default-on owner lease'
+Write-Host '--- T569: default-on owner presence (multi-session registry)'
 $p569 = New-TestProject 't569'
 Run-H $p569 @('init')
 $owner569 = Join-Path $p569 '.harness\owner.json'
 
-# a: first mutation auto-acquires the lease from the env session identity
-Assert-Ok 'T569a first mutation auto-acquires lease from env session' $p569 @('add', '-Title', 'lease a', '-Files', 'src/a.txt', '-NoIssueCheck')
+# a: first mutation auto-registers presence from the env session identity
+Assert-Ok 'T569a first mutation auto-registers presence from env session' $p569 @('add', '-Title', 'lease a', '-Files', 'src/a.txt', '-NoIssueCheck')
 $own569 = $null
 try { $own569 = Get-Content $owner569 -Raw | ConvertFrom-Json } catch { }
-if ($own569 -and $own569.sessionID -eq 'harness-tests-suite' -and $own569.acquiredAt -and $own569.heartbeatAt) {
-    $script:Pass++; Write-Host 'PASS  T569a2 owner.json created with env sessionID + timestamps'
+$e569a = Get-OwnerSessionEntry $own569 'harness-tests-suite'
+if ($own569 -and $own569.version -eq 2 -and $own569.sessionID -eq 'harness-tests-suite' -and $own569.acquiredAt -and $own569.heartbeatAt `
+        -and $null -ne $e569a -and $e569a.sessionID -eq 'harness-tests-suite' -and $e569a.acquiredAt -and $e569a.heartbeatAt) {
+    $script:Pass++; Write-Host 'PASS  T569a2 owner.json v2 presence registry created with env session entry + timestamps'
 } else { $script:Fail++; $script:Failures += 'T569a2'; Write-Host "FAIL  T569a2 - owner=$($own569 | ConvertTo-Json -Compress)" }
-$journal569 = Get-Content (Join-Path $p569 '.harness\journal.jsonl') -Raw
-if ($journal569 -match 'owner-acquire' -and $journal569 -match "sessionID='harness-tests-suite'" -and $journal569 -match 'source=auto') {
-    $script:Pass++; Write-Host 'PASS  T569a3 auto-acquire journalled (owner-acquire, source=auto)'
+$journal569 = @(Get-Content (Join-Path $p569 '.harness\journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+if (@($journal569 | Where-Object { $_.cmd -eq 'owner-acquire' -and "$($_.detail)" -match "sessionID='harness-tests-suite'" -and "$($_.detail)" -match 'source=auto' -and "$($_.detail)" -match 'presence=true' }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T569a3 auto-registration journalled (owner-acquire, source=auto, presence=true)'
 } else { $script:Fail++; $script:Failures += 'T569a3'; Write-Host 'FAIL  T569a3 - owner-acquire journal event missing' }
 
-# b: same session is idempotent + heartbeat refresh
-$hb1_569 = (Get-Content $owner569 -Raw | ConvertFrom-Json).heartbeatAt
+# b: same session is idempotent + heartbeat refresh (preserves acquiredAt)
+$own569b0 = Get-Content $owner569 -Raw | ConvertFrom-Json
+$hb1_569 = Get-OwnerTimestamp $own569b0.heartbeatAt
+$a1_569 = Get-OwnerTimestamp (Get-OwnerSessionEntry $own569b0 'harness-tests-suite').acquiredAt
 Start-Sleep -Milliseconds 1100   # ISO timestamps have 100ns ticks; ensure an observable bump
-Assert-Ok 'T569b same-session mutation succeeds (idempotent lease)' $p569 @('add', '-Title', 'lease b', '-Files', 'src/b.txt', '-NoIssueCheck')
+Assert-Ok 'T569b same-session mutation succeeds (idempotent presence)' $p569 @('add', '-Title', 'lease b', '-Files', 'src/b.txt', '-NoIssueCheck')
 $own569b = Get-Content $owner569 -Raw | ConvertFrom-Json
-$a1_569 = if ($own569.acquiredAt -is [DateTime]) { [DateTimeOffset]$own569.acquiredAt } else { [DateTimeOffset]::Parse([string]$own569.acquiredAt) }
-$a2_569 = if ($own569b.acquiredAt -is [DateTime]) { [DateTimeOffset]$own569b.acquiredAt } else { [DateTimeOffset]::Parse([string]$own569b.acquiredAt) }
-if ($own569b.sessionID -eq 'harness-tests-suite' -and $own569b.heartbeatAt -gt $hb1_569 -and $a2_569 -eq $a1_569) {
+$e569b = Get-OwnerSessionEntry $own569b 'harness-tests-suite'
+$hb2_569 = Get-OwnerTimestamp $own569b.heartbeatAt
+$a2_569 = Get-OwnerTimestamp $e569b.acquiredAt
+if ($own569b.sessionID -eq 'harness-tests-suite' -and $null -ne $hb1_569 -and $null -ne $hb2_569 -and $hb2_569 -gt $hb1_569 -and $null -ne $a1_569 -and $a2_569 -eq $a1_569) {
     $script:Pass++; Write-Host 'PASS  T569b2 heartbeat refreshed, original acquiredAt preserved'
-} else { $script:Fail++; $script:Failures += 'T569b2'; Write-Host "FAIL  T569b2 - hb1=$hb1_569 hb2=$($own569b.heartbeatAt) acq1=$($own569.acquiredAt) acq2=$($own569b.acquiredAt)" }
+} else { $script:Fail++; $script:Failures += 'T569b2'; Write-Host "FAIL  T569b2 - hb1=$($hb1_569.ToString('o')) hb2=$($hb2_569.ToString('o')) acq1=$($a1_569.ToString('o')) acq2=$($a2_569.ToString('o'))" }
 
-# c: live different owner refused BEFORE any state change (subprocess, explicit id)
-$r569c = Invoke-HFile $p569 @('block', '-Id', 'T001', '-Reason', 'intruder', '-SessionID', 'harness-tests-other')
-$state569c = Read-StateJson (Join-Path $p569 '.harness\tasks.json')
-$t569c = @($state569c.tasks | Where-Object { $_.id -eq 'T001' })[0]
-if ($r569c.Exit -ne 0 -and $r569c.Err -like '*OWNER-CONFLICT*' -and $t569c.status -eq 'Ready') {
-    $script:Pass++; Write-Host 'PASS  T569c live different owner refused OWNER-CONFLICT before state change'
-} else { $script:Fail++; $script:Failures += 'T569c'; Write-Host "FAIL  T569c - exit=$($r569c.Exit) err=$($r569c.Err.Trim()) status=$($t569c.status)" }
+# c: a different LIVE session is NOT refused (task-scoped concurrency) - it
+# registers its own presence entry alongside the existing session.
+$r569c = Invoke-HFile $p569 @('add', '-Title', 'lease c', '-Files', 'src/c.txt', '-NoIssueCheck', '-SessionID', 'harness-tests-other')
+$own569c = $null
+try { $own569c = Get-Content $owner569 -Raw | ConvertFrom-Json } catch { }
+$e569cA = Get-OwnerSessionEntry $own569c 'harness-tests-suite'
+$e569cB = Get-OwnerSessionEntry $own569c 'harness-tests-other'
+if ($r569c.Exit -eq 0 -and $null -ne $e569cA -and $null -ne $e569cB -and @($own569c.sessions.PSObject.Properties).Count -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T569c second live session registered concurrently (no OWNER-CONFLICT)'
+} else { $script:Fail++; $script:Failures += 'T569c'; Write-Host "FAIL  T569c - exit=$($r569c.Exit) err=$(([string]$r569c.Err).Trim()) owner=$($own569c | ConvertTo-Json -Compress)" }
 
 # d: unresolvable identity fails closed with an actionable message
 $prevSid569 = $env:OPENCODE_SESSION_ID
@@ -6628,103 +6674,123 @@ try {
     $r569d = Invoke-HFile $p569 @('unblock', '-Id', 'T001')
     if ($r569d.Exit -ne 0 -and $r569d.Err -like '*OWNER-LEASE REQUIRED*' -and $r569d.Err -like '*OPENCODE_SESSION_ID*') {
         $script:Pass++; Write-Host 'PASS  T569d no identity fails closed with actionable message'
-    } else { $script:Fail++; $script:Failures += 'T569d'; Write-Host "FAIL  T569d - exit=$($r569d.Exit) err=$($r569d.Err.Trim())" }
+    } else { $script:Fail++; $script:Failures += 'T569d'; Write-Host "FAIL  T569d - exit=$($r569d.Exit) err=$(([string]$r569d.Err).Trim())" }
 }
 finally { $env:OPENCODE_SESSION_ID = $prevSid569 }
 
-# e: stale lease auto-taken-over by the next mutation
+# e: stale presence entry pruned by the next mutation; live entry preserved
 $own569e = Get-Content $owner569 -Raw | ConvertFrom-Json
 $own569e.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+$poth569 = $own569e.sessions.PSObject.Properties['harness-tests-other']
+if ($null -ne $poth569) { $poth569.Value.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00' }
 $own569e | ConvertTo-Json -Depth 6 | Set-Content $owner569 -Encoding utf8
-Assert-Ok 'T569e stale lease auto-taken-over by mutation' $p569 @('add', '-Title', 'lease e', '-Files', 'src/e.txt', '-NoIssueCheck')
+Assert-Ok 'T569e mutation with stale presence entry present succeeds' $p569 @('add', '-Title', 'lease e', '-Files', 'src/e.txt', '-NoIssueCheck')
 $own569e2 = Get-Content $owner569 -Raw | ConvertFrom-Json
-if ($own569e2.sessionID -eq 'harness-tests-suite' -and $own569e2.heartbeatAt -gt '2020-01-02') {
-    $script:Pass++; Write-Host 'PASS  T569e2 lease re-acquired fresh after expiry'
-} else { $script:Fail++; $script:Failures += 'T569e2'; Write-Host "FAIL  T569e2 - sid=$($own569e2.sessionID) hb=$($own569e2.heartbeatAt)" }
+if ($null -ne (Get-OwnerSessionEntry $own569e2 'harness-tests-suite') -and $null -eq (Get-OwnerSessionEntry $own569e2 'harness-tests-other') -and @($own569e2.sessions.PSObject.Properties).Count -eq 1) {
+    $script:Pass++; Write-Host 'PASS  T569e2 stale session pruned, live caller entry preserved'
+} else { $script:Fail++; $script:Failures += 'T569e2'; Write-Host "FAIL  T569e2 - owner=$($own569e2 | ConvertTo-Json -Compress)" }
 
-# f: owner lifecycle verbs unchanged (status/heartbeat/release semantics)
+# f: owner lifecycle verbs act per-session (status/heartbeat/release)
 Assert-Ok 'T569f owner status still works' $p569 @('owner', '-Action', 'status') -MustContain 'owner.exists=True'
+Assert-Ok 'T569f1b owner status reports sessionCount' $p569 @('owner', '-Action', 'status') -MustContain 'owner.sessionCount=1'
 Assert-Ok 'T569f2 owner heartbeat for the owning session' $p569 @('owner', '-Action', 'heartbeat') -MustContain 'OWNER-HEARTBEAT'
+# register a second session, then prove release removes ONLY the caller entry
+Assert-Ok 'T569f2b second session registered' $p569 @('add', '-Title', 'lease f2b', '-Files', 'src/f2b.txt', '-NoIssueCheck', '-SessionID', 'harness-tests-second')
 Assert-Ok 'T569f3 owner release for the owning session' $p569 @('owner', '-Action', 'release') -MustContain 'OWNER-RELEASED'
+$own569f = $null
+try { $own569f = Get-Content $owner569 -Raw | ConvertFrom-Json } catch { }
+if ($null -ne $own569f -and $null -eq (Get-OwnerSessionEntry $own569f 'harness-tests-suite') -and $null -ne (Get-OwnerSessionEntry $own569f 'harness-tests-second')) {
+    $script:Pass++; Write-Host 'PASS  T569f4 release removes only the caller entry; other session remains'
+} else { $script:Fail++; $script:Failures += 'T569f4'; Write-Host "FAIL  T569f4 - owner=$($own569f | ConvertTo-Json -Compress)" }
+Assert-Ok 'T569f4b release of last remaining session deletes owner.json' $p569 @('owner', '-Action', 'release', '-SessionID', 'harness-tests-second') -MustContain 'OWNER-RELEASED'
 if (-not (Test-Path -LiteralPath $owner569)) {
-    $script:Pass++; Write-Host 'PASS  T569f4 owner.json removed on explicit release'
-} else { $script:Fail++; $script:Failures += 'T569f4'; Write-Host 'FAIL  T569f4 - owner.json still present after release' }
-Assert-Ok 'T569f5 mutation after release re-acquires automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
+    $script:Pass++; Write-Host 'PASS  T569f4c owner.json removed when registry is empty'
+} else { $script:Fail++; $script:Failures += 'T569f4c'; Write-Host 'FAIL  T569f4c - owner.json still present after release' }
+Assert-Ok 'T569f5 mutation after release re-registers automatically' $p569 @('add', '-Title', 'lease f', '-Files', 'src/f.txt', '-NoIssueCheck')
 
 # ============================== end T569 =====================================
 
-# ============================== T1208 (issue #1208): owner lease IDLE TTL ====
-# The lease is an IDLE time slice: it expires 3 minutes (new default) after the
-# holder's LAST harness write - every mutating verb renews the heartbeat stamp
-# (the idle stamp) atomically, so no separate heartbeat call is required. An
-# idle holder past the window is auto-taken-over by the next mutation of ANY
-# session (no explicit release/handoff); a LIVE lease (heartbeat inside the
-# window) is never force-handed off (D-248): a different session's mutation
-# throws OWNER-CONFLICT BEFORE any state change.
-Write-Host '--- T1208: owner lease idle TTL (3-min default)'
+# ============================== T1208 (issue #1208 / T1376 #1376): owner
+# presence IDLE TTL ==========================================================
+# Each presence entry is an IDLE time slice: it expires 3 minutes (default)
+# after that session's LAST harness write - every mutating verb renews the
+# heartbeat stamp atomically. With T1376 task-scoped concurrency, idle expiry is
+# ONLY a liveness/pruning signal: a second session's mutation succeeds
+# concurrently even while another session is live, and stale entries are pruned.
+# D-248 unchanged: a LIVE presence entry is never removed or stolen.
+Write-Host '--- T1208: owner presence idle TTL (3-min default)'
 $p1208 = New-TestProject 't1208'
 Run-H $p1208 @('init')
 $owner1208 = Join-Path $p1208 '.harness\owner.json'
 $journal1208 = Join-Path $p1208 '.harness\journal.jsonl'
 
 function Set-OwnerHeartbeatAge {
-    # Backdate the lease heartbeat to approximate N minutes of idle. The pid is
-    # left untouched on purpose: a live pid does NOT protect an idle-stale
-    # lease - the idle stamp (heartbeatAt) is the liveness signal (T500/T1208).
+    # Backdate the heartbeat stamps to approximate N minutes of idle. With the
+    # T1376 presence registry this ages the per-session entries (the top-level
+    # mirror field is aged too for single-owner readers). pid is left untouched
+    # on purpose: heartbeatAt is the liveness signal (T500/T1208).
     param([int]$MinutesAgo)
     $ownTmp = Get-Content $owner1208 -Raw | ConvertFrom-Json
     # T1158 (#1297) convention: source UTC from [DateTime]::UtcNow directly
     # (host-tz-independent); the engine's Kind-independent readers parse the
     # 'Z'-suffixed stamp without host-tz drift.
-    $ownTmp.heartbeatAt = [DateTime]::UtcNow.AddMinutes(-$MinutesAgo).ToString('o')
+    $stamp = [DateTime]::UtcNow.AddMinutes(-$MinutesAgo).ToString('o')
+    $sp1208 = $ownTmp.PSObject.Properties['sessions']
+    if ($null -ne $sp1208 -and $null -ne $sp1208.Value) {
+        foreach ($p in @($sp1208.Value.PSObject.Properties)) { $p.Value.heartbeatAt = $stamp }
+    }
+    $ownTmp.heartbeatAt = $stamp
     $ownTmp | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $owner1208 -Encoding utf8
 }
 
-# a: holder A idles past the 3-min window -> session B's mutation auto-acquires
+# a: alpha registers; after 5 min idle (> 3-min window) beta's mutation is
+# admitted, the stale alpha entry is pruned, and beta is registered.
 $r1208a0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 base', '-Files', 'src/t1208-base.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
 Set-OwnerHeartbeatAge 5   # idle 5 min > 3-min default window => expired
-$r1208a = Invoke-HFile $p1208 @('add', '-Title', 't1208 takeover', '-Files', 'src/t1208-takeover.txt', '-NoIssueCheck', '-SessionID', 't1208-beta')
+$r1208a = Invoke-HFile $p1208 @('add', '-Title', 't1208 beta', '-Files', 'src/t1208-beta.txt', '-NoIssueCheck', '-SessionID', 't1208-beta')
 $ownA = $null
 try { $ownA = Get-Content $owner1208 -Raw | ConvertFrom-Json } catch { }
-$jrnlA = if (Test-Path -LiteralPath $journal1208) { Get-Content $journal1208 -Raw } else { '' }
+$jrnlA = if (Test-Path -LiteralPath $journal1208) { @(Get-Content $journal1208 | ForEach-Object { $_ | ConvertFrom-Json }) } else { @() }
 if ($r1208a0.Exit -eq 0 -and $r1208a.Exit -eq 0 -and $null -ne $ownA -and $ownA.sessionID -eq 't1208-beta' `
-        -and $jrnlA -match 'owner-acquire' -and $jrnlA -match "sessionID='t1208-beta'" -and $jrnlA -match 'source=auto' -and $jrnlA -match 'previous=''stale:') {
-    $script:Pass++; Write-Host 'PASS  T1208a idle-expired lease auto-acquired by a different session (journalled)'
+        -and $null -eq (Get-OwnerSessionEntry $ownA 't1208-alpha') -and $null -ne (Get-OwnerSessionEntry $ownA 't1208-beta') `
+        -and @($jrnlA | Where-Object { $_.cmd -eq 'owner-acquire' -and "$($_.detail)" -match "sessionID='t1208-beta'" -and "$($_.detail)" -match 'source=auto' }).Count -ge 1) {
+    $script:Pass++; Write-Host 'PASS  T1208a idle-expired presence entry pruned; beta registered concurrently (journalled)'
 }
 else {
     $script:Fail++; $script:Failures += 'T1208a'
-    Write-Host "FAIL  T1208a - exit0=$($r1208a0.Exit) exitA=$($r1208a.Exit) owner=$($ownA | ConvertTo-Json -Compress) errA=$($r1208a.Err.Trim())"
+    Write-Host "FAIL  T1208a - exit0=$($r1208a0.Exit) exitA=$($r1208a.Exit) owner=$($ownA | ConvertTo-Json -Compress) errA=$(([string]$r1208a.Err).Trim())"
 }
 
-# b/c: holder A's own mutation renews the idle stamp; a different session is
-# then refused OWNER-CONFLICT BEFORE any state change (live lease, D-248).
-Set-OwnerHeartbeatAge 5   # expire again so alpha can re-acquire cleanly
-$r1208b0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha re-acquire', '-Files', 'src/t1208-alpha2.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
+# b: a session's own mutation renews its idle stamp
+Set-OwnerHeartbeatAge 5   # expire again so alpha can re-register cleanly
+$r1208b0 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha register', '-Files', 'src/t1208-alpha2.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
 $ownB1 = Get-Content $owner1208 -Raw | ConvertFrom-Json
-$hbB1 = [string]$ownB1.heartbeatAt
+$hbB1 = Get-OwnerTimestamp $ownB1.heartbeatAt
 Start-Sleep -Milliseconds 1100   # ISO timestamps have 100ns ticks; ensure an observable bump
 $r1208b1 = Invoke-HFile $p1208 @('add', '-Title', 't1208 alpha renew', '-Files', 'src/t1208-alpha3.txt', '-NoIssueCheck', '-SessionID', 't1208-alpha')
 $ownB2 = Get-Content $owner1208 -Raw | ConvertFrom-Json
+$e1208b = Get-OwnerSessionEntry $ownB2 't1208-alpha'
+$hbB2 = if ($null -ne $e1208b) { Get-OwnerTimestamp $e1208b.heartbeatAt } else { $null }
 if ($r1208b0.Exit -eq 0 -and $r1208b1.Exit -eq 0 -and $ownB1.sessionID -eq 't1208-alpha' `
-        -and $ownB2.sessionID -eq 't1208-alpha' -and $ownB2.heartbeatAt -gt $hbB1) {
-    $script:Pass++; Write-Host 'PASS  T1208b holder mutation renews the idle stamp (heartbeat bumped, owner unchanged)'
+        -and $null -ne $hbB1 -and $null -ne $hbB2 -and $hbB2 -gt $hbB1) {
+    $script:Pass++; Write-Host 'PASS  T1208b caller mutation renews the idle stamp (heartbeat bumped, entry preserved)'
 }
 else {
     $script:Fail++; $script:Failures += 'T1208b'
-    Write-Host "FAIL  T1208b - exit0=$($r1208b0.Exit) exit1=$($r1208b1.Exit) sid=$($ownB2.sessionID) hb1=$hbB1 hb2=$($ownB2.heartbeatAt)"
+    Write-Host "FAIL  T1208b - exit0=$($r1208b0.Exit) exit1=$($r1208b1.Exit) sid=$($ownB2.sessionID) hb1=$hbB1 hb2=$([string]$e1208b.heartbeatAt)"
 }
-# c: live holder (stamp inside the 3-min window) -> different session refused
-# BEFORE any state change; owner.json untouched by the refusal.
-$r1208c = Invoke-HFile $p1208 @('block', '-Id', 'T001', '-Reason', 't1208 intruder', '-SessionID', 't1208-beta')
-$state1208c = Read-StateJson (Join-Path $p1208 '.harness\tasks.json')
-$t1208c = @($state1208c.tasks | Where-Object { $_.id -eq 'T001' })[0]
+# c: a LIVE session never blocks a DIFFERENT session's non-conflicting mutation
+# (T1376: presence is liveness only); both entries coexist, D-248 live entry kept.
+$r1208c = Invoke-HFile $p1208 @('add', '-Title', 't1208 beta concurrent', '-Files', 'src/t1208-beta2.txt', '-NoIssueCheck', '-SessionID', 't1208-beta')
 $ownC = Get-Content $owner1208 -Raw | ConvertFrom-Json
-if ($r1208c.Exit -ne 0 -and $r1208c.Err -like '*OWNER-CONFLICT*' -and $t1208c.status -eq 'Ready' -and $ownC.sessionID -eq 't1208-alpha') {
-    $script:Pass++; Write-Host 'PASS  T1208c live holder refused OWNER-CONFLICT before state change (no force handoff)'
+$e1208cA = Get-OwnerSessionEntry $ownC 't1208-alpha'
+$e1208cB = Get-OwnerSessionEntry $ownC 't1208-beta'
+if ($r1208c.Exit -eq 0 -and $null -ne $e1208cA -and $null -ne $e1208cB -and @($ownC.sessions.PSObject.Properties).Count -eq 2) {
+    $script:Pass++; Write-Host 'PASS  T1208c live session does not block another session (both presence entries kept, D-248)'
 }
 else {
     $script:Fail++; $script:Failures += 'T1208c'
-    Write-Host "FAIL  T1208c - exit=$($r1208c.Exit) err=$($r1208c.Err.Trim()) status=$($t1208c.status) owner=$($ownC.sessionID)"
+    Write-Host "FAIL  T1208c - exit=$($r1208c.Exit) err=$(([string]$r1208c.Err).Trim()) owner=$($ownC | ConvertTo-Json -Compress)"
 }
 
 # d: owner status reports the new idle-TTL fields (default window + idle stamp age)
@@ -6734,7 +6800,7 @@ if ($r1208d.Exit -eq 0 -and $r1208d.Out -match 'owner\.ttlMinutes=3' -and $r1208
 }
 else {
     $script:Fail++; $script:Failures += 'T1208d'
-    Write-Host "FAIL  T1208d - exit=$($r1208d.Exit) out=$($r1208d.Out.Trim())"
+    Write-Host "FAIL  T1208d - exit=$($r1208d.Exit) out=$(([string]$r1208d.Out).Trim())"
 }
 
 # e: sub-1 TTL is clamped to 1 (operational knob; no throw) AND the clamp
@@ -6746,9 +6812,147 @@ if ($r1208e.Exit -eq 0 -and $r1208e.Out -match 'owner\.ttlMinutes=1' -and $r1208
 }
 else {
     $script:Fail++; $script:Failures += 'T1208e'
-    Write-Host "FAIL  T1208e - exit=$($r1208e.Exit) out=$($r1208e.Out.Trim()) err=$($r1208e.Err.Trim())"
+    Write-Host "FAIL  T1208e - exit=$($r1208e.Exit) out=$(([string]$r1208e.Out).Trim()) err=$(([string]$r1208e.Err).Trim())"
 }
 # ============================== end T1208 ===================================
+# ============================== T1376 (issue #1376): task-scoped concurrency
+# ==============================
+# The whole-board single-owner lease is replaced by multi-session presence:
+# task verbs run CONCURRENTLY across sessions (presence registration only),
+# per-task in-flight ownership and overlapping file claims stay enforced, and
+# the board-GLOBAL verbs (merge-admission, merge-readiness, sync-from-github)
+# stay mutually exclusive via board-global.lock. Legacy single-owner owner.json
+# files stay readable and are upgraded to the v2 presence registry on mutation.
+Write-Host '--- T1376: task-scoped concurrency (multi-session presence)'
+$p1376 = New-TestProject 't1376'
+Run-H $p1376 @('init')
+Run-H $p1376 @('add', '-Id', 'T001', '-Title', 't1376 one', '-Files', 'src/one.txt', '-NoIssueCheck')
+Run-H $p1376 @('add', '-Id', 'T002', '-Title', 't1376 two', '-Files', 'src/two.txt', '-NoIssueCheck')
+Run-H $p1376 @('add', '-Id', 'T003', '-Title', 't1376 overlap', '-Files', 'src/one.txt', '-NoIssueCheck')
+$owner1376 = Join-Path $p1376 '.harness\owner.json'
+
+# a: two sessions claim + start DIFFERENT Ready tasks with non-overlapping files
+$r1376A = Invoke-HFile $p1376 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-SessionID', 't1376-alpha')
+$r1376B = Invoke-HFile $p1376 @('claim', '-Id', 'T002', '-Agent', 'implementer', '-SessionID', 't1376-beta')
+$st1376a = Read-StateJson (Join-Path $p1376 '.harness\tasks.json')
+$t1376A = @($st1376a.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$t1376B = @($st1376a.tasks | Where-Object { $_.id -eq 'T002' })[0]
+$own1376a = $null
+try { $own1376a = Get-Content $owner1376 -Raw | ConvertFrom-Json } catch { }
+if ($r1376A.Exit -eq 0 -and $r1376B.Exit -eq 0 -and $t1376A.status -eq 'Assigned' -and $t1376B.status -eq 'Assigned' `
+        -and [string]$t1376A.sessionID -eq 't1376-alpha' -and [string]$t1376B.sessionID -eq 't1376-beta' `
+        -and $null -ne (Get-OwnerSessionEntry $own1376a 't1376-alpha') -and $null -ne (Get-OwnerSessionEntry $own1376a 't1376-beta')) {
+    $script:Pass++; Write-Host 'PASS  T1376a two sessions concurrently claim distinct Ready tasks (disjoint file claims)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376a'
+    Write-Host "FAIL  T1376a - exitA=$($r1376A.Exit) exitB=$($r1376B.Exit) A=$($t1376A.status)/$($t1376A.sessionID) B=$($t1376B.status)/$($t1376B.sessionID) errA=$(([string]$r1376A.Err).Trim()) errB=$(([string]$r1376B.Err).Trim())"
+}
+$rs1376A = Invoke-HFile $p1376 @('start', '-Id', 'T001', '-SessionID', 't1376-alpha')
+$rs1376B = Invoke-HFile $p1376 @('start', '-Id', 'T002', '-SessionID', 't1376-beta')
+$st1376a2 = Read-StateJson (Join-Path $p1376 '.harness\tasks.json')
+$t1376A2 = @($st1376a2.tasks | Where-Object { $_.id -eq 'T001' })[0]
+$t1376B2 = @($st1376a2.tasks | Where-Object { $_.id -eq 'T002' })[0]
+if ($rs1376A.Exit -eq 0 -and $rs1376B.Exit -eq 0 -and $t1376A2.status -eq 'InProgress' -and $t1376B2.status -eq 'InProgress') {
+    $script:Pass++; Write-Host 'PASS  T1376a2 both sessions start their own tasks concurrently (both InProgress)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376a2'
+    Write-Host "FAIL  T1376a2 - exitA=$($rs1376A.Exit) exitB=$($rs1376B.Exit) A=$($t1376A2.status) B=$($t1376B2.status) errA=$(([string]$rs1376A.Err).Trim()) errB=$(([string]$rs1376B.Err).Trim())"
+}
+
+# b: in-flight task claim under another LIVE session is still refused
+$r1376b = Invoke-HFile $p1376 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-SessionID', 't1376-beta')
+$st1376b = Read-StateJson (Join-Path $p1376 '.harness\tasks.json')
+$t1376b = @($st1376b.tasks | Where-Object { $_.id -eq 'T001' })[0]
+if ($r1376b.Exit -ne 0 -and $r1376b.Err -like '*different live sessionID*' -and $t1376b.status -eq 'InProgress' -and [string]$t1376b.sessionID -eq 't1376-alpha') {
+    $script:Pass++; Write-Host 'PASS  T1376b in-flight task claim under another live session refused (state untouched)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376b'
+    Write-Host "FAIL  T1376b - exit=$($r1376b.Exit) err=$(([string]$r1376b.Err).Trim()) status=$($t1376b.status) sid=$($t1376b.sessionID)"
+}
+
+# c: overlapping file claim is still refused (T003 src/one.txt vs in-flight T001)
+$r1376c = Invoke-HFile $p1376 @('claim', '-Id', 'T003', '-Agent', 'implementer', '-SessionID', 't1376-beta')
+$st1376c = Read-StateJson (Join-Path $p1376 '.harness\tasks.json')
+$t1376c = @($st1376c.tasks | Where-Object { $_.id -eq 'T003' })[0]
+if ($r1376c.Exit -ne 0 -and $r1376c.Err -like '*File-ownership conflict*' -and $t1376c.status -eq 'Ready') {
+    $script:Pass++; Write-Host 'PASS  T1376c overlapping file claim refused (File-ownership conflict, task stays Ready)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376c'
+    Write-Host "FAIL  T1376c - exit=$($r1376c.Exit) err=$(([string]$r1376c.Err).Trim()) status=$($t1376c.status)"
+}
+
+# d: D-248 unchanged - takeover refused while another LIVE session is present
+$r1376d = Invoke-HFile $p1376 @('owner', '-Action', 'takeover', '-SessionID', 't1376-gamma', '-Reason', 't1376 probe')
+if ($r1376d.Exit -ne 0 -and $r1376d.Err -like '*OWNER-CONFLICT*' -and $r1376d.Err -like '*another LIVE session*') {
+    $script:Pass++; Write-Host 'PASS  T1376d takeover refused while another LIVE session entry is present (D-248)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376d'
+    Write-Host "FAIL  T1376d - exit=$($r1376d.Exit) err=$(([string]$r1376d.Err).Trim())"
+}
+
+# e: board-GLOBAL verbs mutually exclusive via board-global.lock
+$lockPath1376 = Join-Path $p1376 '.harness\board-global.lock'
+$lockStream1376 = [System.IO.File]::Open($lockPath1376, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+try {
+    $rGate1 = Invoke-HFile $p1376 @('sync-from-github')
+    $rGate2 = Invoke-HFile $p1376 @('merge-admission', '-Id', 'T001', '-Ref', 't1376', '-Files', 'src/one.txt')
+    if ($rGate1.Exit -ne 0 -and $rGate1.Err -like '*BOARD-GLOBAL-BUSY*' -and $rGate2.Exit -ne 0 -and $rGate2.Err -like '*BOARD-GLOBAL-BUSY*') {
+        $script:Pass++; Write-Host 'PASS  T1376e board-global verbs refused BOARD-GLOBAL-BUSY while lock held'
+    }
+    else {
+        $script:Fail++; $script:Failures += 'T1376e'
+        Write-Host "FAIL  T1376e - gate1=$($rGate1.Exit)/$(([string]$rGate1.Err).Trim()) gate2=$($rGate2.Exit)/$(([string]$rGate2.Err).Trim())"
+    }
+}
+finally {
+    if ($null -ne $lockStream1376) { try { $lockStream1376.Dispose() } catch { } }
+}
+$rGate3 = Invoke-HFile $p1376 @('sync-from-github')
+if ($rGate3.Exit -eq 0 -and $rGate3.Out -like '*sync-from-github*') {
+    $script:Pass++; Write-Host 'PASS  T1376e2 board-global lock released: sync-from-github succeeds again'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376e2'
+    Write-Host "FAIL  T1376e2 - exit=$($rGate3.Exit) out=$(([string]$rGate3.Out).Trim()) err=$(([string]$rGate3.Err).Trim())"
+}
+
+# f: legacy single-owner owner.json readable + upgraded to v2 on next mutation
+$p1376l = New-TestProject 't1376-legacy'
+Run-H $p1376l @('init')
+$owner1376L = Join-Path $p1376l '.harness\owner.json'
+$legacy1376 = [ordered]@{
+    sessionID   = 'legacy-session'
+    host        = 'legacy-host'
+    pid         = 0
+    acquiredAt  = [DateTime]::UtcNow.AddMinutes(-1).ToString('o')
+    heartbeatAt = [DateTime]::UtcNow.ToString('o')
+}
+$legacy1376 | ConvertTo-Json | Set-Content -LiteralPath $owner1376L -Encoding utf8
+$rLegStatus = Invoke-HFile $p1376l @('owner', '-Action', 'status')
+if ($rLegStatus.Exit -eq 0 -and $rLegStatus.Out -match 'owner\.exists=True' -and $rLegStatus.Out -match 'owner\.sessionID=legacy-session' `
+        -and $rLegStatus.Out -match 'owner\.sessionCount=1' -and $rLegStatus.Out -match 'owner\.session\.legacy-session\.live=True') {
+    $script:Pass++; Write-Host 'PASS  T1376f legacy single-owner owner.json readable (status normalizes to 1-session registry)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376f'
+    Write-Host "FAIL  T1376f - exit=$($rLegStatus.Exit) out=$(([string]$rLegStatus.Out).Trim()) err=$(([string]$rLegStatus.Err).Trim())"
+}
+$rLegAdd = Invoke-HFile $p1376l @('add', '-Title', 'legacy upgrade', '-Files', 'src/legacy.txt', '-NoIssueCheck')
+$ownLeg2 = $null
+try { $ownLeg2 = Get-Content $owner1376L -Raw | ConvertFrom-Json } catch { }
+if ($rLegAdd.Exit -eq 0 -and $ownLeg2.version -eq 2 -and $null -ne (Get-OwnerSessionEntry $ownLeg2 'legacy-session') -and $null -ne (Get-OwnerSessionEntry $ownLeg2 'harness-tests-suite')) {
+    $script:Pass++; Write-Host 'PASS  T1376f2 legacy owner.json upgraded to v2 presence registry (legacy entry preserved + caller added)'
+}
+else {
+    $script:Fail++; $script:Failures += 'T1376f2'
+    Write-Host "FAIL  T1376f2 - exit=$($rLegAdd.Exit) owner=$($ownLeg2 | ConvertTo-Json -Compress) err=$(([string]$rLegAdd.Err).Trim())"
+}
+# ============================== end T1376 ===================================
 # ---------------------------------------------------------------- T925 / #847 complete merge-proof gate
 # Completion of an issue-backed task requires merge proof (ACCEPT admission
 # record, 'merge'/'merge-admission' ACCEPT journal event) or an explicit no-PR
@@ -7488,16 +7692,18 @@ try {
 } catch { $t1158bDetail = "$_" }
 Assert-True 'T1158b engine lease stamp is true UTC and Z-suffixed (tz-skew immune)' $t1158bOk $t1158bDetail
 
-# c: end-to-end: the fresh lease reads as LIVE - a different session is refused
-# with OWNER-CONFLICT and state is untouched. On a tz-skewed host the legacy
-# writer's shifted stamp read as stale here and the intruder mutation would have
-# proceeded (the exact stale-lease failure mode of issue #1297).
-$r1158c = Invoke-HFile $p1158 @('block', '-Id', 'T001', '-Reason', 't1158 intruder probe', '-SessionID', 't1158-intruder')
+# c: end-to-end: the fresh presence entry reads as LIVE - another session's
+# claim of the in-flight task is refused (T1376 task-scoped concurrency keeps
+# per-task in-flight ownership) and state is untouched. On a tz-skewed host the
+# legacy writer's shifted stamp read as stale here and the claim would have been
+# allowed through (the exact stale-lease failure mode of issue #1297).
+Assert-Ok 'T1158c0 owner session claims the task' $p1158 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-SessionID', 't1158-owner')
+$r1158c = Invoke-HFile $p1158 @('claim', '-Id', 'T001', '-Agent', 'implementer', '-SessionID', 'harness-tests-suite')
 $state1158 = Read-StateJson (Join-Path $p1158 '.harness\tasks.json')
 $t1158c = @($state1158.tasks | Where-Object { $_.id -eq 'T001' })[0]
-Assert-True 'T1158c fresh lease reads LIVE: intruder refused OWNER-CONFLICT, state untouched' (
-    $r1158c.Exit -ne 0 -and $r1158c.Err -like '*OWNER-CONFLICT*' -and $t1158c.status -eq 'Ready') (
-    "exit=$($r1158c.Exit) err=$($r1158c.Err.Trim()) status=$($t1158c.status)")
+Assert-True 'T1158c fresh presence reads LIVE: in-flight claim refused, state untouched' (
+    $r1158c.Exit -ne 0 -and $r1158c.Err -like '*different live sessionID*' -and $t1158c.status -eq 'Assigned' -and [string]$t1158c.sessionID -eq 't1158-owner') (
+    "exit=$($r1158c.Exit) err=$(([string]$r1158c.Err).Trim()) status=$($t1158c.status) sid=$($t1158c.sessionID)")
 
 # ---------------------------------------------------------------- T1193 / #1349 fail-soft issue close on complete
 # `complete` of an issue-backed task closes the linked GitHub issue with a

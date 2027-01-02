@@ -1,29 +1,27 @@
 {
-    "name":  "factory-config",
-    "version":  "1.0.0",
-    "schema":  1,
-    "kind":  "config",
-    "install":  {
-                    "target":  "either"
-                },
-    "requires":  [
-
-                 ],
-    "files":  [
-                  {
-                      "src":  "template/opencode.json.template",
-                      "dest":  "orchestration/factory/template/opencode.json.template",
-                      "sha256":  "85E9C9EC5E6EB5A21A436419EE90E9551BEF10C1958D86B8CEF19608A2912821"
-                  },
-                  {
-                      "src":  "schema/profile.schema.json",
-                      "dest":  "orchestration/factory/profile.schema.json",
-                      "sha256":  "5836F5D1B4ECF790D9FE740CF18E876741CF83EAF3F2D57DD662D1F0314306BA"
-                  },
-                  {
-                      "src":  "config/AGENTS.md",
-                      "dest":  "AGENTS.md",
-                      "sha256":  "ACA9081A1AA10C58ECCDB0C9C3D49B5F26351116215EBF7EEEFEA14A6EE4345B"
-                  }
-              ]
+  "name": "factory-config",
+  "version": "1.0.0",
+  "schema": 1,
+  "kind": "config",
+  "install": {
+    "target": "either"
+  },
+  "requires": [],
+  "files": [
+    {
+      "src": "template/opencode.json.template",
+      "dest": "orchestration/factory/template/opencode.json.template",
+      "sha256": "85E9C9EC5E6EB5A21A436419EE90E9551BEF10C1958D86B8CEF19608A2912821"
+    },
+    {
+      "src": "schema/profile.schema.json",
+      "dest": "orchestration/factory/profile.schema.json",
+      "sha256": "5836F5D1B4ECF790D9FE740CF18E876741CF83EAF3F2D57DD662D1F0314306BA"
+    },
+    {
+      "src": "config/AGENTS.md",
+      "dest": "AGENTS.md",
+      "sha256": "434A206086725AF57F06EAA1556CB2B50D9735F76A98081B071B49413356DB60"
+    }
+  ]
 }

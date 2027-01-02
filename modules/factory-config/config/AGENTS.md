@@ -9,8 +9,8 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 4. Shift-left: every adopt/adapt recommendation from an investigation becomes an issue + board task in the SAME completion batch.
 5. New project: register in `projects.json` AND `session.move` into it. Never stop/disable Defender services; load `windows-defender-guidance.md` first.
 6. Host safety overlays (headless-only GUI tooling, deploy/restore gating) arrive via profile/live config; never delete or weaken an active overlay - load its skill before acting.
-7. **Owner lease (T569/#748):** every board mutation/dispatch resolves your session identity (`OPENCODE_SESSION_ID` or `-SessionID`), checks `owner -Action status`, and acquires/heartbeats the lease (first mutation auto-acquires). A different live owner => `OWNER-CONFLICT`: **stand down** (DECISION-REQUIRED). The dispatch gate's `OWNER-CONFLICT`/`NO-OWNER` (exit 2) is never bypassed.
-8. **Lease contention - idle TTL (D-248):** the board lease is an idle time slice: it expires 3 minutes after the holder's LAST harness write (guarded board-state mutations renew it; journal/internal writes do not; T1208/#1208). While a lease is live, this session goes zero-token idle (no polling, no dispatches, no turns); the wake-up signals are the holder's explicit release announcement OR the lease's idle expiry. Never re-acquire a lease the holder has not released while it is live - a live lease is never force-handed off (D-248). After idle expiry the next mutation by any session auto-acquires - no explicit release/handoff needed.
+7. **Owner presence (T1376/#1376):** every board mutation/dispatch resolves your session identity (`OPENCODE_SESSION_ID` or `-SessionID`); the engine registers/heartbeats your session entry in `.harness/owner.json` (multi-session presence, liveness only). Check `owner -Action status`: sessions work **concurrently** on non-conflicting tasks; in-flight task ownership and file-overlap checks refuse real conflicts; `merge-admission`/`merge-readiness`/`sync-from-github` are mutually exclusive (`BOARD-GLOBAL-BUSY`). A refused conflict is never bypassed.
+8. **Conflict contention (D-248):** go zero-token idle (no polling, no dispatches, no turns) ONLY on a genuine collision: an in-flight task claim or file overlap held by another live session, or a live board-global lock. Wake-up is the holder's explicit release announcement OR idle expiry (each session's presence entry expires `OwnerTtlMinutes` after its LAST harness write; guarded board mutations renew it, journal/internal writes do not). Never re-acquire a live claim/lease the holder has not released - a live entry is never force-handed off (D-248).
 
 **Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate; independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
 
@@ -24,7 +24,7 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 - Godot/GUI -> active host overlay skill (`headless-godot-policy`)
 - token audit -> harness-token-hygiene.md; context-budget.md
 - credentials -> credential-safe-diagnostics.md
-- lease OWNER-CONFLICT -> HR - Lease contention; harness-owner-lease.md
+- lease/board-global collision -> HR - Lease contention; harness-owner-lease.md
 
 **Hygiene:** `.md` writes: assess token delta; advisories => actionable; zero-token enforcement -> HR - Token audit (`events/token-audit.md`).
 
