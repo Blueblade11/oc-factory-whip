@@ -137,19 +137,22 @@ try {
     # T1077 (#1053) refreshed the shipped baseline to match the 9-module tree
     # rebuild (14 packages / 21 edges, 0 violations): the pre-refresh figures
     # (13/19, AC0D0A68...) are historical and live only in the dated report.
+    # T1232 (#1361) rebaselined factory-core to 2.3.0 after PR #1355 bumped the
+    # manifest without refreshing the pinned artefacts; the pre-refresh hash
+    # 818D0733... is historical and lives only in the dated report.
     $sb = $fac.shippedBaseline
     Assert-Eq -Name 'B3 shipped baseline packages' -Actual $sb.packages -Expected 14
     Assert-Eq -Name 'B4 shipped baseline edges' -Actual $sb.edges -Expected 21
     Assert-Eq -Name 'B5 shipped baseline violations' -Actual $sb.violations -Expected 0
     Assert-Eq -Name 'B6 shipped baseline cycles' -Actual $sb.cycles -Expected 1
-    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
+    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected 'A2E70C7AB4CE2381E99E12E2901914E209C7B5D0558095D5923EE315D464F2DD'
 
     $cr = $fac.configRebuild
     Assert-Eq -Name 'B8 config rebuild packages' -Actual $cr.packages -Expected 14
     Assert-Eq -Name 'B9 config rebuild edges' -Actual $cr.edges -Expected 21
     Assert-Eq -Name 'B10 config rebuild violations' -Actual $cr.violations -Expected 0
     Assert-Eq -Name 'B11 config rebuild cycles' -Actual $cr.cycles -Expected 1
-    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
+    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected 'A2E70C7AB4CE2381E99E12E2901914E209C7B5D0558095D5923EE315D464F2DD'
     # T1077 resolved the factory-monitor->factory-tools layer inversion by
     # pinning factory-monitor to layer 4; the rebuild must now be clean.
     $inv = @($cr.violationDetails | Where-Object { $_.kind -eq 'layer-inversion' -and $_.edge -eq 'factory-monitor->factory-tools' })
@@ -160,7 +163,10 @@ try {
     Assert-Eq -Name 'B15 structure-only edges' -Actual $so.edges -Expected 7
     Assert-Eq -Name 'B16 structure-only violations' -Actual $so.violations -Expected 0
     Assert-Eq -Name 'B17 structure-only cycles' -Actual $so.cycles -Expected 0
-    Assert-Eq -Name 'B18 structure-only bodySha256' -Actual $so.bodySha256 -Expected 'D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3'
+    # T1193 (#1355) edited the factory-core/factory-tools manifests, changing
+    # the live structure-only hash; the audit-time literal lives only in the
+    # dated report (checked at B23).
+    Assert-Eq -Name 'B18 structure-only bodySha256' -Actual $so.bodySha256 -Expected 'B0E46EEED66A1C40572C99792C996E1FEB719086A200C64EB6E8C56BBAEE0D1E'
     Assert-Eq -Name 'B19 structure-only pinned id' -Actual $so.pinnedId -Expected 'oc-factory-whip'
 
     Assert-True -Name 'B20 report exists' -Condition (Test-Path -LiteralPath $reportPath -PathType Leaf) -Detail $reportPath
@@ -170,7 +176,7 @@ try {
     # the record stays intact; C12-C13 cross-check the T1091 evidence snapshot.
     Assert-True -Name 'B21 report cites audit-time shipped baseline hash' -Condition $report.Contains('AC0D0A682AF012C224DAFCDDDFC8CBCA3B0E58AD5C5FEE0E6E7A6A5285182574')
     Assert-True -Name 'B22 report cites audit-time config rebuild hash' -Condition $report.Contains('25D3DF99DCC613241159BF1CE9910CEFD338390B2D5E41E940785D3582025D4D')
-    Assert-True -Name 'B23 report cites structure-only hash' -Condition $report.Contains($so.bodySha256)
+    Assert-True -Name 'B23 report cites audit-time structure-only hash' -Condition $report.Contains('D519CE6CF18047C16EEE65DF59D42E23C52363C49C061521D7F7A4BCDB297CB3')
     Assert-True -Name 'B24 report cites baseline counts' -Condition $report.Contains('13 packages / 19 edges')
     Assert-True -Name 'B25 report cites config rebuild counts' -Condition $report.Contains('14 packages / 21 edges')
     Assert-True -Name 'B26 report cites structure-only counts' -Condition $report.Contains('9 packages / 7 edges')

@@ -263,7 +263,7 @@ param(
     # session identity is compared against the lease without an explicit flag.
     [string]$SessionID = $(if ($env:OPENCODE_SESSION_ID) { [string]$env:OPENCODE_SESSION_ID } else { '' }),
     [string]$OwnerStatePath = '',
-    [int]$OwnerTtlMinutes = 15,
+    [int]$OwnerTtlMinutes = 3, # T1208 (#1208): engine idle-TTL default (3 min since last harness write)
     # T501 (#646): read-only default-model drift guard (non-blocking WARN).
     [string]$ModelDriftGuardPath = '',
     [string]$ModelDriftConfigPath = '',
@@ -323,9 +323,23 @@ param(
     # path, so a 40-way fan-out is not capped below MaxParallel=40. Local-heavy
     # work keeps the full legacy host-load safety (-RemoteWave stays inert).
     [switch]$RemoteWave,
-    [int]$RemoteWaveMaxWaveProcs = 40
+    [int]$RemoteWaveMaxWaveProcs = 40,
+    # ---- T1108 / #1084: high-privacy (D-247) + role-pool admission (hard BLOCK, exit 3) ----
+    [switch]$HighPrivacy,
+    [string]$Project = '',
+    [string]$HighPrivacyPolicyPath = '',
+    [string]$Role = '',
+    [string]$RolePoolPath = '',
+    [string]$RolePoolScriptPath = ''
 )
 $ErrorActionPreference = 'Stop'
+# T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
+# identically) and warn on sub-1 input - a zero/negative window would make every
+# holder look instantly stale.
+if ([int]$OwnerTtlMinutes -lt 1) {
+    Write-Warning "OwnerTtlMinutes=$OwnerTtlMinutes is invalid; clamped to 1 minute."
+    $OwnerTtlMinutes = 1
+}
 # T947 / #874: reservation release mode runs first (before residency/owner/
 # exempt/turbo guards and host probing): a caller or agent-budget slot release
 # must always be able to free its heavy reservation. Atomic (lock + TTL).
@@ -409,6 +423,22 @@ function Write-AgentPinAdvisory {
         if ($Json) { [Console]::Error.WriteLine("[WARN] $script:agentPinAdvisory") }
         else { Write-Host "[WARN] $script:agentPinAdvisory" -ForegroundColor Yellow }
     }
+}
+
+function Import-DispatchHighPrivacyHelper {
+    # T1108 (#1084): load the high-privacy policy helper WITHOUT clobbering this
+    # script's parameters (dot-source inside a function = local scope), then
+    # lift the helper functions into script scope.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    . $Path
+    foreach ($fn in @('Get-HighPrivacyPolicy', 'Get-HighPrivacyBaseModelId', 'ConvertTo-HighPrivacyUtc', 'Get-HighPrivacyProjectEntry', 'Test-HighPrivacyProject', 'Get-HighPrivacyModelVerdict')) {
+        $cmd = Get-Command -Name $fn -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.CommandType -eq 'Function') {
+            Set-Item -LiteralPath "function:script:$fn" -Value $cmd.ScriptBlock
+        }
+    }
+    return ($null -ne (Get-Command Get-HighPrivacyModelVerdict -ErrorAction SilentlyContinue))
 }
 # =========================================================================
 # T588 (#785): deterministic resident-model safeguard (hard BLOCK, exit 3).
@@ -739,6 +769,178 @@ if ($agentPinBlockReason -ne '') {
     exit 3
 }
 
+# T1108 (#1084): high-privacy (D-247) + role-pool admission (hard BLOCK, exit 3).
+# Runs BEFORE the D-238 exempt short-circuit and the owner-lease guard: policy
+# compliance is a safety invariant, never bypassed by exempt/turbo. Fail closed
+# on a missing/unreadable policy, a high-privacy request with no model, an
+# expired or non-ZDR model, or a role-pool error/exhaustion/non-member.
+# =========================================================================
+$hpGateNowRaw = $Clock
+if ([string]::IsNullOrWhiteSpace($hpGateNowRaw)) { $hpGateNowRaw = $Now }
+$hpGateInstant = [DateTimeOffset]::UtcNow
+$hpGateNowError = ''
+if (-not [string]::IsNullOrWhiteSpace($hpGateNowRaw)) {
+    try {
+        $hpGateInstant = [DateTimeOffset]::Parse([string]$hpGateNowRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal).ToUniversalTime()
+    } catch {
+        $hpGateNowError = "unparseable -Now/-Clock '$hpGateNowRaw' for high-privacy expiry check (fail closed)"
+    }
+}
+$hpGatePolicyPath = $HighPrivacyPolicyPath
+if ([string]::IsNullOrWhiteSpace($hpGatePolicyPath)) { $hpGatePolicyPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\high-privacy-dispatch.json' }
+$hpGatePolicy = $null
+$hpGateError = ''
+$hpGateProjectListed = $null
+$hpGateActive = $false
+$hpGateReport = [ordered]@{ active = $false; project = $Project; project_listed = $null; policy_path = $hpGatePolicyPath; checked_at = $hpGateInstant.ToUniversalTime().ToString('o'); error = $null; verdicts = @() }
+if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
+    try {
+        if ($hpGateNowError) { throw $hpGateNowError }
+        $hpGateHelper = Join-Path $PSScriptRoot 'high-privacy-policy.ps1'
+        if (-not (Import-DispatchHighPrivacyHelper -Path $hpGateHelper)) { throw "high-privacy policy helper not found or unloadable: $hpGateHelper" }
+        $hpGatePolicy = Get-HighPrivacyPolicy -Path $hpGatePolicyPath
+        if (-not [string]::IsNullOrWhiteSpace($Project)) {
+            $hpGateProjectListed = [bool](Test-HighPrivacyProject -Policy $hpGatePolicy -ProjectInput $Project)
+        }
+        $hpGateActive = [bool]$HighPrivacy -or ($hpGateProjectListed -eq $true)
+    } catch {
+        $hpGateError = "$($_.Exception.Message)"
+        $hpGateActive = $true
+    }
+    $hpGateReport.active = $hpGateActive
+    $hpGateReport.project_listed = $hpGateProjectListed
+    $hpGateReport.error = $(if ($hpGateError) { $hpGateError } else { $null })
+    if ($hpGateActive) {
+        $hpGateReason = ''
+        $hpGateVerdicts = @()
+        if ($hpGateError) {
+            $hpGateReason = "high-privacy policy unavailable (fail closed): $hpGateError"
+        } else {
+            $hpGateModels = @()
+            if (-not [string]::IsNullOrWhiteSpace($residencyModel)) { $hpGateModels += $residencyModel }
+            if (-not [string]::IsNullOrWhiteSpace($SelectedModel)) { $hpGateModels += $SelectedModel.Trim() }
+            if ($hpGateModels.Count -eq 0) {
+                $hpGateReason = 'high-privacy dispatch requires -RequestedModel or -SelectedModel; none supplied (fail closed)'
+            } else {
+                foreach ($hpModel in $hpGateModels) {
+                    $hpVerdict = Get-HighPrivacyModelVerdict -Policy $hpGatePolicy -ModelId $hpModel -Instant $hpGateInstant
+                    $hpGateVerdicts += $hpVerdict
+                    if (-not $hpVerdict.allowed -and -not $hpGateReason) {
+                        $hpGateReason = "high-privacy policy blocked '$hpModel': $($hpVerdict.reason)"
+                    }
+                }
+            }
+        }
+        $hpGateReport.verdicts = @($hpGateVerdicts)
+        if ($hpGateReason) {
+            if ($Json) {
+                [ordered]@{
+                    verdict              = 'BLOCK'
+                    recommendedDelaySec  = 0
+                    reason               = $hpGateReason
+                    requestedModel       = $residencyModel
+                    requestedProvider    = $residencyProvider
+                    high_privacy         = $hpGateReport
+                    cpuPercent           = 0
+                    waveThreads          = 0
+                    waveProcessTrees     = 0
+                    logicalCpus          = 0
+                    baselinePids         = @()
+                    waveProcesses        = @()
+                    cooldownRemainingSec = 0
+                    taskAgnostic         = $false
+                    modelDriftWarn       = $script:modelDriftWarn
+                } | ConvertTo-Json -Depth 6
+            } else {
+                "[BLOCK] $hpGateReason"
+            }
+            Write-ModelDriftWarn
+            exit 3
+        }
+    }
+}
+$gateRole = $Role
+if ([string]::IsNullOrWhiteSpace($gateRole) -and -not [string]::IsNullOrWhiteSpace($Agent)) {
+    $gateRoleAgent = $Agent.Trim().ToLowerInvariant()
+    if (@('verifier', 'explorer') -contains $gateRoleAgent) { $gateRole = $gateRoleAgent }
+}
+$gateRoleReport = $null
+if (-not [string]::IsNullOrWhiteSpace($gateRole)) {
+    $gateRole = $gateRole.Trim().ToLowerInvariant()
+    $rpGateScript = $RolePoolScriptPath
+    if ([string]::IsNullOrWhiteSpace($rpGateScript)) { $rpGateScript = Join-Path $PSScriptRoot 'role-model-pool.ps1' }
+    $rpGatePool = $RolePoolPath
+    if ([string]::IsNullOrWhiteSpace($rpGatePool)) { $rpGatePool = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\role-model-pool.json' }
+    $gateRoleReport = [ordered]@{ role = $gateRole; invoked = $false; script_path = $rpGateScript; pool_path = $rpGatePool; exit_code = $null; selected_model = $null; allowed_candidates = @(); escalate = $null; error = $null }
+    $rpGateReason = ''
+    if (-not ((@('verifier', 'explorer')) -contains $gateRole)) {
+        $rpGateReason = "role-pool admission failed closed: unknown role '$gateRole' (expected verifier|explorer)"
+        $gateRoleReport.error = $rpGateReason
+    } else {
+        try {
+            if (-not (Test-Path -LiteralPath $rpGateScript -PathType Leaf)) { throw "role-model-pool script not found: $rpGateScript" }
+            $gateRoleReport.invoked = $true
+            $rpGateOut = & $rpGateScript -Role $gateRole -PoolPath $rpGatePool -Now $hpGateInstant.ToUniversalTime().ToString('o') -Json 2>&1 | Out-String
+            $rpGateCode = $LASTEXITCODE
+            $gateRoleReport.exit_code = $rpGateCode
+            $rpGateObj = $null
+            try { $rpGateObj = $rpGateOut | ConvertFrom-Json } catch { $rpGateObj = $null }
+            if ($null -eq $rpGateObj -or $rpGateObj -isnot [pscustomobject]) { throw "role-model-pool returned no parseable JSON (exit $rpGateCode)" }
+            $gateRoleReport.selected_model = $rpGateObj.selected_model
+            $gateRoleReport.allowed_candidates = @($rpGateObj.allowed_candidates)
+            $gateRoleReport.escalate = [bool]$rpGateObj.escalate
+            if (-not ((@(0, 3)) -contains $rpGateCode)) { throw "role-model-pool failed (exit $rpGateCode)" }
+            $rpGateAllowedBases = @()
+            foreach ($rc in @($rpGateObj.allowed_candidates)) {
+                $rcStr = [string]$rc
+                $rcBase = if ($rcStr -match '^(.*)#[^#]+$') { $Matches[1] } else { $rcStr }
+                if ($rcBase -and -not ($rpGateAllowedBases -contains $rcBase)) { $rpGateAllowedBases += $rcBase }
+            }
+            if (@($rpGateObj.allowed_candidates).Count -eq 0 -or [bool]$rpGateObj.escalate) {
+                $rpGateReason = "role '$gateRole' pool exhausted: escalate to owner (role-model-pool exit $rpGateCode)"
+            } else {
+                $rpGateModels = @()
+                if (-not [string]::IsNullOrWhiteSpace($residencyModel)) { $rpGateModels += $residencyModel }
+                if (-not [string]::IsNullOrWhiteSpace($SelectedModel)) { $rpGateModels += $SelectedModel.Trim() }
+                foreach ($rpModel in $rpGateModels) {
+                    $rpModelBase = if ($rpModel -match '^(.*)#[^#]+$') { $Matches[1] } else { $rpModel }
+                    if (-not ($rpGateAllowedBases -contains $rpModelBase)) {
+                        if (-not $rpGateReason) { $rpGateReason = "model '$rpModel' is not an allowed candidate in role '$gateRole' model pool" }
+                    }
+                }
+            }
+        } catch {
+            $gateRoleReport.error = "$($_.Exception.Message)"
+            $rpGateReason = "role-pool admission failed closed: $($_.Exception.Message)"
+        }
+    }
+    if ($rpGateReason) {
+        if ($Json) {
+            [ordered]@{
+                verdict              = 'BLOCK'
+                recommendedDelaySec  = 0
+                reason               = $rpGateReason
+                requestedModel       = $residencyModel
+                requestedProvider    = $residencyProvider
+                role_pool            = $gateRoleReport
+                cpuPercent           = 0
+                waveThreads          = 0
+                waveProcessTrees     = 0
+                logicalCpus          = 0
+                baselinePids         = @()
+                waveProcesses        = @()
+                cooldownRemainingSec = 0
+                taskAgnostic         = $false
+                modelDriftWarn       = $script:modelDriftWarn
+            } | ConvertTo-Json -Depth 6
+        } else {
+            "[BLOCK] $rpGateReason"
+        }
+        Write-ModelDriftWarn
+        exit 3
+    }
+}
+
 # T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
 # circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
 # Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
@@ -791,7 +993,7 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
         } else {
             $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
                 elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
-                else { "owner heartbeat is stale ($([Math]::Round([double]$hbAgeMin,2))m > ${OwnerTtlMinutes}m TTL)" }
+                else { "owner heartbeat is idle-stale ($([Math]::Round([double]$hbAgeMin,2))m since last harness write > ${OwnerTtlMinutes}m idle TTL)" }
             $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
         }
     }
@@ -799,10 +1001,12 @@ if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
     $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
 if ($null -ne $ownerConflict) {
-    # T1028 / #991: the stand-down message carries the zero-token-idle rule so the
-    # mechanical verdict itself enforces the owner directive (2026-12-30): wait for
-    # the holder's explicit release announcement; never re-acquire a live lease (D-248).
-    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle until the holder announces release (no re-poll, no dispatches; DECISION-REQUIRED). Never re-acquire a live lease (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
+    # T1028 / #991 + T1192/D5 (#1208): the stand-down message carries the
+    # zero-token-idle rule so the mechanical verdict itself enforces the owner
+    # directive (2026-12-30): the lease is an IDLE TTL - an idle holder's lease
+    # auto-expires after the window, so no release announcement is required; a
+    # LIVE lease is still never force-handed off (D-248).
+    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle (no re-poll, no dispatches; DECISION-REQUIRED). The board lease is an idle TTL: it expires ${OwnerTtlMinutes}m after the holder's last board write, so an idle holder's lease auto-expires and the next mutation auto-acquires - no release announcement is required. A LIVE lease is never force-handed off (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
     if ($Json) {
         [ordered]@{
             verdict             = 'OWNER-CONFLICT'

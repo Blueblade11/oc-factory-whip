@@ -164,9 +164,10 @@ $actionLog = New-Object System.Collections.Generic.List[object]
 $script:LockStream = $null
 function Enter-StateLock {
     # Timeout must comfortably exceed the slowest lock holder's critical section:
-    # the holder runs selector + duplicate-guard + agent-budget child processes
-    # while holding state.lock (seconds on a loaded CI runner). A short timeout
-    # made a concurrent contender give up and drop its enqueue (T1171).
+    # the holder runs the D-224 guard child (which spawns agent-budget) and the
+    # selector child while holding state.lock (seconds on a loaded CI runner). A
+    # short timeout made a concurrent contender give up and drop its enqueue
+    # (T1171), so writers wait with 120s headroom rather than fail closed.
     param([string]$LockPath, [int]$TimeoutSec = 120)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ($true) {
@@ -786,22 +787,26 @@ try {
             $psExeGuard = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
             $go = [System.IO.Path]::GetTempFileName()
             $ge = [System.IO.Path]::GetTempFileName()
+            $gExit = 1
             try {
-                $gProc = Start-Process -FilePath $psExeGuard -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $go -RedirectStandardError $ge
+                # Splat argv directly (no Start-Process -ArgumentList string join) so
+                # paths containing spaces are quoted correctly on both editions.
+                & $psExeGuard @gArgs 1> $go 2> $ge
+                $gExit = $LASTEXITCODE
             } finally {
                 Remove-Item -LiteralPath $go,$ge -Force -ErrorAction SilentlyContinue
             }
-            if ($gProc.ExitCode -eq 2) {
+            if ($gExit -eq 2) {
                 $decision.action = 'duplicate-refused'
                 $decision.reason = 'duplicate-in-flight-dispatch'
                 $notes.Add("task $taskId duplicate in-flight dispatch refused by D-224 guard; no slot consumed")
                 $actionLog.Add($decision)
                 continue
             }
-            if ($gProc.ExitCode -ne 0) {
+            if ($gExit -ne 0) {
                 $decision.action = 'guard-error'
-                $decision.reason = "duplicate-guard-exit-$($gProc.ExitCode)"
-                $notes.Add("task $taskId D-224 guard failed closed (exit $($gProc.ExitCode)); no re-queue")
+                $decision.reason = "duplicate-guard-exit-$gExit"
+                $notes.Add("task $taskId D-224 guard failed closed (exit $gExit); no re-queue")
                 $actionLog.Add($decision)
                 continue
             }

@@ -314,12 +314,12 @@
     }
   ],
   "metadata": {
-    "bodySha256": "818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2",
-    "generatedAt": "2026-12-31T00:00:00Z",
+    "bodySha256": "A2E70C7AB4CE2381E99E12E2901914E209C7B5D0558095D5923EE315D464F2DD",
+    "generatedAt": "2027-01-01T23:55:44Z",
     "generator": "pdg-build.ps1",
     "generatorVersion": "1.0.0",
     "immutable": true,
-    "sourceRevision": "730b48f3"
+    "sourceRevision": "c9ab7210"
   },
   "metrics": {
     "blastRadius": {
@@ -709,7 +709,7 @@
       "name": "factory-core",
       "path": "modules/factory-core",
       "sha256": "",
-      "version": "2.2.9"
+      "version": "2.3.0"
     },
     {
       "kind": "module",

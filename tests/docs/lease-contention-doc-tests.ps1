@@ -3,10 +3,13 @@
     Static propagation test for the zero-token idle lease rule (T1028 / #991).
 
 .DESCRIPTION
-    Guards the owner directive (2026-12-30): while another session holds the
-    board lease, the waiting session goes zero-token idle (no polling, no
-    dispatches, no turns) until the holder explicitly announces release, and
-    never re-acquires a lease the holder has not released (D-248).
+    Guards the owner directive (2026-12-30) as extended by the idle-TTL lease
+    (T1192/D1, issue #1208): while another session holds the board lease, the
+    waiting session goes zero-token idle (no polling, no dispatches, no turns);
+    the wake-up signals are the holder's explicit release announcement OR the
+    lease's idle expiry (an idle holder's lease auto-expires and the next
+    mutation auto-acquires - no release announcement is required). A LIVE lease
+    is never force-handed off and never re-acquired before idle expiry (D-248).
 
     The rule must be propagated consistently to:
       - config/AGENTS.md invariant 8 + the module mirror (byte-identical),
@@ -55,8 +58,8 @@ try {
     if ($null -ne $agents) {
         Assert 'A2 invariant 8: lease contention rule present' (($agents -match 'Lease contention') -and ($agents -match 'zero-token idle'))
         Assert 'A3 invariant 8: no polling, no dispatches, no turns' ($agents -match 'no polling, no dispatches, no turns')
-        Assert 'A4 invariant 8: never re-acquire an unreleased lease (D-248)' (($agents -match 'Never re-acquire a lease the holder has not released') -and ($agents -match 'D-248'))
-        Assert 'A5 invariant 8: explicit release announcement' ($agents -match 'explicit release announcement')
+        Assert 'A4 invariant 8: never re-acquire an unreleased lease (D-248) + idle-TTL auto-acquire' (($agents -match 'Never re-acquire a lease the holder has not released') -and ($agents -match 'D-248') -and ($agents -match 'idle TTL') -and ($agents -match 'auto-acquires'))
+        Assert 'A5 invariant 8: wake-up = explicit release announcement OR idle expiry' (($agents -match 'explicit release announcement') -and ($agents -match 'idle expiry'))
         Assert 'A6 trigger line routes OWNER-CONFLICT' (($agents -match 'lease OWNER-CONFLICT') -and ($agents -match 'harness-owner-lease\.md'))
     }
 
@@ -101,9 +104,12 @@ try {
         Assert 'E7 chunk: mechanical watcher wait' ($chunk -match 'dispatch-gate-watch\.ps1')
     }
 
-    # F. The gate's OWNER-CONFLICT verdict carries the stand-down wording.
+    # F. The gate's OWNER-CONFLICT verdict carries the stand-down wording
+    #    (T1192/D5: idle-TTL semantics - an idle holder's lease auto-expires so
+    #    no release announcement is required; a LIVE lease is still never
+    #    force-handed off).
     $gate = Read-RepoText 'tools/dispatch-gate.ps1'
-    Assert 'F1 gate stand-down wording present' (($null -ne $gate) -and $gate.Contains('zero-token idle until the holder announces release') -and $gate.Contains('Never re-acquire a live lease (D-248)'))
+    Assert 'F1 gate stand-down wording present (idle TTL)' (($null -ne $gate) -and $gate.Contains('zero-token idle') -and $gate.Contains('idle TTL') -and $gate.Contains('auto-expires') -and $gate.Contains('D-248'))
 
     # G. The invariant lint pins the rule (I8) so weakening AGENTS text fails.
     $lint = Read-RepoText 'tools/agents-invariant-lint.ps1'
