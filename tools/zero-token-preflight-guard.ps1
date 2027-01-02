@@ -67,6 +67,8 @@ $script:ZeroTokenKnownSteps = @(
     @{ Name = 'PowerShell syntax / BOM / native-stderr guard (changed .ps1)'; Scripts = @('tools/syntax-guard.ps1') },
     @{ Name = 'Shell command preflight guard tests (T1141 / #1161)'; Scripts = @('tools/shell-command-preflight-tests.ps1') },
     @{ Name = 'PS1 BOM guard self-tests (T1142/#996)'; Scripts = @('tools/ps1-bom-guard-tests.ps1') },
+    @{ Name = 'Anti-cheat lint (T1008/#979)'; Scripts = @('tools/anti-cheat-lint.ps1') },
+    @{ Name = 'Anti-cheat lint self-tests (T1008/#979)'; Scripts = @('tools/anti-cheat-lint-tests.ps1') },
     @{ Name = 'Policy registry validator (T1140/#1152, ratchet T1145/#1244)'; Scripts = @('tools/policy-registry-validator.ps1') },
     @{ Name = 'Pre-push secret/PII diff scan (T986 / #953)'; Scripts = @('tools/push-pii-scrub-scan.ps1') },
     @{ Name = 'README drift check (T1137 / #1035)'; Scripts = @('tools/readme-drift-check.ps1') },

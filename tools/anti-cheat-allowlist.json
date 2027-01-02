@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "rule": "skip-injection",
+      "pattern": "tools/anti-cheat-lint-tests.ps1",
+      "contains": "# fixture",
+      "reason": "Hermetic self-test: fixture strings exercise the R2 skip-injection rule; every triggering line is tagged with a # fixture marker on the same line."
+    },
+    {
+      "rule": "suppression-marker",
+      "pattern": "tools/anti-cheat-lint-tests.ps1",
+      "contains": "# fixture",
+      "reason": "Hermetic self-test: fixture strings exercise the R3 suppression-marker rule; every triggering line is tagged with a # fixture marker on the same line."
+    },
+    {
+      "rule": "suppression-marker",
+      "pattern": "docs/workflow/anti-cheat-lint.md",
+      "reason": "Workflow doc quotes marker examples for the R2/R3 rules; examples are inside fenced code blocks."
+    }
+  ]
+}
