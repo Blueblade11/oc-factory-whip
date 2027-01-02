@@ -138,6 +138,31 @@ jobs:
           $sw.Stop()
           Write-Host ("defender-forbidden-op-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Deny-path commit guard (T1163/#1305)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $guard = Join-Path $env:GITHUB_WORKSPACE 'tools/deny-path-commit-guard.ps1'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            & $guard -RepoRoot $env:GITHUB_WORKSPACE -Range "origin/${{ github.base_ref }}...HEAD"
+          } elseif ('${{ github.event_name }}' -eq 'merge_group') {
+            # merge_group carries no github.event.before; mirror the
+            # "Compute changed paths" step and audit from the queue base so the
+            # guard is not a head-only (merge-commit) no-op.
+            & $guard -RepoRoot $env:GITHUB_WORKSPACE -Range '${{ github.event.merge_group.base_sha }}...HEAD'
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              & $guard -RepoRoot $env:GITHUB_WORKSPACE -Range '${{ github.sha }}'
+            } else {
+              & $guard -RepoRoot $env:GITHUB_WORKSPACE -Base '${{ github.event.before }}' -Head '${{ github.sha }}'
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          Write-Host ("deny-path-commit-guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
       - name: Decision-ID citation guard (T1133 / #1140)
         shell: pwsh
