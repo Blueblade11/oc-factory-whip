@@ -29,11 +29,13 @@ Measurement method: `tools/local-preprocess.ps1` run against local fixture statu
 | Scenario | Decision | Reason | Invoked | Local tokens (total) | Source bytes |
 | --- | --- | --- | ---: | ---: | ---: |
 | Default (no -Enabled) | skip | disabled-default-off | no | 0 | 55,091 |
-| Enabled, status loaded=false | fallback | local-model-unavailable (status-loaded-field) | no | 0 | 55,091 |
+| Enabled, status loaded=false | fallback | local-model-unavailable:status-loaded-false | no | 0 | 55,091 |
 | Enabled, loaded=true, below threshold (14 B < 20000 B) | skip | below-benefit-threshold | no | 0 | 14 |
 | Enabled, loaded=true, above threshold (summarize) | invoke | gates-passed | yes | 480 | 55,091 |
 | Enabled, loaded=true, above threshold (extract-constraints) | invoke | gates-passed | yes | 480 | 55,091 |
-| Enabled, loaded=true, invoke throws timeout | fallback | invoke-error:simulated-timeout | no | 0 | 55,091 |
+| Enabled, loaded=true, invoke throws timeout | fallback | invoke-error:simulated-timeout | no (attempt charged) | 0 | 55,091 |
+
+Invoked semantics: `Invoked=yes` means a model call completed and returned a response. A timed-out or errored invoke attempt reports `Invoked=no` with `decision=fallback` (`invoke-error:*`), but the attempt is still charged in `budget.calls` (one call per invoke attempt, including timeout/error). Reasons for unavailable models are `local-model-unavailable:<probe-reason>` (for `loaded=false` the probe reason is `status-loaded-false`).
 
 Aggregate (6 scenarios): **invoke=2, skip=2, fallback=2**, local_tokens_total=960 (in=800, out=160), source_bytes_total=220,378.
 
@@ -55,6 +57,12 @@ Downstream savings estimate (chars/4): not claimed as a real reduction. The herm
 - Budget call is charged on invoke attempt (including timeout/error); budget JSON write is atomic (temp + move).
 - `-FallbackPath` is used as deterministic fallback basis for all operations (source provenance remains the original artifact).
 - Hermetic tests extended for invoked-path schema normalization, invalid-schema fallback, string-`"false"` status, budget charge on timeout, and FallbackPath extract/classify basis.
+
+## Follow-up cleanup (T580, issue #764)
+
+- Scenario table wording aligned with actual wrapper output: unavailable reason now shown as `local-model-unavailable:status-loaded-false`; the timeout row notes the attempt is charged in `budget.calls` (attempt vs completed-invoke semantics stated above).
+- Invoked `extract-constraints` with all four arrays present but normalizing to empty now fails closed to deterministic fallback (`model-response-invalid-schema`); documented in `docs/local-preprocessing-interface.md`.
+- Wrapper enforces a fail-closed `-MaxInputBytes` cap (default 1 MiB, exit 2 over cap); `Write-Budget` temp file suffix is now PID + unique token; dead `-Patterns` parameter removed from the extract normalizer.
 
 ## Evidence
 
