@@ -211,5 +211,11 @@
       "contains":  "deny-path-test@example.invalid",
       "reason":  "test fixture email"
     }
+    ,
+    {
+      "rule":  "home-path-windows",
+      "path":  "tools/anti-cheat-lint-tests.ps1",
+      "reason":  "R6 hermetic fixture uses a synthetic username (exampleuser) in a forbidden-path shape; not a real identity"
+    }
   ]
 }
