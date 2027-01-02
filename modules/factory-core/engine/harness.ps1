@@ -1477,14 +1477,21 @@ function Release-HarnessLock {
 
 function Remove-OrphanTmpState {
     # F1 residual: tasks.json.tmp-* orphans from crashed writes are never GC'd.
+    # T1231 (#1360): tasks-archive.json.tmp-* orphans from `compact` are GC'd too.
     # Remove only stale ones (>1h) so a live writer's tmp is never touched.
     param([string]$HarnessDir)
     $final = Get-StatePath $HarnessDir
     $dir = Split-Path $final -Parent
-    $prefix = [System.IO.Path]::GetFileName($final) + '.tmp-*'
-    Get-ChildItem -Path $dir -Filter $prefix -ErrorAction SilentlyContinue |
-        Where-Object { ((Get-Date) - $_.LastWriteTime).TotalHours -ge 1 } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
+    # NB: build the prefix list with += (NOT @( $a + '.tmp-*', 'b' ) - the comma
+    # binds inside the string concat and yields one junk filter that matches nothing).
+    $prefixes = @()
+    $prefixes += [System.IO.Path]::GetFileName($final) + '.tmp-*'
+    $prefixes += 'tasks-archive.json.tmp-*'
+    foreach ($prefix in $prefixes) {
+        Get-ChildItem -Path $dir -Filter $prefix -ErrorAction SilentlyContinue |
+            Where-Object { ((Get-Date) - $_.LastWriteTime).TotalHours -ge 1 } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Find-Task {
@@ -8702,7 +8709,23 @@ function Compress-Board {
         Write-Output "Nothing to compact: $($done.Count) completed task(s) on the board, keeping $KeepRecent."
         return
     }
-    $victims = @($done[0..($done.Count - $KeepRecent - 1)])
+    # T1231 (#1360): rank victims by COMPLETION TIME, not board (id) order - the
+    # help/README promise "N most recent" kept. A Completed task's `updatedAt` is
+    # its completion stamp (Set-TaskStatus writes it on the 'complete' transition).
+    # Missing/unparseable stamps sort oldest-first so they archive before dated
+    # records; Sort-Object is stable, so equal/absent stamps keep deterministic
+    # board order as the tie-break. Victims stay oldest-completed first in the
+    # archive; the $KeepRecent most-recent-completed stay full on the board.
+    $ranked = @($done | Sort-Object -Property @{
+        Expression = {
+            $at = [DateTimeOffset]::MinValue
+            if ($_.updatedAt -and [DateTimeOffset]::TryParse([string]$_.updatedAt,
+                [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$at)) { return $at }
+            [DateTimeOffset]::MinValue
+        }
+    })
+    $victims = @($ranked[0..($ranked.Count - $KeepRecent - 1)])
     $victimIds = @{}
     foreach ($v in $victims) { $victimIds[[string]$v.id] = $true }
 
@@ -8720,9 +8743,18 @@ function Compress-Board {
     }
     # Archive first, then the board: a crash in between leaves the archive a
     # superset, and the next compact run is idempotent. Atomic rename (temp+Move).
+    # T1231 (#1360): try/catch cleanup mirrors Write-State - a failed write never
+    # leaves the .tmp-<pid> orphan behind; stale orphans are GC'd by
+    # Remove-OrphanTmpState (extended to tasks-archive.json.tmp-* in T1231).
     $tmp = "$archivePath.tmp-$PID"
-    Set-Content -Path $tmp -Value (ConvertTo-Json -InputObject @($archive) -Depth 25) -Encoding utf8
-    Move-Item -Path $tmp -Destination $archivePath -Force
+    try {
+        Set-Content -Path $tmp -Value (ConvertTo-Json -InputObject @($archive) -Depth 25) -Encoding utf8 -ErrorAction Stop
+        Move-Item -Path $tmp -Destination $archivePath -Force -ErrorAction Stop
+    }
+    catch {
+        Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+        throw "tasks-archive.json atomic write failed: $($_.Exception.Message)"
+    }
 
     foreach ($t in $State.tasks) {
         if (-not $victimIds.ContainsKey([string]$t.id)) { continue }
@@ -9111,8 +9143,10 @@ harness.ps1 - task board engine for the OpenCode execution harness (engine v$($s
   report    -Project <path>                             render TASKS/PROJECT_STATE/DELIVERABLES
   compact   -Project <path> [-Keep N]                   T458/#586: archive older Completed records to
                                                        .harness\tasks-archive.json; the board keeps
-                                                       N recent ones (default 20) plus dependency-safe
-                                                       stubs. Journal recovery restores full records.
+                                                       the N most-recently-COMPLETED ones (default 20,
+                                                       ranked by completion time - T1231/#1360) plus
+                                                       dependency-safe stubs. Journal recovery restores
+                                                       full records.
   sync      -Project <path> [-SyncIssues] [-IssueRepo <owner/repo>]
                                                          promote Pending -> Ready where deps Completed (implicit in list/next/add);
                                                          -SyncIssues (T449/#558): reconcile board <-> tracker (create missing

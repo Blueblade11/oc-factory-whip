@@ -114,7 +114,9 @@ Completed task records (full record verbatim, merged by id) into
 `.harness/tasks-archive.json` and replaces them on the board with schema-valid
 stubs (`id`, `status: Completed`, `title`, attempts/priority/maxAttempts,
 empty `deps`/`files`/`verify`/`verification`/`deliverables`, `archived: true`).
-Stubs stay `Completed`, so dependency promotion for Pending/Ready tasks and the
+Victims rank by **completion time** (oldest-completed archived first; the kept
+records are the N most-recently-completed - T1231 / issue #1360), not board/id
+order. Stubs stay `Completed`, so dependency promotion for Pending/Ready tasks and the
 `-Deps` checks keep resolving; non-Completed records are never touched. The
 archive is written atomically before the stubbed board, journal-first
 (`compact` event), re-running is idempotent (already-archived stubs are
@@ -1117,7 +1119,7 @@ Rules for a billable session:
 start, impl-done, verify, verify-batch, complete, fail, reopen, reassign, block, unblock, pause, resume,
 retitle, link-issue, checkpoint, event, receipt, merge-admission, restore, stats, issue-comments, issue-map, update, reap, report, compact, sync`. Self-tests:
 `pwsh harness-tests.ps1` (creates temp projects, asserts every rule, exits non-zero
-on failure; 960 assertions, PS 5.1 + 7). Run after any engine change. The count
+on failure; 966 assertions, PS 5.1 + 7). Run after any engine change. The count
 is mechanically verified: `tools\doctor.ps1 -SelfTest` compares it against the
 suite-reported count (I85F).
 
