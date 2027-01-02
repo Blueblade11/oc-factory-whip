@@ -4,6 +4,12 @@
   "privateNames": [],
   "allow": [
     {
+      "rule": "email",
+      "path": "tools/anti-cheat-lint-tests.ps1",
+      "contains": "ac-test@example.invalid",
+      "reason": "test fixture email"
+    },
+    {
       "rule": "*",
       "path": "modules/factory-tools/tools/push-pii-scrub-scan.ps1",
       "reason": "scanner source defines the secret/PII regex patterns"
