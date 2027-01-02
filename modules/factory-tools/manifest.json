@@ -412,19 +412,14 @@
       "sha256": "51AF1BBB2BE403114948D3FB678AD39AEF293B43DABF900778E064E25B1F4BD7"
     },
     {
-      "src": "tools/pin-validate.ps1",
-      "dest": "tools/pin-validate.ps1",
-      "sha256": "3E489091FB5F4073133BB3A465FC23FC316D6D6AFFD3F7CAFEF656D22509F00F"
+      "src": "tools/pdg-backfill-audit-tests.ps1",
+      "dest": "tools/pdg-backfill-audit-tests.ps1",
+      "sha256": "09EF66EBACA3FDDC6822F3F3A789359D9D5130A2AA9FA1656E2A07323E2C1508"
     },
     {
-      "src": "tools/pwsh-command-nesting-guard-tests.ps1",
-      "dest": "tools/pwsh-command-nesting-guard-tests.ps1",
-      "sha256": "A8BA514347305AFA0B3432D3BB811F80DF7EB6B46F0A06DB6338E36932E713EC"
-    },
-    {
-      "src": "tools/pwsh-command-nesting-guard.ps1",
-      "dest": "tools/pwsh-command-nesting-guard.ps1",
-      "sha256": "C57EBDDC344E1FB331BEFE235103885EE94655607F53A0E51B428EEC1E91A2F3"
+      "src": "tools/pdg-backfill-audit.ps1",
+      "dest": "tools/pdg-backfill-audit.ps1",
+      "sha256": "626104A046090E3ABD1CBC3621B55E22E51492E729B31DD335952C7D4053F918"
     },
     {
       "src": "tools/pdg-build-tests.ps1",
@@ -437,16 +432,6 @@
       "sha256": "040329E1C53ADF8916369852EEBBA12393DFC785617F3C69D71F1DD6260D443B"
     },
     {
-      "src": "tools/pdg-backfill-audit.ps1",
-      "dest": "tools/pdg-backfill-audit.ps1",
-      "sha256": "626104A046090E3ABD1CBC3621B55E22E51492E729B31DD335952C7D4053F918"
-    },
-    {
-      "src": "tools/pdg-backfill-audit-tests.ps1",
-      "dest": "tools/pdg-backfill-audit-tests.ps1",
-      "sha256": "09EF66EBACA3FDDC6822F3F3A789359D9D5130A2AA9FA1656E2A07323E2C1508"
-    },
-    {
       "src": "tools/perry-fallback-tests.ps1",
       "dest": "tools/perry-fallback-tests.ps1",
       "sha256": "CE02EAB547916E1102DFE25B9BA034D609B8CC8663685CC6800157F6F85EDAFB"
@@ -455,6 +440,11 @@
       "src": "tools/perry-fallback.ps1",
       "dest": "tools/perry-fallback.ps1",
       "sha256": "6D63FA7B475E6D63A7E6C4BD83F9AC54D2E46C28BB73A51A10E25586893F7A77"
+    },
+    {
+      "src": "tools/pin-validate.ps1",
+      "dest": "tools/pin-validate.ps1",
+      "sha256": "3E489091FB5F4073133BB3A465FC23FC316D6D6AFFD3F7CAFEF656D22509F00F"
     },
     {
       "src": "tools/post-issue-comments.ps1",
@@ -477,6 +467,16 @@
       "sha256": "32DD92525BB2CBD989AB386733687559E4DB4912F865C663DAFB0E0CF07AAEEB"
     },
     {
+      "src": "tools/publish-leak-guard-tests.ps1",
+      "dest": "tools/publish-leak-guard-tests.ps1",
+      "sha256": "6BDED38152626E870347EC119502822F15296812A22DA7EF39D864E85935186C"
+    },
+    {
+      "src": "tools/publish-leak-guard.ps1",
+      "dest": "tools/publish-leak-guard.ps1",
+      "sha256": "9BECFA824854FFE65A1F0C70B91CD5A453DCF170E05757F7B50A0AB5159F21F1"
+    },
+    {
       "src": "tools/push-pii-scrub-scan-tests.ps1",
       "dest": "tools/push-pii-scrub-scan-tests.ps1",
       "sha256": "D67827B2B921AA262C5AD63C863CA057D7C20F1E27DCB574DD9D9D8C98094EC2"
@@ -485,6 +485,16 @@
       "src": "tools/push-pii-scrub-scan.ps1",
       "dest": "tools/push-pii-scrub-scan.ps1",
       "sha256": "03A53E12D3C37725CE44F940F8232300E3A976167D14D0489F1F4D154C80B3F2"
+    },
+    {
+      "src": "tools/pwsh-command-nesting-guard-tests.ps1",
+      "dest": "tools/pwsh-command-nesting-guard-tests.ps1",
+      "sha256": "A8BA514347305AFA0B3432D3BB811F80DF7EB6B46F0A06DB6338E36932E713EC"
+    },
+    {
+      "src": "tools/pwsh-command-nesting-guard.ps1",
+      "dest": "tools/pwsh-command-nesting-guard.ps1",
+      "sha256": "C57EBDDC344E1FB331BEFE235103885EE94655607F53A0E51B428EEC1E91A2F3"
     },
     {
       "src": "tools/qwen35-worker/benchmark.ps1",
