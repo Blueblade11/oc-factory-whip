@@ -390,6 +390,56 @@ function Test-SyntaxGuardMojibake {
     return @($errs)
 }
 
+function Test-SyntaxGuardStartProcessQuoting {
+    <#
+    .SYNOPSIS
+        S13: raw Start-Process -ArgumentList is forbidden (T1005/#973).
+    .DESCRIPTION
+        Start-Process joins -ArgumentList array elements with spaces WITHOUT
+        quoting on PS 5.1 and PS 7, so any spaced path (e.g.
+        F:\Opencode Projects\...) splits into multiple arguments. Every child
+        launch must go through Start-QuotedProcess or
+        (Join-QuotedProcessArgumentList $args) from process-quoting.ps1. The
+        shared helper itself and retired scripts are exempt.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$File)
+
+    $resolved = $File
+    if (Test-Path -LiteralPath $File) { $resolved = (Resolve-Path -LiteralPath $File).Path }
+    if ([System.IO.Path]::GetFileName($resolved) -ieq 'process-quoting.ps1') { return @() }
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($resolved, [ref]$tokens, [ref]$parseErrors)
+    $errs = @()
+    $commands = $ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+            ([string]$node.GetCommandName() -ieq 'Start-Process')
+    }, $true)
+    foreach ($cmd in @($commands)) {
+        $hasRawArgs = $false
+        foreach ($el in @($cmd.CommandElements)) {
+            if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and
+                ([string]$el.ParameterName -imatch '^(ArgumentList|Args|Arg)$')) {
+                $hasRawArgs = $true
+                break
+            }
+        }
+        if ($hasRawArgs) {
+            $errs += [PSCustomObject]@{
+                Line    = [int]$cmd.Extent.StartLineNumber
+                Column  = [int]$cmd.Extent.StartColumnNumber
+                Message = 'S13: raw Start-Process -ArgumentList splits spaced paths on PS 5.1/7; use Start-QuotedProcess or Join-QuotedProcessArgumentList from process-quoting.ps1'
+                Text    = 'Start-Process -ArgumentList'
+                Rule    = 'S13'
+            }
+        }
+    }
+    return @($errs)
+}
+
 function Test-SyntaxGuardRules {
     <#
     .SYNOPSIS
@@ -425,6 +475,12 @@ function Test-SyntaxGuardRules {
     $isMd = [string]::Equals($ext, '.md', [System.StringComparison]::OrdinalIgnoreCase)
     if ($isPs1 -or $isMd) {
         $errs += @(Test-SyntaxGuardMojibake -File $resolved)
+    }
+    # S13: raw Start-Process -ArgumentList forbidden (T1005/#973).
+    $rel = (Get-SyntaxGuardRelativePath -File $resolved -Root $Root).Replace('/', '\').TrimStart('\')
+    $isRetired = ($rel -imatch '(^|\\)orchestration\\retired(\\|$)')
+    if ($isPs1 -and -not $isRetired) {
+        $errs += @(Test-SyntaxGuardStartProcessQuoting -File $resolved)
     }
     return @($errs)
 }

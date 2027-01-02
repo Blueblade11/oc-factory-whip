@@ -44,6 +44,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+$pqPath = $null
+$pqDir = $PSScriptRoot
+for ($i = 0; $i -lt 8 -and $pqDir; $i++) {
+    foreach ($cand in @((Join-Path $pqDir 'process-quoting.ps1'), (Join-Path $pqDir 'tools\process-quoting.ps1'))) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { $pqPath = $cand; break }
+    }
+    if ($pqPath) { break }
+    $pqDir = Split-Path -Parent $pqDir
+}
+if (-not $pqPath) { throw 'T1005: shared helper process-quoting.ps1 not found' }
+. $pqPath
 
 $ArtefactNames = @('swap.yaml', 'basalt-hold.ps1', 'sampler.ps1', 'conn-sampler.ps1')
 $LogFile = Join-Path $RuntimeDir 'phase1-start.log'
@@ -130,7 +142,7 @@ if (Test-PortListening $listenPort) {
     Write-Log "llama-swap already listening on ${Listen} (PID $($owner.Id)) - skipping start (idempotent)"
 } else {
     Write-Log "starting llama-swap on ${Listen} ..."
-    $proc = Start-Process -FilePath $exePath `
+    $proc = Start-QuotedProcess -FilePath $exePath `
         -ArgumentList @('-config', $configPath, '-listen', $Listen) `
         -WorkingDirectory $RuntimeDir -PassThru
     Set-Content -LiteralPath $pidFile -Value $proc.Id -Encoding ascii

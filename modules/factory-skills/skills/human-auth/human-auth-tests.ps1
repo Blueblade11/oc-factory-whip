@@ -11,6 +11,19 @@
 
 $ErrorActionPreference = 'Stop'
 
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+$pqPath = $null
+$pqDir = $PSScriptRoot
+for ($i = 0; $i -lt 8 -and $pqDir; $i++) {
+    foreach ($cand in @((Join-Path $pqDir 'process-quoting.ps1'), (Join-Path $pqDir 'tools\process-quoting.ps1'))) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { $pqPath = $cand; break }
+    }
+    if ($pqPath) { break }
+    $pqDir = Split-Path -Parent $pqDir
+}
+if (-not $pqPath) { throw 'T1005: shared helper process-quoting.ps1 not found' }
+. $pqPath
+
 $script:Script = Join-Path $PSScriptRoot 'human-auth.ps1'
 $script:Exe = (Get-Process -Id $PID).Path
 $script:Pass = 0
@@ -123,8 +136,8 @@ exit `$LASTEXITCODE
     # Windows PowerShell 5.1 when $ErrorActionPreference is 'Stop'.
     $outFile = Join-Path $script:TmpRoot "out-$id.txt"
     $errFile = Join-Path $script:TmpRoot "err-$id.txt"
-    $proc = Start-Process -FilePath $script:Exe -NoNewWindow -Wait -PassThru `
-        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $wrapPath + '"')) `
+    $proc = Start-QuotedProcess -FilePath $script:Exe -NoNewWindow -Wait -PassThru `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $wrapPath) `
         -RedirectStandardOutput $outFile -RedirectStandardError $errFile
     $out = ''
     if (Test-Path -LiteralPath $outFile) { $out += [System.IO.File]::ReadAllText($outFile) }

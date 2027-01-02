@@ -596,6 +596,36 @@ $rawWc2 = & $checkScript -Now $now -CooldownStatePath $cdWc2 -SessionsFixturePat
 $stWc2 = Get-Content -LiteralPath $cdWc2 -Raw | ConvertFrom-Json
 Assert 'T1148 -WeeklyCapFallbackMinutes honored (1440 -> 2026-12-18T13:00:00Z)' ((IsoStr $stWc2.models.'opencode-go/paid-unparse'.cool_off_until) -eq '2026-12-18T13:00:00Z') ("got=$($stWc2.models.'opencode-go/paid-unparse'.cool_off_until)")
 
+# ============================================================================
+# T1200 (#1129): daily free-quota exhaustion wording detected and recorded in
+# the SAME cooldown state via worker-model-record-exhaustion (surfaced as a
+# counter in the JSON output; not counted as a generic 429 rate limit).
+# ============================================================================
+$qwDir = Join-Path $work 'quotaexhaust'
+$qwMsgs = Join-Path $qwDir 'messages'
+New-Item -ItemType Directory -Force -Path $qwMsgs | Out-Null
+$qwActive = Join-Path $qwDir 'active.json'
+$qwSessions = Join-Path $qwDir 'sessions.json'
+[System.IO.File]::WriteAllText($qwActive, '{ "data": {} }')
+$qwSessionRow = '{ "id":"ses_qw", "parentID":"ses_parent", "agent":"implementer", "title":"T1200 quota exhaustion", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1255 + ', "updated":' + $u1258 + ' } }'
+[System.IO.File]::WriteAllText($qwSessions, '{ "data": [ ' + $qwSessionRow + ' ] }')
+$qwMsg = '{ "data": [ { "id":"m0", "role":"user", "time":{ "created":' + $u1255 + ' }, "parts":[ { "type":"text", "text":"Task T1200: quota exhaustion fixture." } ] }, { "id":"m1", "type":"assistant", "model":{ "id":"free-a", "providerID":"opencode-go" }, "time":{ "created":' + $u1258 + ', "updated":' + $u1258 + ' }, "error":{ "type":"provider.error", "message":"used all 50 free opencode-go requests for today; quota resets at 2027-01-03T00:00:00Z" } } ] }'
+[System.IO.File]::WriteAllText((Join-Path $qwMsgs 'ses_qw.json'), $qwMsg)
+$cdQw = Join-Path $stateDir 'cooldown-quota-exhaustion.json'
+$rawQw = & $checkScript -Now $now -CooldownStatePath $cdQw -SessionsFixturePath $qwSessions -ActiveFixturePath $qwActive -MessagesFixtureDir $qwMsgs -RegistryDir $regDir -RotationStatePath (Join-Path $work 'rot-quotaexhaust.json') -HostProfilePath $hostProfile -LookbackMinutes 15 -NoNextSelection 2>&1
+Assert 'T1200 checker exits 0 on daily quota exhaustion fixture' ($LASTEXITCODE -eq 0) ("exit=$LASTEXITCODE")
+$rQw = $rawQw | ConvertFrom-Json
+$stQw = Get-Content -LiteralPath $cdQw -Raw | ConvertFrom-Json
+$qwNotes = @($rQw.notes) -join ' | '
+Assert 'T1200 quota_exhaustions_detected counter = 1' ($rQw.quota_exhaustions_detected -eq 1) ("got=$($rQw.quota_exhaustions_detected)")
+Assert 'T1200 quota exhaustion not counted as a generic rate limit' ($rQw.rate_limits_detected -eq 0 -and $rQw.weekly_caps_detected -eq 0) ("rate_limits=$($rQw.rate_limits_detected) weekly=$($rQw.weekly_caps_detected)")
+$qwRecCount = @($rQw.quota_exhaustion_records).Count
+$qwRecOk = ($qwRecCount -ge 1 -and [bool]@($rQw.quota_exhaustion_records)[0].recorded)
+Assert 'T1200 quota exhaustion recorded via helper (recorded=true)' ($qwRecOk) ("records=$($rQw.quota_exhaustion_records | ConvertTo-Json -Compress)")
+$qwEntry = $stQw.models.'opencode-go/free-a'
+Assert 'T1200 state entry: quota-exhaustion source, blocks_selection, reset 2027-01-03T00:00:00Z' ($null -ne $qwEntry -and [string]$qwEntry.source -eq 'quota-exhaustion' -and [string]$qwEntry.last_status -eq 'quota-exhausted' -and $qwEntry.blocks_selection -eq $true -and (IsoStr $qwEntry.quota_reset_at) -eq '2027-01-03T00:00:00Z' -and [int]$qwEntry.quota_used -eq 50) ("got=$($qwEntry | ConvertTo-Json -Compress)")
+Assert 'T1200 note logs daily free-quota exhaustion' ($qwNotes -match 'daily free-quota exhaustion detected for opencode-go/free-a')
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 $env:USERPROFILE = $origUserProfile

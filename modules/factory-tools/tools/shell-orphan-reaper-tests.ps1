@@ -12,6 +12,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 
 $reaperScript = Join-Path $PSScriptRoot 'shell-orphan-reaper.ps1'
 if (-not (Test-Path -LiteralPath $reaperScript)) {
@@ -638,7 +640,7 @@ try {
 
     # Default -Reap (no -Json/-Quiet/-DryRun) against a real owned throwaway process.
     $f = New-Fixture 'cli-reap'
-    $dummy = Start-Process -FilePath $script:PsExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden
+    $dummy = Start-QuotedProcess -FilePath $script:PsExe -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden
     try {
         $dummyCreated = (Get-Date).ToUniversalTime().AddMinutes(-60).ToString('o')
         Write-ProcFixture $f @(

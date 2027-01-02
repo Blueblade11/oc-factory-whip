@@ -52,6 +52,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'process-quoting.ps1')
 $scriptPath = Join-Path $PSScriptRoot 'set-time-routed-model.ps1'
 if (-not (Test-Path -LiteralPath $scriptPath)) { throw "script not found: $scriptPath" }
 
@@ -539,8 +541,8 @@ try {
     if (-not $pwsh) { $pwsh = 'pwsh' }
     $cfgPath = New-TestConfig 't14.json' -Model $peakModel
     $errPath = Join-Path $work 't14.err'
-    $argStr = "-NoProfile -File `"$scriptPath`" -ConfigPath `"$cfgPath`" -OffPeakModel `"$offModel`" -PeakModel `"$peakModel`" -AsOfUtc `"2026-12-16T12:00:00Z`" -Quiet"
-    $proc = Start-Process -FilePath $pwsh -ArgumentList $argStr -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
+    $argList = @('-NoProfile', '-File', $scriptPath, '-ConfigPath', $cfgPath, '-OffPeakModel', $offModel, '-PeakModel', $peakModel, '-AsOfUtc', '2026-12-16T12:00:00Z', '-Quiet')
+    $proc = Start-QuotedProcess -FilePath $pwsh -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
     $errText = if (Test-Path -LiteralPath $errPath) { Get-Content -LiteralPath $errPath -Raw } else { '' }
     Assert 'T14 pwsh -File default GateConfigPath -> exit 2, off-peak model, no stderr' (
         ($proc.ExitCode -eq 2) -and ((Get-ModelOf $cfgPath) -eq $offModel) -and [string]::IsNullOrEmpty($errText)

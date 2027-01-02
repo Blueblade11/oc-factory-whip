@@ -1316,7 +1316,15 @@ try {
             $cdObj = $cdRaw | ConvertFrom-Json
             if ($cdObj.models) {
                 foreach ($p in $cdObj.models.PSObject.Properties) {
-                    $until = ConvertTo-UtcOrNull $p.Value.cool_off_until
+                    $entry = $p.Value
+                    $blocks = $true
+                    if ($entry -and $entry.PSObject.Properties['blocks_selection']) { $blocks = [bool]$entry.blocks_selection }
+                    if (-not $blocks) { continue }
+                    # Honour daily quota exhaustion entries (cool_off_until and/or
+                    # quota_reset_at); auto-expiry when the reset timestamp passes.
+                    $until = $null
+                    if ($entry -and $entry.PSObject.Properties['cool_off_until']) { $until = ConvertTo-UtcOrNull $entry.cool_off_until }
+                    if (-not $until -and $entry -and $entry.PSObject.Properties['quota_reset_at']) { $until = ConvertTo-UtcOrNull $entry.quota_reset_at }
                     if ($until -and $until -gt $utc) { $cooling[[string]$p.Name] = $until }
                 }
             }

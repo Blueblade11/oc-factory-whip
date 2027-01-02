@@ -522,6 +522,26 @@ try {
     Assert 'S10p Test-SyntaxGuardMojibake flags U+252C U+00BA as S12' ($sectionRes.Count -ge 1 -and $sectionRes[0].Rule -eq 'S12' -and $sectionRes[0].Text -eq 'mojibake-section-sign-box-superscript') "count=$($sectionRes.Count)"
     $sectionCleanRes = @(Test-SyntaxGuardMojibake -File $cleanSectionMd)
     Assert 'S10q Test-SyntaxGuardMojibake returns empty for proper section sign' ($sectionCleanRes.Count -eq 0) "count=$($sectionCleanRes.Count)"
+
+    # ------------------------------------------------------------------------
+    Write-Host 'S11. S13 raw Start-Process -ArgumentList rule (T1005/#973)'
+    $rawSp = Join-Path $work 'raw-start-process.ps1'
+    Write-Fixture $rawSp "Start-Process -FilePath 'pwsh' -ArgumentList @('-File', 'C:\A B\x.ps1')`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $rawSp)
+    Assert 'S11a raw Start-Process -ArgumentList fails S13' ($r.Code -eq 1) "exit=$($r.Code) out=$($r.Out)"
+    Assert 'S11b S13 failure identifies rule and helper' ($r.Out -match 'S13' -and $r.Out -match 'Start-QuotedProcess') "out=$($r.Out)"
+    $quotedSp = Join-Path $work 'quoted-start-process.ps1'
+    Write-Fixture $quotedSp "`$p = Start-QuotedProcess -FilePath 'pwsh' -ArgumentList @('-File', 'C:\A B\x.ps1')`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $quotedSp)
+    Assert 'S11c Start-QuotedProcess passes S13' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+    $helperSp = Join-Path $work 'process-quoting.ps1'
+    Write-Fixture $helperSp "function Start-QuotedProcess { param([string]`$FilePath, [string[]]`$ArgumentList) Start-Process -FilePath `$FilePath -ArgumentList 'x' }`n" -Bom
+    $helperRes = @(Test-SyntaxGuardStartProcessQuoting -File $helperSp)
+    Assert 'S11d helper file itself is exempt from S13' ($helperRes.Count -eq 0) "count=$($helperRes.Count)"
+    $plainSp = Join-Path $work 'plain-start-process.ps1'
+    Write-Fixture $plainSp "Start-Process 'https://example.invalid/'`n" -Bom
+    $r = Invoke-GuardCli $hostExe @('-File', $plainSp)
+    Assert 'S11e Start-Process without -ArgumentList still passes S13' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

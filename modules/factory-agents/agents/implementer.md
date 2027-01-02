@@ -22,3 +22,4 @@ Operating rules:
 5. No destructive operations (force git resets, deletes outside scope, process kills); never touch inference-server infrastructure or its config.
 6. Keep context lean: read only what the task needs; do not re-explore the whole project.
 7. Self-diff check before handoff: `git status --porcelain` + `git diff` in the worktree, confirm only in-scope files changed (stage only those), and record the check in your handoff report (`templates/task-brief.md`; harness README "Dispatch rules").
+8. Evidence-cited FAIL: any FAIL verdict you report (or that a reviewer raises against your work) MUST cite reproducible evidence — command, output, exit code, or concrete artifact line; no purely theoretical blocks. Gate/invariant/security/G1-G8 failures stay blocking regardless of routing; there is no review round cap.

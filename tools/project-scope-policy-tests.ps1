@@ -223,17 +223,22 @@ try {
             (-not $o18.Contains('REFUSAL')) -and ($o18 -match 'T001')) $o18
 
         # P19: engine self-root - the engine repo board refuses a non-factory caller
-        # registry-independently (caller override points at a TEMP dir). .harness/ is
-        # gitignored local state, so init the worktree board first if absent.
+        # registry-independently (caller override points at a TEMP dir). Hermetic
+        # (T1171): board state is isolated to a TEMP -StateRoot (never the repo's
+        # .harness mirror) and -AllowLinkedWorktree lets the probe run from a
+        # linked worktree; the board-isolation refusal still fires before any
+        # write. The assertion flattens the error formatter wrapping so it is
+        # independent of console width (T1160).
         $toolRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
-        if (-not (Test-Path -LiteralPath (Join-Path $toolRoot '.harness\tasks.json'))) {
-            & $exe -NoProfile -ExecutionPolicy Bypass -File $harness init -Project $toolRoot | Out-Null
+        $p19State = Join-Path $work 'engine-state'
+        if (-not (Test-Path -LiteralPath (Join-Path $p19State 'tasks.json'))) {
+            & $exe -NoProfile -ExecutionPolicy Bypass -File $harness init -Project $toolRoot -StateRoot $p19State -AllowLinkedWorktree | Out-Null
         }
-        $beforeTasks19 = [System.IO.File]::ReadAllText((Join-Path $toolRoot '.harness\tasks.json'))
+        $beforeTasks19 = [System.IO.File]::ReadAllText((Join-Path $p19State 'tasks.json'))
         $env:OPENCODE_FACTORY_CALLER = $unreg
         try {
             $o19 = ''
-            try { $o19 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $toolRoot -Title 'self-root probe' 2>&1 | Out-String }
+            try { $o19 = & $exe -NoProfile -ExecutionPolicy Bypass -File $harness add -Project $toolRoot -StateRoot $p19State -AllowLinkedWorktree -Title 'self-root probe' 2>&1 | Out-String }
             catch { $o19 = $_.Exception.Message }
         } finally { Remove-Item Env:\OPENCODE_FACTORY_CALLER -ErrorAction SilentlyContinue }
         # T1160 (#665): PowerShell's exception formatter wraps long messages
@@ -244,7 +249,7 @@ try {
         $o19Flat = (($o19 -split '\r?\n' | ForEach-Object { $_ -replace '^\s*\|?\s?', '' }) -join ' ') -replace '\s+', ' '
         Assert 'P19 engine self-root refuses non-factory caller (registry-independent)' (
             ($o19Flat -match 'BOARD ISOLATION REFUSAL') -and ($o19Flat -match 'engine repo board') -and
-            ([System.IO.File]::ReadAllText((Join-Path $toolRoot '.harness\tasks.json')) -eq $beforeTasks19)) $o19
+            ([System.IO.File]::ReadAllText((Join-Path $p19State 'tasks.json')) -eq $beforeTasks19)) $o19
 
         # P20: audit flags a registered non-factory workspace whose git origin points
         # at the factory repo (push-leak); the factory itself is never flagged

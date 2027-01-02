@@ -77,6 +77,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+$quotingHelper = Join-Path $PSScriptRoot 'process-quoting.ps1'
+. $quotingHelper
+
 $Root = ''
 $ChangedFiles = @()
 $ChangedFilesPath = ''
@@ -315,7 +319,7 @@ function Invoke-SuiteTimed {
     $code = 1
     $lines = @()
     try {
-        $proc = Start-Process -FilePath $Exe -ArgumentList $argLine -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $proc = Start-QuotedProcess -FilePath $Exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SuitePath) -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
         if ($TimeoutSec -gt 0) {
             if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
                 $timedOut = $true
@@ -666,6 +670,7 @@ if ($useParallel) {
     $results = @(
         $plan |
             ForEach-Object -Parallel {
+                . $using:quotingHelper
                 $code = 0
                 $timedOut = $false
                 $output = @()
@@ -676,7 +681,7 @@ if ($useParallel) {
                     $outFile = [System.IO.Path]::GetTempFileName()
                     $errFile = [System.IO.Path]::GetTempFileName()
                     try {
-                        $proc = Start-Process -FilePath $using:hostExe -ArgumentList $_.ArgLine -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+                        $proc = Start-QuotedProcess -FilePath $using:hostExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $_.Path) -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
                         if (-not $proc.WaitForExit($using:suiteTimeoutSec * 1000)) {
                             $timedOut = $true
                             try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }

@@ -35,6 +35,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $repoRoot 'tools\process-quoting.ps1')
 $stubScript = Join-Path $PSScriptRoot 'openai-stub.ps1'
 $bootstrapModule = Join-Path (Join-Path $repoRoot 'modules\factory-tools\tools') 'bootstrap.ps1'
 $renderModule = Join-Path (Join-Path $repoRoot 'modules\factory-tools\tools') 'profile-render.ps1'
@@ -202,9 +204,10 @@ try {
 
     # =======================================================================
     Write-Host '=== B. provider-neutral OpenAI-compatible HTTP stub ==='
-    $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProviderId "stub-openai" -ModelId "stub-chat" -ExpectedToken "{1}" -ReadyPath "{2}" -StopPath "{3}" -RequestLogPath "{4}"' -f `
-        $stubScript, $stubToken, $readyPath, $stopPath, $requestLog
-    $stubProc = Start-Process -FilePath $hostExe -ArgumentList $argLine -PassThru -WindowStyle Hidden `
+    $stubArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stubScript,
+        '-ProviderId', 'stub-openai', '-ModelId', 'stub-chat', '-ExpectedToken', $stubToken,
+        '-ReadyPath', $readyPath, '-StopPath', $stopPath, '-RequestLogPath', $requestLog)
+    $stubProc = Start-QuotedProcess -FilePath $hostExe -ArgumentList $stubArgs -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stubStdout -RedirectStandardError $stubStderr
     $deadline = (Get-Date).AddSeconds(12)
     while (-not (Test-Path -LiteralPath $readyPath) -and (Get-Date) -lt $deadline -and -not $stubProc.HasExited) {

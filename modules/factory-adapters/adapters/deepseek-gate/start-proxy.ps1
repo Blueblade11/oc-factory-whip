@@ -27,6 +27,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+$pqPath = $null
+$pqDir = $PSScriptRoot
+for ($i = 0; $i -lt 8 -and $pqDir; $i++) {
+    foreach ($cand in @((Join-Path $pqDir 'process-quoting.ps1'), (Join-Path $pqDir 'tools\process-quoting.ps1'))) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { $pqPath = $cand; break }
+    }
+    if ($pqPath) { break }
+    $pqDir = Split-Path -Parent $pqDir
+}
+if (-not $pqPath) { throw 'T1005: shared helper process-quoting.ps1 not found' }
+. $pqPath
 
 $GateDir = $PSScriptRoot
 if (-not $GateDir) { $GateDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -150,8 +162,7 @@ if (-not (Test-Path -LiteralPath $PythonExe)) {
 if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 }
-$argLine = '"{0}" --config "{1}"' -f $ProxyPy, $ConfigPath
-$proc = Start-Process -FilePath $PythonExe -ArgumentList $argLine -PassThru -WindowStyle Hidden
+$proc = Start-QuotedProcess -FilePath $PythonExe -ArgumentList @($ProxyPy, '--config', $ConfigPath) -PassThru -WindowStyle Hidden
 if (-not $proc) { Fail "Start-Process returned no process object" }
 [System.IO.File]::WriteAllText($PidFile, [string]$proc.Id)
 

@@ -226,6 +226,63 @@ try {
     Assert 'K2 help output is the engine usage banner' ($newOut -match 'task board engine')
     Assert 'K3 old and module paths produce identical output' ($oldOut -eq $newOut)
 
+    # K4 (T1199/#1139): unknown verb exits non-zero on BOTH paths, identical code.
+    $kProj = Join-Path $work 'k-proj'
+    New-Item -ItemType Directory -Force -Path $kProj | Out-Null
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessOld 'k4-no-such-verb' -Project $kProj 2>&1 | Out-String
+    $oldBad = $LASTEXITCODE
+    $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule 'k4-no-such-verb' -Project $kProj 2>&1 | Out-String
+    $newBad = $LASTEXITCODE
+    Assert 'K4 unknown verb exits non-zero identically on both paths' ($oldBad -eq $newBad -and $oldBad -ne 0) "old=$oldBad new=$newBad"
+
+    # K5 (T1199/#1139): a verify through the old shim still exits 0 and records the
+    # task locally Verified even with a mock -GhExe that exits 1 on optional gh reads.
+    $kMockGh = Join-Path $work 'mock-gh-k5.ps1'
+    Set-Content -LiteralPath $kMockGh -Encoding ASCII -Value @(
+        '# TEST FIXTURE - mock gh for module-layout-tests K5.',
+        '# Every invocation exits 1: optional gh reads must never leak an exit code.',
+        'exit 1'
+    )
+    # Hermetic agent-budget + gate verdict + session identity so claim/verify do
+    # not consult the host's live budget/lease/CI env state (restored below).
+    # Explicit -SessionID is passed on every mutating verb: on a clean CI runner
+    # OPENCODE_SESSION_ID is unset and the owner-lease guard fails closed.
+    $k5Session = 'module-layout-k5-fixture'
+    $k5PrevBudgetPath = $env:AGENT_BUDGET_STATE_PATH
+    $k5PrevGateFixture = $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
+    $k5PrevSessionId = $env:OPENCODE_SESSION_ID
+    $k5PrevGhAuthoritative = $env:HARNESS_GH_AUTHORITATIVE
+    $env:AGENT_BUDGET_STATE_PATH = Join-Path $work 'k5-agent-budget.json'
+    Set-Content -LiteralPath $env:AGENT_BUDGET_STATE_PATH -Encoding ASCII -Value '{ "version":1, "maxTotal":1000, "maxChildrenPerParent":2, "slots":[] }'
+    $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = Join-Path $work 'k5-agent-budget-gate.json'
+    Set-Content -LiteralPath $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE -Encoding ASCII -Value '{ "verdict":"GO", "reason":"hermetic module-layout K5 fixture" }'
+    Remove-Item Env:\OPENCODE_SESSION_ID -ErrorAction SilentlyContinue
+    Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue
+    try {
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule init -Project $kProj 2>&1 | Out-String
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule add -Title 'k5 verify task' -Verify '1' -SessionID $k5Session -Project $kProj 2>&1 | Out-String
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule claim -Id T001 -Agent implementer -SessionID $k5Session -Project $kProj 2>&1 | Out-String
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule start -Id T001 -SessionID $k5Session -Project $kProj 2>&1 | Out-String
+        $null = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessModule impl-done -Id T001 -Files 'a.txt' -Tests 'suite green' -SessionID $k5Session -Project $kProj 2>&1 | Out-String
+        $k5Out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $harnessOld verify -Id T001 -Stage 1 -Result pass -By external-verifier -SessionID $k5Session -GhExe $kMockGh -Project $kProj 2>&1 | Out-String
+        $k5Code = $LASTEXITCODE
+    } finally {
+        $env:AGENT_BUDGET_STATE_PATH = $k5PrevBudgetPath
+        $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE = $k5PrevGateFixture
+        if ($null -eq $k5PrevSessionId) { Remove-Item Env:\OPENCODE_SESSION_ID -ErrorAction SilentlyContinue }
+        else { $env:OPENCODE_SESSION_ID = $k5PrevSessionId }
+        if ($null -eq $k5PrevGhAuthoritative) { Remove-Item Env:\HARNESS_GH_AUTHORITATIVE -ErrorAction SilentlyContinue }
+        else { $env:HARNESS_GH_AUTHORITATIVE = $k5PrevGhAuthoritative }
+    }
+    $k5State = $null
+    $k5Status = ''
+    if (Test-Path -LiteralPath (Join-Path $kProj '.harness\tasks.json')) {
+        $k5State = Get-Content -LiteralPath (Join-Path $kProj '.harness\tasks.json') -Raw | ConvertFrom-Json
+        $k5Status = [string](@($k5State.tasks | Where-Object { $_.id -eq 'T001' })[0].status)
+    }
+    Assert 'K5 verify via shim exits 0 despite failing mock gh' ($k5Code -eq 0) "exit=$k5Code out=$($k5Out.Trim())"
+    Assert 'K5 task locally Verified after shim verify' ($k5Status -eq 'Verified') "status=$k5Status"
+
     # ========================================================================
     Write-Host 'L. bootstrap -DryRun is side-effect free (temp LiveDir)'
     $ocResolved = Get-Command opencode -ErrorAction SilentlyContinue

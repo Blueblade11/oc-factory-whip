@@ -25,6 +25,14 @@ if (-not $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) {
     @{ verdict = 'GO'; reason = 'hermetic test fixture (T503)' } | ConvertTo-Json | Set-Content $env:AGENT_BUDGET_GATE_VERDICT_FIXTURE
 }
 $script:Harness = Join-Path $PSScriptRoot 'harness.ps1'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+$script:ProcessQuotingHelper = $null
+foreach ($pq in @(
+    (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'tools\process-quoting.ps1'),
+    (Join-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent) 'tools\process-quoting.ps1')
+)) { if ($pq -and (Test-Path -LiteralPath $pq -PathType Leaf)) { $script:ProcessQuotingHelper = $pq; break } }
+if (-not $script:ProcessQuotingHelper) { throw 'T1005: shared helper process-quoting.ps1 not found (tools/process-quoting.ps1)' }
+. $script:ProcessQuotingHelper
 $script:Pass = 0
 $script:Fail = 0
 $script:Failures = @()
@@ -157,9 +165,7 @@ function Invoke-HFile {
     $errF = Join-Path $script:TmpRoot "hfile-$n.err"
     $exe = (Get-Process -Id $PID).Path
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness) + $Cmd + @('-Project', $Proj)
-    # PS 5.1 joins ArgumentList without quoting space-bearing tokens: quote them.
-    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath $exe -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     [pscustomobject]@{
         Exit = $proc.ExitCode
         Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })
@@ -418,7 +424,7 @@ for ($s = 1; $s -le 6; $s++) { Run-H $p @('verify', '-Id', 'T005', '-Stage', "$s
 Run-H $p @('complete', '-Id', 'T005')
 
 # A: claimed with a DEAD worker pid -> conclusively abandoned -> requeued
-$dead = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 30' -PassThru -WindowStyle Hidden
+$dead = Start-QuotedProcess -FilePath pwsh -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 30') -PassThru -WindowStyle Hidden
 $deadPid = $dead.Id; $dead.Kill(); $dead.WaitForExit()
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$deadPid")
 Run-H $p @('start', '-Id', 'T001')
@@ -431,7 +437,7 @@ if (($journal | Where-Object { $_ -like '*"cmd":"reap"*' -and $_ -like '*T001*' 
 else { $script:Fail++; $script:Failures += 'T-11c'; Write-Host 'FAIL  T-11c journal' }
 
 # B: claimed with a LIVE worker pid -> held, never touched
-$live = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -PassThru -WindowStyle Hidden
+$live = Start-QuotedProcess -FilePath pwsh -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 120') -PassThru -WindowStyle Hidden
 try {
     Run-H $p @('claim', '-Id', 'T002', '-Agent', 'implementer', '-WorkerPid', "$($live.Id)")
     $out = & $script:Harness reap -Project $p 2>&1 | Out-String
@@ -498,7 +504,7 @@ else { $script:Fail++; $script:Failures += 'T-13c'; Write-Host "FAIL  T-13c - $o
 $listenerOut = Join-Path $env:TEMP "listener-$([Guid]::NewGuid().ToString('N').Substring(0,6)).txt"
 $listenerErr = Join-Path $env:TEMP "listener-err-$([Guid]::NewGuid().ToString('N').Substring(0,6)).txt"
 $listenerCmd = "`$l=[System.Net.HttpListener]::new();`$l.Prefixes.Add('http://localhost:$closedPort/');`$l.Start();while(`$l.IsListening){`$c=`$l.GetContext();`$c.Response.StatusCode=401;`$c.Response.Close()}"
-$listener = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', $listenerCmd -PassThru -WindowStyle Hidden -RedirectStandardOutput $listenerOut -RedirectStandardError $listenerErr
+$listener = Start-QuotedProcess -FilePath pwsh -ArgumentList @('-NoProfile', '-Command', $listenerCmd) -PassThru -WindowStyle Hidden -RedirectStandardOutput $listenerOut -RedirectStandardError $listenerErr
 $upPort = $closedPort
 try {
     $p = New-TestProject 'proj-health-up'
@@ -553,7 +559,7 @@ if (($ids -contains 'T002') -and (($ids -contains 'T003') -or ($ids -contains 'T
 else { $script:Fail++; $script:Failures += 'T-14b'; Write-Host "FAIL  T-14b - $($ids -join ',')" }
 
 # worker crash: T005 claimed with dead pid, then reaped
-$dead2 = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 30' -PassThru -WindowStyle Hidden
+$dead2 = Start-QuotedProcess -FilePath pwsh -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 30') -PassThru -WindowStyle Hidden
 $dead2Pid = $dead2.Id; $dead2.Kill(); $dead2.WaitForExit()
 Run-H $p @('claim', '-Id', 'T005', '-Agent', 'implementer', '-WorkerPid', "$dead2Pid")
 Run-H $p @('start', '-Id', 'T005')
@@ -584,7 +590,7 @@ Run-H $p @('add', '-Title', 'reuse B', '-Files', 'b.txt')   # T002
 Run-H $p @('add', '-Title', 'reuse C', '-Files', 'c.txt')   # T003
 Run-H $p @('add', '-Title', 'reuse D', '-Files', 'd.txt')   # T004
 
-$sleeper = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -PassThru -WindowStyle Hidden
+$sleeper = Start-QuotedProcess -FilePath pwsh -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 120') -PassThru -WindowStyle Hidden
 try {
     # A: live pid, identity auto-recorded -> held (identity verified)
     Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
@@ -692,10 +698,8 @@ $outA = Join-Path $script:TmpRoot 'raceA.out'; $errA = Join-Path $script:TmpRoot
 $outB = Join-Path $script:TmpRoot 'raceB.out'; $errB = Join-Path $script:TmpRoot 'raceB.err'
 # Quote path-bearing args: Start-Process joins the array without quoting, so a
 # worktree path containing spaces would split the script path.
-$quotedHarness = '"' + $script:Harness + '"'
-$quotedProject = '"' + $p + '"'
-$procA = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
-$procB = Start-Process -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $quotedHarness, 'claim', '-Project', $quotedProject, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
+$procA = Start-QuotedProcess -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implA') -NoNewWindow -PassThru -RedirectStandardOutput $outA -RedirectStandardError $errA
+$procB = Start-QuotedProcess -FilePath $hostPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'claim', '-Project', $p, '-Id', 'T001', '-Agent', 'implB') -NoNewWindow -PassThru -RedirectStandardOutput $outB -RedirectStandardError $errB
 $procA.WaitForExit(); $procB.WaitForExit()
 # Judge by output content (PS 5.1 ExitCode reads are unreliable after -PassThru):
 # exactly one child may print the success line; the other must be refused.
@@ -733,6 +737,14 @@ Run-H $p @('init')
 $null = & $script:Harness 'bogus-command' -Project $p 2>&1
 if ($LASTEXITCODE -ne 0) { $script:Pass++; Write-Host 'PASS  T-17c unknown command exit code non-zero' }
 else { $script:Fail++; $script:Failures += 'T-17c'; Write-Host "FAIL  T-17c - exit=$LASTEXITCODE" }
+
+# T1199 (#1139): a successful verb ends with exit code 0 even when the caller's
+# last native exit code was non-zero (the engine must not leak it). Set
+# $global:LASTEXITCODE = 7 right before an in-process successful invocation.
+$global:LASTEXITCODE = 7
+$null = & $script:Harness 'list' -Project $p 2>&1
+if ($LASTEXITCODE -eq 0) { $script:Pass++; Write-Host 'PASS  T-17c2 success path ends with LASTEXITCODE 0 (T1199/#1139)' }
+else { $script:Fail++; $script:Failures += 'T-17c2'; Write-Host "FAIL  T-17c2 - exit=$LASTEXITCODE" }
 
 # d: stale orphan tmp files GC'd; fresh tmp untouched (F1)
 $tmpOld = Join-Path $p '.harness\tasks.json.tmp-orphan'
@@ -1565,7 +1577,7 @@ Run-H $p @('add', '-Title', 'worker C', '-Files', 'c.txt')   # T003
 Run-H $p @('add', '-Title', 'worker D', '-Files', 'd.txt')   # T004
 $statePath = Join-Path $p '.harness\tasks.json'
 # Dummy long-lived worker of THIS suite's edition; exits on its own after 25s.
-$sleeper = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25' -PassThru -WindowStyle Hidden
+$sleeper = Start-QuotedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep 25') -PassThru -WindowStyle Hidden
 try {
     # a: block refused while the worker is alive; the task stays Assigned.
     Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer', '-WorkerPid', "$($sleeper.Id)")
@@ -1629,8 +1641,7 @@ function Run-Tool {
     $errF = Join-Path $script:TmpRoot "tool-$n.err"
     $exe = (Get-Process -Id $PID).Path
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tool) + $ToolArgs
-    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath $exe -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     [pscustomobject]@{
         Exit = $proc.ExitCode
         Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })
@@ -2495,9 +2506,7 @@ Remove-Item -LiteralPath $readyPathT1 -Force -ErrorAction SilentlyContinue
 $jrnCountT1 = @(Get-Content $jrnPathT1).Count
 # Hold longer than the injected timeout (1s) but short overall; 5s gives margin.
 $holderArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs1, '-LockPath', $lockPathT1, '-HoldSec', '5', '-ReadyPath', $readyPathT1)
-# Quote for PS 5.1 ArgumentList joining (matches Invoke-HFile pattern).
-$holderArgList = @($holderArgs | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-$holder = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList -NoNewWindow -PassThru
+$holder = Start-QuotedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgs -NoNewWindow -PassThru
 $prevLockTimeout = $env:HARNESS_STATE_LOCK_TIMEOUT_SEC
 try {
     # #697: bounded poll for holder lock acquisition (cap ~15s) instead of fixed sleep.
@@ -3608,8 +3617,7 @@ foreach ($r in $t1125Run) {
         '-Harness', $script:Harness, '-Project', $r.Project, '-GpPath', $r.Gp,
         '-BudgetPath', $r.Budget, '-ReadyPath', $r.Ready, '-GoPath', $r.Go,
         '-OutcomePath', $r.Outcome)
-    $al = @($a | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $r.Proc = Start-Process -FilePath $t1125Exe -ArgumentList $al -NoNewWindow -PassThru
+    $r.Proc = Start-QuotedProcess -FilePath $t1125Exe -ArgumentList $a -NoNewWindow -PassThru
     $t1125Procs += $r
 }
 # release both children once each reports ready (or died)
@@ -6205,8 +6213,7 @@ $release563 = Join-Path $script:TmpRoot 't563-holder.release'
 Remove-Item -LiteralPath $ready563, $release563 -Force -ErrorAction SilentlyContinue
 $holderArgs563 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderPs563,
     '-LockPath', (Join-Path $rootA 'state.lock'), '-ReadyPath', $ready563, '-ReleasePath', $release563)
-$holderArgList563 = @($holderArgs563 | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-$holder563Proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgList563 -NoNewWindow -PassThru
+$holder563Proc = Start-QuotedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $holderArgs563 -NoNewWindow -PassThru
 try {
     $acq563 = $false
     $dead563 = (Get-Date).AddSeconds(15)
@@ -6266,11 +6273,9 @@ $null = Invoke-HFile $p563c @('init', '-StateRoot', $rootC)
 $null = Invoke-HFile $p563c @('init', '-StateRoot', $rootD)
 $argsC = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent A', '-Project', $p563c, '-StateRoot', $rootC)
 $argsD = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Harness, 'add', '-Title', 'concurrent B', '-Project', $p563c, '-StateRoot', $rootD)
-$argListC = @($argsC | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-$argListD = @($argsD | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
 $exe563 = (Get-Process -Id $PID).Path
-$procC = Start-Process -FilePath $exe563 -ArgumentList $argListC -NoNewWindow -PassThru -Wait
-$procD = Start-Process -FilePath $exe563 -ArgumentList $argListD -NoNewWindow -PassThru -Wait
+$procC = Start-QuotedProcess -FilePath $exe563 -ArgumentList $argsC -NoNewWindow -PassThru -Wait
+$procD = Start-QuotedProcess -FilePath $exe563 -ArgumentList $argsD -NoNewWindow -PassThru -Wait
 $stateC = Read-StateJson (Join-Path $rootC 'tasks.json')
 $stateD = Read-StateJson (Join-Path $rootD 'tasks.json')
 if ($procC.ExitCode -eq 0 -and $procD.ExitCode -eq 0 -and $stateC -and $stateD -and

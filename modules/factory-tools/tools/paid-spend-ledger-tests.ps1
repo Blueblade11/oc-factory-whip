@@ -1,6 +1,8 @@
 ﻿[CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 # T1105 (#1080): deterministic $5/day paid-model spend cap (owner decision D-251).
 # Hermetic tests: UTC-day ledger (rollover, per-provider attribution,
 # concurrency, exceed -> paid refused + free/local fallback with recorded
@@ -123,8 +125,8 @@ $logs = @()
 for ($i = 0; $i -lt 8; $i++) {
     $log = Join-Path $work "conc-$i.log"
     $logs += $log
-    $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$guardScript`" -Mode record -Model `"commandcode/deepseek/deepseek-v4.1-flash`" -RecordCostUsd 0.25 -LedgerPath `"$ledgerConc`" -NowMs $day1 -PolicyPath `"$policyPath`" -Json"
-    $procs += Start-Process -FilePath $hostExe -ArgumentList $argLine -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError ($log + '.err')
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-Mode','record','-Model','commandcode/deepseek/deepseek-v4.1-flash','-RecordCostUsd','0.25','-LedgerPath',$ledgerConc,'-NowMs',[string]$day1,'-PolicyPath',$policyPath,'-Json')
+    $procs += Start-QuotedProcess -FilePath $hostExe -ArgumentList $argList -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError ($log + '.err')
 }
 foreach ($p in $procs) { $p.WaitForExit(30000) | Out-Null }
 $r = Invoke-Guard @('-Mode','report','-LedgerPath',$ledgerConc,'-NowMs',[string]$day1,'-PolicyPath',$policyPath,'-DbPath',$missingDb,'-Json')

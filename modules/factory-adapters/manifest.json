@@ -54,7 +54,7 @@
     {
       "src": "adapters/deepseek-gate/start-proxy.ps1",
       "dest": "factory/adapters/deepseek-gate/start-proxy.ps1",
-      "sha256": "E155E9CD2FE110D777D75ED55E26920868B92059166AD4E1CC61FCF95E80CC28"
+      "sha256": "353CE7DD8C6F6574F51D3A6DF39B0B7BB7B49AEE6AD5723AC483D6D1940690F7"
     },
     {
       "src": "adapters/deepseek-gate/stop-proxy.ps1",
@@ -109,7 +109,7 @@
     {
       "src": "adapters/llama-swap/start-llama-swap.ps1",
       "dest": "factory/adapters/llama-swap/start-llama-swap.ps1",
-      "sha256": "DFFA9EE76DF17F4BC4489EE057257A65FF47EA0966FD75A21E8B403E9211FF6D"
+      "sha256": "0A57CDFC0C5B2D57BF5531F3D0A276D968D393D4DCDBC82D441D3EDBDE5C2736"
     },
     {
       "src": "adapters/llama-swap/stop-llama-swap.ps1",

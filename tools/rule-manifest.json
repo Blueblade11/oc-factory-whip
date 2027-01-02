@@ -1,0 +1,482 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "no-force-push",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Never use git push --force on shared branches.",
+      "class": "mechanical",
+      "check": "tools/zero-token-preflight-guard.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "force push detected",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "no-destructive-reset",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Do not run destructive git resets.",
+      "class": "mechanical",
+      "check": "tools/zero-token-preflight-guard.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "destructive reset detected",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "commit-message-format",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Commit messages include issue number.",
+      "class": "mechanical",
+      "check": "tools/agents-invariant-lint.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "commit message missing issue",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "agents-hard-invariant-1",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Hard invariants in AGENTS.md must hold.",
+      "class": "mechanical",
+      "check": "tools/agents-invariant-lint.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "invariant violated",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "token-efficiency",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Keep context lean; avoid redundant reads.",
+      "class": "judgement"
+    },
+    {
+      "id": "md-token-check",
+      "source": "C:\\Users\\Blu\\.config\\opencode\\AGENTS.md",
+      "text": "Markdown files must pass token check.",
+      "class": "mechanical",
+      "check": "tools/rules-token-audit.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "token audit failed",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "harness-rules-loaded",
+      "source": "skills/harness-rules/SKILL.md",
+      "text": "Load harness rules on trigger events.",
+      "class": "judgement"
+    },
+    {
+      "id": "verify-work-evidence",
+      "source": "skills/verify-work/SKILL.md",
+      "text": "Verify work with execution evidence.",
+      "class": "judgement"
+    },
+    {
+      "id": "human-auth-gate",
+      "source": "skills/human-auth/SKILL.md",
+      "text": "Authorization gate for sensitive operations.",
+      "class": "judgement"
+    },
+    {
+      "id": "workflow-dispatch",
+      "source": "docs/workflow/dispatch.md",
+      "text": "Dispatch follows gate rules.",
+      "class": "mechanical",
+      "check": "tools/dispatch-gate.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "dispatch gate failed",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "scope-config",
+      "source": "docs/workflow/scope.md",
+      "text": "Scope config must be valid.",
+      "class": "mechanical",
+      "check": "tools/scope-config-audit.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "scope config invalid",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    },
+    {
+      "id": "zero-token-preflight",
+      "source": "docs/workflow/zero-token.md",
+      "text": "Zero-token preflight must pass.",
+      "class": "mechanical",
+      "check": "tools/zero-token-preflight-guard.ps1",
+      "pass_condition": "exit code 0",
+      "failure_message": "preflight failed",
+      "exit_codes": {
+        "0": "pass",
+        "1": "fail"
+      }
+    }
+  ],
+  "gate_exit_codes": {
+    "tools/worktree-guard.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/defender-forbidden-op-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-exempt.ps1": {
+      "2": "fail"
+    },
+    "tools/deny-path-commit-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pwsh-command-nesting-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pr-base-update-guard-tests.ps1": {
+      "2": "fail",
+      "3": "fail",
+      "6": "fail",
+      "5": "fail",
+      "7": "fail",
+      "9": "fail",
+      "0": "pass",
+      "4": "fail",
+      "1": "fail"
+    },
+    "tools/defender-forbidden-op-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-fast.ps1": {
+      "0": "pass",
+      "2": "fail"
+    },
+    "tools/docs-linter-tests.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/anti-cheat-lint-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/zero-token-preflight-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/root-module-drift-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/rule-manifest-lint.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pdg-backfill-audit-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-monitor.ps1": {
+      "0": "pass"
+    },
+    "tools/docs-linter.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/scope-config-audit.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/swarm-idle-guard-tests.ps1": {
+      "3": "fail",
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/issue-target-guard.ps1": {
+      "0": "pass",
+      "2": "fail"
+    },
+    "tools/anti-cheat-lint.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/image-attachment-guard-tests.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/opencode-d224-autoswap-plugin-drift-guard.ps1": {
+      "2": "fail"
+    },
+    "tools/duplicate-dispatch-guard-tests.ps1": {
+      "2": "fail",
+      "64": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/git-hygiene-audit.ps1": {
+      "0": "pass"
+    },
+    "tools/opencode-d224-autoswap-plugin-drift-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-watch.ps1": {
+      "3": "fail",
+      "2": "fail",
+      "0": "pass"
+    },
+    "tools/project-policy-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/task-complete-guard.ps1": {
+      "0": "pass",
+      "2": "fail"
+    },
+    "tools/decision-citation-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/worker-model-audit.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/model-drift-guard.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/ps1-bom-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/root-module-drift-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pwsh-command-nesting-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/min-tests-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/rules-token-audit-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate.ps1": {
+      "3": "fail",
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/model-drift-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/config-edit-guard.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/dispatch-gate-tests.ps1": {
+      "3": "fail",
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-monitor-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/duplicate-dispatch-guard.ps1": {
+      "0": "pass",
+      "2": "fail"
+    },
+    "tools/config-edit-guard-tests.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/project-policy-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/context-budget-lint.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/min-tests-guard.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pdg-backfill-audit.ps1": {
+      "0": "pass"
+    },
+    "tools/worktree-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/advisory-action-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/decision-citation-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/ps1-bom-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/agents-invariant-lint.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/advisory-action-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/paid-routing-guard.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/zero-token-preflight-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/image-attachment-guard.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/deny-path-commit-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/context-budget-lint-tests.ps1": {
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/agents-invariant-lint-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/basalt-residency-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/swarm-idle-guard.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/rules-token-audit.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/syntax-guard.ps1": {
+      "0": "pass"
+    },
+    "tools/syntax-guard-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/git-hygiene-audit-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/pr-base-update-guard.ps1": {
+      "4": "fail",
+      "6": "fail"
+    },
+    "tools/rule-manifest-lint-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/dispatch-gate-owner-tests.ps1": {
+      "2": "fail",
+      "0": "pass",
+      "1": "fail"
+    },
+    "tools/skill-rule-effect-audit-tests.ps1": {
+      "1": "fail",
+      "0": "pass"
+    },
+    "tools/lint-audit-findings-to-issues-tests.ps1": {
+      "1": "fail",
+      "0": "pass"
+    },
+    "tools/lint-audit-findings-to-issues.ps1": {
+      "1": "fail",
+      "0": "pass"
+    },
+    "tools/skill-rule-effect-audit.ps1": {
+      "0": "pass",
+      "2": "invalid-input/guardrail",
+      "1": "candidate"
+    },
+    "tools/check-global-config-guard-wiring-tests.ps1": {
+      "0": "pass",
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/global-config-tamper-guard-tests.ps1": {
+      "0": "pass",
+      "1": "fail",
+      "2": "fail"
+    },
+    "tools/global-config-tamper-guard.ps1": {
+      "0": "pass",
+      "1": "fail",
+      "2": "fail"
+    }
+  },
+  "gate_script_count": 75
+}
+

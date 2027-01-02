@@ -32,6 +32,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $target = Join-Path $scriptDir 'merge-serialize.ps1'
 if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
@@ -193,8 +195,7 @@ function Invoke-MergeSerialize {
     $outF = Join-Path $work ("out-{0}.txt" -f $n)
     $errF = Join-Path $work ("err-{0}.txt" -f $n)
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $target, '-Repo', 'Blueblade11/oc-factory-whip', '-GhExe', $mockGh) + $ExtraArgs
-    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath $hostExe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath $hostExe -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     return [pscustomobject]@{
         Exit = $proc.ExitCode
         Out  = $(if (Test-Path -LiteralPath $outF) { [string](Get-Content -LiteralPath $outF -Raw) } else { '' })
