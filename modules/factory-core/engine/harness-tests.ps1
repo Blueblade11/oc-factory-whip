@@ -7727,6 +7727,47 @@ $stRb = Read-StateJson $statePath458
 $t1rb = $stRb.tasks | Where-Object { $_.id -eq 'T001' }
 Assert-True 'T458k journal rebuild treats compact as journal-only and restores the FULL record' ($r458rb.Exit -eq 0 -and $t1rb.status -eq 'Completed' -and (-not $t1rb.archived) -and (@($t1rb.files) -contains 'f1.txt') -and (@($t1rb.verification).Count -eq 6)) "exit=$($r458rb.Exit) err=$($r458rb.Err.Trim()) arch=$($t1rb.archived) files=$(@($t1rb.files) -join ',') verif=$(@($t1rb.verification).Count)"
 
+# ---------------------------------------------------------------- T1231 (issue #1360): compact victim ranking + archive tmp cleanup
+# (1) Victims rank by COMPLETION TIME, not board/id order: completing T003, T001,
+# T002 (out of id order) then `compact -Keep 1` must keep T002 (completed LAST)
+# full and archive T003+T001 oldest-completed-first. (2) The archive temp write is
+# crash-safe: a compact run leaves no .tmp-<pid> behind, a stale
+# tasks-archive.json.tmp-* orphan is GC'd by the next command, and a fresh one
+# (live writer) is untouched.
+$p1231 = New-TestProject 'proj-t1231-compact-rank'
+Run-H $p1231 @('init')
+for ($i = 1; $i -le 3; $i++) { Run-H $p1231 @('add', '-Title', "t$i", '-Files', "f$i.txt") }
+foreach ($id in @('T003', 'T001', 'T002')) {   # completed out of id order
+    Run-H $p1231 @('claim', '-Id', $id, '-Agent', 'implementer')
+    Run-H $p1231 @('start', '-Id', $id)
+    Run-H $p1231 @('impl-done', '-Id', $id, '-Files', 'x.txt', '-Tests', 'ok')
+    for ($s = 1; $s -le 6; $s++) { Run-H $p1231 @('verify', '-Id', $id, '-Stage', "$s", '-Result', 'pass', '-By', 'external-verifier') }
+    Run-H $p1231 @('complete', '-Id', $id, '-Note', 'done')
+}
+Run-H $p1231 @('compact', '-Keep', '1')
+$st1231 = Read-StateJson (Join-Path $p1231 '.harness\tasks.json')
+$t1231Keep = $st1231.tasks | Where-Object { $_.id -eq 'T002' }   # completed LAST
+$t1231T3 = $st1231.tasks | Where-Object { $_.id -eq 'T003' }     # completed FIRST
+$t1231T1 = $st1231.tasks | Where-Object { $_.id -eq 'T001' }
+Assert-True 'T1231a compact keeps the most-recently-COMPLETED record (not board order)' ((-not $t1231Keep.archived) -and $t1231Keep.status -eq 'Completed') "t2arch=$($t1231Keep.archived) t2=$($t1231Keep.status)"
+Assert-True 'T1231b earlier-completed records archived even when id order disagrees' ($t1231T3.archived -eq $true -and $t1231T1.archived -eq $true) "t3arch=$($t1231T3.archived) t1arch=$($t1231T1.archived)"
+$arch1231 = @(Get-Content (Join-Path $p1231 '.harness\tasks-archive.json') -Raw | ConvertFrom-Json)
+Assert-True 'T1231c archive stores oldest-completed first' ($arch1231.Count -eq 2 -and $arch1231[0].id -eq 'T003' -and $arch1231[1].id -eq 'T001') "ids=$(@($arch1231 | ForEach-Object { $_.id }) -join ',')"
+$noTmp1231 = @(Get-ChildItem (Join-Path $p1231 '.harness') -Filter 'tasks-archive.json.tmp-*' -ErrorAction SilentlyContinue)
+Assert-True 'T1231d compact leaves no tasks-archive.json.tmp-* behind' ($noTmp1231.Count -eq 0) "tmp=$(@($noTmp1231 | ForEach-Object { $_.Name }) -join ',')"
+
+# e/f: stale archive tmp orphan GC'd by the next command; fresh one untouched (F1 extension)
+$p1231g = New-TestProject 'proj-t1231-arch-tmp'
+Run-H $p1231g @('init')
+$archTmpOld = Join-Path $p1231g '.harness\tasks-archive.json.tmp-orphan'
+$archTmpFresh = Join-Path $p1231g '.harness\tasks-archive.json.tmp-live-writer'
+Set-Content -Path $archTmpOld -Value 'x'
+Set-Content -Path $archTmpFresh -Value 'y'
+(Get-Item $archTmpOld).LastWriteTime = (Get-Date).AddHours(-2)
+Run-H $p1231g @('list')
+Assert-True "T1231e stale tasks-archive.json.tmp-* orphan GC'd" (-not (Test-Path $archTmpOld)) 'tmp still present'
+Assert-True 'T1231f fresh tasks-archive.json.tmp-* untouched (live writer)' (Test-Path $archTmpFresh) 'fresh tmp removed'
+
 Write-Host "Results: $($script:Pass) passed, $($script:Fail) failed"
 if ($script:Failures.Count) { Write-Host "Failed: $($script:Failures -join ', ')"; exit 1 }
 exit 0
