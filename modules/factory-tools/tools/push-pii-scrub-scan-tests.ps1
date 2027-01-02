@@ -176,9 +176,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks\pre-push') -Destination (Join-Path $root '.githooks\pre-push') -Force
         New-Item -ItemType Directory -Force -Path (Join-Path $root 'tools') | Out-Null
         Copy-Item -LiteralPath (Join-Path $repoRoot 'tools\push-pii-scrub-scan.ps1') -Destination (Join-Path $root 'tools\push-pii-scrub-scan.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'tools\publish-leak-guard.ps1') -Destination (Join-Path $root 'tools\publish-leak-guard.ps1') -Force
         $modTools = Join-Path $root 'modules\factory-tools\tools'
         New-Item -ItemType Directory -Force -Path $modTools | Out-Null
         Copy-Item -LiteralPath (Join-Path $repoRoot 'modules\factory-tools\tools\push-pii-scrub-scan.ps1') -Destination (Join-Path $modTools 'push-pii-scrub-scan.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'modules\factory-tools\tools\publish-leak-guard.ps1') -Destination (Join-Path $modTools 'publish-leak-guard.ps1') -Force
         $null = & git -C $root remote add origin $remote
         return [pscustomobject]@{ Root = $root; Remote = $remote }
     }

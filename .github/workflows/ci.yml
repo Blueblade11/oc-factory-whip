@@ -111,6 +111,31 @@ jobs:
           $sw.Stop()
           Write-Host ("drift guard completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      - name: Public-remote leak scan (T985/#952, T994/#961)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $range = ''
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            $range = "origin/${{ github.base_ref }}...HEAD"
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -notmatch '^0+$') { $range = "$before..${{ github.sha }}" }
+          }
+          $diffFile = Join-Path $env:RUNNER_TEMP 'leak-scan.diff'
+          if ($range) {
+            $paths = @(git diff --name-only $range | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            git diff $range | Out-File -FilePath $diffFile -Encoding utf8
+          } else {
+            # Initial push / all-zeros before: scan full tree content (fail-closed).
+            $paths = @(git ls-tree -r --name-only HEAD | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            git show --format= --unified=5 --no-color HEAD | Out-File -FilePath $diffFile -Encoding utf8
+          }
+          $changesFile = Join-Path $env:RUNNER_TEMP 'leak-scan-paths.txt'
+          [System.IO.File]::WriteAllLines($changesFile, [string[]]$paths)
+          pwsh -NoProfile -File tools/publish-leak-guard.ps1 -SkipRemoteCheck -ChangesFile $changesFile -DiffFile $diffFile
+          if ($LASTEXITCODE -ne 0) { Write-Host 'public-remote leak scan FAILED'; exit $LASTEXITCODE }
       - name: Pre-push secret/PII diff scan (T986 / #953)
         shell: pwsh
         run: |
