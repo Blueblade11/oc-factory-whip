@@ -1333,6 +1333,76 @@ Assert 'T1129 off-peak: gate allows deepseek and vercel-1214 remains an unblocke
 $env:USERPROFILE = $origUserProfile
 Set-Variable -Name HOME -Value $origHome -Force
 
+# T1194 (#1351): default relative -RegistryDir must resolve from the script's
+# repo root, NOT from cwd. A stale checkout cwd containing docs/registries/worker-models
+# must not shadow the authoritative (fresh) registry at the script's own repo root.
+# Explicitly passing -RegistryDir (relative) must still honour cwd-first resolution.
+Write-Host 'T1194 (#1351): RegistryDir default resolves from repo root (stale cwd must not win)'
+$t1194Root = Join-Path $work 't1194-repo'
+$t1194ToolDir = Join-Path $t1194Root 'modules\factory-tools\tools'
+$t1194Orch = Join-Path $t1194Root 'orchestration\state'
+$t1194RegFresh = Join-Path $t1194Root 'docs\registries\worker-models'
+New-Item -ItemType Directory -Force -Path $t1194ToolDir, $t1194Orch, $t1194RegFresh | Out-Null
+# copy the selector under test into the fake repo layout
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'worker-model-select.ps1') -Destination (Join-Path $t1194ToolDir 'worker-model-select.ps1') -Force
+# copy helper deps the selector imports by relative path
+foreach ($dep in @('paid-spend-ledger-lib.ps1','model-pin-cooldown.ps1','high-privacy-policy.ps1')) {
+    $src = Join-Path $PSScriptRoot $dep
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $t1194ToolDir $dep) -Force }
+}
+# fresh registry at repo root (retrieved recently relative to -Now)
+[System.IO.File]::WriteAllText((Join-Path $t1194RegFresh 'infinite-quota-registry.json'), (@{
+    schema_version = '1.0'; retrieved_at = '2026-12-27T00:00:00Z'; max_age_days = 7
+    entries = @(@{
+        provider='opencode-go'; model_id='fresh-free'; display_name='Fresh Free'; type='chat'
+        context_tokens=1000000; tools_supported=$true; reasoning_supported=$true; structured_output_supported=$true
+        input_cost_per_million=0; output_cost_per_million=0; free_tier=$true; monthly_go_quota_included='unlimited'
+        eligibility_status='eligible'; eligibility_reason='fixture fresh'; evidence_tier='registry'
+        audited_at='2026-12-27T00:00:00Z'; last_verified_at='2026-12-27T00:00:00Z'; retrieved_at='2026-12-27T00:00:00Z'; training='no'; zdr='yes'; limited_time_free=$false
+    })
+} | ConvertTo-Json -Depth 8))
+[System.IO.File]::WriteAllText((Join-Path $t1194RegFresh 'cheaper-models-audit.json'), '{ "schema_version":"1.0","retrieved_at":"2026-12-27T00:00:00Z","top_three":[] }')
+# stale cwd with its own (stale) registry that would yield no eligible models
+$t1194Cwd = Join-Path $work 't1194-stale-cwd'
+$t1194CwdReg = Join-Path $t1194Cwd 'docs\registries\worker-models'
+New-Item -ItemType Directory -Force -Path $t1194CwdReg | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $t1194CwdReg 'infinite-quota-registry.json'), (@{
+    schema_version = '1.0'; retrieved_at = '2026-11-01T00:00:00Z'; max_age_days = 7
+    entries = @(@{
+        provider='opencode-go'; model_id='stale-free'; display_name='Stale Free'; type='chat'
+        context_tokens=1000000; tools_supported=$true; reasoning_supported=$true; structured_output_supported=$true
+        input_cost_per_million=0; output_cost_per_million=0; free_tier=$true; monthly_go_quota_included='unlimited'
+        eligibility_status='eligible'; eligibility_reason='fixture stale'; evidence_tier='registry'
+        audited_at='2026-11-01T00:00:00Z'; last_verified_at='2026-11-01T00:00:00Z'; retrieved_at='2026-11-01T00:00:00Z'; training='no'; zdr='yes'; limited_time_free=$false
+    })
+} | ConvertTo-Json -Depth 8))
+[System.IO.File]::WriteAllText((Join-Path $t1194CwdReg 'cheaper-models-audit.json'), '{ "schema_version":"1.0","retrieved_at":"2026-11-01T00:00:00Z","top_three":[] }')
+$t1194Selector = Join-Path $t1194ToolDir 'worker-model-select.ps1'
+$t1194Now = '2026-12-28T00:00:00Z'
+Push-Location $t1194Cwd
+try {
+    # default (no -RegistryDir): must use repo-root fresh registry, NOT stale cwd
+    $t1194Out = & $t1194Selector -PaidSpendLedgerPath $paidLedger -NoCategoryBuckets -HostProfilePath $hostProfile -Now $t1194Now -CooldownStatePath $noCooldown -LocalModelsFixturePath $localHealthy -RotationStatePath (Join-Path $work 't1194-rot-default.json') -ExcludeLocalModels -NoRotationAdvance 2>&1
+    $t1194Sel = ($t1194Out | Out-String | ConvertFrom-Json)
+    Assert 'T1194 default: stale cwd does not shadow repo-root registry (selected not null)' ($null -ne $t1194Sel.selected_model) "selected=$($t1194Sel.selected_model) reason=$((@($t1194Sel.reasons)) -join ';')"
+    Assert 'T1194 default: picks fresh model from repo root' ($t1194Sel.selected_model -eq 'opencode-go/fresh-free') "selected=$($t1194Sel.selected_model)"
+    $t1194Chain = @($t1194Sel.fallback_chain) -join ','
+    Assert 'T1194 default: stale-cwd model absent from chain' ($t1194Chain -notmatch 'stale-free') "chain=$t1194Chain"
+    Assert 'T1194 default: reason does not claim registry empty/stale-all' ((@($t1194Sel.reasons) -join "
+") -notmatch 'no eligible\+fresh') "reasons=$((@($t1194Sel.reasons)) -join '|')"
+
+    # explicit relative -RegistryDir: caller asked for it, so cwd-first resolution is honoured
+    $t1194OutExplicit = & $t1194Selector -PaidSpendLedgerPath $paidLedger -NoCategoryBuckets -HostProfilePath $hostProfile -RegistryDir 'docs/registries/worker-models' -Now $t1194Now -CooldownStatePath $noCooldown -LocalModelsFixturePath $localHealthy -RotationStatePath (Join-Path $work 't1194-rot-explicit.json') -ExcludeLocalModels -NoRotationAdvance 2>&1
+    $t1194SelExplicit = ($t1194OutExplicit | Out-String | ConvertFrom-Json)
+    $t1194ExplicitChain = @($t1194SelExplicit.fallback_chain) -join ','
+    # the stale cwd registry is the one the caller named; it is stale so free pool will be empty -> no fresh-free
+    Assert 'T1194 explicit relative: honours cwd (uses stale cwd registry, not repo root fresh)' ($t1194ExplicitChain -notmatch 'fresh-free') "chain=$t1194ExplicitChain selected=$($t1194SelExplicit.selected_model)"
+    Assert 'T1194 explicit relative: stale cwd registry was actually consulted (stale reason present)' ((@($t1194SelExplicit.reasons) -join "
+") -match 'no eligible\+fresh|stale') "reasons=$((@($t1194SelExplicit.reasons)) -join '|') chain=$t1194ExplicitChain"
+} finally {
+    Pop-Location
+}
+
 Write-Host ""
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

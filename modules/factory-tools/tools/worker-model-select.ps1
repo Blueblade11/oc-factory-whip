@@ -300,11 +300,27 @@ elseif (-not [System.IO.Path]::IsPathRooted($ProviderHealthStatePath)) {
 
 if (-not [System.IO.Path]::IsPathRooted($RegistryDir)) {
     $cwdCandidate = Join-Path (Get-Location).Path $RegistryDir
-    if (Test-Path -LiteralPath $cwdCandidate) {
-        $RegistryDir = $cwdCandidate
+    $repoCandidate = Join-Path $repoRoot $RegistryDir
+    $registryDirExplicit = $PSBoundParameters.ContainsKey('RegistryDir')
+    if ($registryDirExplicit) {
+        # Caller explicitly passed a relative RegistryDir: honour cwd-first resolution.
+        if (Test-Path -LiteralPath $cwdCandidate) {
+            $RegistryDir = $cwdCandidate
+        } elseif (Test-Path -LiteralPath $repoCandidate) {
+            $RegistryDir = $repoCandidate
+        } else {
+            $RegistryDir = $cwdCandidate
+        }
     } else {
-        $scriptCandidate = Join-Path $repoRoot $RegistryDir
-        if (Test-Path -LiteralPath $scriptCandidate) { $RegistryDir = $scriptCandidate } else { $RegistryDir = $cwdCandidate }
+        # Default: resolve from the script's repo root so a stale checkout cwd cannot
+        # shadow the authoritative registry (issue #1351 / T1194).
+        if (Test-Path -LiteralPath $repoCandidate) {
+            $RegistryDir = $repoCandidate
+        } elseif (Test-Path -LiteralPath $cwdCandidate) {
+            $RegistryDir = $cwdCandidate
+        } else {
+            $RegistryDir = $repoCandidate
+        }
     }
 }
 
