@@ -395,6 +395,107 @@ try {
     } finally {
         Remove-Item -LiteralPath $ps7Tree -Recurse -Force -ErrorAction SilentlyContinue
     }
+
+    # 25. T1405: arg-coercion parity + fail-fast ordering (issue #1405).
+    #     CI invokes check.ps1 in-process: & check.ps1 -ChangedFiles $pathsArray
+    #     where $pathsArray is a [string[]]. PowerShell coerces the array into one
+    #     space-joined string when binding to an unknown named param captured by
+    #     ValueFromRemainingArguments, so the whole list arrived as one blob.
+    #     Get-ChangedPathList must split whitespace too (not only commas).
+    $t1405 = Join-Path $tmp 't1405'
+    $null = New-Item -ItemType Directory -Path (Join-Path $t1405 'tools') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $t1405 '.github/workflows') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $t1405 'docs') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $t1405 '.githooks') -Force
+    $pairNames = @('alpha','beta','gamma')
+    foreach ($n in $pairNames) {
+        Set-Content -LiteralPath (Join-Path $t1405 "tools/$n.ps1") -Value "Write-Host '$n'; exit 0" -Encoding UTF8
+        Set-Content -LiteralPath (Join-Path $t1405 "tools/$n-tests.ps1") -Value "Write-Host '$n tests pass'; exit 0" -Encoding UTF8
+    }
+    # Extra decoy suites: makes full-fallback set larger than the 3 mapped suites
+    # (mirrors the reported 125-vs-3 symptom; here 11-vs-3).
+    $decoys = @('delta','epsilon','zeta','eta','theta','iota','kappa','lambda')
+    foreach ($n in $decoys) {
+        Set-Content -LiteralPath (Join-Path $t1405 "tools/$n-tests.ps1") -Value "Write-Host '$n tests pass'; exit 0" -Encoding UTF8
+    }
+    Set-Content -LiteralPath (Join-Path $t1405 '.github/workflows/ci.yml') -Value 'name: ci' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $t1405 '.githooks/pre-push') -Value '# hook' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $t1405 'docs/readme.md') -Value '# doc' -Encoding UTF8
+
+    $nine = @(
+        'tools/alpha.ps1',
+        'tools/alpha-tests.ps1',
+        'tools/beta.ps1',
+        'tools/beta-tests.ps1',
+        'tools/gamma.ps1',
+        '.github/workflows/ci.yml',
+        '.githooks/pre-push',
+        'docs/readme.md',
+        'tools/gamma-tests.ps1'
+    )
+
+    $comma9 = ($nine -join ',')
+    $commaOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $t1405 -ChangedFiles $comma9 -List 2>&1
+    $commaCount = @($commaOut | Where-Object { $_ -match '(\d+) suite\(s\) selected' } | ForEach-Object { [int]$Matches[1] })
+
+    # Real bug shape: in-process invocation where PowerShell binds the array as
+    # one space-joined element into ValueFromRemainingArguments.
+    $wrapper = Join-Path $tmp 't1405-wrapper.ps1'
+    $nineLit = ($nine | ForEach-Object { "'" + $_ + "'" }) -join ','
+    $c = $check -replace "'","''"
+    $r = $t1405 -replace "'","''"
+    $w = @(
+        "`$paths = @($nineLit)"
+        "& '$c' -Root '$r' -ChangedFiles `$paths -List"
+        'exit $LASTEXITCODE'
+    )
+    $w | Set-Content -LiteralPath $wrapper -Encoding UTF8
+    $inprocOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $wrapper 2>&1
+    $inprocCode = $LASTEXITCODE
+    $inprocCount = @($inprocOut | Where-Object { $_ -match '(\d+) suite\(s\) selected' } | ForEach-Object { [int]$Matches[1] })
+
+    $spaceOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $t1405 -ChangedFiles ($nine -join ' ') -List 2>&1
+    $spaceCount = @($spaceOut | Where-Object { $_ -match '(\d+) suite\(s\) selected' } | ForEach-Object { [int]$Matches[1] })
+
+    $commaSelected = @($commaOut | Where-Object { $_ -match '-tests\.ps1$' } | ForEach-Object { ($_ -replace '\\','/').Trim() })
+    $inprocSelected = @($inprocOut | Where-Object { $_ -match '-tests\.ps1$' } | ForEach-Object { ($_ -replace '\\','/').Trim() })
+
+    Assert 'T1405-a comma 9-path set selects 3 suites (not fallback 11)' (($commaCount.Count -gt 0) -and ($commaCount[-1] -eq 3))
+    Assert 'T1405-b in-process array 9-path set selects 3 suites (arg-coercion parity)' (($inprocCount.Count -gt 0) -and ($inprocCount[-1] -eq 3) -and ($inprocCode -eq 0))
+    Assert 'T1405-c space-joined 9-path set selects 3 suites (parity)' (($spaceCount.Count -gt 0) -and ($spaceCount[-1] -eq 3))
+    Assert 'T1405-d comma form selects exactly the 3 mapped suites' (
+        ($commaSelected.Count -eq 3) -and
+        ($commaSelected -contains 'tools/alpha-tests.ps1') -and
+        ($commaSelected -contains 'tools/beta-tests.ps1') -and
+        ($commaSelected -contains 'tools/gamma-tests.ps1')
+    )
+    Assert 'T1405-e in-process array form selects same suites as comma form' (
+        ($inprocSelected.Count -eq $commaSelected.Count) -and
+        ($null -eq (Compare-Object $inprocSelected $commaSelected))
+    )
+    Assert 'T1405-f no decoy suite selected by either form' (
+        ("$commaOut" -notmatch 'delta-tests\.ps1') -and ("$commaOut" -notmatch 'zeta-tests\.ps1') -and
+        ("$inprocOut" -notmatch 'delta-tests\.ps1') -and ("$inprocOut" -notmatch 'zeta-tests\.ps1')
+    )
+
+    # 26. T1405 ordering: changed-input suite first on fallback, deterministic.
+    # Unknown .ps1 forces full fallback, but the directly-mapped suite must be
+    # ordered first so -FailFast hits the changed area before the alphabet tail.
+    Set-Content -LiteralPath (Join-Path $t1405 'tools/zeta.ps1') -Value "Write-Host 'zeta'; exit 0" -Encoding UTF8
+    $fallbackOrderOut = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $t1405 -ChangedFiles 'tools/zeta.ps1,tools/unknown-no-test.ps1' -List 2>&1
+    $fallbackOrder = @($fallbackOrderOut | Where-Object { $_ -match '-tests\.ps1$' } | ForEach-Object { ($_ -replace '\\','/').Trim() })
+    $zetaIdx = [array]::IndexOf($fallbackOrder, 'tools/zeta-tests.ps1')
+    $alphaIdx = [array]::IndexOf($fallbackOrder, 'tools/alpha-tests.ps1')
+    Assert 'T1405-g unknown .ps1 still triggers fallback (all suites selected)' ($fallbackOrder.Count -gt 3)
+    Assert 'T1405-h directly-mapped suite is first on fallback (changed-input first)' ($zetaIdx -eq 0)
+    Assert 'T1405-i non-mapped suites follow after priority suite' (($alphaIdx -gt $zetaIdx) -and ($zetaIdx -ge 0))
+
+    $fallbackOrderOut2 = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $check -Root $t1405 -ChangedFiles 'tools/zeta.ps1,tools/unknown-no-test.ps1' -List 2>&1
+    $fallbackOrder2 = @($fallbackOrderOut2 | Where-Object { $_ -match '-tests\.ps1$' } | ForEach-Object { ($_ -replace '\\','/').Trim() })
+    Assert 'T1405-j fallback ordering is deterministic across runs' (
+        ($fallbackOrder.Count -eq $fallbackOrder2.Count) -and
+        ($null -eq (Compare-Object $fallbackOrder $fallbackOrder2))
+    )
     # 20+. T1187 deterministic -FailFast. tools/check.ps1 may be edit-guarded
     # by the host config; when the live script has no -FailFast, materialize
     # the validated patch from .harness/evidence/T1187/ in the throwaway tree
