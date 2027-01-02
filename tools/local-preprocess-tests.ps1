@@ -396,6 +396,26 @@ try {
     $acTexts = @($j20obj.result.acceptance_criteria | ForEach-Object { $_.text })
     Assert 'T20 fallback extract used FallbackPath basis' ($acTexts -contains 'Acceptance criteria: fallback basis AC line.') ("ac=$($acTexts -join '|')")
 
+    # --- T21: invoked extract-constraints with all-empty arrays => fail-closed fallback (T580/#764)
+    $chatEmptyExtract = Join-Path $tmp 'chat-empty-extract.json'
+    $chatEmptyExtractPayload = @{
+        choices = @(@{ message = @{ role = 'assistant'; content = '{"acceptance_criteria":[],"hard_rules":[],"issue_board_mapping":[],"constraints":[]}' } })
+        usage   = @{ prompt_tokens = 20; completion_tokens = 10; total_tokens = 30 }
+    } | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($chatEmptyExtract, $chatEmptyExtractPayload, (New-Object System.Text.UTF8Encoding($false)))
+    $r21 = Invoke-Script $tool @('-Operation','extract-constraints','-InFile',$srcFile,'-Id','T512EE','-Project',$tmp,'-Enabled','-MinPromptBytes','1','-NeverCompressPath',$never,'-StatusJsonPath',$statusYes,'-ChatResponsePath',$chatEmptyExtract,'-OutDir',(Join-Path $tmp 'out21'),'-Json')
+    $j21 = $null; try { $j21 = $r21.Out | ConvertFrom-Json } catch {}
+    $j21obj = if ($j21) { Get-Content (Join-Path $tmp $j21.JsonPath) -Raw | ConvertFrom-Json } else { $null }
+    Assert 'T21 all-empty extract arrays => fallback invalid-schema' ($r21.Exit -eq 0 -and $j21 -and $j21.Status -eq 'fallback' -and $j21.Reason -eq 'model-response-invalid-schema') $r21.Out
+    Assert 'T21 fallback result is deterministic constraints schema with items' ($j21obj -and $j21obj.result.schema -eq 't512.constraints.v1' -and $j21obj.result.acceptance_criteria.Count -ge 1) $r21.Out
+
+    # --- T22: input over -MaxInputBytes => fail closed exit 2 (T580/#764)
+    $r22 = Invoke-Script $tool @('-Operation','summarize','-InFile',$srcFile,'-Id','T512CAP','-Project',$tmp,'-NeverCompressPath',$never,'-MaxInputBytes','10','-OutDir',(Join-Path $tmp 'out22'),'-Json')
+    $capOutDir = Join-Path $tmp 'out22'
+    $capWrote = (Test-Path -LiteralPath $capOutDir) -and @(Get-ChildItem -LiteralPath $capOutDir -File).Count -gt 0
+    Assert 'T22 over-cap input exits 2' ($r22.Exit -eq 2) "exit=$($r22.Exit) out=$($r22.Out)"
+    Assert 'T22 over-cap input writes no block' (-not $capWrote)
+
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

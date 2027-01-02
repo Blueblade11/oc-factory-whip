@@ -31,6 +31,7 @@ is a deployed copy (D-006). There is **no root `agents/` directory**: agents shi
 | Agent | Mode | Model selection | Responsibility | Writes files? | Worktree-isolated |
 |---|---|---|---|---|---|
 | `orchestrator` | primary | host primary / session model | Plan, decompose, dispatch, gate verification, integrate, report | merges only | No |
+| `supervisor` (Nathan) | primary-capable (`mode: all`) | host profile pin (`agents.supervisor.model`, same as orchestrator) | Night-shift control-plane deputy: zero-token watchdog monitoring, stuck-session/automation repair, morning report; never merges | `.harness/WATCHDOG*.md`, `.harness/NEEDS-OWNER.md`, `.harness/STATUS.md` | No |
 | `implementer` | subagent | dispatch-time chain | Features, fixes, refactors, debugging | Yes | Yes |
 | `general` | subagent | dispatch-time chain | General coding fallback | Yes | Yes |
 | `build` | primary-capable | dispatch-time chain | Built-in coding agent | Yes | Yes (as subagent) |
@@ -39,6 +40,8 @@ is a deployed copy (D-006). There is **no root `agents/` directory**: agents shi
 | `plan` (Perry) | primary | host-approved external pin (sole pinned exception) | Read-only planning | No | No |
 | `explore` | subagent | dispatch-time chain | Read-only codebase search | No | No |
 | `time-routed` | subagent | external pin (scheduled switcher, `agents.time-routed.model`) | Off-peak workhorse for heavy non-urgent work via the DeepSeek UTC gate | Yes | No |
+
+Night shifts start with one command: `tools/night-supervisor.ps1` (`-Hours` default 8, `-UntilLocal`, `-DryRun`, idempotent) - see `docs/workflow/night-supervisor.md`. Deterministic monitoring uses `tools/factory-watchdog.ps1`.
 
 ## Worker model routing
 

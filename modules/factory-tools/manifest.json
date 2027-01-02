@@ -44,7 +44,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "5980A29A9E9FF154C2869DA5834634A18E2E3E078A47CE119C372BC5CB5A79D2"
+      "sha256": "B7AE82751DD1A9CCD8352FABA6E840E0D8EB407C3BD9A696F991578DE8FC7579"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -119,7 +119,7 @@
     {
       "src": "tools/doctor.ps1",
       "dest": "tools/doctor.ps1",
-      "sha256": "83CAF2C4794E266B391AF3442349A948D6DC6A5372FFF7BF5C287D40DDD8ADD6"
+      "sha256": "13F3E73AA2ED16ED8A18620F437A040D33A581A379AA4F29B21402E6F3C89F8B"
     },
     {
       "src": "tools/duplicate-dispatch-guard-tests.ps1",
@@ -329,12 +329,12 @@
     {
       "src": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate-tests.ps1",
-      "sha256": "6EFAABC5239EB97EDE20F17E6B4E032824C54896EA2674EAA553C6A1AFC67033"
+      "sha256": "9817078467B46B26EDEDD7347A6710A758A84DCEC6D3B6F8A7174B736DD8F7B0"
     },
     {
       "src": "tools/model-schedule/deepseek-peak-gate.ps1",
       "dest": "tools/model-schedule/deepseek-peak-gate.ps1",
-      "sha256": "A59BFA3BDDDF664B55661864449958F86D10E11F08A7FE0C0CC35C7FA014DFD8"
+      "sha256": "7886C2DEFBA7BFAB70195CFBA3D8055E31027309A68D48DE5744CF583D55EFB5"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
@@ -349,7 +349,7 @@
     {
       "src": "tools/module-layout-tests.ps1",
       "dest": "tools/module-layout-tests.ps1",
-      "sha256": "423CD72D006EBCD302668E30684651E7DB1576688A6710A12B32958A6D549A2F"
+      "sha256": "A467857549D80D89BEA8E0DAA92E1C01249F7B10F763A790A02BB7268B16C051"
     },
     {
       "src": "tools/opencode-d224-autoswap-apply-tests.ps1",
@@ -554,7 +554,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "460862A28DE13829C0300A29BA4F09E5C1CD911D7B67F5FCC704D095FD87DE3A"
+      "sha256": "B5A8AC62373DFFF77D0C2CE0F58A6D242DB5CBBBE14005D40235F42B87097406"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -574,7 +574,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "83BF63148484DA67E780D6D8D15BCACF86F7A5786F31AC43EADC6CDED1A29313"
+      "sha256": "54B36403668B9F9848AF009BEA46C9FD44A82BA493C53AB917EBB39AE384AA48"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",

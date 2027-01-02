@@ -1,11 +1,6 @@
 # DeepSeek Price Gate (DSG001, GitHub issue #103)
-Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests**
-through a UTC price gate, so no request is ever sent to `api.deepseek.com`
-during DeepSeek's official peak hours. Python standard library only
-(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on
-PowerShell 7 (`pwsh`).
-Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
-and in the runbook below.
+Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests** through a UTC price gate, so no request is ever sent to `api.deepseek.com` during DeepSeek's official peak hours. Python standard library only (Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on PowerShell 7 (`pwsh`).
+Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there and in the runbook below.
 Related (TR002, #181): [`model-time-routing.md`](model-time-routing.md)
 covers the `agents.time-routed` template block on the managed `opencode-go/*`
 endpoint, which this gate does not touch (it governs direct DeepSeek traffic).
@@ -80,8 +75,14 @@ schedule. On 2026-12-16 the owner confirmed the schedule above (fetched from
 the pricing page the same day) as governing; it supersedes the brief's
 literal windows. The schedule is data-driven config
 (`peakWindowsUtc` array of `{days[], startUtc, endUtc}` in
-`tools/deepseek-gate/gate-config.json`), not hard-coded — changing windows
+`tools/deepseek-gate/gate-config.json`), not hard-coded - changing windows
 is a config edit plus proxy restart, never a code edit.
+
+The same config carries `exemptProviders` (shipped as `["vercel"]`, #998) for
+the dispatch-layer PowerShell gate: vercel-routed DeepSeek is exempt from the
+peak gate (`provider_exempt`) because it bills through Vercel AI Gateway. This
+proxy is schedule-only (it sees direct `api.deepseek.com` traffic), so it
+validates the optional key at startup but does not use it for decisions.
 
 ## Holiday coverage (2025–2027)
 

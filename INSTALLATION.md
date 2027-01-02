@@ -34,7 +34,10 @@ for high-churn build paths).
 | OpenCode | 2.5.1, standalone binary | **Required** | Single inference provider configured below; service listens on `127.0.0.1:28894` by default |
 | git | 2.56.x | **Required** | Clone the repo; the worktree-isolation plugin shells out to git |
 | PowerShell 7 (`pwsh`) | 7.0+ (any recent) | **Required** | Runs the harness scripts and the engine self-tests (`pwsh harness-tests.ps1`); Windows PowerShell 5.1 is no longer supported or tested |
+| Docker Desktop + WSL2 backend | current (Docker Desktop 4.x, WSL2) | **Required** | Container-isolation tier (Phase 4) and factory updates on the laptop; `bootstrap.ps1`/`doctor.ps1` FAIL when absent. Install: https://docs.docker.com/desktop/install/windows-install/ |
+| WSL2 | distro installed (`wsl --install`) | **Required** | Backend for Docker Desktop and container isolation; `bootstrap.ps1`/`doctor.ps1` FAIL when absent. Install: https://learn.microsoft.com/windows/wsl/install |
 | gh CLI | 2.106.x | Optional | Issues backlog only (D-001); needs `repo` scope, plus `read:project` for Projects v2 |
+| Node.js | 20+ (any recent LTS) | Optional | Only for the dashboard builder / JS smoke tests; not required for the harness control plane. Install: https://nodejs.org/ |
 | Python 3.12 + uvx + godot-ai 4.5.3 | — | Optional | Only for the godot-ai MCP server (Godot editor bridge) |
 
 ### 1.2 Inference runtime — required only for the local/same-machine deployment
@@ -185,11 +188,16 @@ The repo is source; the live directory is the deployed copy. Updates always flow
 repo → live, never the reverse.
 
 1. `git pull` in the repo checkout.
-2. `tools/bootstrap.ps1 -Force` — re-deploys and re-renders; backups of existing
+2. **Prerequisite check (install anything missing before updating):** verify the
+   machine prerequisites from §1.1 are present, in particular Docker Desktop +
+   WSL2 (and Node.js if you run the dashboard builder / JS smoke tests). Install
+   any missing piece first; `bootstrap.ps1`/`doctor.ps1` FAIL on a missing
+   required prerequisite (Docker/WSL2) and WARN on missing optional ones.
+3. `tools/bootstrap.ps1 -Force` — re-deploys and re-renders; backups of existing
    live files are taken automatically.
-3. `tools/doctor.ps1 -SelfTest` (add `-CompareLive` to check drift) — must pass
+4. `tools/doctor.ps1 -SelfTest` (add `-CompareLive` to check drift) — must pass
    before you trust the update.
-4. Engine self-tests: `pwsh modules\factory-core\engine\harness-tests.ps1` — required
+5. Engine self-tests: `pwsh modules\factory-core\engine\harness-tests.ps1` — required
    whenever the engine (`harness.ps1` / `harness-tests.ps1`) changed.
 
 Rules: never edit files under `~/.config/opencode` that came from the repo without

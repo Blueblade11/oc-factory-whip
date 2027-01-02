@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Hermetic tests for provider-neutral bootstrap and profile-first rendering
     (T340/#417 FU-02, #424).
@@ -139,6 +139,14 @@ Set-Content -LiteralPath (Join-Path $stubBin 'opencode.cmd') -Encoding ASCII -Va
     'rem TEST FIXTURE - hermetic stub created by bootstrap-neutral-tests.ps1.',
     'exit /b 0'
 )
+foreach ($stubName in @('docker', 'wsl', 'node')) {
+    Set-Content -LiteralPath (Join-Path $stubBin "$stubName.cmd") -Encoding ASCII -Value @(
+        '@echo off',
+        "rem TEST FIXTURE - hermetic $stubName stub created by bootstrap-neutral-tests.ps1.",
+        "echo $stubName 27.0.0",
+        'exit /b 0'
+    )
+}
 $savedPath = $env:PATH
 $savedKeyFile = $env:OPENCODE_API_KEY_FILE
 $env:PATH = $stubBin + [System.IO.Path]::PathSeparator + $savedPath
@@ -272,6 +280,54 @@ try {
     Assert 'F1 bootstrap with live identity exits 0' ($existingRun.Code -eq 0) "exit=$($existingRun.Code) $($existingRun.Out)"
     Assert 'F2 existing live opencode.json preserved' ((Get-Content -LiteralPath (Join-Path $liveExisting 'opencode.json') -Raw) -eq $existingText)
     Assert 'F3 unmanaged message reported' ($existingRun.Out -match 'unmanaged')
+
+    # =======================================================================
+    Write-Host '=== G. Docker Desktop + WSL2 required, Node.js optional ==='
+    function New-RestrictedBin {
+        # Fresh stub-bin dir containing only the named dependency stubs.
+        param([string]$Name, [string[]]$Stubs)
+        $dir = Join-Path $work $Name
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        foreach ($s in $Stubs) {
+            Set-Content -LiteralPath (Join-Path $dir "$s.cmd") -Encoding ASCII -Value @(
+                '@echo off',
+                "rem TEST FIXTURE - restricted $s stub.",
+                'exit /b 0'
+            )
+        }
+        return $dir
+    }
+    function Invoke-Restricted {
+        param([string]$Dir, [string]$File, [string[]]$ToolArgs = @())
+        $saved = $env:PATH
+        $env:PATH = $Dir
+        try { return (Invoke-Tool -File $File -ToolArgs $ToolArgs) }
+        finally { $env:PATH = $saved }
+    }
+    $baseStubs = @('git', 'pwsh', 'opencode', 'docker', 'wsl', 'node')
+    $liveG = Join-Path $work 'live-g'
+    New-Item -ItemType Directory -Force -Path $liveG | Out-Null
+
+    $noDocker = New-RestrictedBin 'no-docker' ($baseStubs | Where-Object { $_ -ne 'docker' })
+    $noDockerRun = Invoke-Restricted -Dir $noDocker -File $bootstrapModule -ToolArgs @('-DryRun', '-LiveDir', $liveG, '-ApiKeyFile', 'fake-key.txt')
+    Assert 'G1 missing docker FAILs the dependency check (non-zero)' ($noDockerRun.Code -ne 0) "exit=$($noDockerRun.Code)"
+    Assert 'G2 missing docker message names Docker Desktop + WSL2 with install link' ($noDockerRun.Out -match 'docker.*not found on PATH' -and $noDockerRun.Out -match 'docs\.docker\.com/desktop/install') $noDockerRun.Out
+    Assert 'G3 missing docker aborts before any file changes' ($noDockerRun.Out -match 'dependency check failed; aborting') $noDockerRun.Out
+
+    $noWsl = New-RestrictedBin 'no-wsl' ($baseStubs | Where-Object { $_ -ne 'wsl' })
+    $noWslRun = Invoke-Restricted -Dir $noWsl -File $bootstrapModule -ToolArgs @('-DryRun', '-LiveDir', $liveG, '-ApiKeyFile', 'fake-key.txt')
+    Assert 'G4 missing wsl FAILs the dependency check (non-zero)' ($noWslRun.Code -ne 0) "exit=$($noWslRun.Code)"
+    Assert 'G5 missing wsl message names WSL2 with install command' ($noWslRun.Out -match 'wsl.*not found on PATH' -and $noWslRun.Out -match 'wsl --install') $noWslRun.Out
+
+    $noNode = New-RestrictedBin 'no-node' ($baseStubs | Where-Object { $_ -ne 'node' })
+    $noNodeRun = Invoke-Restricted -Dir $noNode -File $bootstrapModule -ToolArgs @('-DryRun', '-LiveDir', $liveG, '-ApiKeyFile', 'fake-key.txt')
+    Assert 'G6 missing node is WARN-only (bootstrap exits 0)' ($noNodeRun.Code -eq 0) "exit=$($noNodeRun.Code) $($noNodeRun.Out)"
+    Assert 'G7 missing node reported as optional WARN' ($noNodeRun.Out -match '\[WARN\].*node .*optional') $noNodeRun.Out
+
+    $allStubs = New-RestrictedBin 'all-stubs' $baseStubs
+    $allRun = Invoke-Restricted -Dir $allStubs -File $bootstrapModule -ToolArgs @('-DryRun', '-LiveDir', $liveG, '-ApiKeyFile', 'fake-key.txt')
+    Assert 'G8 docker + wsl present: bootstrap exits 0' ($allRun.Code -eq 0) "exit=$($allRun.Code) $($allRun.Out)"
+    Assert 'G9 docker and wsl reported as dep OK' (($allRun.Out -match 'dep OK: docker') -and ($allRun.Out -match 'dep OK: wsl')) $allRun.Out
 }
 finally {
     $env:PATH = $savedPath

@@ -539,12 +539,33 @@ catch {
         gate_config_path = $GateConfigPath
     }
 }
+$deepseekExemptProviders = @()
+try {
+    if ($null -ne $deepseekDecision.exempt_providers) {
+        foreach ($p in @($deepseekDecision.exempt_providers)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$p)) { $deepseekExemptProviders += ([string]$p).Trim().ToLowerInvariant() }
+        }
+    }
+} catch { $deepseekExemptProviders = @() }
 $deepseekGateInfo = [ordered]@{
     allowed          = $deepseekAllowed
     reason_code      = $deepseekDecision.reason_code
     reason           = $deepseekDecision.reason
     gate_config_path = $deepseekDecision.gate_config_path
     evaluated_at     = $checkedAt
+    exempt_providers = @($deepseekExemptProviders)
+}
+
+function Test-DeepSeekProviderExemptByGate {
+    # Provider exemption (#998): vercel-routed DeepSeek is exempt from the peak
+    # gate (billed via Vercel, not DeepSeek API peak pricing). Config-driven via
+    # gate-config.json exemptProviders; fail-closed when missing/malformed (the
+    # gate returns exempt_providers=[] in that case).
+    param([string]$ModelId)
+    if (-not (Test-DeepSeekModelId $ModelId)) { return $false }
+    $prov = Get-ProviderKeyFromModel $ModelId
+    if ([string]::IsNullOrWhiteSpace($prov)) { return $false }
+    return ($deepseekExemptProviders -contains $prov.Trim().ToLowerInvariant())
 }
 
 # load registries (fail closed on corrupt)
@@ -1405,13 +1426,16 @@ if (-not $Escalation -and $Depth -eq 1 -and $infReg -and $infReg.entries) {
         if (-not $ts) { $ts = $e.retrieved_at }
         if (-not (Test-Fresh -Timestamp $ts -NowUtc $utc -MaxAgeDays $maxAge)) { continue }
         if ($cooling.ContainsKey($id)) { $reasons.Add("$id cooling off until $(Iso $cooling[$id]) (rate limited); omitted from rotation"); continue }
-        # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
-        # models are not peak-price gated by this selector (the gate can be
-        # bypassed for vercel only; non-vercel DeepSeek stays peak-blocked).
-        $gateOmitted = (-not $deepseekAllowed) -and (Test-DeepSeekModelId $id) -and -not ((Get-ProviderKeyFromModel $id) -eq 'vercel')
+        # Provider exemption (#998): DeepSeek routed via a gate-config
+        # exemptProviders provider (e.g. vercel) is not peak-price gated;
+        # non-exempt DeepSeek stays peak-blocked.
+        $gateOmitted = (-not $deepseekAllowed) -and (Test-DeepSeekModelId $id) -and -not (Test-DeepSeekProviderExemptByGate $id)
         if ($gateOmitted) {
             $reasons.Add("$id omitted from rotation: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
             continue
+        }
+        if ($deepseekAllowed -eq $false -and (Test-DeepSeekModelId $id) -and (Test-DeepSeekProviderExemptByGate $id) -and ($deepseekDecision.reason_code -eq 'peak_window')) {
+            $reasons.Add("$id retained in rotation: DeepSeek peak gate provider exemption applies ($($deepseekDecision.reason_code) -> provider_exempt for exempt provider)")
         }
         # T464 (#589): read-only deprecation/validity check on registry-tracked
         # free pins (the validator itself decides which providers it tracks).
@@ -1644,11 +1668,15 @@ function Add-ChainCandidate {
         $sUntil = if ($softCooling.ContainsKey($ModelId)) { $softCooling[$ModelId] } else { $softCooling[$base] }
         $reasons.Add("$ModelId soft backoff until $(Iso $sUntil) (single-session 429 not corroborated; T1104); skipped"); return
     }
-    # TEMPORARY (#1132, owner directive 2026-12-31): vercel/-prefixed DeepSeek
-    # bypasses the peak-price gate; non-vercel DeepSeek stays peak-blocked.
-    if ((-not $deepseekAllowed) -and (Test-DeepSeekModelId $base) -and -not ((Get-ProviderKeyFromModel $base) -eq 'vercel')) {
+    # Provider exemption (#998): DeepSeek routed via a gate-config
+    # exemptProviders provider (e.g. vercel) is not peak-price gated;
+    # non-exempt DeepSeek stays peak-blocked.
+    if ((-not $deepseekAllowed) -and (Test-DeepSeekModelId $base) -and -not (Test-DeepSeekProviderExemptByGate $base)) {
         $reasons.Add("$ModelId omitted: DeepSeek peak-price gate blocks DeepSeek ($($deepseekDecision.reason_code))")
         return
+    }
+    if ($deepseekAllowed -eq $false -and (Test-DeepSeekModelId $base) -and (Test-DeepSeekProviderExemptByGate $base) -and ($deepseekDecision.reason_code -eq 'peak_window')) {
+        $reasons.Add("$ModelId retained: DeepSeek peak gate provider exemption applies (provider_exempt for exempt provider)")
     }
     $prov = Get-ProviderKeyFromModel $base
     $c = Get-CircuitRecord $prov

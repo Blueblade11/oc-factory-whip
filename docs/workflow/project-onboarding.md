@@ -33,6 +33,9 @@ board P0A–P0D; evidence `.harness/evidence/P0/`, issues #1–#7 in
 ## Procedure
 
 ### 0. Prerequisites
+- Machine prerequisites per `INSTALLATION.md` §1.1 (canonical list, same status
+  as `DEPENDENCIES.md`): OpenCode, git, PowerShell 7, Docker Desktop + WSL2
+  backend (required), plus optional `gh`, Node.js, Python/uvx/godot-ai as needed.
 - Repo checkout at the target revision (`git pull`); `gh` authenticated; the
   project present in the central registry
   (`<engine>/../state/projects.json`; `init -Register` is idempotent).
