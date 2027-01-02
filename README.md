@@ -49,7 +49,7 @@ Models are **selected at dispatch time** by `tools/worker-model-select.ps1 -Dept
 (`docs/workflow/worker-model-allocation.md`) - never fixed per-agent pins. Shipped
 `config/opencode.json.template` sets `experimental.subagent_depth: 2`.
 
-- **Depth 1**: temporary data-driven `lead` (`basalt/qwen4-local#low`) then durable **free rotation** (`opencode-go` + `commandcode` `:free` models) then local then CHEAP remaining.
+- **Depth 1**: durable **free rotation** (`opencode-go` + `commandcode` `:free` models) then local then CHEAP remaining.
 - **Depth 2** (child of level-1): `commandcode/deepseek/deepseek-v4.1-flash`.
 - **Escalation** (`-Escalation`, hard engineering only): `opencode-go/deepseek-v4.1-flash` then `commandcode/deepseek/deepseek-v4.1-flash` then `basalt/qwen4-local`.
 - **DeepSeek peak/off-peak guard:** `tools/model-schedule/deepseek-peak-gate.ps1` omits every DeepSeek model from emitted chains during peak UTC windows (`tools/deepseek-gate/gate-config.json` + CN holiday calendar), fail-closed on corrupt config; off-peak DeepSeek is allowed.
