@@ -583,10 +583,50 @@ else {
     }
 }
 
+# Preflight: global OpenCode config tamper guard (T1397 / #1410).
+# Deterministic, zero-token, fail-closed when a host snapshot manifest exists.
+# CI/fresh-env safe: if no manifest exists, SKIP with a clear note (the guard
+# CLI itself remains fail-closed on missing manifest; only this wiring skips).
+$gcGuard = Join-Path $PSScriptRoot 'global-config-tamper-guard.ps1'
+$gcManifest = Join-Path $Root 'orchestration/state/global-config-snapshot/manifest.json'
+if (-not (Test-Path -LiteralPath $gcGuard -PathType Leaf)) {
+    Write-Host "check: FAIL preflight global-config-tamper-guard missing: $gcGuard"
+    exit 1
+}
+if (-not (Test-Path -LiteralPath $gcManifest -PathType Leaf)) {
+    if (-not $Quiet) { Write-Host "check: preflight global-config-tamper-guard skipped (no host snapshot manifest: $gcManifest)" }
+} else {
+    if (-not $Quiet) { Write-Host 'check: preflight global-config-tamper-guard' }
+    $gcArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gcGuard, '-Mode', 'check', '-ManifestPath', $gcManifest, '-SnapshotRoot', (Join-Path $Root 'orchestration/state/global-config-snapshot/files'), '-JournalPath', (Join-Path $Root 'orchestration/state/global-config-snapshot/journal.jsonl'))
+    if (-not [string]::IsNullOrWhiteSpace($env:OPENCODE_GLOBAL_CONFIG_ROOT)) { $gcArgs += @('-ConfigRoot', $env:OPENCODE_GLOBAL_CONFIG_ROOT) }
+    $gcOut = & $hostExe @gcArgs 2>&1
+    $gcCode = $LASTEXITCODE
+    if ($gcCode -ne 0) {
+        Write-Host "check: FAIL preflight global-config-tamper-guard (exit $gcCode)"
+        @($gcOut | Where-Object { $_ } | Select-Object -Last 30) | ForEach-Object { Write-Host "    $_" }
+        exit 1
+    }
+    if (-not $Quiet) {
+        $gcSummary = @($gcOut | Where-Object { $_ -match '^global-config-tamper-guard:' } | Select-Object -Last 1)
+        if ($gcSummary.Count -gt 0) { Write-Host "  OK  $($gcSummary[0])" }
+        else { Write-Host '  OK  global-config-tamper-guard clean' }
+    }
+}
+
 $passed = 0
 $failed = 0
 $skipped = 0
 $failedNames = @()
+
+# T1397/#1410: sandbox USERPROFILE/HOME for suite child processes so a buggy
+# test cannot clobber the real global OpenCode config. Minimal, separate area
+# (env wrap around suite invocation) to avoid merge conflict with PR #1412.
+$__origUserProfile = $env:USERPROFILE
+$__origHome = $env:HOME
+$__suiteSandboxHome = Join-Path ([IO.Path]::GetTempPath()) ('oc-check-home-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $__suiteSandboxHome -Force | Out-Null
+$env:USERPROFILE = $__suiteSandboxHome
+$env:HOME = $__suiteSandboxHome
 
 # Build the execution plan in deterministic selection order. PS7-only suites
 # are skipped (not run) when the invoking host is not PS7.
@@ -712,6 +752,14 @@ foreach ($r in $results) {
 
 Write-Host "check: $passed passed, $failed failed, $skipped skipped ($($selectedSuites.Count) suites)"
 if ($stoppedEarly) { Write-Host 'check: FAILFAST stopped after first failing suite' }
+
+# T1397/#1410: restore sandboxed env.
+$env:USERPROFILE = $__origUserProfile
+$env:HOME = $__origHome
+if ($__suiteSandboxHome -and (Test-Path -LiteralPath $__suiteSandboxHome)) {
+    Remove-Item -LiteralPath $__suiteSandboxHome -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failed -gt 0) {
     Write-Host "check: FAILED suites: $($failedNames -join ', ')"
     exit 1

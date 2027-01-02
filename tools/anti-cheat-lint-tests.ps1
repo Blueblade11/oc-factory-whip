@@ -350,6 +350,82 @@ try {
     $r = Invoke-AcLint -RepoRoot $repoF3 -ExtraArgs @('-BaseRef', $base)
     Assert 'F3 conventional prefixes exit 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
 
+    Write-Host 'I. R6 real global config path (script files only)'
+
+    # I1: a test script that writes to the real user-profile global config
+    # (Join-Path env:USERPROFILE '.config\opencode') is flagged (R6). # fixture
+    $repoI1 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI1 'bad-test.ps1') -Value @'
+$env:USERPROFILE # placeholder
+'@ -Encoding utf8
+    # add the violating line as a real added line
+    Add-Content -LiteralPath (Join-Path $repoI1 'bad-test.ps1') -Value '$fallbackDir = Join-Path $env:USERPROFILE ''.config\opencode''' -Encoding utf8  # fixture: real-profile-config-join
+    $r = Invoke-AcLint -RepoRoot $repoI1
+    Assert 'I1 real-profile Join-Path exit 1' ($r.Code -eq 1 -and $r.Out -match 'R6-real-global-config') "exit=$($r.Code) out=$($r.Out)"
+
+    # I2: $env:USERPROFILE\.config\opencode path form is flagged. # fixture
+    $repoI2 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI2 'bad2-test.ps1') -Value '$p = $env:USERPROFILE\.config\opencode\AGENTS.md' -Encoding utf8  # fixture: real-profile-config-path
+    $r = Invoke-AcLint -RepoRoot $repoI2
+    Assert 'I2 real-profile path exit 1' ($r.Code -eq 1 -and $r.Out -match 'R6-real-global-config') "exit=$($r.Code) out=$($r.Out)"
+
+    # I3: $HOME/.config/opencode is flagged. # fixture
+    $repoI3 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI3 'bad3.sh') -Value 'cp foo "$HOME/.config/opencode/AGENTS.md"' -Encoding utf8  # fixture: real-profile-config-path
+    $r = Invoke-AcLint -RepoRoot $repoI3
+    Assert 'I3 HOME config path exit 1' ($r.Code -eq 1 -and $r.Out -match 'R6-real-global-config') "exit=$($r.Code) out=$($r.Out)"
+
+    # I4: tilde ~/.config/opencode in a script is flagged. # fixture
+    $repoI4 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI4 'bad4.sh') -Value 'cat ~/.config/opencode/AGENTS.md' -Encoding utf8  # fixture: tilde-config-path
+    $r = Invoke-AcLint -RepoRoot $repoI4
+    Assert 'I4 tilde config path exit 1' ($r.Code -eq 1 -and $r.Out -match 'R6-real-global-config') "exit=$($r.Code) out=$($r.Out)"
+
+    # I5: hardcoded C:\Users\<user>\.config\opencode is flagged. # fixture
+    $repoI5 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI5 'bad5.ps1') -Value '$p = ''C:\Users\exampleuser\.config\opencode\AGENTS.md''' -Encoding utf8  # fixture: hardcoded-users-config
+    $r = Invoke-AcLint -RepoRoot $repoI5
+    Assert 'I5 hardcoded users config exit 1' ($r.Code -eq 1 -and $r.Out -match 'R6-real-global-config') "exit=$($r.Code) out=$($r.Out)"
+
+    # I6: hermetic pattern passes - override env:USERPROFILE to a temp dir and
+    # build the config path from the TEMP variable (no real-profile literal).
+    $repoI6 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI6 'good-test.ps1') -Value @'
+$origProfile = $env:USERPROFILE
+$tempHome = Join-Path ([IO.Path]::GetTempPath()) ('oc-home-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tempHome -Force | Out-Null
+$env:USERPROFILE = $tempHome
+try {
+    $configDir = Join-Path $tempHome '.config'
+    $configDir = Join-Path $configDir 'opencode'
+    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $configDir 'AGENTS.md') -Value 'test' -Encoding utf8
+}
+finally {
+    $env:USERPROFILE = $origProfile
+    Remove-Item -LiteralPath $tempHome -Recurse -Force -ErrorAction SilentlyContinue
+}
+'@ -Encoding utf8
+    $r = Invoke-AcLint -RepoRoot $repoI6
+    Assert 'I6 hermetic temp-home pattern exit 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    # I7: a non-script file (markdown) mentioning the path is NOT flagged
+    # (R6 scopes to script files only).
+    $repoI7 = New-AcRepo
+    Add-Content -LiteralPath (Join-Path $repoI7 'notes.md') -Value 'Do not write to $env:USERPROFILE\.config\opencode in tests.' -Encoding utf8  # fixture: real-profile-config-path
+    $r = Invoke-AcLint -RepoRoot $repoI7
+    Assert 'I7 markdown mention exit 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
+
+    # I8: allowlisted real-global-config line passes.
+    $repoI8 = New-AcRepo
+    $alDir = Join-Path $repoI8 'tools'
+    New-Item -ItemType Directory -Path $alDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $alDir 'anti-cheat-allowlist.json') -Encoding utf8 -Value @'
+{ "entries": [ { "rule": "real-global-config", "pattern": "helper.ps1", "contains": "# fixture", "reason": "fixture allowlist" }, { "rule": "protected-path", "pattern": "tools/anti-cheat-allowlist.json", "reason": "fixture: allowlist under test" } ] }
+'@
+    Add-Content -LiteralPath (Join-Path $repoI8 'helper.ps1') -Value '$p = Join-Path $env:USERPROFILE ''.config\opencode'' # fixture' -Encoding utf8  # fixture: real-profile-config-join (allowlisted via contains)
+    $r = Invoke-AcLint -RepoRoot $repoI8
+    Assert 'I8 allowlisted real-global-config exit 0' ($r.Code -eq 0) "exit=$($r.Code) out=$($r.Out)"
     Write-Host 'H. -ChangedFiles CLI scoping (comma-joined form)'
 
     # H1: a comma-joined list scans each listed path (R2 and R3 both fire).

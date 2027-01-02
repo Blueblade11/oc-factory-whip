@@ -16,6 +16,18 @@
       "rule": "suppression-marker",
       "pattern": "docs/workflow/anti-cheat-lint.md",
       "reason": "Workflow doc quotes marker examples for the R2/R3 rules; examples are inside fenced code blocks."
+    },
+    {
+      "rule": "real-global-config",
+      "pattern": "tools/anti-cheat-lint.ps1",
+      "contains": "# fixture",
+      "reason": "Lint's own R6 pattern table: regex literals reference the forbidden path shapes; every triggering line is tagged with a # fixture marker."
+    },
+    {
+      "rule": "real-global-config",
+      "pattern": "tools/anti-cheat-lint-tests.ps1",
+      "contains": "# fixture",
+      "reason": "Hermetic self-test: fixture strings exercise the R6 real-global-config rule; every triggering line is tagged with a # fixture marker."
     }
   ]
 }

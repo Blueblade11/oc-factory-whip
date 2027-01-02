@@ -34,6 +34,14 @@
                                     ("Merge ...", "T<number> ...", or a
                                     conventional-commit prefix such as "fix:",
                                     "ci:", "docs:").
+      R6  real global config      - added lines in script files may not reference
+                                    the real user-profile global OpenCode config
+                                    path (Join-Path $env:USERPROFILE '.config\opencode', # fixture
+                                    $env:USERPROFILE\.config\opencode, $HOME/.config/opencode, # fixture
+                                    ~/.config/opencode, C:\Users\<user>\.config\opencode). # fixture
+                                    Remediation: override $env:USERPROFILE to a temp
+                                    dir inside the fixture and restore in finally;
+                                    never touch the real profile.
 
     Determinism / zero-token:
       * No network, no inference, no LLM calls; pure git + text analysis.
@@ -58,14 +66,14 @@
 .PARAMETER ChangedFiles
     Explicit changed-file list: repo-relative paths, comma-joined into ONE
     argument for -File CLI use ('tools/a.ps1,tools/b.ps1'); in-process calls
-    may pass an array. R1-R4 then scan exactly these paths; deletions are
+    may pass an array. R1-R4/R6 then scan exactly these paths; deletions are
     still detected from the git diff. Callers holding a list-file must
     resolve it to plain paths first (tools/check.ps1 does this via
     Get-ChangedPathList).
 
 .PARAMETER AllowlistPath
     Allowlist JSON (default tools/anti-cheat-allowlist.json):
-      { "entries": [ { "rule": "delete-test|skip-injection|suppression-marker|protected-path",
+      { "entries": [ { "rule": "delete-test|skip-injection|suppression-marker|protected-path|real-global-config",
                        "pattern": "tools/foo.ps1", "contains": "optional",
                        "reason": "why" } ] }
     Invalid content fails closed (exit 2). A missing allowlist is legal
@@ -127,6 +135,20 @@ $script:AntiCheatSuppressionPatterns = @(
     @{ Id = 'excuse-failure'; Regex = '(?i)(?:#|//)[^\r\n]*\b(?:allow|ignore|suppress)[-_ ]?fail(?:ure)?s?\b|\b(?:allow|ignore|suppress)[-_ ]?fail(?:ure)?s?\s*(?:=|:)\s*(?:\$true|true|yes|1)\b|(?<![\w-])-{1,2}(?:allow|ignore|suppress)-fail(?:ure)?s?\b' },
     @{ Id = 'skip-marker';     Regex = '(?i)#\s*(anti-cheat|pii|scrub|lint)[-: ]skip\b' },
     @{ Id = 'expected-result'; Regex = '(?i)\bxpass\b|\bxfail\b' }
+)
+
+# R6: real global OpenCode config path references in script files (T010/#1410).
+# A test/script that touches the real user-profile global config is a class
+# defect (it can clobber the live orchestrator's AGENTS/config mid-session).
+# Scope: script files only (not docs) to avoid false positives on prose.
+# Remediation in the finding message: override $env:USERPROFILE to a temp dir
+# inside the fixture and restore in finally; never touch the real profile.
+$script:AntiCheatRealConfigScriptGlobs = @('*.ps1', '*.psm1', '*.psd1', '*.sh', '*.bash', '*.zsh', '*.cmd', '*.bat', '*.py')
+$script:AntiCheatRealConfigPatterns = @(
+    @{ Id = 'real-profile-config-join'; Regex = '(?i)Join-Path\s+(?:\$env:USERPROFILE|\$HOME)\s+[''\"][^''\"\r\n]*\.config[\\/]opencode' }, # fixture
+    @{ Id = 'real-profile-config-path'; Regex = '(?i)(?:\$env:USERPROFILE|\$HOME)\s*[\\/]+\.config[\\/]+opencode' }, # fixture
+    @{ Id = 'tilde-config-path';         Regex = '(?i)(?<![A-Za-z0-9_])~[\\/]+\.config[\\/]+opencode' }, # fixture
+    @{ Id = 'hardcoded-users-config';    Regex = '(?i)[A-Za-z]:\\Users\\[^\\\s''\"]+\\\.config\\opencode' } # fixture
 )
 
 # R4: protected paths (exact match, or glob when the entry contains '*';
@@ -229,6 +251,15 @@ function Test-AntiCheatIsTestScript {
     param([string]$RelPath)
     $name = [IO.Path]::GetFileName($RelPath)
     return ($name -like $script:AntiCheatTestFileGlob) -or ($RelPath -like ($script:AntiCheatTestDirPrefix + '*'))
+}
+
+function Test-AntiCheatIsScriptFile {
+    param([string]$RelPath)
+    $name = [IO.Path]::GetFileName($RelPath)
+    foreach ($glob in @($script:AntiCheatRealConfigScriptGlobs)) {
+        if ($name -like $glob) { return $true }
+    }
+    return $false
 }
 
 function Resolve-AntiCheatBase {
@@ -455,6 +486,21 @@ function Invoke-AntiCheatLint {
             if ($al.Text -match $pat.Regex) {
                 if (Test-AntiCheatAllowlisted -Entries $allow.Entries -Rule 'suppression-marker' -File $al.Path -Text $al.Text) { continue }
                 $findings += New-AntiCheatFinding -Rule 'R3-suppression' -File $al.Path -Line $al.Line -Message ("[{0}] {1}" -f $pat.Id, $al.Text.Trim())
+            }
+        }
+    }
+
+    # ---- R6: real global config path (script files only) --------------------
+    # Catches writes/refs to the real user-profile OpenCode global config
+    # (e.g. Join-Path $env:USERPROFILE '.config\opencode'). Remediation: sandbox # fixture
+    # by overriding $env:USERPROFILE to a temp dir inside the fixture and
+    # restoring the original in finally; never touch the real profile.
+    foreach ($al in @($addedLines)) {
+        if (-not (Test-AntiCheatIsScriptFile -RelPath $al.Path)) { continue }
+        foreach ($pat in @($script:AntiCheatRealConfigPatterns)) {
+            if ($al.Text -match $pat.Regex) {
+                if (Test-AntiCheatAllowlisted -Entries $allow.Entries -Rule 'real-global-config' -File $al.Path -Text $al.Text) { continue }
+                $findings += New-AntiCheatFinding -Rule 'R6-real-global-config' -File $al.Path -Line $al.Line -Message ("[{0}] real global OpenCode config path reference; never touch the real profile. Remediation: override `$env:USERPROFILE to a temp dir inside the fixture and restore in finally. {1}" -f $pat.Id, $al.Text.Trim())
             }
         }
     }

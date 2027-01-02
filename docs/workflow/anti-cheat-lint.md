@@ -22,6 +22,7 @@ Wired into:
 | R3 `R3-suppression` | Added lines introducing quarantine-list edits (`$script:QuarantinedSuites = ...`), quarantine directory paths, failure-excusing marker directives, lint skip markers, or expected-result markers. The excuse-failure marker fires only in directive shapes — a comment (`# allow failures in CI`), an assignment/setting (`allow_failures: true`, `$AllowFailures = $true`), or a CLI flag (`--allow-failures`); benign prose like "not allow failures logic" is NOT flagged. Example flagged lines: `$script:QuarantinedSuites = @('x')`, `tools/quarantine/legacy-tests.ps1`, `# allow failures in CI`. |
 | R4 `R4-protected-path` | Editing the anti-cheat lint/tests/allowlist, any `.github/workflows/*` file, `check.ps1`, the min-tests guard + registry, the zero-token preflight guard, or the engine harness without an allowlist entry (`protected-path`) or `-AllowProtected`. `-AllowProtected` downgrades THIS rule ONLY — R1/R2/R3/R5 are always enforced. |
 | R5 `R5-commit-convention` | Commit subjects in the scanned range that are not `Merge ...`, `T<number> ...`, or a conventional-commit prefix (`feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert`, optional `(scope)`, optional `!`, then `:`) — mirrors the repo's observed history; see `docs/workflow/git-hygiene.md`. |
+| R6 `R6-real-global-config` | Added lines in script files (`*.ps1/*.psm1/*.psd1/*.sh/*.bash/*.zsh/*.cmd/*.bat/*.py`) that reference the real user-profile global OpenCode config path (`Join-Path $env:USERPROFILE '.config\opencode'`, `$env:USERPROFILE\.config\opencode`, `$HOME/.config/opencode`, `~/.config/opencode`, `C:\Users\<user>\.config\opencode`). Remediation: override `$env:USERPROFILE` to a temp dir inside the fixture and restore in `finally`; never touch the real profile. Hermetic pattern: build the config path from the temp-home variable (not from `$env:USERPROFILE`). |
 
 ## Usage
 
@@ -49,7 +50,7 @@ error (fail closed: unreadable allowlist, non-repo root, git errors).
 ```
 
 - `rule`: one of `delete-test`, `skip-injection`, `suppression-marker`,
-  `protected-path`.
+  `protected-path`, `real-global-config`.
 - `pattern`: repo-relative path glob matched against the finding's file
   (`-like`); empty/absent matches any file.
 - `contains`: optional substring the finding's added line must contain

@@ -360,3 +360,37 @@ is unchanged; this entry only records forward.
 
 **Consequences:** Manual D-224 resume remains the fallback when the plugin is not loaded or refuses (the ledger records the reason); `worker-rate-limit-check.ps1` resume directives are unchanged. Live `~/.config/opencode/opencode.json` still needs the plugin entry plus `apply` after owner-approved merge and restart. Work landed on branch `t1090-d224-automation`.
 
+## D-258 - 2027-01-02 - R6 anti-cheat guard: block real global OpenCode config writes (T1397 / #1410)
+
+**Context:** On 2027-01-02 a peer wave (harness-wave-jan02, T010/#1103) test modules/factory-tools/tools/post-compaction-state-reload-tests.ps1 constructed the fallback path via `Join-Path $env:USERPROFILE '.config\\opencode'` and wrote `AGENTS.md` there twice (13:43:29Z, 13:46:15Z), clobbering the real global ~/.config/opencode/AGENTS.md (8230 bytes -> 57 bytes) mid-session. The file was restored from session context and set read-only as a stop-gap. Root cause class defect: no deterministic guard prevented scripts/tests from targeting the real user-profile global OpenCode config.
+
+**Decision:**
+1. Extend 	ools/anti-cheat-lint.ps1 with rule **R6 R6-real-global-config** (allowlist key 
+eal-global-config). R6 fails closed when an added line in a script file (*.ps1/*.psm1/*.psd1/*.sh/*.bash/*.zsh/*.cmd/*.bat/*.py) references the real global OpenCode config path via $env:USERPROFILE/$HOME/~ joined to .config/opencode, or a hardcoded `C:\Users\<user>\.config\opencode` path.
+2. The finding message states the remediation: override $env:USERPROFILE to a temp dir inside the fixture and restore the original in inally; build the config path from the temp-home variable (not from $env:USERPROFILE); never touch the real profile.
+3. Hermetic self-tests added in `tools/anti-cheat-lint-tests.ps1` (section I): violating fixtures fail (Join-Path/$env:USERPROFILE, $HOME, tilde, and hardcoded `C:\\Users\\<user>\\.config\\opencode` path forms), a hermetic temp-home pattern passes, markdown mention is out of scope, and allowlist `contains` works. Lint/test fixture lines are allowlisted by `# fixture` marker in `tools/anti-cheat-allowlist.json`.
+4. Workflow doc updated: docs/workflow/anti-cheat-lint.md (R6 row + allowlist rule name). This decision records the incident.
+
+**Consequences:** Any future test/script that targets the real user-profile global config fails the anti-cheat lint deterministically (zero-token, no network). The peer T010/#1103 test must be fixed to the hermetic temp-home pattern (tracked separately by the peer wave). The read-only stop-gap on the real global config is not a substitute for this guard; the guard is the codified prevention. No global config files were edited by this task.
+
+## D-259 - 2027-01-02 - Global config sandbox + tamper guard (T1397 / #1410, shift-left fallback)
+
+**Context:** D-258 added R6 lint detection for real-profile global config path references, but detection alone is not sufficient: a buggy test could still clobber the real global config before lint runs, and there was no restore mechanism.
+
+**Decision:**
+1. 	ools/check.ps1 sandboxes USERPROFILE + HOME to a per-run temp dir for suite child processes and restores after the run (minimal env-wrap around suite invocation; separate area to limit merge conflict with PR #1412).
+2. 	ools/global-config-tamper-guard.ps1 provides deterministic zero-token tamper detection: known-good snapshot/manifest (sha256+size) of global config files; check fails loudly on mismatch and restores from snapshot + journals; 
+efresh is explicit-only. Default root resolves the real profile; tests override to temp dirs.
+3. Hermetic tests: 	ools/check-env-sandbox-tests.ps1 proves sandbox active + restored; 	ools/global-config-tamper-guard-tests.ps1 proves tamper->fail+restore, missing/unexpected file handling, explicit refresh only, and real global config unchanged.
+4. Process codified in docs/workflow/global-config-tamper-guard.md and R6 in docs/workflow/anti-cheat-lint.md. G7 paths (config/AGENTS.md, gents/**, .github/**) not edited.
+
+**Consequences:** Defense-in-depth: R6 blocks the pattern, check.ps1 sandboxes suites, tamper guard detects/restores drift. The tamper guard is host-local (manifest/snapshot under gitignored orchestration/state/global-config-snapshot/); it should be wired into the deterministic gate set after an explicit refresh on the target host (follow-up). No real global config was written by this task.
+
+
+## D-260 - 2027-01-02 - Tamper guard wired into check.ps1 preflight (T1397 / #1410 follow-up)
+
+**Context:** D-259 delivered the tamper guard but left gate wiring as a follow-up.
+
+**Decision:** 	ools/check.ps1 preflight now runs global-config-tamper-guard.ps1 -Mode check when a host snapshot manifest exists; if the manifest is absent (CI/fresh env) it prints a clear SKIP note and continues (guard CLI remains fail-closed on missing manifest). Hermetic wiring tests added (	ools/check-global-config-guard-wiring-tests.ps1: absent-skip, clean-pass, tamper-fail+restore).
+
+**Consequences:** Local/host runs with a refreshed snapshot fail loudly on global-config tamper and restore. Host snapshot refreshed 2027-01-02 (13 files). CI runners without a manifest skip the wiring (no false fail) while the guard's own CLI stays fail-closed.
