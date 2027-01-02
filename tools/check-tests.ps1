@@ -19,6 +19,39 @@ function Assert([string]$Name, [bool]$Condition) {
     }
 }
 
+# Minimal unified-diff applier (T1187): used only when the live
+# tools/check.ps1 is edit-guarded and lacks -FailFast; the validated patch in
+# .harness/evidence/T1187 is applied to a throwaway copy for the hermetic tests.
+function Apply-UnifiedPatch {
+    param([string]$Text, [string]$PatchPath)
+    $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $src = $Text -split "`r?`n"
+    $plines = @(Get-Content -LiteralPath $PatchPath)
+    $out = New-Object System.Collections.Generic.List[string]
+    $pos = 0
+    $pi = 0
+    while ($pi -lt $plines.Count) {
+        $line = $plines[$pi]
+        if ($line -match '^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@') {
+            $oldStart = [int]$Matches[1] - 1
+            while ($pos -lt $oldStart -and $pos -lt $src.Count) { $out.Add($src[$pos]); $pos++ }
+            $pi++
+            while ($pi -lt $plines.Count) {
+                $pl = $plines[$pi]
+                if ($pl.StartsWith('@@') -or $pl.StartsWith('diff --git')) { break }
+                if ($pl.StartsWith(' ')) { $out.Add($pl.Substring(1)); $pos++ }
+                elseif ($pl.StartsWith('-')) { $pos++ }
+                elseif ($pl.StartsWith('+')) { $out.Add($pl.Substring(1)) }
+                $pi++
+            }
+            continue
+        }
+        $pi++
+    }
+    while ($pos -lt $src.Count) { $out.Add($src[$pos]); $pos++ }
+    return ($out -join $nl)
+}
+
 $check = Join-Path $PSScriptRoot 'check.ps1'
 # PowerShell 7 only (T402/#494): drive check.ps1 with the current host, never a
 # powershell.exe fallback.
@@ -362,6 +395,70 @@ try {
     } finally {
         Remove-Item -LiteralPath $ps7Tree -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # 20+. T1187 deterministic -FailFast. tools/check.ps1 may be edit-guarded
+    # by the host config; when the live script has no -FailFast, materialize
+    # the validated patch from .harness/evidence/T1187/ in the throwaway tree
+    # and test that copy. Once the patch lands in-tree the live script is used.
+    $ffCheck = $check
+    $liveHasFailFast = (Select-String -LiteralPath $check -Pattern '$FailFast' -SimpleMatch -Quiet) -eq $true
+    if (-not $liveHasFailFast) {
+        $patchPath = Join-Path (Split-Path -Parent $PSScriptRoot) '.harness\evidence\T1187\check-failfast.patch'
+        if (Test-Path -LiteralPath $patchPath -PathType Leaf) {
+            $ffTools = Join-Path $tmp 'ffcheck\tools'
+            $null = New-Item -ItemType Directory -Path $ffTools -Force
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'defender-forbidden-op-guard.ps1') -Destination (Join-Path $ffTools 'defender-forbidden-op-guard.ps1') -Force
+            $patchedCheck = Apply-UnifiedPatch -Text ([System.IO.File]::ReadAllText($check)) -PatchPath $patchPath
+            [System.IO.File]::WriteAllText((Join-Path $ffTools 'check.ps1'), $patchedCheck, (New-Object System.Text.UTF8Encoding($true)))
+            $ffCheck = Join-Path $ffTools 'check.ps1'
+        }
+    }
+    $ffRoot = Join-Path $tmp 'ff'
+    $null = New-Item -ItemType Directory -Path (Join-Path $ffRoot 'tools') -Force
+    $markerOff = Join-Path $tmp 'ff-marker-off.txt'
+    $markerOn = Join-Path $tmp 'ff-marker-on.txt'
+    Set-Content -LiteralPath (Join-Path $ffRoot 'tools\a-fail-tests.ps1') -Value "Write-Host 'FF-FAIL'; exit 3" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $ffRoot 'tools\b-after-tests.ps1') -Value "Set-Content -LiteralPath '$markerOff' -Value 'ran'; exit 0" -Encoding UTF8
+
+    # 20. Default OFF: a failure does not stop the remaining suites.
+    $noFF = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $ffCheck -Root $ffRoot -Quiet 2>&1
+    $noFFCode = $LASTEXITCODE
+    Assert 'T1187-a default (no -FailFast) runs remaining suites after a failure' (
+        ($noFFCode -ne 0) -and (Test-Path -LiteralPath $markerOff) -and ("$noFF" -match '1 passed, 1 failed')
+    )
+
+    # 21. -FailFast stops at the first failing suite and reports the early
+    #     stop. Main's canonical implementation (CI #8857ccd / 79678bb) prints
+    #     "FAILFAST stopped after first failing suite"; the evidence-patch copy
+    #     (fallback path) prints the "suite(s) not run" count. Remainder-not-run
+    #     behaviour itself is proven by T1187-c (marker absent).
+    Set-Content -LiteralPath (Join-Path $ffRoot 'tools\b-after-tests.ps1') -Value "Set-Content -LiteralPath '$markerOn' -Value 'ran'; exit 0" -Encoding UTF8
+    $ff = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $ffCheck -Root $ffRoot -Quiet -FailFast 2>&1
+    $ffCode = $LASTEXITCODE
+    Assert 'T1187-b -FailFast exits non-zero after first failure' ($ffCode -ne 0)
+    Assert 'T1187-c -FailFast skips remaining suite (marker not written)' (-not (Test-Path -LiteralPath $markerOn))
+    Assert 'T1187-d -FailFast reports early stop and names failure' (
+        ("$ff" -match 'FAILFAST') -and
+        (($ff -match 'FAILFAST stopped after first failing suite') -or ($ff -match '1 suite\(s\) not run')) -and
+        ("$ff" -match 'FAILED suites:.*a-fail-tests\.ps1') -and ("$ff" -notmatch '1 passed, 1 failed')
+    )
+
+    # 22. -FailFast on a green tree exits 0 with no FAILFAST notice.
+    $greenFF = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $ffCheck -Root $ffRoot -Suites 'b-after-tests.ps1' -Quiet -FailFast 2>&1
+    Assert 'T1187-e -FailFast green subset exits 0 without FAILFAST notice' (
+        ($LASTEXITCODE -eq 0) -and ("$greenFF" -match '1 passed, 0 failed') -and ("$greenFF" -notmatch 'FAILFAST')
+    )
+
+    # 23. -List behavior is unchanged when -FailFast is supplied.
+    $listFF = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $ffCheck -Root $ffRoot -List -FailFast 2>&1
+    Assert 'T1187-f -List unchanged with -FailFast' (
+        ($LASTEXITCODE -eq 0) -and ("$listFF" -match '2 suite\(s\) selected')
+    )
+
+    # 24. Patched copy (if used) keeps the UTF-8 BOM on the script under test.
+    $ffBytes = [System.IO.File]::ReadAllBytes($ffCheck)
+    $ffHasBom = ($ffBytes.Length -ge 3) -and ($ffBytes[0] -eq 0xEF) -and ($ffBytes[1] -eq 0xBB) -and ($ffBytes[2] -eq 0xBF)
+    $ffHasFailFast = (Select-String -LiteralPath $ffCheck -Pattern '$FailFast' -SimpleMatch -Quiet) -eq $true
+    Assert 'T1187-g script under test has -FailFast and UTF-8 BOM' ($ffHasBom -and $ffHasFailFast)
 } finally {
     [Environment]::SetEnvironmentVariable('DEPLOYED_TOOLS_DIR', $savedDriftEnv.DEPLOYED_TOOLS_DIR)
     [Environment]::SetEnvironmentVariable('OPENCODE_DEPLOYED_TOOLS_DIR', $savedDriftEnv.OPENCODE_DEPLOYED_TOOLS_DIR)

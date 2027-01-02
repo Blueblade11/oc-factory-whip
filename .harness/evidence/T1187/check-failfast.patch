@@ -1,0 +1,66 @@
+diff --git a/tools/check.ps1 b/tools/check.ps1
+index 0280e20..328b1b7 100644
+--- a/tools/check.ps1
++++ b/tools/check.ps1
+@@ -14,6 +14,9 @@
+ #                           full discovered set (fail closed).
+ #   -Suites <names>         run only the named suites (paths or bare names).
+ #   -List                   print the selected suites and exit.
++#   -FailFast               (T1187) stop at the first failing suite instead of
++#                           running the remaining suites; default OFF locally,
++#                           enabled in CI targeted_tool_tests.
+ #
+ # Preflight (deterministic, read-only, fails closed before any suite runs):
+ #   defender-forbidden-op-guard (always), then deployed-tools-drift-check
+@@ -22,7 +25,7 @@
+ #   When no deployed directory is configured the drift preflight is skipped
+ #   explicitly (no host path is assumed).
+ #
+-# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet]
++# Usage:  pwsh -NoProfile -File tools/check.ps1 [-Root <repo>] [-ChangedFiles <paths|file>] [-Suites <names>] [-DeployedToolsDir <dir>] [-List] [-Quiet] [-FailFast]
+ # Exit:   0 = all selected suites passed (or none selected in changed mode);
+ #         1 = any failure, no suites found in full-discovery mode, or bad root.
+ 
+@@ -34,7 +37,8 @@ param(
+     [string[]]$Suites = @(),
+     [string]$DeployedToolsDir = '',
+     [switch]$List,
+-    [switch]$Quiet
++    [switch]$Quiet,
++    [switch]$FailFast
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+@@ -273,8 +277,12 @@ $passed = 0
+ $failed = 0
+ $skipped = 0
+ $failedNames = @()
++$failFastAborted = $false
++$notRun = 0
++$suiteIndex = 0
+ 
+ foreach ($suite in $selectedSuites) {
++    $suiteIndex++
+     $rel = $suite.Substring($Root.Length).TrimStart('\', '/')
+     if (Test-SuiteRequiresPs7 -Path $suite -and $PSVersionTable.PSEdition -ne 'Core') {
+         $skipped++
+@@ -295,10 +303,19 @@ foreach ($suite in $selectedSuites) {
+         $failedNames += $rel
+         Write-Host "  FAIL $rel (exit $code)"
+         @($output | Where-Object { $_ } | Select-Object -Last 20) | ForEach-Object { Write-Host "    $_" }
++        if ($FailFast) {
++            $failFastAborted = $true
++            $notRun = $selectedSuites.Count - $suiteIndex
++            Write-Host "check: FAILFAST - stopping after first failing suite; $notRun suite(s) not run"
++            break
++        }
+     }
+ }
+ 
+ Write-Host "check: $passed passed, $failed failed, $skipped skipped ($($selectedSuites.Count) suites)"
++if ($failFastAborted) {
++    Write-Host "check: FAILFAST inconclusive remainder: $notRun suite(s) not run"
++}
+ if ($failed -gt 0) {
+     Write-Host "check: FAILED suites: $($failedNames -join ', ')"
+     exit 1

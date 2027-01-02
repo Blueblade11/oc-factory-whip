@@ -23,14 +23,14 @@ Reusable authorization skill (not an agent). Enforces explicit, single-use, targ
 
 1. **Detect** operation requiring authorization.
 2. **Identify** exact permission boundary (operation/target/scope/consequences).
-3. **Present** request via `new` (prints presentation card + scope hash).
+3. **Present** request via `new` (prints presentation card + scope hash). Lead with a plain-language preamble (what will happen, why approval is required, what changes, risk/exact scope, what happens on rejection), then show the verbatim ledger card as an appendix - do not replace or paraphrase the card; lint the composed text with `lint-preamble` (see `references/workflow.md`).
 4. **Require explicit approval**: native `ask` gate + `decide -Decision approved|rejected -By <human> -Response "..."`. Silence/ambiguity = rejected (fail-closed).
 5. **Execute** only the specifically authorized operation.
 6. **Verify** outcome via `verify-result` (read-back expectations).
 7. **Record** scope/result/evidence (redacted) via `complete`.
 8. **Discard** authorization after completion (auto on complete).
 
-Helper verbs: `new`, `decide`, `check`, `consume`, `verify-result`, `complete`, `discard`, `expire`, `redact`, `status`. Exit codes: 0 ok / 1 refused / 2 usage/internal.
+Helper verbs: `new`, `decide`, `check`, `consume`, `verify-result`, `complete`, `discard`, `expire`, `redact`, `status`, `lint-preamble`. Exit codes: 0 ok / 1 refused or lint findings / 2 usage/internal.
 
 State dir defaults to `~/.config/opencode/state/human-auth/` (override `-StateDir`); tests use temp dirs. Ledger JSON + append-only JSONL audit; atomic writes; journal-before-write; single-writer lock; fail-closed on corrupt state; `-Now` for time injection.
 

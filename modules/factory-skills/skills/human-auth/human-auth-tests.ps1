@@ -790,6 +790,135 @@ $null = Invoke-Ha -StateDir $s -Verb 'decide' -Params @{ Id = $idSingle; Decisio
 $r = Invoke-Ha -StateDir $s -Verb 'consume' -Params @{ Id = $idSingle; Operation = 'merge-pr'; Target = 'Blueblade11/oc-factory-whip#100'; Scope = @('merge via PR API') }
 Assert-Exit 'H39 single-element scope consume succeeds after ledger round-trip' $r 0
 
+# ===========================================================================
+# 10. D-241 lint-preamble (T1112 / #1088): five-part preamble before card
+# ===========================================================================
+Write-Host "-- area 10: D-241 lint-preamble"
+
+$validPreamble = @'
+**What will happen (plain language):** Copy the reviewed file to the target path.
+**Why human authorization is required:** Live config changes need explicit approval.
+**What changes:** Only the target file is overwritten.
+**Risk and exact scope:** Scope is deploy,verify for one target; reversible from backup.
+**If you reject:** Nothing changes and a fresh request is needed later.
+==================== HUMAN AUTHORIZATION REQUEST ====================
+Auth-Id:       ha-20261229220000-00000000
+======================================================================
+'@
+$s = New-StateDir
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $validPreamble }
+Assert-Exit 'L1 valid preamble + card passes (exit 0)' $r 0
+Assert-Match 'L2 pass output names PASS' $r.Output 'lint-preamble: PASS'
+Assert-True 'L3 lint-preamble creates no ledger' (-not (Test-Path -LiteralPath (Join-Path $s 'ledger.json')))
+Assert-True 'L4 lint-preamble creates no audit' (-not (Test-Path -LiteralPath (Join-Path $s 'audit.jsonl')))
+
+# blockquote + worked-example labels (what will happen (plain language)) accepted
+$quotedPreamble = @'
+> **What will happen (plain language):** If you approve, I will copy the file.
+>
+> **Why human authorization is required:** Live config changes require your explicit approval.
+>
+> **What changes:** Only the live config file is overwritten.
+>
+> **Risk and exact scope:** Scope is limited to deploy,verify for one target.
+>
+> **If you reject:** Nothing is copied and the config stays as it is.
+==================== HUMAN AUTHORIZATION REQUEST ====================
+Auth-Id:       ha-1
+======================================================================
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $quotedPreamble }
+Assert-Exit 'L5 blockquote markdown preamble passes' $r 0
+
+# numbered/bulleted labels accepted
+$numberedPreamble = @'
+1. **What will happen** - Copy the reviewed file to the target path.
+2. **Why human authorization is required** - Live config changes need explicit approval.
+3. **What changes** - Only the target file is overwritten.
+4. **Risk and exact scope** - One target; reversible from backup.
+5. **If you reject** - Nothing changes; a fresh request is needed.
+== HUMAN AUTHORIZATION REQUEST ==
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $numberedPreamble }
+Assert-Exit 'L6 numbered list preamble passes' $r 0
+
+# missing section -> exit 1 and names the missing label
+$missingSection = @'
+**What will happen:** Copy the file.
+**Why human authorization is required:** Needs approval.
+**What changes:** Only the target file.
+**Risk and exact scope:** One target, reversible.
+==================== HUMAN AUTHORIZATION REQUEST ====================
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $missingSection }
+Assert-Exit 'L7 missing section fails (exit 1)' $r 1
+Assert-Match 'L8 missing section named' $r.Output 'missing required preamble section.*If you reject'
+
+# out-of-order sections -> exit 1
+$outOfOrder = @'
+**What will happen:** Copy the file.
+**Why human authorization is required:** Needs approval.
+**Risk and exact scope:** One target, reversible.
+**What changes:** Only the target file.
+**If you reject:** Nothing changes.
+==================== HUMAN AUTHORIZATION REQUEST ====================
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $outOfOrder }
+Assert-Exit 'L9 out-of-order sections fail (exit 1)' $r 1
+Assert-Match 'L10 out-of-order finding names order rule' $r.Output 'must appear after'
+
+# empty body -> exit 1
+$emptyBody = @'
+**What will happen:** Copy the file.
+**Why human authorization is required:** Needs approval.
+**What changes:**
+**Risk and exact scope:** One target, reversible.
+**If you reject:** Nothing changes.
+==================== HUMAN AUTHORIZATION REQUEST ====================
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $emptyBody }
+Assert-Exit 'L11 empty section body fails (exit 1)' $r 1
+Assert-Match 'L12 empty body finding names section' $r.Output "preamble section 'What changes' has an empty body"
+
+# missing verbatim card -> exit 1
+$noCard = @'
+**What will happen:** Copy the file.
+**Why human authorization is required:** Needs approval.
+**What changes:** Only the target file.
+**Risk and exact scope:** One target, reversible.
+**If you reject:** Nothing changes.
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $noCard }
+Assert-Exit 'L13 missing verbatim card fails (exit 1)' $r 1
+Assert-Match 'L14 missing card finding' $r.Output 'missing verbatim ledger card'
+
+# card placed before the preamble -> exit 1
+$cardFirst = @'
+==================== HUMAN AUTHORIZATION REQUEST ====================
+**What will happen:** Copy the file.
+**Why human authorization is required:** Needs approval.
+**What changes:** Only the target file.
+**Risk and exact scope:** One target, reversible.
+**If you reject:** Nothing changes.
+'@
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $cardFirst }
+Assert-Exit 'L15 card before preamble fails (exit 1)' $r 1
+Assert-Match 'L16 card-order finding' $r.Output 'appears after the verbatim ledger card'
+
+# -File input works
+$presentationPath = Join-Path $script:TmpRoot 'presentation-d241.md'
+ConvertTo-JsonFileSafe $presentationPath $validPreamble
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ File = $presentationPath }
+Assert-Exit 'L17 -File valid presentation passes' $r 0
+
+# usage errors -> exit 2
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{}
+Assert-Exit 'L18 no Text/File -> exit 2' $r 2
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ Text = $validPreamble; File = $presentationPath }
+Assert-Exit 'L19 Text and File mutually exclusive -> exit 2' $r 2
+$r = Invoke-Ha -StateDir $s -Verb 'lint-preamble' -Params @{ File = (Join-Path $script:TmpRoot 'nope-d241.md') }
+Assert-Exit 'L20 missing file -> exit 2' $r 2
+
 # cleanup
 Remove-Item -LiteralPath $script:TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 

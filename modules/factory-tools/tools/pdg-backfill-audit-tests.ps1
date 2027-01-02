@@ -137,19 +137,22 @@ try {
     # T1077 (#1053) refreshed the shipped baseline to match the 9-module tree
     # rebuild (14 packages / 21 edges, 0 violations): the pre-refresh figures
     # (13/19, AC0D0A68...) are historical and live only in the dated report.
+    # T1232 (#1361) rebaselined factory-core to 2.3.0 after PR #1355 bumped the
+    # manifest without refreshing the pinned artefacts; the pre-refresh hash
+    # 818D0733... is historical and lives only in the dated report.
     $sb = $fac.shippedBaseline
     Assert-Eq -Name 'B3 shipped baseline packages' -Actual $sb.packages -Expected 14
     Assert-Eq -Name 'B4 shipped baseline edges' -Actual $sb.edges -Expected 21
     Assert-Eq -Name 'B5 shipped baseline violations' -Actual $sb.violations -Expected 0
     Assert-Eq -Name 'B6 shipped baseline cycles' -Actual $sb.cycles -Expected 1
-    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
+    Assert-Eq -Name 'B7 shipped baseline bodySha256' -Actual $sb.bodySha256 -Expected 'A2E70C7AB4CE2381E99E12E2901914E209C7B5D0558095D5923EE315D464F2DD'
 
     $cr = $fac.configRebuild
     Assert-Eq -Name 'B8 config rebuild packages' -Actual $cr.packages -Expected 14
     Assert-Eq -Name 'B9 config rebuild edges' -Actual $cr.edges -Expected 21
     Assert-Eq -Name 'B10 config rebuild violations' -Actual $cr.violations -Expected 0
     Assert-Eq -Name 'B11 config rebuild cycles' -Actual $cr.cycles -Expected 1
-    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected '818D07334CE92070D9DDB0DA860D213E4F4B77A81A789B734561FFF0714AC9C2'
+    Assert-Eq -Name 'B12 config rebuild bodySha256' -Actual $cr.bodySha256 -Expected 'A2E70C7AB4CE2381E99E12E2901914E209C7B5D0558095D5923EE315D464F2DD'
     # T1077 resolved the factory-monitor->factory-tools layer inversion by
     # pinning factory-monitor to layer 4; the rebuild must now be clean.
     $inv = @($cr.violationDetails | Where-Object { $_.kind -eq 'layer-inversion' -and $_.edge -eq 'factory-monitor->factory-tools' })
