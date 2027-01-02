@@ -67,7 +67,7 @@ $ErrorActionPreference = 'Stop'
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-$script:SupportedVerbs = @('new', 'decide', 'check', 'consume', 'verify-result', 'complete', 'discard', 'expire', 'redact', 'status')
+$script:SupportedVerbs = @('new', 'decide', 'check', 'consume', 'verify-result', 'complete', 'discard', 'expire', 'redact', 'status', 'lint-preamble')
 $script:LedgerFileName = 'ledger.json'
 $script:AuditFileName = 'audit.jsonl'
 $script:LockFileName = 'state.lock'
@@ -823,6 +823,109 @@ function Invoke-Redact([hashtable]$P) {
 }
 
 # ---------------------------------------------------------------------------
+# Verb: lint-preamble - deterministic D-241 presentation preamble check
+#
+# D-241 (#1088): authorization requests lead with a plain-language five-part
+# preamble before the verbatim ledger card:
+#   1 What will happen, 2 Why human authorization is required,
+#   3 What changes, 4 Risk and exact scope, 5 If you reject.
+# This is a read-only lint of -Text / -File; it never touches ledger state or
+# decision parsing. Exit codes: 0 pass, 1 findings, 2 usage.
+# ---------------------------------------------------------------------------
+$script:PreambleSections = @(
+    @{ Label = 'What will happen'; Pattern = 'what will happen' },
+    @{ Label = 'Why human authorization is required'; Pattern = 'why human authorization is required' },
+    @{ Label = 'What changes'; Pattern = 'what changes' },
+    @{ Label = 'Risk and exact scope'; Pattern = 'risk and exact scope' },
+    @{ Label = 'If you reject'; Pattern = 'if you reject' }
+)
+
+function Find-PreambleSectionMatch([string]$Text, [string]$LabelPattern) {
+    # A section label must begin a line; markdown quote markers, list bullets
+    # and bold/underline emphasis around the label are accepted.
+    $rx = '(?im)^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\*\*|__)?[ \t]*' + $LabelPattern + '\b'
+    return [regex]::Match($Text, $rx)
+}
+
+function Test-PreambleBodyNonEmpty([string]$Text, [int]$Start, [int]$End) {
+    if ($End -le $Start) { return $false }
+    $body = $Text.Substring($Start, $End - $Start)
+    # Punctuation/emphasis/separators alone are not a body: require a letter or digit.
+    return ($body -match '[\p{L}\p{N}]')
+}
+
+function Invoke-LintPreamble([hashtable]$P) {
+    if ([string]::IsNullOrWhiteSpace($P.Text) -and [string]::IsNullOrWhiteSpace($P.File)) {
+        Write-Stderr 'human-auth lint-preamble: -Text or -File is required'
+        exit 2
+    }
+    if (-not [string]::IsNullOrWhiteSpace($P.Text) -and -not [string]::IsNullOrWhiteSpace($P.File)) {
+        Write-Stderr 'human-auth lint-preamble: -Text and -File are mutually exclusive'
+        exit 2
+    }
+    if (-not [string]::IsNullOrWhiteSpace($P.File)) {
+        if (-not (Test-Path -LiteralPath $P.File)) {
+            Write-Stderr "human-auth lint-preamble: file not found: $($P.File)"
+            exit 2
+        }
+        $P.Text = [System.IO.File]::ReadAllText($P.File)
+    }
+    $text = [string]$P.Text
+    $findings = New-Object System.Collections.Generic.List[string]
+
+    $cardMatch = [regex]::Match($text, '(?im)^[ \t]*=+[ \t]*HUMAN AUTHORIZATION REQUEST[ \t]*=+[ \t]*\r?$')
+    $cardIndex = -1
+    if ($cardMatch.Success) { $cardIndex = $cardMatch.Index }
+    else { $findings.Add("missing verbatim ledger card ('HUMAN AUTHORIZATION REQUEST' banner)") | Out-Null }
+
+    $found = @()
+    foreach ($sec in $script:PreambleSections) {
+        $sm = Find-PreambleSectionMatch -Text $text -LabelPattern $sec.Pattern
+        $found += @{ Section = $sec; Match = $sm }
+        if (-not $sm.Success) { $findings.Add("missing required preamble section: '$($sec.Label)'") | Out-Null }
+    }
+
+    $orderList = (($script:PreambleSections | ForEach-Object { $_.Label }) -join ' -> ')
+    $prevIdx = -1
+    $prevLabel = ''
+    foreach ($item in $found) {
+        $sm = $item.Match
+        if (-not $sm.Success) { continue }
+        if ($prevIdx -ge 0 -and $sm.Index -le $prevIdx) {
+            $findings.Add("section '$($item.Section.Label)' must appear after '$prevLabel' (required order: $orderList)") | Out-Null
+        }
+        $prevIdx = $sm.Index
+        $prevLabel = $item.Section.Label
+        if ($cardIndex -ge 0 -and $sm.Index -gt $cardIndex) {
+            $findings.Add("section '$($item.Section.Label)' appears after the verbatim ledger card (preamble must come first)") | Out-Null
+        }
+    }
+
+    for ($i = 0; $i -lt $found.Count; $i++) {
+        $sm = $found[$i].Match
+        if (-not $sm.Success) { continue }
+        $end = $text.Length
+        if ($cardIndex -gt $sm.Index -and $cardIndex -lt $end) { $end = $cardIndex }
+        for ($j = 0; $j -lt $found.Count; $j++) {
+            if ($j -eq $i) { continue }
+            $nm = $found[$j].Match
+            if ($nm.Success -and $nm.Index -gt $sm.Index -and $nm.Index -lt $end) { $end = $nm.Index }
+        }
+        if (-not (Test-PreambleBodyNonEmpty -Text $text -Start ($sm.Index + $sm.Length) -End $end)) {
+            $findings.Add("preamble section '$($found[$i].Section.Label)' has an empty body") | Out-Null
+        }
+    }
+
+    if ($findings.Count -eq 0) {
+        Write-Output 'human-auth lint-preamble: PASS (5 preamble sections in order, non-empty, before verbatim ledger card)'
+        exit 0
+    }
+    Write-Stderr "human-auth lint-preamble: FAIL ($($findings.Count) finding(s))"
+    foreach ($f in $findings) { Write-Stderr "  - $f" }
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
 # Verb: status - read-only overview (no audit, no state writes)
 # ---------------------------------------------------------------------------
 function Invoke-Status([hashtable]$P) {
@@ -909,6 +1012,7 @@ try {
         'expire' { Invoke-Expire $verbParams }
         'redact' { Invoke-Redact $verbParams }
         'status' { Invoke-Status $verbParams }
+        'lint-preamble' { Invoke-LintPreamble $verbParams }
     }
 }
 catch {

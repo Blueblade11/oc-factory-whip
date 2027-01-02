@@ -115,7 +115,7 @@ if ($ghAvailable) {
     }
 }
 
-$now = (Get-Date).ToUniversalTime()
+$now = [DateTime]::UtcNow   # T1158: tz-immune UTC (Get-Date shifts on corrupt tzdata)
 
 function Get-PrAgeDays {
     param($pr)
