@@ -469,7 +469,7 @@
     {
       "src": "tools/publish-leak-guard-tests.ps1",
       "dest": "tools/publish-leak-guard-tests.ps1",
-      "sha256": "8AE05E8FF2B096956AC7679BF82CCEDCC85FC20A4DD9E6B135E8B4293B32CE15"
+      "sha256": "7186C19F191511D7E17F05C32C6F661A00B40952C1EFEEBAEF6F33E844422DE7"
     },
     {
       "src": "tools/publish-leak-guard.ps1",
@@ -479,7 +479,7 @@
     {
       "src": "tools/push-pii-scrub-scan-tests.ps1",
       "dest": "tools/push-pii-scrub-scan-tests.ps1",
-      "sha256": "D67827B2B921AA262C5AD63C863CA057D7C20F1E27DCB574DD9D9D8C98094EC2"
+      "sha256": "B8D834D157E3E5814BB49E66409D18557B13B672722DE16A1DFA0F462BB8D99A"
     },
     {
       "src": "tools/push-pii-scrub-scan.ps1",
