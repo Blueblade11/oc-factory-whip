@@ -18,9 +18,9 @@
       E  bootstrap.ps1 with explicit caller params emits neutral config
       F  bootstrap.ps1 leaves an existing live config's inference unmanaged
 
-    Run with either edition:
+    Run with PowerShell 7 (pwsh); bootstrap requires pwsh and Windows PowerShell
+    5.1 is not supported:
       pwsh tests/bootstrap/bootstrap-neutral-tests.ps1
-      powershell -NoProfile -ExecutionPolicy Bypass -File tests/bootstrap/bootstrap-neutral-tests.ps1
 
     Exit code 0 = all pass, 1 = at least one failure.
 #>
@@ -49,8 +49,8 @@ function Assert {
 }
 function Invoke-Tool {
     # Run a PowerShell script in a fresh process; return @{ Code; Out }.
-    # PS 5.1 turns redirected native stderr into ErrorRecords, so lower EAP for
-    # this call only (fail-closed assertions still inspect the exit code).
+    # Lower EAP for this call only so redirected child stderr never terminates the
+    # runner (fail-closed assertions still inspect the exit code).
     param([string]$File, [string[]]$ToolArgs = @())
     $allArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $File) + @($ToolArgs)
     $savedEap = $ErrorActionPreference

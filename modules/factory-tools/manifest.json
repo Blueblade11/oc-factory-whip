@@ -44,7 +44,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "2AD24E1997D4EBB73A3F55EA5241AD0B0EB89F8CD7A3A20BA6D9343677930ACE"
+      "sha256": "8496A6CC29E0F7A6C11DF16FA227788C7BE2CB2B85A6BB21D5FFCE481FC2433A"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -119,7 +119,7 @@
     {
       "src": "tools/doctor.ps1",
       "dest": "tools/doctor.ps1",
-      "sha256": "3FE0B3F5CE6CF6D8C560590330E09BDC74EDDE79D76ABF472FF3459453F10794"
+      "sha256": "802A0CF87642EADE13480B6534959899E3400FE2A2C640456545A61938D1382B"
     },
     {
       "src": "tools/duplicate-dispatch-guard-tests.ps1",

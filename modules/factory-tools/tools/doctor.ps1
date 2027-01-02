@@ -1,9 +1,11 @@
-﻿# doctor.ps1  -  health check for the opencode execution harness install.
+﻿#Requires -Version 7.0
+# doctor.ps1  -  health check for the opencode execution harness install.
 #
 # Always runs:
-#   * tool presence/version: opencode (required), git (required), docker (required,
-#     Docker Desktop + WSL2 backend), wsl (required, WSL2), gh (optional, info
-#     only), node (optional, dashboard builder / JS smoke tests)
+#   * tool presence/version: pwsh (PowerShell 7+, required), opencode (required),
+#     git (required), docker (required, Docker Desktop + WSL2 backend), wsl (required,
+#     WSL2), gh (optional, info only), node (optional, dashboard builder / JS smoke
+#     tests)
 #   * ~/.config/opencode/opencode.json parses and carries the required keys:
 #       model, plugins (with an opencode-worktrees entry), experimental.subagent_depth
 #   * required agent files exist in the live agents/ dir
@@ -56,7 +58,8 @@
 #                 (defaults to RepoRoot; test hook only - never weakens the check)
 #
 # Exit code: 0 = all checks pass, 1 = at least one failure (failures are listed at the end).
-# Compatibility: Windows PowerShell 5.1 and PowerShell 7. No hardcoded current-PC paths.
+# Compatibility: PowerShell 7+ (pwsh) required; Windows PowerShell 5.1 is not supported
+# (#Requires -Version 7.0; the tools check requires pwsh on PATH). No hardcoded current-PC paths.
 
 [CmdletBinding()]
 param(
@@ -102,10 +105,10 @@ param(
     [string]$ModulesRoot
 )
 
-# NOTE: $PSScriptRoot is not reliably available in param defaults on Windows PowerShell
-# 5.1, so the RepoRoot default is resolved here instead. In the module source tree this
-# script lives at <repo>/modules/factory-tools/tools, so walk up until modules/ is found
-# (a deployed live install has no modules/ and resolves to its parent as before).
+# Resolve the RepoRoot default in the body rather than in the param block. In the module
+# source tree this script lives at <repo>/modules/factory-tools/tools, so walk up until
+# modules/ is found (a deployed live install has no modules/ and resolves to its parent
+# as before).
 if (-not $RepoRoot) {
     $candidate = Split-Path -Parent $PSScriptRoot
     while ($candidate -and -not (Test-Path -LiteralPath (Join-Path $candidate 'modules'))) {
@@ -146,6 +149,9 @@ function Get-EngineVersionOf {
 # --- 1. Tools -------------------------------------------------------------------
 
 Write-Info '=== tools ==='
+$pwshVer = Get-ToolVersion 'pwsh'
+if ($pwshVer) { Write-Ok "pwsh $pwshVer (PowerShell 7+ required)" }
+else { Write-Fail 'pwsh (PowerShell 7+) not found on PATH (the harness requires PowerShell 7; Windows PowerShell 5.1 is not supported).' }
 $ocVer = Get-ToolVersion 'opencode'
 if ($ocVer) { Write-Ok "opencode $ocVer" } else { Write-Fail 'opencode not found on PATH (install OpenCode; the service auto-starts).' }
 
@@ -503,7 +509,7 @@ if ($SelfTest) {
         $out = ''
         # I85F: merge the INFORMATION stream (6) as well as stderr  -  the suite's
         # summary (and every PASS/FAIL line) goes to the console via Write-Host,
-        # which is stream 6; plain 2>&1 does NOT capture it (verified on PS 5.1 +
+        # which is stream 6; plain 2>&1 does NOT capture it (verified on PowerShell
         # 7.6), which would leave the count-pin check below nothing to parse.
         try { $out = & $test 6>&1 2>&1 | Out-String } catch { $out = $_.Exception.Message; $code = 1 }
         if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
