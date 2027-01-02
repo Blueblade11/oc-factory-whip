@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Host-load-aware dispatch gate for parallel worker launches (D-232 / #386).
@@ -1418,8 +1418,8 @@ function Measure-DispatchWaveCpuDelta {
 }
 
 function Get-DispatchMemoryLive {
-    # Live memory-pressure probes (T447 / #541), best-effort and compatible
-    # with Windows PowerShell 5.1 and PowerShell 7. Any value that cannot be
+    # Live memory-pressure probes (T447 / #541), best-effort.
+    # PowerShell 7 (pwsh) only (T400/#492). Any value that cannot be
     # measured stays -1 ("not measured") and the memory term ignores it.
     # Delegates to the shared fast telemetry helper (T005/T006).
     return Get-DispatchTelemetryMemoryLive

@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     human-auth.ps1 - deterministic one-time authorization ledger for the human-auth skill.
@@ -21,7 +21,7 @@
     Exit codes: 0 = ok/recorded - 1 = refused (denied/expired/consumed/mismatch)
                 2 = usage or internal error (corrupt state is NEVER repaired)
 
-    PS 5.1 + PowerShell 7 compatible. Time-injectable via -Now for tests.
+    PowerShell 7 (pwsh) only (T400/#492). Time-injectable via -Now for tests.
 #>
 [CmdletBinding()]
 param(

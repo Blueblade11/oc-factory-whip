@@ -1,11 +1,12 @@
-﻿<#
+﻿#Requires -Version 7.0
+<#
 .SYNOPSIS
     Self-contained tests for tools/task-hidden-launcher.vbs (T107, issue #221).
 .DESCRIPTION
     Verifies the windowless launcher: static contract (Shell.Run window style 0,
     WaitOnReturn True, exit-code propagation via WScript.Quit) and functional
     execution via cscript.exe //B //NoLogo (captures exit code; no console UI).
-    Runs on Windows PowerShell 5.1 and PowerShell 7+.
+    PowerShell 7 (pwsh) only (T400/#492).
 
     Prints "N/M passed" and exits non-zero on any failure.
 #>

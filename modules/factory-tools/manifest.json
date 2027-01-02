@@ -44,7 +44,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "8496A6CC29E0F7A6C11DF16FA227788C7BE2CB2B85A6BB21D5FFCE481FC2433A"
+      "sha256": "E66A9FC3AF8408BB13AF8D3AB9EE521DE50B57A33C69EF26BE2CE0523709B06B"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
@@ -174,7 +174,7 @@
     {
       "src": "tools/grant-new-repo-access.ps1",
       "dest": "tools/grant-new-repo-access.ps1",
-      "sha256": "FF5B5C534F40EE660CB91ABB16500229866B009B0F6618A41466FA09FB300F24"
+      "sha256": "57398C50838D9F5F9D2DB941BE36BAC05D5E8B89B1E37F134B9878EADB26CC3C"
     },
     {
       "src": "tools/harness-metrics-tests.ps1",
@@ -274,12 +274,12 @@
     {
       "src": "tools/merge-readiness-tests.ps1",
       "dest": "tools/merge-readiness-tests.ps1",
-      "sha256": "A3FBF8AD90B2B6EA933631527E761CA29589FAA60271F81868F19C1E8A802F1E"
+      "sha256": "FB3D5F3B87FDD1A93C8E89E6B01EC458B1933530AD1C9B7D43B4AE4B8104A00C"
     },
     {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
-      "sha256": "0B8DE948DD36C6CBACAEA6643C7727611045A9DD2BAFE14C677BB568B46C51FA"
+      "sha256": "399ECAB8B8CD4359F2829664E94A0D3C81D64DBA23F4DBC4FFFAC728C07B80CE"
     },
     {
       "src": "tools/merge-train-tests.ps1",
@@ -339,7 +339,7 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "FE522B49A6492E5E6BE58A1ECF4FEBE868793C0DA9DCAA458BA193BA7266FB2D"
+      "sha256": "7E327990832368B84A61BF824FF276A6DD9F2FCBEDE0413B2566DB5A04AA123F"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",
@@ -554,7 +554,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "E85F8B4F9117558FB4D0CAD389B1026AFB8B0F6D6FD7AE3539CA3EDCE9FC72C8"
+      "sha256": "EC6C0C351E0C01A7FCFED0AD99AF0D76CFFA74B4CCA2A72097ACFF119DB5E9DD"
     },
     {
       "src": "tools/worker-model-audit.ps1",
@@ -574,7 +574,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "B16C115F1F521CB2A963B98DAA0539C7185C84B1694535AEA175F5F8A25C15BB"
+      "sha256": "F3DD20016A7807B252ABBB645562CA4CC118E9BEB4031A90E543D61E45313777"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",

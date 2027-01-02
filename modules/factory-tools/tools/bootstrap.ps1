@@ -16,7 +16,11 @@
 # What it does (idempotent; safe to re-run):
 #   0. Host identity gate: resolve identity from -Profile, an existing live config,
 #      or explicit inference parameters; fail closed when none is available.
-#   1. Checks dependencies on PATH: git, PowerShell 7 (pwsh), opencode, and the\n#      Docker Desktop + WSL2 backend (docker + wsl, required; FAIL when absent).\n#      Node.js is optional (dashboard builder / JS smoke tests) and only warned\n#      about. The inference server is EXTERNAL and is NOT installed by this script;\n#      it is probed only when an explicit -InferenceBaseUrl is provided.
+#   1. Checks dependencies on PATH: git, PowerShell 7 (pwsh), opencode, and the
+#      Docker Desktop + WSL2 backend (docker + wsl, required; FAIL when absent).
+#      Node.js is optional (dashboard builder / JS smoke tests) and only warned
+#      about. The inference server is EXTERNAL and is NOT installed by this script;
+#      it is probed only when an explicit -InferenceBaseUrl is provided.
 #   2. Deploys the Factory modules (modules/<name>/manifest.json) into
 #      ~/.config/opencode/ (default live dir): factory-core -> orchestration/harness,
 #      factory-agents -> agents/, factory-tools -> tools/, factory-config ->
@@ -217,8 +221,8 @@ if (-not [string]::IsNullOrWhiteSpace($InferenceBaseUrl)) {
     }
 }
 else {
-}
     Write-Info 'no explicit inference endpoint supplied; skipping reachability probe.'
+}
 if (-not ($okGit -and $okOc -and $okPwsh -and $okDocker -and $okWsl)) {
     Write-Host ''
     Write-Fail 'dependency check failed; aborting before any file changes.'

@@ -320,8 +320,13 @@ try {
     if ($otherHost) {
         $out = & $otherHost -NoProfile -ExecutionPolicy Bypass -File $gate -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') -TurboPolicyPath $turboOff -CpuPercent 10 -WaveThreads 10 -WaveProcs 1 -LogicalCpus 16 -StatePath (Join-Path $env:TEMP 'h4-state.json') -Now $now -NoRecord -Json 2>&1 | Out-String
         $code = $LASTEXITCODE
-        $j = $out | ConvertFrom-Json
-        Assert 'H4 other PowerShell edition agrees (GO/delay 4)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.recommendedDelaySec -eq 4) "exit=$code"
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            # PS7-only policy (T400/#492): gate requires PS7, so Windows PowerShell 5.1 must reject it.
+            Assert 'H4 PS5.1 host rejects PS7-only gate (#Requires)' ($code -ne 0 -and $out -match 'requires|7\.0|version') "exit=$code out=$out"
+        } else {
+            $j = $out | ConvertFrom-Json
+            Assert 'H4 other PowerShell edition agrees (GO/delay 4)' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.recommendedDelaySec -eq 4) "exit=$code"
+        }
     }
     else { Write-Host '  SKIP  H4 other PowerShell edition (not installed)' }
 
@@ -427,7 +432,7 @@ try {
     $jSnap = $outSnap | ConvertFrom-Json
     Assert 'I7 snapshot replay matches override decision' ($jOver.verdict -eq $jSnap.verdict -and $jOver.recommendedDelaySec -eq $jSnap.recommendedDelaySec -and $jOver.costClass -eq $jSnap.costClass -and $jOver.waveProcessTrees -eq $jSnap.waveProcessTrees -and $jOver.waveThreads -eq $jSnap.waveThreads) "over=$($jOver.verdict)/$($jOver.recommendedDelaySec) snap=$($jSnap.verdict)/$($jSnap.recommendedDelaySec)"
 
-    # I8 PS5.1 == PS7 byte-identical JSON for same fixture
+    # I8 PS7-only policy (T400/#492): PS5.1 host must reject the gate (#Requires 7.0).
     $otherHost2 = $null
     if ($PSVersionTable.PSEdition -eq 'Core') {
         $c2 = Get-Command powershell -ErrorAction SilentlyContinue
@@ -438,7 +443,11 @@ try {
     }
     if ($otherHost2) {
         $rOther = Invoke-GateRaw -Exe $otherHost2 -ArgList $baseArgs
-        Assert 'I8 PS5.1 == PS7 byte-identical JSON stdout' ($rOther.ExitCode -eq $r1.ExitCode -and $rOther.Stdout -eq $r1.Stdout) "hostExit=$($r1.ExitCode) otherExit=$($rOther.ExitCode) hostLen=$($r1.Stdout.Length) otherLen=$($rOther.Stdout.Length)"
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            Assert 'I8 PS5.1 host rejects PS7-only gate (#Requires)' ($rOther.ExitCode -ne 0 -and ($rOther.Stdout + $rOther.Stderr) -match 'requires|7\.0|version') "hostExit=$($r1.ExitCode) otherExit=$($rOther.ExitCode) otherOut=$($rOther.Stdout)"
+        } else {
+            Assert 'I8 other PS edition agrees (byte-identical JSON stdout)' ($rOther.ExitCode -eq $r1.ExitCode -and $rOther.Stdout -eq $r1.Stdout) "hostExit=$($r1.ExitCode) otherExit=$($rOther.ExitCode) hostLen=$($r1.Stdout.Length) otherLen=$($rOther.Stdout.Length)"
+        }
     } else {
         Write-Host '  SKIP  I8 other PowerShell edition (not installed)'
     }

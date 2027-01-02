@@ -38,9 +38,9 @@
       "model": "opencode-go/deepseek-v4.1-flash",
       "provider": "opencode-go",
       "retention_days": 0,
-      "verified_at": "2026-12-30T00:00:00Z",
-      "expires_at": "2026-12-31T23:59:59Z",
-      "source": "DeepSeek ZDR agreement renewed monthly, valid through 2026-12-31; verified 2026-12-30; D-247 ZDR amendment"
+      "verified_at": "2027-01-02T00:00:00Z",
+      "expires_at": "2027-01-29T23:59:59Z",
+      "source": "DeepSeek ZDR agreement renewed monthly (owner-confirmed January 2027 renewal on 2027-01-02), valid through 2027-01-29; D-247 ZDR amendment"
     }
   ]
 }
