@@ -106,14 +106,14 @@ try {
     Write-Text 'modules/factory-config/config/AGENTS.md' $canonical | Out-Null
 
     # B2: removing a required invariant line fails I7 (and I1..I6, L1 stay PASS).
-    $weakened = ($canonical -split "`r?`n" | Where-Object { $_ -notmatch '^\d+\. \*\*Owner lease' }) -join "`r`n"
+    $weakened = ($canonical -split "`r?`n" | Where-Object { $_ -notmatch '^\d+\. \*\*Owner presence' }) -join "`r`n"
     Write-Text 'config/AGENTS.md' $weakened | Out-Null
     Write-Text 'modules/factory-config/config/AGENTS.md' $weakened | Out-Null
     $r = Invoke-Lint @{ Root = $work; Json = $true }
     Assert 'B2 deleted invariant 7 fails I7' ($r.Code -eq 1 -and (Get-Check $r 'I7').status -eq 'FAIL' -and (Get-Check $r 'I1').status -eq 'PASS') $r.Output
 
-    # B2b: removing the lease-contention invariant line fails I8 (T1028 / #991).
-    $weakened8 = ($canonical -split "`r?`n" | Where-Object { $_ -notmatch '^\d+\. \*\*Lease contention' }) -join "`r`n"
+    # B2b: removing the conflict-contention invariant line fails I8 (T1376/#1376 supersedes lease-contention T1028/#991).
+    $weakened8 = ($canonical -split "`r?`n" | Where-Object { $_ -notmatch '^\d+\. \*\*Conflict contention' }) -join "`r`n"
     Write-Text 'config/AGENTS.md' $weakened8 | Out-Null
     Write-Text 'modules/factory-config/config/AGENTS.md' $weakened8 | Out-Null
     $r = Invoke-Lint @{ Root = $work; Json = $true }

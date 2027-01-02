@@ -1016,6 +1016,60 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $rwFastGate -ModelDriftGuardPath $rwGuard -TurboPolicyPath $turboOff -CpuPercent 80 -WaveThreads 400 -WaveProcs 40 -LogicalCpus 28 -TaskJson $rwStdTask -ModelLocalityJson $rwVercel -RemoteWave -StatePath (New-StatePath 't1176-fast') -Now $now -NoRecord -Json 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'S15 dispatch-gate-fast.ps1 forwards -RemoteWave -> light GO 40-way' ($code -eq 0 -and $j.verdict -eq 'GO' -and $j.taskClass -eq 'light' -and $j.remoteWaveApplied -eq $true -and $j.recommendedDelaySec -eq 1) "exit=$code verdict=$($j.verdict) class=$($j.taskClass) rw=$($j.remoteWaveApplied) reason=$($j.reason)"
+
+    # ========================================================================
+    Write-Host 'T1376. task-scoped concurrency: no OWNER-CONFLICT/NO-OWNER, HOLD only on genuine file-claim overlap'
+    $gCommon = @('-ModelDriftGuardPath', (Join-Path $env:TEMP 'no-such-guard.ps1'), '-TurboPolicyPath', $turboOff, '-CpuPercent', '10', '-WaveThreads', '10', '-WaveProcs', '1', '-LogicalCpus', '16', '-Now', $now, '-NoRecord', '-Json')
+    # T1: missing owner.json at all -> GO (the old NO-OWNER fail-closed verdict is gone)
+    $absentOwner = Join-Path $work 't1376-absent\owner.json'
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $absentOwner -StatePath (New-StatePath 't1376-absent') -Files 'src/dispatch.txt' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-1 missing owner.json -> GO (no NO-OWNER hold)' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    # T2: board with a v2 presence registry and in-flight tasks; a different session
+    # dispatching DISJOINT files -> GO (another live session alone is never a conflict)
+    $t1376Dir = Join-Path $work 't1376-board'
+    New-Item -ItemType Directory -Force -Path $t1376Dir | Out-Null
+    $t1376Owner = Join-Path $t1376Dir 'owner.json'
+    $t1376Now = (Get-Date).ToUniversalTime().ToString('o')
+    [ordered]@{
+        version   = 2
+        sessionID = 'other-session'
+        host      = 'other-host'
+        pid       = 0
+        acquiredAt = $t1376Now
+        heartbeatAt = $t1376Now
+        sessions  = [ordered]@{ 'other-session' = [ordered]@{ sessionID = 'other-session'; host = 'other-host'; pid = 0; acquiredAt = $t1376Now; heartbeatAt = $t1376Now } }
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $t1376Owner -Encoding utf8
+    [ordered]@{
+        tasks = @(
+            [ordered]@{ id = 'T001'; status = 'InProgress'; files = @('src/shared/') },
+            [ordered]@{ id = 'T002'; status = 'Assigned'; files = @('src/other.txt') }
+        )
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1376Dir 'tasks.json') -Encoding utf8
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $t1376Owner -StatePath (New-StatePath 't1376-disjoint') -Files 'src/dispatch.txt' -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-2 other live session + disjoint -Files -> GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    # T3: -Files overlapping an in-flight task's claimed directory -> HOLD (exit 2)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $t1376Owner -StatePath (New-StatePath 't1376-overlap-files') -Files 'src/shared/file.ps1' -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-3 -Files overlap -> exit 2 HOLD OVERLAP with overlaps list' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -like 'OVERLAP:*' -and @($j.overlaps) -contains 'T001:src/shared/') "exit=$code verdict=$($j.verdict) overlaps=$(@($j.overlaps) -join ',') reason=$($j.reason)"
+    # T4: -TaskJson.files overlapping an in-flight task -> HOLD (file path form
+    # so the JSON quotes survive both PowerShell 5.1 and 7 -File argument passing)
+    $t1376Task4 = Join-Path $t1376Dir 'task-overlap.json'
+    [ordered]@{ id = 'T003'; files = @('src/other.txt') } | ConvertTo-Json | Set-Content -LiteralPath $t1376Task4 -Encoding utf8
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $t1376Owner -StatePath (New-StatePath 't1376-overlap-taskjson') -TaskJson $t1376Task4 -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-4 -TaskJson overlap -> exit 2 HOLD OVERLAP' ($code -eq 2 -and $j.verdict -eq 'HOLD' -and $j.reason -like 'OVERLAP:*' -and @($j.overlaps) -contains 'T002:src/other.txt') "exit=$code verdict=$($j.verdict) overlaps=$(@($j.overlaps) -join ',') reason=$($j.reason)"
+    # T5: same task id as the in-flight task is skipped (no self-overlap) -> GO
+    $t1376Task5 = Join-Path $t1376Dir 'task-self.json'
+    [ordered]@{ id = 'T001'; files = @('src/shared/') } | ConvertTo-Json | Set-Content -LiteralPath $t1376Task5 -Encoding utf8
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $t1376Owner -StatePath (New-StatePath 't1376-self') -TaskJson $t1376Task5 -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-5 same-task id skipped -> GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+    # T6: legacy single-owner owner.json fixture still readable (no sibling tasks.json -> GO)
+    $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $ownerFixture -StatePath (New-StatePath 't1376-legacy') -Files 'src/dispatch.txt' -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
+    $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
+    Assert 'T1376-6 legacy single-owner owner.json readable -> GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
 }
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath

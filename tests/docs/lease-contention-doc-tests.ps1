@@ -3,21 +3,22 @@
     Static propagation test for the zero-token idle lease rule (T1028 / #991).
 
 .DESCRIPTION
-    Guards the owner directive (2026-12-30) as extended by the idle-TTL lease
-    (T1192/D1, issue #1208): while another session holds the board lease, the
-    waiting session goes zero-token idle (no polling, no dispatches, no turns);
-    the wake-up signals are the holder's explicit release announcement OR the
-    lease's idle expiry (an idle holder's lease auto-expires and the next
-    mutation auto-acquires - no release announcement is required). A LIVE lease
-    is never force-handed off and never re-acquired before idle expiry (D-248).
+    Guards the owner directive (2026-12-30) as extended by the task-scoped
+    concurrency model (T1376/#1376) and the idle-TTL presence registry
+    (T1192/D1, issue #1208): while a genuine collision blocks this session
+    (an in-flight task/file claim held by another live session, or a live
+    board-global lock), the waiting session goes zero-token idle (no polling,
+    no dispatches, no turns); wake-up is the holder's explicit release
+    announcement OR idle expiry (presence entries expire after the TTL window).
+    A live claim/entry is never force-handed off or stolen (D-248).
 
     The rule must be propagated consistently to:
       - config/AGENTS.md invariant 8 + the module mirror (byte-identical),
       - docs/workflow/harness-owner-lease.md (zero-token-idle section),
       - docs/workflow/dispatch-gate-monitor.md + dispatch-gate-sustained-hold.md
-        (OWNER-CONFLICT is a stand-down, not a load HOLD),
+        (collision stand-down semantics),
       - skills/harness-rules (trigger row + events/lease-contention.md chain),
-      - tools/dispatch-gate.ps1 (OWNER-CONFLICT verdict wording),
+      - tools/dispatch-gate.ps1 (overlap HOLD wording),
       - tools/agents-invariant-lint.ps1 (I8 pins the invariant in AGENTS text).
 
     Read-only and hermetic: no temp dirs, no model, no network. Run with either
@@ -58,9 +59,9 @@ try {
     if ($null -ne $agents) {
         Assert 'A2 invariant 8: lease contention rule present' (($agents -match 'Lease contention') -and ($agents -match 'zero-token idle'))
         Assert 'A3 invariant 8: no polling, no dispatches, no turns' ($agents -match 'no polling, no dispatches, no turns')
-        Assert 'A4 invariant 8: never re-acquire an unreleased lease (D-248) + idle-TTL auto-acquire' (($agents -match 'Never re-acquire a lease the holder has not released') -and ($agents -match 'D-248') -and ($agents -match 'idle TTL') -and ($agents -match 'auto-acquires'))
+        Assert 'A4 invariant 8: genuine-collision idle + never re-acquire a live claim/lease (D-248)' (($agents -match 'genuine collision') -and ($agents -match 'D-248') -and ($agents -match 'Never re-acquire a live claim/lease the holder has not released') -and ($agents -match 'force-handed off'))
         Assert 'A5 invariant 8: wake-up = explicit release announcement OR idle expiry' (($agents -match 'explicit release announcement') -and ($agents -match 'idle expiry'))
-        Assert 'A6 trigger line routes OWNER-CONFLICT' (($agents -match 'lease OWNER-CONFLICT') -and ($agents -match 'harness-owner-lease\.md'))
+        Assert 'A6 trigger line routes lease/board-global collision' (($agents -match 'lease/board-global collision') -and ($agents -match 'harness-owner-lease\.md'))
     }
 
     # B. Module mirror is byte-identical to the canonical file.
@@ -78,7 +79,7 @@ try {
     $leaseDoc = Read-RepoText 'docs/workflow/harness-owner-lease.md'
     Assert 'C1 harness-owner-lease.md present' ($null -ne $leaseDoc)
     if ($null -ne $leaseDoc) {
-        Assert 'C2 zero-token-idle section present' ($leaseDoc -match '## Zero-token idle on OWNER-CONFLICT')
+        Assert 'C2 zero-token-idle section present' ($leaseDoc -match '## Zero-token idle on genuine collision')
         Assert 'C3 section: stand down, no in-turn re-poll' (($leaseDoc -match '(?i)stand down') -and ($leaseDoc -match '(?i)re-poll'))
         Assert 'C4 section: release announcement wake-up' ($leaseDoc -match '(?i)release announcement')
         Assert 'C5 section: D-248 never take over a live lease' ($leaseDoc -match 'D-248')
@@ -104,12 +105,11 @@ try {
         Assert 'E7 chunk: mechanical watcher wait' ($chunk -match 'dispatch-gate-watch\.ps1')
     }
 
-    # F. The gate's OWNER-CONFLICT verdict carries the stand-down wording
-    #    (T1192/D5: idle-TTL semantics - an idle holder's lease auto-expires so
-    #    no release announcement is required; a LIVE lease is still never
-    #    force-handed off).
+    # F. The gate's overlap HOLD verdict carries the stand-down wording
+    #    (T1376: HOLD only on a genuine in-flight file overlap, never on mere
+    #    presence; D-248: a live claim is never stolen).
     $gate = Read-RepoText 'tools/dispatch-gate.ps1'
-    Assert 'F1 gate stand-down wording present (idle TTL)' (($null -ne $gate) -and $gate.Contains('zero-token idle') -and $gate.Contains('idle TTL') -and $gate.Contains('auto-expires') -and $gate.Contains('D-248'))
+    Assert 'F1 gate overlap HOLD wording present (D-248 live claim never stolen)' (($null -ne $gate) -and $gate.Contains("OVERLAP:") -and $gate.Contains('file-claim overlap with in-flight task(s):') -and $gate.Contains('D-248: a live claim is never stolen'))
 
     # G. The invariant lint pins the rule (I8) so weakening AGENTS text fails.
     $lint = Read-RepoText 'tools/agents-invariant-lint.ps1'

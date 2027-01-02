@@ -274,12 +274,12 @@
     {
       "src": "tools/merge-readiness-tests.ps1",
       "dest": "tools/merge-readiness-tests.ps1",
-      "sha256": "D9373E3D0D62F910547E9CFF65230C569B67701ED89802B7232779201E95BE26"
+      "sha256": "FB3D5F3B87FDD1A93C8E89E6B01EC458B1933530AD1C9B7D43B4AE4B8104A00C"
     },
     {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
-      "sha256": "4003F88F0226AACEC7212D049B16C6C30B3BB3352AEA07C4CBC4970DF5B43ECE"
+      "sha256": "399ECAB8B8CD4359F2829664E94A0D3C81D64DBA23F4DBC4FFFAC728C07B80CE"
     },
     {
       "src": "tools/merge-train-tests.ps1",

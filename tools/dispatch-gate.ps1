@@ -1059,115 +1059,110 @@ if (-not [string]::IsNullOrWhiteSpace($gateRole)) {
     }
 }
 
-# T500 (#645): owner-lease conflict guard. Runs BEFORE the D-238 exempt short-
-# circuit so dispatch-gate-exempt.ps1 can never bypass a cross-session conflict.
-# Deterministic, local-only: reads .harness/owner.json (or -OwnerStatePath).
-# T569 (#748): default-on lease - a MISSING or STALE lease emits a distinct
-# NO-OWNER verdict (non-zero exit / HOLD by design) so the orchestrator acquires
-# the lease (harness.ps1 owner -Action acquire -SessionID <id>, or simply let the
-# engine auto-acquire on its first board mutation) before dispatching. Exempt
-# mode never bypasses this guard, same as OWNER-CONFLICT.
-$ownerConflict = $null
-$ownerNoOwner = $null
+# T1376 (#1376): task-scoped concurrency. owner.json is a multi-session PRESENCE
+# registry (liveness only, NOT exclusion): another live session never causes
+# OWNER-CONFLICT / NO-OWNER. Deterministic, local-only: HOLD only on a GENUINE
+# overlap between the dispatch's file claims (-Files / -TaskJson.files) and the
+# file claims of in-flight board tasks (Assigned/InProgress; same path-overlap
+# semantics as the engine Test-PathOverlap: equal paths or one inside the
+# other's directory). A missing owner.json / tasks.json is not a HOLD; the
+# existing host-load / stagger / queue checks run unchanged after this block.
+# D-238 exempt short-circuit below stays task-agnostic and unchanged.
+function Test-GatePathOverlap {
+    param([string]$A, [string]$B)
+    $a = $A.Trim('\', '/').ToLowerInvariant().Replace('/', '\')
+    $b = $B.Trim('\', '/').ToLowerInvariant().Replace('/', '\')
+    if (-not $a -or -not $b) { return $false }
+    if ($a -eq $b) { return $true }
+    if ($a.StartsWith("$b\")) { return $true }
+    if ($b.StartsWith("$a\")) { return $true }
+    return $false
+}
 $ownerStateResolved = $OwnerStatePath
 if ([string]::IsNullOrWhiteSpace($ownerStateResolved) -and -not [string]::IsNullOrWhiteSpace($env:HARNESS_OWNER_STATE_PATH)) {
-    # T569 (#748): engine-internal probes (claim -> agent-budget -> gate) run with
-    # a CWD that is NOT the probed project; the engine points this env at the
-    # project's owner.json so the lease check targets the right board.
+    # Engine-internal probes (claim -> agent-budget -> gate) run with a CWD that
+    # is NOT the probed project; the engine points this env at the project's
+    # owner.json so the overlap check targets the right board.
     $ownerStateResolved = $env:HARNESS_OWNER_STATE_PATH
 }
 if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
     $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
 }
-if (Test-Path -LiteralPath $ownerStateResolved -PathType Leaf) {
-    $ownerObj = $null
-    $ownerReadErr = $null
-    try { $ownerObj = Get-Content -LiteralPath $ownerStateResolved -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $ownerReadErr = $_.Exception.Message }
-    if ($null -ne $ownerReadErr) {
-        $ownerConflict = "owner lease unreadable/corrupt: $ownerReadErr (fail closed)"
-    } elseif ($null -ne $ownerObj) {
-        $ownerPid = 0
-        try { $ownerPid = [int]$ownerObj.pid } catch { $ownerPid = 0 }
-        $ownerSid = [string]$ownerObj.sessionID
-        $ownerHost = [string]$ownerObj.host
-        $hbRaw = $ownerObj.heartbeatAt
-        $hbAt = ''
-        if ($hbRaw -is [DateTimeOffset]) { $hbAt = $hbRaw.ToUniversalTime().ToString('o') }
-        elseif ($hbRaw -is [DateTime]) { $hbAt = ([DateTimeOffset]$hbRaw).ToUniversalTime().ToString('o') }
-        else { $hbAt = [string]$hbRaw }
-        $hbAgeMin = $null
-        if (-not [string]::IsNullOrWhiteSpace($hbAt)) {
-            try { $hbAgeMin = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($hbAt)).TotalMinutes } catch { $hbAgeMin = $null }
-        }
-        $pidAlive = $true
-        if ($ownerPid -gt 0) { $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) }
-        # pid<=0 => not tracked (CLI default); heartbeat TTL is the liveness signal.
-        $ownerLive = $pidAlive -and ($null -ne $hbAgeMin) -and ($hbAgeMin -le [double]$OwnerTtlMinutes)
-        $callerSid = if ([string]::IsNullOrWhiteSpace($SessionID)) { '' } else { $SessionID.Trim() }
-        if ($ownerLive) {
-            if ([string]::IsNullOrWhiteSpace($callerSid) -or ($callerSid -ne $ownerSid.Trim())) {
-                $ownerConflict = "second live orchestrator session on this project board (owner sessionID='$ownerSid' host='$ownerHost' pid=$ownerPid heartbeatAt='$hbAt'; caller sessionID='$callerSid')"
+$gateOverlapReason = $null
+$gateOverlaps = @()
+try {
+    $gateClaimFiles = @()
+    foreach ($f in @($Files)) { if (-not [string]::IsNullOrWhiteSpace([string]$f)) { $gateClaimFiles += ([string]$f).Trim() } }
+    $gateTaskId = ''
+    if ($TaskJson) {
+        try {
+            $gateTaskObj = $null
+            $gateTaskText = ([string]$TaskJson).Trim()
+            if (Test-Path -LiteralPath $gateTaskText -PathType Leaf) {
+                $gateTaskObj = Get-Content -LiteralPath $gateTaskText -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            } else {
+                $gateTaskObj = $gateTaskText | ConvertFrom-Json -ErrorAction Stop
             }
-        } else {
-            $staleReason = if ($null -eq $hbAgeMin) { 'owner heartbeat is missing or unparseable' }
-                elseif (-not $pidAlive) { "owner PID $ownerPid is not alive (stale)" }
-                else { "owner heartbeat is idle-stale ($([Math]::Round([double]$hbAgeMin,2))m since last harness write > ${OwnerTtlMinutes}m idle TTL)" }
-            $ownerNoOwner = "owner lease is stale/not live: $staleReason (re-acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
+            if ($null -ne $gateTaskObj) {
+                $idProp = $gateTaskObj.PSObject.Properties['id']
+                if ($null -ne $idProp -and $null -ne $idProp.Value) { $gateTaskId = [string]$idProp.Value }
+                $filesProp = $gateTaskObj.PSObject.Properties['files']
+                if ($null -ne $filesProp -and $null -ne $filesProp.Value) {
+                    foreach ($f in @($filesProp.Value)) { if (-not [string]::IsNullOrWhiteSpace([string]$f)) { $gateClaimFiles += ([string]$f).Trim() } }
+                }
+            }
+        } catch { }
+    }
+    $gateClaimFiles = @($gateClaimFiles | Select-Object -Unique)
+    $gateTasksPath = Join-Path (Split-Path -Path $ownerStateResolved -Parent) 'tasks.json'
+    if ($gateClaimFiles.Count -gt 0 -and (Test-Path -LiteralPath $gateTasksPath -PathType Leaf)) {
+        $gateTasksObj = Get-Content -LiteralPath $gateTasksPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        foreach ($gt in @($gateTasksObj.tasks)) {
+            if ($null -eq $gt) { continue }
+            $gtStatus = ''
+            $sp = $gt.PSObject.Properties['status']
+            if ($null -ne $sp) { $gtStatus = [string]$sp.Value }
+            if ($gtStatus -notin @('Assigned', 'InProgress')) { continue }
+            $gtId = ''
+            $ip = $gt.PSObject.Properties['id']
+            if ($null -ne $ip) { $gtId = [string]$ip.Value }
+            if ($gateTaskId -and $gtId -eq $gateTaskId) { continue }
+            $fp = $gt.PSObject.Properties['files']
+            if ($null -eq $fp -or $null -eq $fp.Value) { continue }
+            foreach ($gf in @($fp.Value)) {
+                foreach ($cf in $gateClaimFiles) {
+                    if (Test-GatePathOverlap $cf ([string]$gf)) { $gateOverlaps += "$gtId`:$gf" }
+                }
+            }
+        }
+        $gateOverlaps = @($gateOverlaps | Select-Object -Unique)
+        if ($gateOverlaps.Count -gt 0) {
+            $gateOverlapReason = "file-claim overlap with in-flight task(s): $($gateOverlaps -join ', ') (claimed: $($gateClaimFiles -join ', '))"
         }
     }
-} else {
-    $ownerNoOwner = "no owner lease exists at $ownerStateResolved (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>, or let the engine auto-acquire on its first board mutation)"
 }
-if ($null -ne $ownerConflict) {
-    # T1028 / #991 + T1192/D5 (#1208): the stand-down message carries the
-    # zero-token-idle rule so the mechanical verdict itself enforces the owner
-    # directive (2026-12-30): the lease is an IDLE TTL - an idle holder's lease
-    # auto-expires after the window, so no release announcement is required; a
-    # LIVE lease is still never force-handed off (D-248).
-    $ownerReason = "OWNER-CONFLICT: $ownerConflict. Stand down - zero-token idle (no re-poll, no dispatches; DECISION-REQUIRED). The board lease is an idle TTL: it expires ${OwnerTtlMinutes}m after the holder's last board write, so an idle holder's lease auto-expires and the next mutation auto-acquires - no release announcement is required. A LIVE lease is never force-handed off (D-248); takeover is only for a stale/dead owner via harness.ps1 owner -Action takeover -Reason '<why>'."
+catch { $gateOverlaps = @() }
+if ($null -ne $gateOverlapReason) {
+    $ownerReason = "OVERLAP: $gateOverlapReason. Concurrent sessions may work on non-conflicting tasks; this dispatch overlaps an in-flight file claim. Wait for the in-flight task to finish or coordinate the claim (D-248: a live claim is never stolen)."
     if ($Json) {
         [ordered]@{
-            verdict             = 'OWNER-CONFLICT'
-            recommendedDelaySec = 0
-            reason              = $ownerReason
-            cpuPercent          = 0
-            waveThreads         = 0
-            waveProcessTrees    = 0
-            logicalCpus         = 0
-            baselinePids        = @()
-            waveProcesses       = @()
+            verdict              = 'HOLD'
+            recommendedDelaySec  = 0
+            reason               = $ownerReason
+            overlaps             = @($gateOverlaps)
+            cpuPercent           = 0
+            waveThreads          = 0
+            waveProcessTrees     = 0
+            logicalCpus          = 0
+            baselinePids         = @()
+            waveProcesses        = @()
             cooldownRemainingSec = 0
-            taskAgnostic        = $false
-            ownerStatePath      = $ownerStateResolved
-            modelDriftWarn      = $script:modelDriftWarn
+            taskAgnostic         = $false
+            ownerStatePath       = $ownerStateResolved
+            modelDriftWarn       = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
-        "[OWNER-CONFLICT] $ownerReason"
-    }
-    Write-ModelDriftWarn
-    Write-AgentPinAdvisory
-    exit 2
-}
-if ($null -ne $ownerNoOwner) {
-    $ownerReason = "NO-OWNER: $ownerNoOwner. Single-owner guarantee is not active for this board; acquire the lease before dispatching."
-    if ($Json) {
-        [ordered]@{
-            verdict             = 'NO-OWNER'
-            recommendedDelaySec = 0
-            reason              = $ownerReason
-            cpuPercent          = 0
-            waveThreads         = 0
-            waveProcessTrees    = 0
-            logicalCpus         = 0
-            baselinePids        = @()
-            waveProcesses       = @()
-            cooldownRemainingSec = 0
-            taskAgnostic        = $false
-            ownerStatePath      = $ownerStateResolved
-            modelDriftWarn      = $script:modelDriftWarn
-        } | ConvertTo-Json -Depth 5
-    } else {
-        "[NO-OWNER] $ownerReason"
+        "[HOLD] $ownerReason"
     }
     Write-ModelDriftWarn
     Write-AgentPinAdvisory

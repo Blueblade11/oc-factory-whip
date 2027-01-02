@@ -10,7 +10,9 @@
       - GO plan (board maxParallel / in-flight / agent-budget slots, item shape,
         deterministic JSON, deferred no-slot)
       - gate HOLD / NO-OWNER / BLOCK verdicts, gate called with -NoRecord
-      - owner lease OK / OWNER-CONFLICT / NO-OWNER / stale / corrupt
+      - owner presence liveness only (T1376): another live session, stale,
+        missing or corrupt registry never refuses; v2 sessions map + legacy
+        single-session file; gate still probed
       - budget caps, expired budget slots, corrupt budget fail-closed
       - board validation (Ready, deps, file-claim conflicts, in-flight overlaps)
       - global pause and harness failure
@@ -132,6 +134,7 @@ New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
 $nextFile = Join-Path $work 'next.json'
 $ownerOk = Join-Path $work 'owner-ok.json'
 $ownerOther = Join-Path $work 'owner-other.json'
+$ownerMulti = Join-Path $work 'owner-multi.json'
 $ownerStale = Join-Path $work 'owner-stale.json'
 $ownerCorrupt = Join-Path $work 'owner-corrupt.json'
 $ownerMissing = Join-Path $work 'owner-missing.json'
@@ -146,6 +149,16 @@ $nowFixed = '2026-12-31T12:05:00.0000000Z'
 # stale fixture (11:00 = 65 min idle) stays stale under any TTL.
 Write-Fixture $ownerOk ([ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:03:00.0000000Z' })
 Write-Fixture $ownerOther ([ordered]@{ sessionID = 'sess-other'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:03:00.0000000Z' })
+# T1376 (#1376): v2 multi-session presence registry fixture.
+Write-Fixture $ownerMulti ([ordered]@{
+    version = 2
+    sessionID = 'sess-other'; host = 'test-host'; pid = 0
+    acquiredAt = '2026-12-31T12:01:00.0000000Z'; heartbeatAt = '2026-12-31T12:04:00.0000000Z'
+    sessions = [ordered]@{
+        'sess-owner' = [ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:03:00.0000000Z' }
+        'sess-other' = [ordered]@{ sessionID = 'sess-other'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:01:00.0000000Z'; heartbeatAt = '2026-12-31T12:04:00.0000000Z' }
+    }
+})
 Write-Fixture $ownerStale ([ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T11:00:00.0000000Z'; heartbeatAt = '2026-12-31T11:00:00.0000000Z' })
 Write-Fixture $ownerCorrupt '{not-json'
 Write-Fixture $budgetOne ([ordered]@{ version = 1; maxTotal = 3; maxChildrenPerParent = 2; slots = @([ordered]@{ slot = 'slot-1'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' }) })
@@ -251,26 +264,39 @@ try {
     $env:MOCK_GATE_VERDICT = 'GO'
     $env:MOCK_GATE_LOG = ''
 
-    Write-Host 'D. Owner lease enforcement'
+    Write-Host 'D. Presence liveness only (no whole-board exclusion, T1376)'
+    Set-Next $nextOk
     $gateLog2 = Join-Path $work 'gate-owner.log'
     if (Test-Path -LiteralPath $gateLog2) { Remove-Item -LiteralPath $gateLog2 -Force }
     $env:MOCK_GATE_LOG = $gateLog2
+    $gateCalls = 0
     $rOther = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerOther -BudgetPath $budgetOne -Session 'sess-owner') + @('-Once'))
     $jOther = Read-Parsed $rOther
-    Assert 'D1 live different owner -> OWNER-CONFLICT exit 2' ($rOther.Exit -eq 2 -and $jOther.status -eq 'OWNER-CONFLICT' -and $jOther.owner.status -eq 'OWNER-CONFLICT')
-    Assert 'D2 gate not probed on owner conflict' (-not (Test-Path $gateLog2))
+    Assert 'D1 live presence of another session does not refuse (OK, GO plan)' ($rOther.Exit -eq 0 -and $jOther.status -eq 'GO' -and $jOther.owner.status -eq 'OK' -and $jOther.owner.live -eq $true -and $jOther.owner.callerPresent -eq $false) "exit=$($rOther.Exit) status=$($jOther.status) owner=$($jOther.owner | ConvertTo-Json -Compress)"
+    $gateCalls++
+    $c1 = if (Test-Path -LiteralPath $gateLog2) { @(Get-Content -LiteralPath $gateLog2).Count } else { 0 }
+    Assert 'D2 gate IS probed when another live session is present' (($c1 -eq $gateCalls) -and ((Get-Content -LiteralPath $gateLog2 -Raw) -match '-OwnerStatePath')) "calls=$c1"
+    $rMulti = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerMulti -BudgetPath $budgetOne -Session 'sess-owner') + @('-Once'))
+    $jMulti = Read-Parsed $rMulti
+    Assert 'D3 v2 multi-session registry: caller live among 2, OK/GO' ($rMulti.Exit -eq 0 -and $jMulti.status -eq 'GO' -and $jMulti.owner.status -eq 'OK' -and $jMulti.owner.liveSessionCount -eq 2 -and $jMulti.owner.callerPresent -eq $true -and $jMulti.owner.sessionID -eq 'sess-owner') "exit=$($rMulti.Exit) owner=$($jMulti.owner | ConvertTo-Json -Compress)"
+    $rThird = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerMulti -BudgetPath $budgetOne -Session 'sess-third') + @('-Once'))
+    $jThird = Read-Parsed $rThird
+    Assert 'D4 v2 registry caller not listed: presence-only OK/GO (2 live, no refusal)' ($rThird.Exit -eq 0 -and $jThird.status -eq 'GO' -and $jThird.owner.status -eq 'OK' -and $jThird.owner.liveSessionCount -eq 2 -and $jThird.owner.callerPresent -eq $false) "exit=$($rThird.Exit) owner=$($jThird.owner | ConvertTo-Json -Compress)"
     $rStale = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerStale -BudgetPath $budgetOne) + @('-Once'))
     $jStale = Read-Parsed $rStale
-    Assert 'D3 stale lease -> NO-OWNER exit 2' ($rStale.Exit -eq 2 -and $jStale.status -eq 'NO-OWNER' -and $jStale.owner.live -eq $false)
+    Assert 'D5 stale presence only -> OK/GO with live=false, liveSessionCount=0' ($rStale.Exit -eq 0 -and $jStale.status -eq 'GO' -and $jStale.owner.status -eq 'OK' -and $jStale.owner.live -eq $false -and $jStale.owner.liveSessionCount -eq 0) "exit=$($rStale.Exit) status=$($jStale.status)"
     $rMissing = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerMissing -BudgetPath $budgetOne) + @('-Once'))
     $jMissing = Read-Parsed $rMissing
-    Assert 'D4 missing lease -> NO-OWNER exit 2' ($rMissing.Exit -eq 2 -and $jMissing.status -eq 'NO-OWNER' -and $jMissing.owner.exists -eq $false)
+    Assert 'D6 missing presence registry -> OK/GO (exists=false, not refused)' ($rMissing.Exit -eq 0 -and $jMissing.status -eq 'GO' -and $jMissing.owner.status -eq 'OK' -and $jMissing.owner.exists -eq $false -and $jMissing.owner.live -eq $false) "exit=$($rMissing.Exit) status=$($jMissing.status)"
     $rCorrupt = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerCorrupt -BudgetPath $budgetOne) + @('-Once'))
     $jCorrupt = Read-Parsed $rCorrupt
-    Assert 'D5 corrupt lease -> OWNER-CONFLICT fail closed' ($rCorrupt.Exit -eq 2 -and $jCorrupt.status -eq 'OWNER-CONFLICT')
+    Assert 'D7 corrupt presence -> treated as no live presence, not refused' ($rCorrupt.Exit -eq 0 -and $jCorrupt.status -eq 'GO' -and $jCorrupt.owner.status -eq 'OK' -and $jCorrupt.owner.corrupt -eq $true -and $jCorrupt.owner.live -eq $false) "exit=$($rCorrupt.Exit) owner=$($jCorrupt.owner | ConvertTo-Json -Compress)"
     $rNoSid = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerOk -BudgetPath $budgetOne -Session '') + @('-Once'))
     $jNoSid = Read-Parsed $rNoSid
-    Assert 'D6 empty caller identity vs live owner -> OWNER-CONFLICT' ($rNoSid.Exit -eq 2 -and $jNoSid.status -eq 'OWNER-CONFLICT')
+    Assert 'D8 empty caller identity is presence-only (OK/GO, no refusal)' ($rNoSid.Exit -eq 0 -and $jNoSid.status -eq 'GO' -and $jNoSid.owner.status -eq 'OK' -and $jNoSid.owner.callerPresent -eq $false) "exit=$($rNoSid.Exit) owner=$($jNoSid.owner | ConvertTo-Json -Compress)"
+    $gateCalls += 6
+    $cEnd = if (Test-Path -LiteralPath $gateLog2) { @(Get-Content -LiteralPath $gateLog2).Count } else { 0 }
+    Assert 'D9 gate probed on every presence case (no early refusal)' ($cEnd -eq $gateCalls) "calls=$cEnd expected=$gateCalls"
     $env:MOCK_GATE_LOG = ''
 
     Write-Host 'E. Budget caps and fail-closed budget'

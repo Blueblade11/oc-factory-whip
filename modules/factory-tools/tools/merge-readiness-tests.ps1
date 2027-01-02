@@ -131,11 +131,16 @@ function Invoke-Readiness {
     param([string]$StubDir, [string[]]$Arguments)
     $oldPath = $env:PATH
     $env:PATH = "$StubDir;$oldPath"
+    # T1376 (#1376): fail-closed refusals (e.g. BOARD-GLOBAL-BUSY) land on the
+    # child's stderr; PS 5.1 turns native stderr into a terminating error under
+    # $ErrorActionPreference='Stop', so continue locally and capture it via 2>&1.
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
         $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $readiness @Arguments 2>&1 | Out-String
         $code = $LASTEXITCODE
     }
-    finally { $env:PATH = $oldPath }
+    finally { $env:PATH = $oldPath; $ErrorActionPreference = $oldEap }
     return [pscustomobject]@{ Code = $code; Out = $out }
 }
 
@@ -243,6 +248,42 @@ try {
     # T1198: captured stdout must contain FAIL and trip dual-signal guard
     Assert 'T1198-1 captured stdout contains FAIL' ($r9.Out -cmatch 'FAIL') $r9.Out
     Assert 'T1198-2 dual-signal guard trips on synthetic FAIL' (($r9.Out -cmatch 'FAIL') -or ($r9.Out -cmatch 'do NOT merge')) $r9.Out
+    # 10. T1376 (#1376): board-global lock - merge-readiness is mutually exclusive
+    #     across sessions with harness.ps1 merge-admission/sync-from-github.
+    Write-Host '[case] T1376 board-global lock mutual exclusion'
+    $p10 = New-AdmissionProject 'global-lock'
+    $s10 = New-GhStub 'global-lock' (New-PrJson -Files @('docs/a.md'))
+    $a10 = Get-BaseArgs $p10
+    $lockPath10 = Join-Path $p10 '.harness\board-global.lock'
+    # another live session holds the board-global lock (FileShare.None open)
+    $holder10 = [System.IO.File]::Open($lockPath10, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        $r10a = Invoke-Readiness -StubDir $s10 -Arguments $a10
+    }
+    finally { $holder10.Dispose() }
+    Assert 'GL1 merge-readiness refused while another session holds the lock (exit 1)' ($r10a.Code -eq 1) "code=$($r10a.Code) out=$($r10a.Out)"
+    Assert 'GL2 refusal names BOARD-GLOBAL-BUSY' ($r10a.Out -match 'BOARD-GLOBAL-BUSY: cannot merge-readiness') $r10a.Out
+    # lock released -> merge-readiness proceeds and releases the lock on exit
+    $r10b = Invoke-Readiness -StubDir $s10 -Arguments $a10
+    Assert 'GL3 merge-readiness proceeds once the lock is released (exit 0)' ($r10b.Code -eq 0) "code=$($r10b.Code) out=$($r10b.Out)"
+    $reopen10 = $null
+    try { $reopen10 = [System.IO.File]::Open($lockPath10, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None) } catch { }
+    Assert 'GL4 lock released after successful exit (exclusively reopenable)' ($null -ne $reopen10) "$_"
+    if ($reopen10) { $reopen10.Dispose() }
+    # failing exit path also releases the lock (G7 fail closed, exit 1 from body)
+    $s10f = New-GhStub 'global-lock-fail' (New-PrJson -Files @('docs/a.md', '.github/workflows/ci.yml'))
+    $r10c = Invoke-Readiness -StubDir $s10f -Arguments $a10
+    Assert 'GL5 failing run exits 1 (G7 human-approval path fail closed)' ($r10c.Code -eq 1 -and $r10c.Out -match 'FAIL  G7 path \.github/workflows/ci\.yml - human-approval-required') "code=$($r10c.Code) out=$($r10c.Out)"
+    $reopen10b = $null
+    try { $reopen10b = [System.IO.File]::Open($lockPath10, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None) } catch { }
+    Assert 'GL6 lock released on failing exit path (exclusively reopenable)' ($null -ne $reopen10b) "$_"
+    if ($reopen10b) { $reopen10b.Dispose() }
+    # no .harness dir -> lock skipped (read-only on arbitrary project paths)
+    $p10x = Join-Path $work 'no-harness-lock'
+    New-Item -ItemType Directory -Force -Path $p10x | Out-Null
+    $s10x = New-GhStub 'no-harness-lock' (New-PrJson -Files @('docs/a.md'))
+    $r10x = Invoke-Readiness -StubDir $s10x -Arguments (Get-BaseArgs $p10x)
+    Assert 'GL7 absent .harness dir: lock skipped, admission gate fails closed (exit 1, no lock file)' ($r10x.Code -eq 1 -and $r10x.Out -match 'FAIL  Admission record' -and -not (Test-Path -LiteralPath (Join-Path $p10x '.harness'))) "code=$($r10x.Code) out=$($r10x.Out)"
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

@@ -10,7 +10,9 @@
     deterministic.
 
     Admission respects, in order:
-      - the board owner lease (fail closed on NO-OWNER / OWNER-CONFLICT);
+      - caller presence in owner.json (T1376/#1376: liveness only, never a
+        whole-board exclusion - another live session, a stale entry, or a
+        missing/corrupt presence registry is informational, not a refusal);
       - global pause / refusal flags reported by the harness;
       - board maxParallel and in-flight count;
       - the shared agent budget state (agent-budget.ps1 state file);
@@ -25,7 +27,8 @@
     Output: deterministic compact JSON (`-Json`) or a short text summary.
     Exit codes:
       0  gate GO and the queue plan was emitted (items may be empty)
-      2  HOLD (host load / host budget / no slots), NO-OWNER or OWNER-CONFLICT
+      2  HOLD (host load / host budget / no slots / overlap), or a legacy gate
+         NO-OWNER / OWNER-CONFLICT verdict
       3  BLOCK (resident-model safeguard), error, or -Loop timeout
 
 .PARAMETER Project
@@ -41,7 +44,7 @@
     dispatch-gate.ps1 path (test seam; default: sibling dispatch-gate.ps1).
 
 .PARAMETER OwnerStatePath
-    Owner lease file (default: $env:HARNESS_OWNER_STATE_PATH, else .harness/owner.json).
+    Owner presence registry (default: $env:HARNESS_OWNER_STATE_PATH, else .harness/owner.json).
 
 .PARAMETER BudgetStatePath
     Agent budget state (default: $env:AGENT_BUDGET_STATE_PATH, else orchestration/state/agent-budget.json).
@@ -50,9 +53,9 @@
     Caller session identity (default: $env:OPENCODE_SESSION_ID).
 
 .PARAMETER OwnerTtlMinutes
-    Owner lease idle-TTL in minutes (default 3, same as the engine: the lease
-    expires this many minutes after the holder's last harness write; T1208/#1208).
-    Sub-1 values are clamped to 1 with a warning (T1192/D7).
+    Presence idle-TTL in minutes (default 3, same as the engine: a session entry
+    is live while its PID is alive and its heartbeat is within this window;
+    T1208/#1208). Sub-1 values are clamped to 1 with a warning (T1192/D7).
 
 .PARAMETER MaxParallel
     Optional cap on the board maxParallel (0 = board value).
@@ -207,6 +210,11 @@ function ConvertTo-SwarmStringArray {
 }
 
 function Get-SwarmOwnerLease {
+    # T1376 (#1376): owner.json is a multi-session PRESENCE registry (liveness
+    # only, NOT a whole-board exclusion). Another live session, a stale entry,
+    # a missing registry or a corrupt registry never refuses the queue pass;
+    # genuine conflicts stay enforced by the gate overlap probe and the
+    # per-item board/file-conflict validation in Invoke-SwarmQueuePass.
     param(
         [string]$Path,
         [string]$CallerSessionID,
@@ -214,19 +222,22 @@ function Get-SwarmOwnerLease {
         [DateTimeOffset]$Now
     )
     $r = [ordered]@{
-        statePath   = $Path
-        exists      = $false
-        live        = $false
-        sessionID   = ''
-        host        = ''
-        pid         = 0
-        heartbeatAt = ''
-        ageMinutes  = $null
-        status      = 'NO-OWNER'
-        reason      = ''
+        statePath        = $Path
+        exists           = $false
+        live             = $false
+        sessionID        = ''
+        host             = ''
+        pid              = 0
+        heartbeatAt      = ''
+        ageMinutes       = $null
+        callerPresent    = $false
+        liveSessionCount = 0
+        corrupt          = $false
+        status           = 'OK'
+        reason           = ''
     }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        $r.reason = "no owner lease exists at $Path (acquire: harness.ps1 owner -Project <path> -Action acquire -SessionID <id>)"
+        $r.reason = "no presence registry at $Path (presence is informational; first guarded mutation registers the caller)"
         return $r
     }
     $r.exists = $true
@@ -238,55 +249,111 @@ function Get-SwarmOwnerLease {
         }
     }
     catch {
-        $r.status = 'OWNER-CONFLICT'
-        $r.reason = "owner lease unreadable/corrupt: $($_.Exception.Message) (fail closed)"
+        # Corrupt/unreadable presence = no live presence (never a whole-board
+        # refusal); conflict enforcement stays with the gate and board checks.
+        $r.corrupt = $true
+        $r.reason = "presence registry unreadable/corrupt: $($_.Exception.Message) (treated as no live presence)"
         return $r
     }
     if ($null -eq $obj) {
-        $r.reason = 'owner lease file is empty (fail closed)'
+        $r.corrupt = $true
+        $r.reason = 'presence registry is empty (treated as no live presence)'
         return $r
     }
-    $sid = [string](Get-SwarmProp $obj 'sessionID' '')
-    $hostName = [string](Get-SwarmProp $obj 'host' '')
-    $ownerPid = 0
-    try { $ownerPid = [int](Get-SwarmProp $obj 'pid' 0) } catch { $ownerPid = 0 }
-    $hbRaw = Get-SwarmProp $obj 'heartbeatAt' $null
-    $hb = ConvertTo-SwarmInstant $hbRaw
-    $hbIso = ''
-    $ageMin = $null
-    if ($null -ne $hb) {
-        $hbIso = Format-SwarmIso $hb
-        $ageMin = ($Now - $hb).TotalMinutes
-    }
-    $pidAlive = $true
-    if ($ownerPid -gt 0) {
-        $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
-    }
-    $live = $pidAlive -and ($null -ne $ageMin) -and ($ageMin -le [double]$TtlMinutes)
-    $r.live = [bool]$live
-    $r.sessionID = $sid
-    $r.host = $hostName
-    $r.pid = $ownerPid
-    $r.heartbeatAt = $hbIso
-    if ($null -ne $ageMin) {
-        $r.ageMinutes = [Math]::Round([double]$ageMin, 2)
-    }
-    if ($live) {
-        if ([string]::IsNullOrWhiteSpace($CallerSessionID) -or ($CallerSessionID.Trim() -ne $sid.Trim())) {
-            $r.status = 'OWNER-CONFLICT'
-            $r.reason = "second live orchestrator session on this project board (owner sessionID='$sid' host='$hostName' pid=$ownerPid; caller sessionID='$CallerSessionID')"
+
+    # v2 registry carries a `sessions` map keyed by sessionID; legacy
+    # top-level-only files are normalised to a single-entry map.
+    $entries = @()
+    $sessionsVal = Get-SwarmProp $obj 'sessions' $null
+    if ($null -ne $sessionsVal) {
+        foreach ($p in $sessionsVal.PSObject.Properties) {
+            if ($null -eq $p.Value) { continue }
+            $entries += [ordered]@{ key = [string]$p.Name; entry = $p.Value }
         }
-        else {
-            $r.status = 'OK'
-            $r.reason = "caller owns live lease (sessionID='$sid')"
+    }
+    if ($entries.Count -eq 0) {
+        $legacySid = [string](Get-SwarmProp $obj 'sessionID' '')
+        if (-not [string]::IsNullOrWhiteSpace($legacySid) -or ($null -ne (Get-SwarmProp $obj 'heartbeatAt' $null))) {
+            $entries += [ordered]@{ key = $legacySid; entry = $obj }
         }
+    }
+
+    $liveEntries = @()
+    $callerLive = $null
+    $latestLive = $null
+    $latestHb = $null
+    foreach ($item in $entries) {
+        $e = $item.entry
+        $sid = [string](Get-SwarmProp $e 'sessionID' $item.key)
+        if ([string]::IsNullOrWhiteSpace($sid)) { $sid = [string]$item.key }
+        $hostName = [string](Get-SwarmProp $e 'host' '')
+        $ownerPid = 0
+        try { $ownerPid = [int](Get-SwarmProp $e 'pid' 0) } catch { $ownerPid = 0 }
+        $hb = ConvertTo-SwarmInstant (Get-SwarmProp $e 'heartbeatAt' $null)
+        $ageMin = $null
+        if ($null -ne $hb) { $ageMin = ($Now - $hb).TotalMinutes }
+        $pidAlive = $true
+        if ($ownerPid -gt 0) {
+            $pidAlive = $null -ne (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
+        }
+        $isLive = $pidAlive -and ($null -ne $ageMin) -and ($ageMin -le [double]$TtlMinutes)
+        if (-not $isLive) { continue }
+        $hbIso = ''
+        if ($null -ne $hb) { $hbIso = Format-SwarmIso $hb }
+        $ageRounded = $null
+        if ($null -ne $ageMin) { $ageRounded = [Math]::Round([double]$ageMin, 2) }
+        $info = [ordered]@{
+            sessionID   = $sid
+            host        = $hostName
+            pid         = $ownerPid
+            heartbeatAt = $hbIso
+            ageMinutes  = $ageRounded
+        }
+        $liveEntries += $info
+        if ($null -eq $latestLive -or ($null -ne $hb -and ($null -eq $latestHb -or $hb -gt $latestHb))) {
+            $latestLive = $info
+            $latestHb = $hb
+        }
+        if ($null -eq $callerLive -and -not [string]::IsNullOrWhiteSpace($CallerSessionID) -and ($CallerSessionID.Trim() -eq $sid.Trim())) {
+            $callerLive = $info
+        }
+    }
+
+    $r.liveSessionCount = @($liveEntries).Count
+    $r.live = ($r.liveSessionCount -gt 0)
+    $r.callerPresent = ($null -ne $callerLive)
+
+    # Legacy mirror fields: caller's live entry when present, else the most
+    # recently heartbeated live entry, else the top-level legacy fields.
+    $summary = $null
+    if ($null -ne $callerLive) { $summary = $callerLive }
+    elseif ($null -ne $latestLive) { $summary = $latestLive }
+    if ($null -ne $summary) {
+        $r.sessionID = $summary.sessionID
+        $r.host = $summary.host
+        $r.pid = $summary.pid
+        $r.heartbeatAt = $summary.heartbeatAt
+        $r.ageMinutes = $summary.ageMinutes
     }
     else {
-        if ($null -eq $ageMin) { $stale = 'owner heartbeat is missing or unparseable' }
-        elseif (-not $pidAlive) { $stale = "owner PID $ownerPid is not alive (stale)" }
-        else { $stale = "owner heartbeat is idle-stale ($([Math]::Round([double]$ageMin, 2))m since last harness write > ${TtlMinutes}m idle TTL)" }
-        $r.status = 'NO-OWNER'
-        $r.reason = "owner lease is stale/not live: $stale"
+        $r.sessionID = [string](Get-SwarmProp $obj 'sessionID' '')
+        $r.host = [string](Get-SwarmProp $obj 'host' '')
+        try { $r.pid = [int](Get-SwarmProp $obj 'pid' 0) } catch { $r.pid = 0 }
+        $hb0 = ConvertTo-SwarmInstant (Get-SwarmProp $obj 'heartbeatAt' $null)
+        if ($null -ne $hb0) {
+            $r.heartbeatAt = Format-SwarmIso $hb0
+            $r.ageMinutes = [Math]::Round([double](($Now - $hb0).TotalMinutes), 2)
+        }
+    }
+
+    if ($r.callerPresent) {
+        $r.reason = "caller present in live presence registry (sessionID='$($CallerSessionID)', liveSessionCount=$($r.liveSessionCount))"
+    }
+    elseif ($r.liveSessionCount -gt 0) {
+        $r.reason = "presence-only: $($r.liveSessionCount) live session(s) present (caller='$CallerSessionID'); no whole-board exclusion - task/file conflicts are enforced per task and by the dispatch gate"
+    }
+    else {
+        $r.reason = "no live presence entry (caller='$CallerSessionID'); presence is informational"
     }
     return $r
 }
@@ -539,14 +606,11 @@ function Invoke-SwarmQueuePass {
         reason       = ''
     }
 
+    # T1376 (#1376): presence is liveness only - never an early refusal here.
+    # Real conflicts surface via the gate probe (HOLD/BLOCK) and per-item
+    # board/file-conflict validation below.
     $owner = Get-SwarmOwnerLease -Path $OwnerStatePathResolved -CallerSessionID $CallerSessionID -TtlMinutes $OwnerTtl -Now $clock
     $out.owner = $owner
-    if ($owner.status -ne 'OK') {
-        $out.status = $owner.status
-        $out.reason = $owner.reason
-        $out.gate_verdict = 'NOT-PROBED'
-        return $out
-    }
 
     $next = Read-SwarmHarnessNext -HarnessScriptPath $HarnessScriptPath -ProjectPath $ProjectPath
     if ($next.exitCode -ne 0 -or $null -eq $next.parsed) {
