@@ -97,6 +97,13 @@
     }
     ,
     {
+      "rule":  "local-state-path",
+      "path":  "tools/migrate-scheduled-tasks-to-crons-tests.ps1",
+      "contains":  "C:\\\\factory\\\\.harness\\",
+      "reason":  "test fixture path"
+    }
+    ,
+    {
       "rule":  "home-path-windows",
       "path":  ".harness/evidence/T1193/closed-completed-aligned.tsv",
       "reason":  "T1193 reconciliation TSV quotes a completed task title that embeds an owner home path; frozen historical evidence"

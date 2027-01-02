@@ -85,6 +85,14 @@ pwsh tools/migrate-scheduled-tasks-to-crons.ps1 -DryRun  # emits Code Mode creat
 pwsh tools/migrate-scheduled-tasks-to-crons.ps1 -Apply -CronInventory cron-inventory.json
 ```
 
+The `-DryRun` snippet renders only portable shell entries (relative `.ps1`
+launcher, rebased to the target `-Root`). Registry entries that would produce
+malformed payloads — absolute-path shells, prompt/no-shell crons
+(`action: "prompt"` / `shell: null`), non-`.ps1` launchers such as
+`python ...` — are excluded and printed as `# skipped: <name> - <reason>`
+lines (also in the JSON result under `snippetSkipped`); create those crons
+manually on the target machine.
+
 `-Apply` does **not** create crons: it confirms each replacement cron is active
 in `-CronInventory`, then unregisters the corresponding legacy Windows
 Scheduled Task. The migration is **fail-closed**: a task is never unregistered
