@@ -44,7 +44,7 @@
     {
       "src": "tools/bootstrap.ps1",
       "dest": "tools/bootstrap.ps1",
-      "sha256": "8496A6CC29E0F7A6C11DF16FA227788C7BE2CB2B85A6BB21D5FFCE481FC2433A"
+      "sha256": "E66A9FC3AF8408BB13AF8D3AB9EE521DE50B57A33C69EF26BE2CE0523709B06B"
     },
     {
       "src": "tools/boundary-check-tests.ps1",
