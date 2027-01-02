@@ -62,6 +62,14 @@ Set-Content -LiteralPath (Join-Path $stubBin 'opencode.cmd') -Encoding ASCII -Va
     'rem it is never the host install and does nothing.',
     'exit /b 0'
 )
+foreach ($depStub in @('docker', 'wsl', 'node')) {
+    Set-Content -LiteralPath (Join-Path $stubBin "$depStub.cmd") -Encoding ASCII -Value @(
+        '@echo off',
+        "rem TEST FIXTURE - stub $depStub CLI created by module-layout-tests.ps1.",
+        "echo $depStub 27.0.0",
+        'exit /b 0'
+    )
+}
 $savedPath = $env:PATH
 $env:PATH = $stubBin + [System.IO.Path]::PathSeparator + $savedPath
 
@@ -386,6 +394,78 @@ try {
     catch { $selFields = $null; $selFieldsDirect = 'unparsable' }
     Assert 'P9 worker-model-select shim yields the same selection as the module path' ($null -ne $selFields -and $selFields -eq $selFieldsDirect) "shim=$selFields direct=$selFieldsDirect"
     $ErrorActionPreference = $prevEap
+
+    # ========================================================================
+    Write-Host 'Q. Docker Desktop + WSL2 required, Node.js optional (doctor + bootstrap)'
+    function New-DepStubDir {
+        # Fresh PATH dir containing only the named dependency stubs.
+        param([string]$Name, [string[]]$Stubs)
+        $dir = Join-Path $work $Name
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        foreach ($s in $Stubs) {
+            Set-Content -LiteralPath (Join-Path $dir "$s.cmd") -Encoding ASCII -Value @(
+                '@echo off',
+                "rem TEST FIXTURE - restricted $s stub.",
+                "echo $s 27.0.0",
+                'exit /b 0'
+            )
+        }
+        return $dir
+    }
+    function Invoke-WithPath {
+        param([string]$Dir, [string]$File, [string[]]$ToolArgs = @())
+        $saved = $env:PATH
+        $savedEap = $ErrorActionPreference
+        $env:PATH = $Dir
+        $ErrorActionPreference = 'Continue'
+        try {
+            $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $File @ToolArgs 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $env:PATH = $saved
+            $ErrorActionPreference = $savedEap
+        }
+        return @{ Out = $out; Code = $code }
+    }
+    $qStubs = @('git', 'pwsh', 'opencode', 'docker', 'wsl', 'node')
+    $qLive = Join-Path $work 'q-live'
+    New-Item -ItemType Directory -Force -Path $qLive | Out-Null
+
+    # doctor: stubs present -> docker/wsl OK (required), node OK (optional)
+    $qDocStubs = New-DepStubDir 'q-doc-stubs' $qStubs
+    $qDoc = Invoke-WithPath -Dir $qDocStubs -File $doctor -ToolArgs @('-LiveDir', $qLive)
+    Assert 'Q1 doctor reports docker OK when present' ($qDoc.Out -match 'OK\s+docker .*Docker Desktop \+ WSL2 backend') $qDoc.Out
+    Assert 'Q2 doctor reports wsl OK when present' ($qDoc.Out -match 'OK\s+wsl .*WSL2') $qDoc.Out
+    Assert 'Q3 doctor reports node OK as optional' ($qDoc.Out -match 'OK\s+node .*\(optional\)') $qDoc.Out
+
+    # doctor: docker missing -> FAIL (non-zero exit)
+    $qNoDocker = New-DepStubDir 'q-no-docker' ($qStubs | Where-Object { $_ -ne 'docker' })
+    $qDocNoDocker = Invoke-WithPath -Dir $qNoDocker -File $doctor -ToolArgs @('-LiveDir', $qLive)
+    Assert 'Q4 doctor FAILs when docker is missing' ($qDocNoDocker.Out -match 'FAIL\s+docker .*not found') $qDocNoDocker.Out
+    Assert 'Q5 doctor missing-docker message carries the install link' ($qDocNoDocker.Out -match 'docs\.docker\.com/desktop/install') $qDocNoDocker.Out
+    Assert 'Q6 doctor missing docker exits non-zero' ($qDocNoDocker.Code -ne 0) "exit=$($qDocNoDocker.Code)"
+
+    # doctor: wsl missing -> FAIL; node missing -> WARN only
+    $qNoWsl = New-DepStubDir 'q-no-wsl' ($qStubs | Where-Object { $_ -ne 'wsl' })
+    $qDocNoWsl = Invoke-WithPath -Dir $qNoWsl -File $doctor -ToolArgs @('-LiveDir', $qLive)
+    Assert 'Q7 doctor FAILs when wsl is missing' ($qDocNoWsl.Out -match 'FAIL\s+wsl .*not found') $qDocNoWsl.Out
+    $qNoNode = New-DepStubDir 'q-no-node' ($qStubs | Where-Object { $_ -ne 'node' })
+    $qDocNoNode = Invoke-WithPath -Dir $qNoNode -File $doctor -ToolArgs @('-LiveDir', $qLive)
+    Assert 'Q8 doctor WARNs (not FAILs) when node is missing' (($qDocNoNode.Out -match 'WARN\s+node .*optional') -and ($qDocNoNode.Out -notmatch 'FAIL\s+node')) $qDocNoNode.Out
+
+    # bootstrap: docker/wsl missing -> dependency gate fails before file changes
+    $qBootArgs = @('-DryRun', '-LiveDir', $qLive, '-ApiKeyFile', 'fake-key.txt')
+    $qBootNoDocker = Invoke-WithPath -Dir $qNoDocker -File $bootstrap -ToolArgs $qBootArgs
+    Assert 'Q9 bootstrap FAILs when docker is missing' ($qBootNoDocker.Out -match '\[FAIL\]\s+docker .*not found') $qBootNoDocker.Out
+    Assert 'Q10 bootstrap missing docker aborts before file changes' ($qBootNoDocker.Out -match 'dependency check failed; aborting') $qBootNoDocker.Out
+    Assert 'Q11 bootstrap missing docker exits non-zero' ($qBootNoDocker.Code -ne 0) "exit=$($qBootNoDocker.Code)"
+    $qBootNoWsl = Invoke-WithPath -Dir $qNoWsl -File $bootstrap -ToolArgs $qBootArgs
+    Assert 'Q12 bootstrap FAILs when wsl is missing' ($qBootNoWsl.Out -match '\[FAIL\]\s+wsl .*not found') $qBootNoWsl.Out
+    $qBootNoNode = Invoke-WithPath -Dir $qNoNode -File $bootstrap -ToolArgs $qBootArgs
+    Assert 'Q13 bootstrap WARNs on missing node and exits 0' (($qBootNoNode.Out -match '\[WARN\].*node .*optional') -and ($qBootNoNode.Code -eq 0)) "exit=$($qBootNoNode.Code) $($qBootNoNode.Out)"
+    $qBootStubs = Invoke-WithPath -Dir $qDocStubs -File $bootstrap -ToolArgs $qBootArgs
+    Assert 'Q14 bootstrap exits 0 with docker+wsl present' (($qBootStubs.Out -match 'dependency checks') -and ($qBootStubs.Out -notmatch '\[FAIL\]') -and ($qBootStubs.Code -eq 0)) "exit=$($qBootStubs.Code) $($qBootStubs.Out)"
 }
 finally {
     $env:PATH = $savedPath

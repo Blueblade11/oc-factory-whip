@@ -24,12 +24,12 @@
     {
       "src": "adapters/deepseek-gate/gate-config.json",
       "dest": "factory/adapters/deepseek-gate/gate-config.json",
-      "sha256": "D589BE10CA4FD94913DF4CF31B8EFB37B6E631DE5F7F1A4C2C6A9D3EF48333B8"
+      "sha256": "855D64CA8EDB032EA828380BBC074B3C931CB32CC87DC7E006773DA3780D74B1"
     },
     {
       "src": "adapters/deepseek-gate/gate.py",
       "dest": "factory/adapters/deepseek-gate/gate.py",
-      "sha256": "C6B241E6ECD778415FAA83DC6E2DFFA5794AB88E690E914C95403440EF956669"
+      "sha256": "81E473967C60F675B8D04FF7409A8BC7AEDF979E3EB77F43035DB7ABE8A9B8C5"
     },
     {
       "src": "adapters/deepseek-gate/holidays-cn.json",
@@ -64,7 +64,7 @@
     {
       "src": "adapters/deepseek-gate/test_gate.py",
       "dest": "factory/adapters/deepseek-gate/test_gate.py",
-      "sha256": "03E52ECE6885206F83916B9E163835B11B3647F05BD4212EBD4A8BFAC1691B99"
+      "sha256": "B34FD36DA1F09B561983947F3BC0840C7BFF35F661736858A5B0822C4D27716D"
     },
     {
       "src": "adapters/deepseek-gate/usage-audit.py",

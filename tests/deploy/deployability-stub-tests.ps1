@@ -170,6 +170,14 @@ try {
         'rem TEST FIXTURE - hermetic stub created by deployability-stub-tests.ps1.',
         'exit /b 0'
     )
+    foreach ($depStub in @('docker', 'wsl', 'node')) {
+        Set-Content -LiteralPath (Join-Path $stubBin "$depStub.cmd") -Encoding ASCII -Value @(
+            '@echo off',
+            "rem TEST FIXTURE - hermetic $depStub stub created by deployability-stub-tests.ps1.",
+            "echo $depStub 27.0.0",
+            'exit /b 0'
+        )
+    }
     $env:PATH = $stubBin + [System.IO.Path]::PathSeparator + $savedPath
 
     # =======================================================================

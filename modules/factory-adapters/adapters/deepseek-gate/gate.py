@@ -66,6 +66,11 @@ _CONFIG_REQUIRED_KEYS = frozenset(
         "scheduleSource",
     }
 )
+# Additive key shared with the PowerShell dispatch gate (#998/#1003). The
+# Python HTTP proxy is schedule-only (it sees direct api.deepseek.com traffic),
+# but it must parse the same shipped gate-config.json without failing startup.
+_CONFIG_OPTIONAL_KEYS = frozenset({"exemptProviders"})
+_CONFIG_ALLOWED_KEYS = _CONFIG_REQUIRED_KEYS | _CONFIG_OPTIONAL_KEYS
 _WINDOW_REQUIRED_KEYS = frozenset({"days", "startUtc", "endUtc"})
 _HOLIDAYS_REQUIRED_KEYS = frozenset({"coverage", "sources"})
 
@@ -130,6 +135,7 @@ class GateConfig:
     holidays_path: str
     schedule_source: str
     config_path: str  # absolute path the config was loaded from
+    exempt_providers: tuple = ()  # optional additive key; schedule-only proxy
 
     @property
     def config_dir(self) -> str:
@@ -190,10 +196,11 @@ def resolve_path(base_dir: str, value: str) -> str:
     return os.path.normpath(os.path.join(base_dir, value))
 
 
-def _require_mapping(obj, what: str, required: frozenset) -> dict:
+def _require_mapping(obj, what: str, required: frozenset, allowed: frozenset = None) -> dict:
     if not isinstance(obj, dict):
         raise GateConfigError("%s: expected a JSON object, got %s" % (what, type(obj).__name__))
-    unknown = sorted(set(obj) - required)
+    known = required if allowed is None else allowed
+    unknown = sorted(set(obj) - known)
     if unknown:
         raise GateConfigError("%s: unknown key(s) %s" % (what, ", ".join(repr(k) for k in unknown)))
     missing = sorted(required - set(obj))
@@ -235,10 +242,11 @@ def _parse_hhmm(value: str, what: str) -> time:
 def load_config(path) -> GateConfig:
     """Load and STRICTLY validate a gate config JSON file.
 
-    Any unknown key, missing key, or wrong type raises :class:`GateConfigError`
-    (fail closed: callers must refuse to start). Relative ``logPath`` /
-    ``holidaysPath`` values are resolved by callers against
-    :attr:`GateConfig.config_dir` via :func:`resolve_path`.
+    Any unknown key (other than the additive optional ``exemptProviders``),
+    missing key, or wrong type raises :class:`GateConfigError` (fail closed:
+    callers must refuse to start). Relative ``logPath`` / ``holidaysPath``
+    values are resolved by callers against :attr:`GateConfig.config_dir` via
+    :func:`resolve_path`.
     """
     what = "gate config"
     try:
@@ -251,7 +259,7 @@ def load_config(path) -> GateConfig:
     except ValueError as exc:
         raise GateConfigError("gate config %r is not valid JSON: %s" % (path, exc)) from exc
 
-    _require_mapping(obj, what, _CONFIG_REQUIRED_KEYS)
+    _require_mapping(obj, what, _CONFIG_REQUIRED_KEYS, _CONFIG_ALLOWED_KEYS)
 
     enabled = _require_bool(obj, "enabled", what)
     listen_host = _require_str(obj, "listenHost", what)
@@ -309,6 +317,25 @@ def load_config(path) -> GateConfig:
     holidays_path = _require_str(obj, "holidaysPath", what)
     schedule_source = _require_str(obj, "scheduleSource", what)
 
+    # Optional provider-exemption list (#998): validated (fail closed on bad
+    # type/entries) but not used by the schedule-only HTTP proxy.
+    exempt_providers = []
+    if "exemptProviders" in obj:
+        raw_exempt = obj["exemptProviders"]
+        if not isinstance(raw_exempt, list):
+            raise GateConfigError("%s: key 'exemptProviders' must be an array" % what)
+        for index, raw_provider in enumerate(raw_exempt):
+            if not isinstance(raw_provider, str) or not raw_provider.strip():
+                raise GateConfigError(
+                    "%s: exemptProviders[%d] must be a non-empty string" % (what, index)
+                )
+            provider = raw_provider.strip().lower()
+            if provider in exempt_providers:
+                raise GateConfigError(
+                    "%s: exemptProviders contains duplicate provider %r" % (what, provider)
+                )
+            exempt_providers.append(provider)
+
     return GateConfig(
         enabled=enabled,
         listen_host=listen_host,
@@ -321,6 +348,7 @@ def load_config(path) -> GateConfig:
         holidays_path=holidays_path,
         schedule_source=schedule_source,
         config_path=os.path.abspath(path),
+        exempt_providers=tuple(exempt_providers),
     )
 
 

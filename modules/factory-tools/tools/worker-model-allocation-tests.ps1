@@ -1276,6 +1276,7 @@ $t1129Gate = Join-Path $work 't1129-gate-config.json'
 {
   "enabled": true,
   "holidayExempt": true,
+  "exemptProviders": ["vercel"],
   "peakWindowsUtc": [ { "days": ["Mon","Tue","Wed","Thu","Fri"], "startUtc": "01:00", "endUtc": "04:00" } ],
   "holidaysPath": "t1129-holidays.json"
 }
