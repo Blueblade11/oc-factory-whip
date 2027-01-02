@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # bootstrap.ps1 - deploy the portable opencode-harness source onto a NEW machine.
 #
 # Shipped defaults are provider-neutral: NO provider, model, endpoint, port, key

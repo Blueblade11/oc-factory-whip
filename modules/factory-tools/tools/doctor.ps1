@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # doctor.ps1  -  health check for the opencode execution harness install.
 #
 # Always runs:

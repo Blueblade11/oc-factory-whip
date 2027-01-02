@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Hermetic tests for provider-neutral bootstrap and profile-first rendering
     (T340/#417 FU-02, #424).
