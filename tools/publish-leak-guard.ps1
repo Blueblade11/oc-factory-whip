@@ -332,28 +332,62 @@ function Get-GuardSecretMatches {
 function Get-GuardPushedPaths {
     param([string]$Root, [string[]]$PushRefs)
     $paths = @()
-    $remoteRefs = @()
+    $seen = @{}
     foreach ($line in @($PushRefs)) {
         $parts = ($line -split '\s+') | Where-Object { $_ }
-        if ($parts.Count -ge 3) { $remoteRefs += $parts[2] }
-    }
-    foreach ($r in ($remoteRefs | Select-Object -Unique)) {
-        if ($r -notmatch '^refs/heads/') { continue }
-        $localRef = $r -replace '^refs/heads/', ''
-        if ($r -eq 'refs/heads/main' -or $r -eq 'refs/heads/master') {
-            $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "FETCH_HEAD..$localRef")
+        if ($parts.Count -lt 4) { continue }
+        $localRefName = [string]$parts[0]
+        $localSha = [string]$parts[1]
+        $remoteRefName = [string]$parts[2]
+        $remoteSha = [string]$parts[3]
+        $zero = '0000000000000000000000000000000000000000'
+        $delete = ($localSha -eq $zero) -or ($localRefName -eq '(delete)')
+        if ($delete) { continue }
+        if ($remoteRefName -notmatch '^refs/heads/' -and $localRefName -notmatch '^refs/heads/') { continue }
+        $localRefShort = if ($localRefName -match '^refs/heads/') { $localRefName -replace '^refs/heads/', '' } else { $localRefName }
+        $remoteRefShort = if ($remoteRefName -match '^refs/heads/') { $remoteRefName -replace '^refs/heads/', '' } else { '' }
+
+        $res = $null
+        # Existing remote ref: prefer explicit SHA range (works for new local branch names/worktrees).
+        if ($remoteSha -ne $zero) {
+            $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "$remoteSha..$localSha")
+            if (-not $res.Ok -and $remoteRefShort) {
+                # Shallow/local-missing remoteSha fallback: use remote-tracking name when resolvable.
+                $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "origin/$remoteRefShort..$localSha")
+            }
         }
         else {
-            $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "origin/$localRef..$localRef")
+            # New branch (remote sha all zeros): diff against merge-base with origin/main.
+            $baseRes = Invoke-GitCapture -Root $Root -Arguments @('merge-base', 'origin/main', $localSha)
+            if ($baseRes.Ok -and -not [string]::IsNullOrWhiteSpace($baseRes.Output)) {
+                $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "$($baseRes.Output.Trim())..$localSha")
+            }
+            else {
+                # Local-only fallback (no network): diff against git empty tree; still fail-closed if it fails.
+                $emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+                $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "$emptyTree..$localSha")
+            }
         }
-        if (-not $res.Ok) {
-            throw "GitDiffFailed (fail-closed): git diff failed for $r"
+
+        # Keep legacy main/master behavior as a last local fallback when SHA/name resolution failed.
+        if ((-not $res) -or (-not $res.Ok)) {
+            if ($remoteRefName -eq 'refs/heads/main' -or $remoteRefName -eq 'refs/heads/master') {
+                $res = Invoke-GitCapture -Root $Root -Arguments @('diff', '--name-only', "FETCH_HEAD..$localRefShort")
+            }
+        }
+
+        if (-not $res -or -not $res.Ok) {
+            $label = if ($remoteRefName) { $remoteRefName } else { $localRefName }
+            throw "GitDiffFailed (fail-closed): git diff failed for $label"
         }
         if (-not [string]::IsNullOrWhiteSpace($res.Output)) {
-            $paths += @($res.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            foreach ($p in @($res.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+                $key = $p.Trim()
+                if (-not $seen.ContainsKey($key)) { $seen[$key] = $true; $paths += $key }
+            }
         }
     }
-    return @($paths | Select-Object -Unique)
+    return @($paths)
 }
 
 function New-GuardResult {

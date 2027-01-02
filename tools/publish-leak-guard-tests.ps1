@@ -190,6 +190,54 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($codeText
 $out = & pwsh -NoProfile -EncodedCommand $encoded 2>&1
 $txt = ($out | Out-String).Trim()
 Assert 'Get-GuardPushedPaths throws on failed git diff' ($txt -match 'GitDiffFailed') "$txt"
+# (a) New-branch initial push (remote sha zeros): evaluated on branch delta, not GitDiffFailed.
+$nbRepo = New-TempGitRepo 'new-branch-repo' 'https://github.com/example/public-repo.git'
+$null = & git -C $nbRepo -c user.email=test.invalid -c user.name=t commit --allow-empty -m base 2>&1
+$null = & git -C $nbRepo branch -M main 2>&1
+$null = & git -C $nbRepo update-ref refs/remotes/origin/main HEAD 2>&1
+$null = & git -C $nbRepo checkout -b feature/new-branch 2>&1
+[System.IO.File]::WriteAllText((Join-Path $nbRepo 'notes.txt'), 'safe', $utf8NoBom)
+$null = & git -C $nbRepo add -- notes.txt 2>&1
+$null = & git -C $nbRepo -c user.email=test.invalid -c user.name=t commit -m 'add notes' 2>&1
+$nbSha = (& git -C $nbRepo rev-parse HEAD).Trim()
+$zeroSha = '0000000000000000000000000000000000000000'
+$nbStdin = "refs/heads/feature/new-branch $nbSha refs/heads/feature/new-branch $zeroSha"
+$res = Invoke-GuardJson -Params @{ RepoRoot = $nbRepo; SkipRemoteCheck = $true; Refs = @($nbStdin) }
+Assert 'New-branch zero-remote push is scanned (no GitDiffFailed)' ($res.ExitCode -eq 0 -and $res.Json.reason -notmatch 'GitDiffFailed') "$($res.Text)"
+# delta must be evaluated: blocked path in new branch commit is refused (not GitDiffFailed)
+$nbRepo2 = New-TempGitRepo 'new-branch-blocked' 'https://github.com/example/public-repo.git'
+$null = & git -C $nbRepo2 -c user.email=test.invalid -c user.name=t commit --allow-empty -m base 2>&1
+$null = & git -C $nbRepo2 branch -M main 2>&1
+$null = & git -C $nbRepo2 update-ref refs/remotes/origin/main HEAD 2>&1
+$null = & git -C $nbRepo2 checkout -b feature/leak 2>&1
+[System.IO.File]::WriteAllText((Join-Path $nbRepo2 '.env'), 'x', $utf8NoBom)
+$null = & git -C $nbRepo2 add -- .env 2>&1
+$null = & git -C $nbRepo2 -c user.email=test.invalid -c user.name=t commit -m 'add env' 2>&1
+$nbSha2 = (& git -C $nbRepo2 rev-parse HEAD).Trim()
+$nbStdin2 = "refs/heads/feature/leak $nbSha2 refs/heads/feature/leak $zeroSha"
+$res = Invoke-GuardJson -Params @{ RepoRoot = $nbRepo2; SkipRemoteCheck = $true; Refs = @($nbStdin2) }
+Assert 'New-branch zero-remote push evaluates delta (blocked path refused)' ($res.ExitCode -eq 1 -and $res.Json.reason -match 'LocalOnlyPathsBlocked' -and $res.Json.reason -notmatch 'GitDiffFailed') "$($res.Text)"
+
+# (b) Existing-branch push uses remoteSha..localSha.
+$exRepo = New-TempGitRepo 'existing-branch-repo' 'https://github.com/example/public-repo.git'
+$null = & git -C $exRepo -c user.email=test.invalid -c user.name=t commit --allow-empty -m base 2>&1
+$null = & git -C $exRepo branch -M main 2>&1
+[System.IO.File]::WriteAllText((Join-Path $exRepo 'safe.txt'), 'ok', $utf8NoBom)
+$null = & git -C $exRepo add -- safe.txt 2>&1
+$null = & git -C $exRepo -c user.email=test.invalid -c user.name=t commit -m c1 2>&1
+$remoteSha = (& git -C $exRepo rev-parse HEAD).Trim()
+[System.IO.File]::WriteAllText((Join-Path $exRepo '.env.local'), 'x', $utf8NoBom)
+$null = & git -C $exRepo add -- .env.local 2>&1
+$null = & git -C $exRepo -c user.email=test.invalid -c user.name=t commit -m c2 2>&1
+$localSha = (& git -C $exRepo rev-parse HEAD).Trim()
+$exStdin = "refs/heads/feature/existing $localSha refs/heads/feature/existing $remoteSha"
+$res = Invoke-GuardJson -Params @{ RepoRoot = $exRepo; SkipRemoteCheck = $true; Refs = @($exStdin) }
+Assert 'Existing-branch push uses remoteSha..localSha (delta blocked path refused)' ($res.ExitCode -eq 1 -and $res.Json.reason -match 'LocalOnlyPathsBlocked' -and $res.Json.reason -notmatch 'GitDiffFailed') "$($res.Text)"
+
+# (c) Genuinely failing git diff still fails closed (bogus SHAs).
+$badStdin = "refs/heads/feature/bad deadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/heads/feature/bad 1111111111111111111111111111111111111111"
+$res = Invoke-GuardJson -Params @{ RepoRoot = $exRepo; SkipRemoteCheck = $true; Refs = @($badStdin) }
+Assert 'Bogus SHA range still fails closed (GitDiffFailed)' ($res.ExitCode -eq 1 -and $res.Json.reason -match 'GitDiffFailed') "$($res.Text)"
 
 Write-Host '=== hook exit-code contract ==='
 $gitExe = (Get-Command git -ErrorAction Stop).Source
