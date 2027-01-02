@@ -18,6 +18,11 @@
          missing-model / missing-policy / non-member role models, GO for allowed
          ZDR or local role member, -Agent verifier|explorer role derivation,
          role-model-pool invoked + fail-closed on missing pool.
+      D. T1236 (#1366) verifier-note regressions: D1 role dispatch without a
+         model fails closed, D2 config-driven activation (DISPATCH_GATE_PROJECT
+         env + cwd resolution, no per-call flags), D4 shift-left ZDR expiry
+         advisory, D5 cooldown-aware role-pool admission (gate forwards
+         -CooldownStatePath; membership on allowed_candidates).
 
     Exit code 0 = all pass, 1 = at least one failure.
 #>
@@ -255,7 +260,9 @@ $gateBase = @{
 $gateSeq = 0
 function New-GateState { $script:gateSeq++; return (Join-Path $work ("gate-state-{0}.json" -f $script:gateSeq)) }
 
-$g1 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacy = $true; HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'opencode-go/iceman-contributor-free'; StatePath = (New-GateState) })
+# T1236 (#1366 D3): C2 claims the high-privacy BLOCK survives -DispatchExempt,
+# so the invocation must actually pass the flag (it previously did not).
+$g1 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacy = $true; HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'opencode-go/iceman-contributor-free'; DispatchExempt = $true; StatePath = (New-GateState) })
 Assert 'C1 gate BLOCKs non-ZDR model under high-privacy (exit 3)' ($g1.Code -eq 3 -and $g1.Obj.verdict -eq 'BLOCK' -and ([string]$g1.Obj.reason) -match 'high-privacy policy blocked') "code=$($g1.Code) verdict=$($g1.Obj.verdict) reason=$($g1.Obj.reason)"
 Assert 'C2 gate high-privacy BLOCK not bypassed by -DispatchExempt' (@($g1.Obj.high_privacy.verdicts)[0].kind -eq 'not_zdr' -and $g1.Obj.high_privacy.active -eq $true)
 
@@ -297,6 +304,89 @@ Assert 'C14 gate missing role pool fails closed (exit 3)' ($g13.Code -eq 3 -and 
 
 $g14 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacy = $true; HighPrivacyPolicyPath = $hpFixturePath; Role = 'verifier'; RequestedModel = 'opencode-go/zdr-one'; DispatchExempt = $true; StatePath = (New-GateState) })
 Assert 'C15 gate high-privacy + role: ZDR model outside role pool still BLOCKed' ($g14.Code -eq 3 -and $g14.Obj.verdict -eq 'BLOCK' -and ([string]$g14.Obj.reason) -match 'not an allowed candidate') "code=$($g14.Code) reason=$($g14.Obj.reason)"
+
+Write-Host ''
+Write-Host 'D. T1236 (#1366) verifier-note regression checks (D1-D5)'
+
+# D1: role-pool admission with no requested model fails closed (was a vacuous GO).
+$g15 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ Role = 'verifier'; StatePath = (New-GateState) })
+Assert 'C16 gate -Role verifier with no model fails closed (D1, exit 3)' ($g15.Code -eq 3 -and $g15.Obj.verdict -eq 'BLOCK' -and $g15.Obj.role_pool.role -eq 'verifier' -and ([string]$g15.Obj.reason) -match 'no -RequestedModel/-SelectedModel') "code=$($g15.Code) reason=$($g15.Obj.reason)"
+
+$g16 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ Agent = 'explorer'; StatePath = (New-GateState) })
+Assert 'C17 gate -Agent explorer with no model fails closed (D1, exit 3)' ($g16.Code -eq 3 -and $g16.Obj.verdict -eq 'BLOCK' -and $g16.Obj.role_pool.role -eq 'explorer' -and ([string]$g16.Obj.reason) -match 'no -RequestedModel/-SelectedModel') "code=$($g16.Code) reason=$($g16.Obj.reason)"
+
+# D2: enforcement is config-driven - env wiring activates without per-call flags.
+$origGateProjectEnv = $env:DISPATCH_GATE_PROJECT
+$env:DISPATCH_GATE_PROJECT = 'fixture-privacy-proj'
+try {
+    $g17 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'opencode-go/iceman-contributor-free'; DispatchExempt = $true; StatePath = (New-GateState) })
+    Assert 'C18 gate activates via DISPATCH_GATE_PROJECT env, no -HighPrivacy/-Project flags (D2)' ($g17.Code -eq 3 -and $g17.Obj.verdict -eq 'BLOCK' -and $g17.Obj.high_privacy.project_source -eq 'env' -and $g17.Obj.high_privacy.project_listed -eq $true -and $g17.Obj.high_privacy.active -eq $true) "code=$($g17.Code) source=$($g17.Obj.high_privacy.project_source) reason=$($g17.Obj.reason)"
+} finally {
+    if ($null -eq $origGateProjectEnv) { Remove-Item -Path Env:\DISPATCH_GATE_PROJECT -ErrorAction SilentlyContinue } else { $env:DISPATCH_GATE_PROJECT = $origGateProjectEnv }
+}
+
+# D2: cwd wiring activates enforcement for a listed project directory.
+$cwdProjDir = Join-Path $work 'fixture-privacy-proj'
+New-Item -ItemType Directory -Force -Path $cwdProjDir | Out-Null
+$prevLocation = Get-Location
+try {
+    Set-Location -LiteralPath $cwdProjDir
+    $g18 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'opencode-go/iceman-contributor-free'; DispatchExempt = $true; StatePath = (New-GateState) })
+    Assert 'C19 gate activates from cwd project match, no flags (D2)' ($g18.Code -eq 3 -and $g18.Obj.verdict -eq 'BLOCK' -and $g18.Obj.high_privacy.project_source -eq 'cwd' -and $g18.Obj.high_privacy.project_listed -eq $true -and $g18.Obj.high_privacy.active -eq $true) "code=$($g18.Code) source=$($g18.Obj.high_privacy.project_source) reason=$($g18.Obj.reason)"
+} finally {
+    Set-Location -LiteralPath $prevLocation
+}
+
+# D2 negative control: an unlisted cwd stays inactive (enforcement not forced on everything).
+Set-Location -LiteralPath $work
+try {
+    $g19 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'opencode-go/iceman-contributor-free'; DispatchExempt = $true; StatePath = (New-GateState) })
+    Assert 'C20 gate stays inactive for unlisted cwd (D2 negative control)' ($g19.Code -eq 0 -and $g19.Obj.verdict -eq 'GO' -and $g19.Obj.high_privacy.active -eq $false -and $g19.Obj.high_privacy.project_listed -eq $false -and $g19.Obj.high_privacy.project_source -eq 'cwd') "code=$($g19.Code) active=$($g19.Obj.high_privacy.active)"
+} finally {
+    Set-Location -LiteralPath $prevLocation
+}
+
+# D4: shift-left ZDR expiry advisory surfaces stale registry entries (non-blocking).
+$g20 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ HighPrivacyPolicyPath = $hpFixturePath; RequestedModel = 'basalt/qwen4-local'; BasaltModelsFixturePath = $modelsLocalLoaded; DispatchExempt = $true; StatePath = (New-GateState) })
+$g20Stale = @($g20.Obj.high_privacy.zdr_stale)
+$g20States = @($g20Stale | ForEach-Object { [string]$_.state })
+Assert 'C21 gate flags stale ZDR entries shift-left (D4: expired + no-expiry fixture entries)' ($g20.Code -eq 0 -and $g20Stale.Count -eq 2 -and ($g20States -contains 'expired') -and ($g20States -contains 'expiry-missing-or-unparseable')) "code=$($g20.Code) stale=$($g20Stale.Count) states=$($g20States -join ',')"
+
+# D4 shift-left against the SHIPPED registry: every entry whose expiry has
+# passed at -Now must surface in the advisory (stale deepseek-v4.1-flash at #1366;
+# expectation derived from the registry so a renewal never falsifies this test).
+$g21Now = '2027-01-02T00:00:00Z'
+$g21Params = $gateBase + @{ RequestedModel = 'basalt/qwen4-local'; BasaltModelsFixturePath = $modelsLocalLoaded; DispatchExempt = $true; StatePath = (New-GateState) }
+$g21Params['Now'] = $g21Now   # override the suite clock (hashtable + rejects duplicate keys)
+$g21 = Invoke-Script -Script $gateScript -Params $g21Params
+$g21Stale = @($g21.Obj.high_privacy.zdr_stale)
+$staleExpected = @($shipped.zdr_allowlist | Where-Object { $_.PSObject.Properties['expires_at'] -and $_.expires_at -and ([DateTimeOffset]::Parse([string]$_.expires_at, [System.Globalization.CultureInfo]::InvariantCulture) -lt [DateTimeOffset]::Parse($g21Now, [System.Globalization.CultureInfo]::InvariantCulture)) } | ForEach-Object { [string]$_.model })
+$g21StaleModels = @($g21Stale | ForEach-Object { [string]$_.model })
+$g21Ok = ($g21Stale.Count -eq $staleExpected.Count)
+foreach ($m in $staleExpected) { if ($g21StaleModels -notcontains $m) { $g21Ok = $false } }
+Assert 'C22 gate shift-left advisory flags every stale shipped ZDR entry (D4)' ($g21.Code -eq 0 -and $g21Ok) "code=$($g21.Code) stale=$($g21StaleModels -join ',') expected=$($staleExpected -join ',')"
+
+# D5: role-pool admission consults the cooldown state (gate forwards it).
+$cdActivePath = Join-Path $work 'role-cooldown-active.json'
+[System.IO.File]::WriteAllText($cdActivePath, @'
+{
+  "schema_version": "1.0",
+  "models": {
+    "opencode-go/iceman-contributor-free": { "cool_off_until": "2027-06-01T00:00:00Z" }
+  }
+}
+'@, $utf8NoBom)
+$g22 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ Role = 'verifier'; RequestedModel = 'opencode-go/iceman-contributor-free'; RolePoolCooldownStatePath = $cdActivePath; StatePath = (New-GateState) })
+Assert 'C23 gate BLOCKs cooled pool member (D5: allowed_candidates consulted)' ($g22.Code -eq 3 -and $g22.Obj.verdict -eq 'BLOCK' -and $g22.Obj.role_pool.cooldown_state_path -eq $cdActivePath -and -not (@($g22.Obj.role_pool.allowed_candidates) -contains 'opencode-go/iceman-contributor-free') -and ([string]$g22.Obj.reason) -match 'not an allowed candidate') "code=$($g22.Code) reason=$($g22.Obj.reason)"
+
+$cdEmptyPath = Join-Path $work 'role-cooldown-empty.json'
+[System.IO.File]::WriteAllText($cdEmptyPath, '{"schema_version":"1.0","models":{}}', $utf8NoBom)
+$g23 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ Role = 'verifier'; RequestedModel = 'opencode-go/iceman-contributor-free'; RolePoolCooldownStatePath = $cdEmptyPath; DispatchExempt = $true; StatePath = (New-GateState) })
+Assert 'C24 gate GOs un-cooled pool member and records cooldown state path (D5)' ($g23.Code -eq 0 -and $g23.Obj.verdict -eq 'GO' -and $g23.Obj.role_pool.cooldown_state_path -eq $cdEmptyPath -and (@($g23.Obj.role_pool.allowed_candidates) -contains 'opencode-go/iceman-contributor-free')) "code=$($g23.Code) reason=$($g23.Obj.reason)"
+
+$g24 = Invoke-Script -Script $gateScript -Params ($gateBase + @{ Role = 'verifier'; RequestedModel = 'opencode-go/iceman-contributor-free'; DispatchExempt = $true; StatePath = (New-GateState) })
+$cdDefaultTail = [System.IO.Path]::GetFileName([string]$g24.Obj.role_pool.cooldown_state_path)
+Assert 'C25 gate defaults role-pool cooldown to worker-model-cooldown.json (D5)' ($g24.Code -eq 0 -and $cdDefaultTail -eq 'worker-model-cooldown.json') "path=$($g24.Obj.role_pool.cooldown_state_path)"
 
 if ($null -eq $origOwnerState) { Remove-Item -Path Env:\HARNESS_OWNER_STATE_PATH -ErrorAction SilentlyContinue }
 else { $env:HARNESS_OWNER_STATE_PATH = $origOwnerState }

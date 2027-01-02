@@ -574,7 +574,7 @@
     {
       "src": "tools/worker-model-select.ps1",
       "dest": "tools/worker-model-select.ps1",
-      "sha256": "54B36403668B9F9848AF009BEA46C9FD44A82BA493C53AB917EBB39AE384AA48"
+      "sha256": "B16C115F1F521CB2A963B98DAA0539C7185C84B1694535AEA175F5F8A25C15BB"
     },
     {
       "src": "tools/worker-rate-limit-check-tests.ps1",
