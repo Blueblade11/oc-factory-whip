@@ -240,6 +240,9 @@ try {
     $r9 = Invoke-Readiness -StubDir $s9 -Arguments (Get-BaseArgs $p9)
     Assert 'X1 truncated list exit 1' ($r9.Code -eq 1) $r9.Out
     Assert 'X2 truncated list fail-closed detail' ($r9.Out -match 'FAIL  G7 path list - PR file list truncated at 100; cannot verify all changed paths') $r9.Out
+    # T1198: captured stdout must contain FAIL and trip dual-signal guard
+    Assert 'T1198-1 captured stdout contains FAIL' ($r9.Out -cmatch 'FAIL') $r9.Out
+    Assert 'T1198-2 dual-signal guard trips on synthetic FAIL' (($r9.Out -cmatch 'FAIL') -or ($r9.Out -cmatch 'do NOT merge')) $r9.Out
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

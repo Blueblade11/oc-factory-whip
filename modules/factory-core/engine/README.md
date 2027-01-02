@@ -678,6 +678,11 @@ from the diff (explicit list, or `git diff --name-status -M`), then:
   admission record ΓÇö `-Project/-AdmissionTask/-AdmissionRef` ΓÇö and fails closed
   when it is absent (missing evidence = reject, never a skip). The G1ΓÇôG8 policy
   doc remains the human layer; the engine/tool layer now has teeth.
+- **Capturing its output (T1198):** gate lines MUST be emitted with `Write-Output`
+  (success stream) so `& merge-readiness.ps1 ... | Out-String` captures them;
+  `Write-Host` writes to the information stream and is NOT captured, which makes
+  `$rOut -cmatch 'FAIL'`/`'do NOT merge'` return $False. Pattern:
+  `$rOut = & tools\merge-readiness.ps1 ... 2>&1 | Out-String; if ($rOut -cmatch 'FAIL' -or $rOut -cmatch 'do NOT merge') { ... }`.
 - Negative regression tests: T-85iΓÇôl (overlap reject + non-zero exit + no
   journal write, interface flags recorded, missing-evidence fail-closed +
   tool fail-closed, clean ACCEPT + persisted record + journal reference).
