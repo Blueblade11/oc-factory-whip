@@ -31,8 +31,8 @@
       T12 bad gate inputs       -> corrupt gate config / midnight-crossing window /
                                    missing agents block / bad -AsOfUtc all fail closed
       T13 live-config safety    -> the suite never references the live config path
-      T14 native -File invoke   -> Windows PowerShell 5.1 resolves the default
-                                   GateConfigPath without $PSScriptRoot (TR004)
+      T14 native -File invoke   -> pwsh resolves the default
+                                   GateConfigPath without $PSScriptRoot (TR004; PS7-only T400/#492)
       T16 -ScheduleOwnedOnly    -> writes the scheduled agents.<id>.model while the
                                    top-level operator pin (basalt/qwen4-local) never
                                    trips the guard; agent pin guard + -Force intact
@@ -113,8 +113,8 @@ $fixtureTemplate = @"
 function New-TestConfig {
     param([string]$Name, [string]$Model = $offModel, [string]$Raw)
     $p = Join-Path $work $Name
-    # NB: unbound [string] params are $null on Windows PowerShell 5.1 but '' on
-    # recent pwsh 7 - use IsNullOrEmpty so both behave identically.
+    # NB: unbound [string] params may be $null or '' depending on host; use IsNullOrEmpty for robustness.
+    # (PS7-only policy T400/#492; defensive check kept.)
     if (-not [string]::IsNullOrEmpty($Raw)) { $text = $Raw } else { $text = $fixtureTemplate.Replace('__MODEL__', $Model) }
     [System.IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding($false)))
     return $p
@@ -534,22 +534,17 @@ try {
 
     # ---- T14: native -File invocation (TR004 regression) ----------------------
     Write-Host 'T14 native -File invocation with default GateConfigPath'
-    $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if (Test-Path -LiteralPath $ps51) {
-        $cfgPath = New-TestConfig 't14.json' -Model $peakModel
-        $errPath = Join-Path $work 't14.err'
-        $args14 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"",
-                    '-ConfigPath', "`"$cfgPath`"", '-OffPeakModel', $offModel, '-PeakModel', $peakModel,
-                    '-AsOfUtc', '2026-12-16T12:00:00Z', '-Quiet')
-        $proc = Start-Process -FilePath $ps51 -ArgumentList $args14 -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
-        $errText = if (Test-Path -LiteralPath $errPath) { Get-Content -LiteralPath $errPath -Raw } else { '' }
-        Assert 'T14 PS 5.1 -File default GateConfigPath -> exit 2, off-peak model, no stderr' (
-            ($proc.ExitCode -eq 2) -and ((Get-ModelOf $cfgPath) -eq $offModel) -and [string]::IsNullOrEmpty($errText)
-        ) "exit=$($proc.ExitCode) err=$errText"
-    }
-    else {
-        Assert 'T14 Windows PowerShell 5.1 host available' $false 'powershell.exe not found'
-    }
+    # PS7-only policy (T400/#492): exercise the same -File path under pwsh.
+    $pwsh = (Get-Process -Id $PID).Path
+    if (-not $pwsh) { $pwsh = 'pwsh' }
+    $cfgPath = New-TestConfig 't14.json' -Model $peakModel
+    $errPath = Join-Path $work 't14.err'
+    $argStr = "-NoProfile -File `"$scriptPath`" -ConfigPath `"$cfgPath`" -OffPeakModel `"$offModel`" -PeakModel `"$peakModel`" -AsOfUtc `"2026-12-16T12:00:00Z`" -Quiet"
+    $proc = Start-Process -FilePath $pwsh -ArgumentList $argStr -Wait -PassThru -NoNewWindow -RedirectStandardError $errPath
+    $errText = if (Test-Path -LiteralPath $errPath) { Get-Content -LiteralPath $errPath -Raw } else { '' }
+    Assert 'T14 pwsh -File default GateConfigPath -> exit 2, off-peak model, no stderr' (
+        ($proc.ExitCode -eq 2) -and ((Get-ModelOf $cfgPath) -eq $offModel) -and [string]::IsNullOrEmpty($errText)
+    ) "exit=$($proc.ExitCode) err=$errText"
 
     Write-Host ''
     Write-Host "RESULT: $($script:pass) passed, $($script:fail) failed"

@@ -174,7 +174,7 @@
     {
       "src": "tools/grant-new-repo-access.ps1",
       "dest": "tools/grant-new-repo-access.ps1",
-      "sha256": "FF5B5C534F40EE660CB91ABB16500229866B009B0F6618A41466FA09FB300F24"
+      "sha256": "57398C50838D9F5F9D2DB941BE36BAC05D5E8B89B1E37F134B9878EADB26CC3C"
     },
     {
       "src": "tools/harness-metrics-tests.ps1",
@@ -279,7 +279,7 @@
     {
       "src": "tools/merge-readiness.ps1",
       "dest": "tools/merge-readiness.ps1",
-      "sha256": "439D3C7B968FEC1D5A8638266DB42C5EAE98FF8B180FA89341592C54226ED118"
+      "sha256": "4003F88F0226AACEC7212D049B16C6C30B3BB3352AEA07C4CBC4970DF5B43ECE"
     },
     {
       "src": "tools/merge-train-tests.ps1",
@@ -339,7 +339,7 @@
     {
       "src": "tools/model-schedule/set-time-routed-model-tests.ps1",
       "dest": "tools/model-schedule/set-time-routed-model-tests.ps1",
-      "sha256": "FE522B49A6492E5E6BE58A1ECF4FEBE868793C0DA9DCAA458BA193BA7266FB2D"
+      "sha256": "7E327990832368B84A61BF824FF276A6DD9F2FCBEDE0413B2566DB5A04AA123F"
     },
     {
       "src": "tools/model-schedule/set-time-routed-model.ps1",

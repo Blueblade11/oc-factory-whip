@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Merge-readiness checker for the autonomous merge policy
@@ -35,7 +35,7 @@
         -Project D:\repo -AdmissionTask T001 -AdmissionRef feat-branch
 
 .NOTES
-    Compatibility: Windows PowerShell 5.1 and PowerShell 7.
+    Compatibility: PowerShell 7 (pwsh) only (T400/#492).
 #>
 [CmdletBinding()]
 param(

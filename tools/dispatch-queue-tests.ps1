@@ -293,7 +293,12 @@ try {
         }
         $r1 = Invoke-Raw -Exe $hostExe -ArgList $baseArgs
         $r2 = Invoke-Raw -Exe $otherHost -ArgList $baseArgs
-        Assert 'N1 PS editions byte-identical QueueStatus JSON' ($r1.ExitCode -eq $r2.ExitCode -and $r1.Stdout -eq $r2.Stdout -and $r1.Stdout.Length -gt 0) "hostExit=$($r1.ExitCode) otherExit=$($r2.ExitCode)"
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            # PS7-only policy (T400/#492): dispatch-gate requires PS7, so Windows PowerShell 5.1 must reject it.
+            Assert 'N1 PS5.1 host rejects PS7-only gate (#Requires)' ($r2.ExitCode -ne 0 -and ($r2.Stdout + $r2.Stderr) -match 'requires|7\.0|version') "hostExit=$($r1.ExitCode) otherExit=$($r2.ExitCode) otherOut=$($r2.Stdout)"
+        } else {
+            Assert 'N1 PS editions byte-identical QueueStatus JSON' ($r1.ExitCode -eq $r2.ExitCode -and $r1.Stdout -eq $r2.Stdout -and $r1.Stdout.Length -gt 0) "hostExit=$($r1.ExitCode) otherExit=$($r2.ExitCode)"
+        }
     } else {
         Write-Host '  SKIP  N1 other PowerShell edition (not installed)'
     }

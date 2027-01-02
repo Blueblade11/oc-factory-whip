@@ -1,18 +1,17 @@
-﻿# tools/check.ps1 - the single repository check script (issue #211 / T099).
+﻿#Requires -Version 7.0
+# tools/check.ps1 - the single repository check script (issue #211 / T099).
 #
 # Purpose: one script that both the harness verify process and CI call. It
 # auto-discovers every self-test suite in the tree and runs each in a child
-# process of the SAME PowerShell edition that invoked this script, so it works
-# under both Windows PowerShell 5.1 and PowerShell 7. Any suite failure (or a
-# suite host that cannot start) makes the whole script exit non-zero.
+# pwsh (PowerShell 7) process. PowerShell 7 (pwsh) only (T400/#492). Any
+# suite failure (or a suite host that cannot start) makes the whole script exit non-zero.
 #
 # Execution (issue #1287 rec 2): suites are hermetic child processes, so on
 #   PS7+ they run in parallel via ForEach-Object -Parallel -ThrottleLimit 6.
 #   Results are re-ordered into deterministic selection order before the
 #   per-suite OK/FAIL lines and the summary are printed, so aggregation and
-#   output order never depend on completion order. Windows PowerShell 5.1 has
-#   no -Parallel and runs suites sequentially; output and aggregation are
-#   identical either way.
+#   output order never depend on completion order.
+#   (Legacy sequential fallback removed with PS5.1 support, T400/#492.)
 #
 # Modes:
 #   (default)               discover and run every *-tests.ps1 suite under -Root.
@@ -65,8 +64,8 @@
 
 param(
     # T1159/#1299: single catch-all. Every token (named and bare) arrives here
-    # and is bound manually below, deterministically and identically on PS 5.1
-    # and PS 7. The previous CmdletBinding parameter signature could not support
+    # and is bound manually below, deterministically (PowerShell 7 only, T400/#492).
+    # The previous CmdletBinding parameter signature could not support
     # the bare multi-value form (-ChangedFiles a b c / -Suites s1 s2): extra
     # bare tokens were silently bound positionally into unrelated parameters
     # ($Root, $ChangedFilesPath, ...), because ParameterAttribute offers no way
@@ -546,8 +545,8 @@ foreach ($suite in $selectedSuites) {
 # Run the suites (issue #1287 rec 2). On PS7+ the hermetic child-process suites
 # run through ForEach-Object -Parallel (throttle 6); results carry their plan
 # index so they can be re-sorted into deterministic selection order no matter
-# which suite finishes first. Windows PowerShell 5.1 has no -Parallel, so it
-# keeps the sequential path; both paths produce identical output and
+# which suite finishes first (deterministic plan-order re-sort).
+# PowerShell 7 (pwsh) only (T400/#492); parallel dispatch is the default.
 # aggregation (per-suite result lines printed in plan order).
 # CI(#8857ccd): -FailFast forces the sequential path - parallel dispatch
 # cannot honour "stop before the next suite starts".
