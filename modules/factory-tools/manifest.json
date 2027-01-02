@@ -274,7 +274,7 @@
     {
       "src": "tools/merge-readiness-tests.ps1",
       "dest": "tools/merge-readiness-tests.ps1",
-      "sha256": "27E4C064A36D1DB47340ED5D191E7B64D11E8301D1EF53CDA87B72D851B2EC19"
+      "sha256": "A3FBF8AD90B2B6EA933631527E761CA29589FAA60271F81868F19C1E8A802F1E"
     },
     {
       "src": "tools/merge-readiness.ps1",
