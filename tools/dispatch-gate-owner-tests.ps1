@@ -326,6 +326,72 @@ try {
     $hbH6 = Get-OwnerInstant $ownH6b.heartbeatAt
     Assert 'H6 stale presence expired/pruned; next mutation registers ses-new' ($ownH6b.sessionID -eq 'ses-new' -and $hbH6.Year -gt 2020)
 
+    # T1393 / #1387: board-scope resolution (cross-project carve-out).
+    Write-Host '  [T1393] board-scoped dispatch-gate (cross-project carve-out)' -ForegroundColor Cyan
+    $pA = New-TestProject 't1393-board-a'
+    $pB = New-TestProject 't1393-board-b'
+    try {
+        # Board A has an in-flight task claiming shared.txt (live owner ses-A).
+        Invoke-Harness -HarnessArgs @('add','-Project',$pA,'-Title','A1','-Files','shared.txt','-NoIssueCheck','-Id','TA001') | Out-Null
+        Invoke-Harness -HarnessArgs @('claim','-Project',$pA,'-Id','TA001','-Agent','worker-a','-SessionID','ses-A','-OwnerHost','host-a') | Out-Null
+        # Board B is a different project with no overlapping in-flight work.
+        Invoke-Harness -HarnessArgs @('add','-Project',$pB,'-Title','B1','-Files','other.txt','-NoIssueCheck','-Id','TB001') | Out-Null
+
+        $gateJsonA = Join-Path $env:TEMP ("t1393-gate-a-" + [guid]::NewGuid().ToString('N').Substring(0,6) + '.json')
+        $gateJsonB = Join-Path $env:TEMP ("t1393-gate-b-" + [guid]::NewGuid().ToString('N').Substring(0,6) + '.json')
+        $taskOverlap = Join-Path $env:TEMP ("t1393-task-" + [guid]::NewGuid().ToString('N').Substring(0,6) + '.json')
+        @{ id='TX1'; files=@('shared.txt') } | ConvertTo-Json | Set-Content -LiteralPath $taskOverlap -Encoding UTF8
+
+        # (1) -Project resolves that project's owner.json (board scope explicit).
+        $gA = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -Project $pA -TaskJson $taskOverlap -Json -NoRecord 2>$null | Out-String
+        $gAExit = $LASTEXITCODE
+        $gAObj = $null; try { $gAObj = $gA | ConvertFrom-Json } catch {}
+        $expectedA = (Join-Path $pA '.harness\owner.json')
+        Assert 'T1393 -Project resolves target board owner.json' ($null -ne $gAObj -and $gAObj.boardScopePath -eq $expectedA -and $gAObj.boardScopeSource -eq 'project')
+
+        # (2) Cross-project dispatch: gate scoped to board B must NOT HOLD because of board A's live owner/overlap.
+        $gB = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -Project $pB -TaskJson $taskOverlap -Json -NoRecord 2>$null | Out-String
+        $gBExit = $LASTEXITCODE
+        $gBObj = $null; try { $gBObj = $gB | ConvertFrom-Json } catch {}
+        $expectedB = (Join-Path $pB '.harness\owner.json')
+        Assert 'T1393 cross-project dispatch scoped to target board does NOT HOLD on other board overlap' ($gBExit -ne 2 -and $null -ne $gBObj -and $gBObj.verdict -ne 'HOLD' -and $gBObj.boardScopePath -eq $expectedB -and $gBObj.boardScopeSource -eq 'project')
+
+        # (3) Board's own overlap still refuses fail-closed.
+        Assert 'T1393 target board own overlap still HOLDs fail-closed' ($gAExit -eq 2 -and $null -ne $gAObj -and $gAObj.verdict -eq 'HOLD' -and ($gAObj.reason -match 'OVERLAP'))
+
+        # (4) No-context invocation warns (cwd fallback) and reports scope source.
+        $pEmpty = Join-Path $env:TEMP ("t1393-empty-" + [guid]::NewGuid().ToString('N').Substring(0,6))
+        New-Item -ItemType Directory -Force -Path $pEmpty | Out-Null
+        # Run from a dir with no explicit project to trigger cwd warning; capture stderr+stdout
+        $prev = Get-Location
+        try {
+            Set-Location -LiteralPath $pEmpty
+            $noCtxOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -TaskJson $taskOverlap -Json -NoRecord 2>&1 | Out-String
+            $noCtxExit = $LASTEXITCODE
+        } finally { Set-Location -LiteralPath $prev.Path }
+        $noCtxText = $noCtxOut
+        $noCtxObj = $null
+        try {
+            $start = $noCtxText.IndexOf('{'); $end = $noCtxText.LastIndexOf('}')
+            if ($start -ge 0 -and $end -gt $start) { $noCtxObj = $noCtxText.Substring($start, $end - $start + 1) | ConvertFrom-Json }
+        } catch {}
+        Assert 'T1393 no-context invocation warns about cwd board scope' ($noCtxText -match 'BOARD-SCOPE WARNING' -and $noCtxText -match 'cwd' -and $null -ne $noCtxObj -and $noCtxObj.boardScopeSource -eq 'cwd')
+
+    } finally {
+        Remove-Item -LiteralPath $pA -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $pB -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # T1393 carve-out wording pin (shift-left)
+    $agents = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\config\AGENTS.md') -Raw
+    $agentsMirror = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\factory-config\config\AGENTS.md') -Raw
+    $carveoutNeedle = 'cross-repo/workspace dispatch is not gated by another board''s lease, #1387'
+    Assert 'T1393 carve-out wording pinned in config/AGENTS.md' ($agents -match [regex]::Escape($carveoutNeedle))
+    Assert 'T1393 carve-out wording pinned in module mirror' ($agentsMirror -match [regex]::Escape($carveoutNeedle))
+    Assert 'T1393 AGENTS.md mirror byte-identical' ($agents -ceq $agentsMirror)
+    $leaseDoc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\docs\workflow\harness-owner-lease.md') -Raw
+    Assert 'T1393 lease doc pins board-scope carve-out' ($leaseDoc -match 'board being mutated' -and $leaseDoc -match '#1387' -and $leaseDoc -match 'explicit `-Project`')
+
     Write-Host ''
     Write-Host ("RESULT: {0} passed, {1} failed" -f $pass, $fail)
     if ($fail -gt 0) { Write-Host "Failures: $($failures -join ', ')" -ForegroundColor Red; exit 1 }

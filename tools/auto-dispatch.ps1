@@ -393,6 +393,8 @@ function Invoke-AdDispatchGateFast {
     $extraArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) { $extraArgs += @('-RequestedModel', $RequestedModel) }
     if (-not [string]::IsNullOrWhiteSpace($RequestedProvider)) { $extraArgs += @('-RequestedProvider', $RequestedProvider) }
+    # T1393/#1387: scope the gate to the board being mutated (this repo), never the caller's cwd.
+    if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) { $extraArgs += @('-Project', $RepoRoot) }
     $metaArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($TaskJson)) { $metaArgs += @('-TaskJson', $TaskJson) }
     if (-not [string]::IsNullOrWhiteSpace($ModelLocalityJson)) { $metaArgs += @('-ModelLocalityJson', $ModelLocalityJson) }

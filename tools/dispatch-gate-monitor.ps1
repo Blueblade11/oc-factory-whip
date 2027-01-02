@@ -12,7 +12,9 @@ param(
     [string]$GateStatePath = '',
     [switch]$Once,
     [switch]$DryRun,
-    [switch]$Json
+    [switch]$Json,
+    # T1393/#1387: board scope forwarded to dispatch-gate.ps1
+    [string]$Project = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($PollIntervalSec -lt 1) { throw '-PollIntervalSec must be >= 1' }
@@ -29,9 +31,11 @@ function Read-GateState {
 }
 
 function Invoke-GateProbe {
-    param([string]$ScriptPath)
+    param([string]$ScriptPath, [string]$Project = '')
     try {
-        $out = (& pwsh -NoProfile -File $ScriptPath -Json 2>&1 | Out-String)
+        $gateProbeArgs = @('-NoProfile','-File',$ScriptPath,'-Json')
+        if (-not [string]::IsNullOrWhiteSpace($Project)) { $gateProbeArgs += @('-Project', $Project) }
+        $out = (& pwsh @gateProbeArgs 2>&1 | Out-String)
         $code = $LASTEXITCODE
         $parsed = $null
         try { $parsed = $out.Trim() | ConvertFrom-Json } catch {}
@@ -50,7 +54,7 @@ $prevVerdict = if ($prior) { [string]$prior.lastVerdict } else { '' }
 $prevHoldStart = if ($prior -and $prior.holdStartedAt) { [datetime]$prior.holdStartedAt } else { $null }
 $emitted = if ($prior -and $prior.emittedEvents) { @($prior.emittedEvents) } else { @() }
 
-$probe = Invoke-GateProbe -ScriptPath $GateScript
+$probe = Invoke-GateProbe -ScriptPath $GateScript -Project $Project
 $parsed = $probe.parsed
 $verdict = if ($parsed -and $parsed.verdict) { [string]$parsed.verdict } else { 'UNKNOWN' }
 # Fail closed: corrupt/unknown => HOLD-like (no false GO)

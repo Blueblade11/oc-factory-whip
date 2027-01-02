@@ -1,4 +1,4 @@
-# Harness Owner Presence (T500 / #645, T1376 / #1376)
+﻿# Harness Owner Presence (T500 / #645, T1376 / #1376)
 
 ## Why
 Two orchestrator sessions on the same `<project>\.harness` board must not race the same task or file. The original single-owner lease serialised the whole board; T1376/#1376 relaxes that to **task-scoped concurrency**: sessions work concurrently on non-conflicting tasks, and conflicts are enforced per task and per board-global verb. `owner.json` is now a multi-session **presence registry** (who is live), not a whole-board exclusion gate.
@@ -43,6 +43,8 @@ The idle-TTL window defaults to 3 minutes (T1208/#1208); sub-1 values are clampe
 
 ## Dispatch gate
 `tools/dispatch-gate.ps1` no longer returns `OWNER-CONFLICT` / `NO-OWNER` merely because another session is present or `owner.json` is missing. It HOLDs (exit 2, verdict `HOLD`) only on a **genuine overlap**: the dispatch's file claims (`-Files` / `-TaskJson.files`) overlap (same path or one inside the other's directory) the `files` of an in-flight board task (`Assigned|InProgress`) in `.harness/tasks.json` next to `-OwnerStatePath`. Host-load / stagger / queue checks run unchanged after this block. `tools/dispatch-gate-exempt.ps1` forwards to the gate; the D-238 exempt short-circuit stays task-agnostic and unchanged. Use `-OwnerStatePath` for hermetic tests.
+
+**Board scope (T1393 / #1387):** the dispatch-gate / merge-admission / board-global gate the *board being mutated* only. Work dispatched into a different repo/workspace is NOT gated by another board's lease. Pass `-Project <board-root>` (or `-OwnerStatePath` / `HARNESS_OWNER_STATE_PATH`) so the gate resolves the target board; precedence is explicit `-Project` → `-OwnerStatePath` → env → cwd `.harness/owner.json`. Cwd fallback emits an explicit scope warning (never silently gates the script's own board).
 
 ## Zero-token idle on genuine collision (T1028 / #991, T1376 / #1376)
 While a genuine collision blocks this session (in-flight task/file claim held by another live session, or a live board-global lock), the waiting session goes **zero-token idle**: no in-turn re-polling of the board or dispatch gate, no dispatches, no turns. The wake-up signals are the holder's explicit release announcement OR idle expiry (presence entry expires after the TTL window, so the next mutation registers again; a board-global lock frees when the holder finishes).

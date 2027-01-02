@@ -33,6 +33,8 @@ param(
     [string]$MarkerPath = '',
 
     [string]$GatePath = (Join-Path $PSScriptRoot 'dispatch-gate.ps1'),
+    # T1393/#1387: board scope forwarded to dispatch-gate.ps1
+    [string]$Project = '',
 
     [string]$QueuePath = (Join-Path $PSScriptRoot 'dispatch-queue.json'),
 
@@ -92,12 +94,12 @@ while ($true) {
     $gateExit = 0
 
     if ($head -eq $Ticket) {
-        $gateOutput = (& pwsh -NoProfile -File $GatePath -Dequeue -Json 2>&1 | Out-String)
+        $gateArgs = @('-NoProfile','-File',$GatePath,'-Dequeue','-Json'); if ($Project) { $gateArgs += @('-Project',$Project) }; $gateOutput = (& pwsh @gateArgs 2>&1 | Out-String)
         $gateExit = $LASTEXITCODE
     } else {
         # Non-destructive gate probe: HOLD leaves the queue untouched; GO with a
         # different head means our ticket must not be consumed yet.
-        $gateOutput = (& pwsh -NoProfile -File $GatePath -QueueStatus -Json 2>&1 | Out-String)
+        $gateArgs = @('-NoProfile','-File',$GatePath,'-QueueStatus','-Json'); if ($Project) { $gateArgs += @('-Project',$Project) }; $gateOutput = (& pwsh @gateArgs 2>&1 | Out-String)
         $gateExit = $LASTEXITCODE
         if ($gateExit -eq 0) {
             $statusObj = $null
@@ -105,7 +107,7 @@ while ($true) {
             if ($statusObj -and $statusObj.verdict -eq 'OK' -and $statusObj.releaseReady -eq $true) {
                 # Gate is clear; call -Dequeue with -NoRecord so no other ticket is removed,
                 # then confirm our ticket is still queued and will be next.
-                $null = (& pwsh -NoProfile -File $GatePath -Dequeue -NoRecord -Json 2>&1 | Out-String)
+                $gateArgs = @('-NoProfile','-File',$GatePath,'-Dequeue','-NoRecord','-Json'); if ($Project) { $gateArgs += @('-Project',$Project) }; $null = (& pwsh @gateArgs 2>&1 | Out-String)
             }
         }
     }
