@@ -426,14 +426,19 @@ try {
         ($noFFCode -ne 0) -and (Test-Path -LiteralPath $markerOff) -and ("$noFF" -match '1 passed, 1 failed')
     )
 
-    # 21. -FailFast stops at the first failing suite and reports the remainder.
+    # 21. -FailFast stops at the first failing suite and reports the early
+    #     stop. Main's canonical implementation (CI #8857ccd / 79678bb) prints
+    #     "FAILFAST stopped after first failing suite"; the evidence-patch copy
+    #     (fallback path) prints the "suite(s) not run" count. Remainder-not-run
+    #     behaviour itself is proven by T1187-c (marker absent).
     Set-Content -LiteralPath (Join-Path $ffRoot 'tools\b-after-tests.ps1') -Value "Set-Content -LiteralPath '$markerOn' -Value 'ran'; exit 0" -Encoding UTF8
     $ff = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $ffCheck -Root $ffRoot -Quiet -FailFast 2>&1
     $ffCode = $LASTEXITCODE
     Assert 'T1187-b -FailFast exits non-zero after first failure' ($ffCode -ne 0)
     Assert 'T1187-c -FailFast skips remaining suite (marker not written)' (-not (Test-Path -LiteralPath $markerOn))
-    Assert 'T1187-d -FailFast reports remainder not run and names failure' (
-        ("$ff" -match 'FAILFAST') -and ("$ff" -match '1 suite\(s\) not run') -and
+    Assert 'T1187-d -FailFast reports early stop and names failure' (
+        ("$ff" -match 'FAILFAST') -and
+        (($ff -match 'FAILFAST stopped after first failing suite') -or ($ff -match '1 suite\(s\) not run')) -and
         ("$ff" -match 'FAILED suites:.*a-fail-tests\.ps1') -and ("$ff" -notmatch '1 passed, 1 failed')
     )
 
