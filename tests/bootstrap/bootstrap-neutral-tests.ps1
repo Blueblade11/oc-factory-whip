@@ -35,7 +35,7 @@ $renderModule = Join-Path (Join-Path $moduleTools 'tools') 'profile-render.ps1'
 $bootstrapShim = Join-Path (Join-Path $repoRoot 'tools') 'bootstrap.ps1'
 $renderShim = Join-Path (Join-Path $repoRoot 'tools') 'profile-render.ps1'
 
-$hostExe = 'pwsh'
+$hostExe = (Get-Process -Id $PID).Path
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $work = Join-Path $env:TEMP ('bootstrap-neutral-tests-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
