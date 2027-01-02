@@ -1,11 +1,6 @@
 # DeepSeek Price Gate (DSG001, GitHub issue #103)
-Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests**
-through a UTC price gate, so no request is ever sent to `api.deepseek.com`
-during DeepSeek's official peak hours. Python standard library only
-(Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on
-PowerShell 7 (`pwsh`).
-Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there
-and in the runbook below.
+Local, fail-closed HTTP proxy that routes **all OpenCode DeepSeek requests** through a UTC price gate, so no request is ever sent to `api.deepseek.com` during DeepSeek's official peak hours. Python standard library only (Python 3.12, `pythonw.exe`-friendly); PowerShell scripts run on PowerShell 7 (`pwsh`).
+Code: [`tools/deepseek-gate/`](../tools/deepseek-gate/) — quick commands there and in the runbook below.
 Related (TR002, #181): [`model-time-routing.md`](model-time-routing.md)
 covers the `agents.time-routed` template block on the managed `opencode-go/*`
 endpoint, which this gate does not touch (it governs direct DeepSeek traffic).
