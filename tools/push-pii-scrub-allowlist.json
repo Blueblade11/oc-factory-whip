@@ -4,6 +4,12 @@
   "privateNames": [],
   "allow": [
     {
+      "rule": "email",
+      "path": "tools/anti-cheat-lint-tests.ps1",
+      "contains": "ac-test@example.invalid",
+      "reason": "test fixture email"
+    },
+    {
       "rule": "*",
       "path": "modules/factory-tools/tools/push-pii-scrub-scan.ps1",
       "reason": "scanner source defines the secret/PII regex patterns"
@@ -94,6 +100,13 @@
       "rule":  "machine-hostname",
       "path":  ".harness/evidence/T1091/projects.snapshot.json",
       "reason":  "T1091 project snapshot cites the laptop-handoff project path; frozen historical evidence containing owner machine identifiers; not a secret"
+    }
+    ,
+    {
+      "rule":  "local-state-path",
+      "path":  "tools/migrate-scheduled-tasks-to-crons-tests.ps1",
+      "contains":  "C:\\\\factory\\\\.harness\\",
+      "reason":  "test fixture path"
     }
     ,
     {

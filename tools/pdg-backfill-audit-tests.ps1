@@ -14,6 +14,10 @@
          (the dated report cites its audit-time figures; those literals are
          pinned here so the record cannot be silently rewritten)
       C. recorded T1091 evidence snapshot consistency with the report
+      D. structure-hash derivation pin on a content-controlled fixture tree
+         (T1230/#1358: the live structure-only hash depends on manifest
+         content, so derivation is pinned with a fixture instead of a literal
+         that breaks on every manifest edit)
 
     Read-only: temp fixture registry/dirs only; probes write temp baseline files.
     Exit codes: 0 = all pass, 1 = failure.
@@ -66,6 +70,39 @@ function Invoke-AuditJson {
     if ($code -ne 0) { throw ("pdg-backfill-audit exited " + $code) }
     $text = ($out | Out-String)
     return ($text | ConvertFrom-Json)
+}
+
+# Direct pdg-build probe for the section-D fixture (same CLI shape as the
+# audit tool's internal probe: baseline + pinned-id config + fixed stamp).
+function Invoke-PdgBuildJson {
+    param([string]$Root, [string]$ConfigPath, [string]$Stamp)
+    $pdgBuildPath = ''
+    $p1 = Join-Path $repoRoot 'tools\pdg-build.ps1'
+    if (Test-Path -LiteralPath $p1 -PathType Leaf) { $pdgBuildPath = $p1 }
+    else {
+        $p2 = Join-Path $repoRoot 'modules\factory-tools\tools\pdg-build.ps1'
+        if (Test-Path -LiteralPath $p2 -PathType Leaf) { $pdgBuildPath = $p2 }
+    }
+    if (-not $pdgBuildPath) { throw 'pdg-build.ps1 not found' }
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('pdg-fx-' + [guid]::NewGuid().ToString('N') + '.json')
+    $cliArgs = @('-NoProfile', '-File', $pdgBuildPath, 'baseline', '-RepoRoot', $Root, '-BaselineOut', $tmp, '-Now', $Stamp, '-Json')
+    if ($ConfigPath) { $cliArgs += @('-ConfigPath', $ConfigPath) }
+    $null = & $hostExe @cliArgs 2>$null
+    $code = $LASTEXITCODE
+    $graph = $null
+    if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+        $graph = (Get-Content -LiteralPath $tmp -Raw -Encoding UTF8) | ConvertFrom-Json
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+    return [pscustomobject]@{ ok = ($code -eq 0); exitCode = $code; graph = $graph }
+}
+
+function Get-PdgGraphSha {
+    param($Graph)
+    if ($null -ne $Graph -and $Graph.metadata -and $Graph.metadata.PSObject.Properties['bodySha256']) {
+        return [string]$Graph.metadata.bodySha256
+    }
+    return ''
 }
 
 Write-Host "== pdg-backfill-audit tests (T1091) =="
@@ -163,10 +200,18 @@ try {
     Assert-Eq -Name 'B15 structure-only edges' -Actual $so.edges -Expected 7
     Assert-Eq -Name 'B16 structure-only violations' -Actual $so.violations -Expected 0
     Assert-Eq -Name 'B17 structure-only cycles' -Actual $so.cycles -Expected 0
-    # T1193 (#1355) edited the factory-core/factory-tools manifests, changing
-    # the live structure-only hash; the audit-time literal lives only in the
-    # dated report (checked at B23).
-    Assert-Eq -Name 'B18 structure-only bodySha256' -Actual $so.bodySha256 -Expected 'B0E46EEED66A1C40572C99792C996E1FEB719086A200C64EB6E8C56BBAEE0D1E'
+    # T1230 (#1358): the structure-only body hash is derived from live manifest
+    # content (versions, requires), so pinning it as a literal broke this suite on
+    # every manifest edit (T1193/#1355 was the second such red). Structure shape
+    # is pinned by the counts above (B14-B17); the hash itself is asserted for
+    # well-formed shape here, determinism across two independent audit runs at
+    # B18b/B18c, and end-to-end derivation against a content-controlled fixture
+    # in section D. Audit-time literals live in the dated report (B23) and the
+    # T1091 evidence snapshot (C12-C14).
+    Assert-True -Name 'B18 structure-only bodySha256 well-formed sha256' -Condition ($so.bodySha256 -match '^[A-F0-9]{64}$') -Detail ("actual='$($so.bodySha256)'")
+    $rj2 = Invoke-AuditJson @('-RepoRoot', $repoRoot, '-RegistryPath', $emptyRegistry, '-Now', '2026-01-01T00:00:00Z', '-SkipProjectProbe', '-Json')
+    Assert-Eq -Name 'B18b structure-only hash deterministic across audit runs' -Actual $rj2.factory.structureOnly.bodySha256 -Expected $so.bodySha256
+    Assert-Eq -Name 'B18c config-rebuild hash deterministic across audit runs' -Actual $rj2.factory.configRebuild.bodySha256 -Expected $cr.bodySha256
     Assert-Eq -Name 'B19 structure-only pinned id' -Actual $so.pinnedId -Expected 'oc-factory-whip'
 
     Assert-True -Name 'B20 report exists' -Condition (Test-Path -LiteralPath $reportPath -PathType Leaf) -Detail $reportPath
@@ -218,6 +263,51 @@ if ((Test-Path -LiteralPath $evidencePath -PathType Leaf) -and (Test-Path -Liter
     Assert-Eq -Name 'C12 evidence baseline hash matches report' -Actual $report.Contains([string]$ev.factory.shippedBaseline.bodySha256) -Expected $true
     Assert-Eq -Name 'C13 evidence config hash matches report' -Actual $report.Contains([string]$ev.factory.configRebuild.bodySha256) -Expected $true
     Assert-Eq -Name 'C14 evidence structure hash matches report' -Actual $report.Contains([string]$ev.factory.structureOnly.bodySha256) -Expected $true
+}
+
+# ---------------------------------------------------------------------------
+Write-Host "D. structure-hash derivation fixture (T1230)"
+# ---------------------------------------------------------------------------
+# Fail-closed pin of the body-hash derivation with content the test controls
+# (#1358): a two-module fixture tree + pinned graph id + fixed stamp must always
+# hash to the literal below. Live-manifest edits cannot move it (that was the
+# T1193/#1355 breakage), while any change to pdg-build's body construction or
+# hashing will. D3/D4 prove the hash is a pure function of manifest content (a
+# version bump changes it; reverting the bump restores the literal), so the pin
+# really covers derivation rather than a frozen constant.
+$fxDerivationLiteral = 'AA61CCD68E7C57EF58AABDAF302785399B6F1C20ADEB8A810F768E41E85EC5F9'
+$fxStamp = '2026-01-01T00:00:00Z'
+$tmp3 = Join-Path ([System.IO.Path]::GetTempPath()) ('pdg-audit-test-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $tmp3 | Out-Null
+try {
+    $fxRepo = Join-Path $tmp3 'repo'
+    $fxAlphaManifest = Join-Path $fxRepo 'modules\fx-alpha\manifest.json'
+    $fxBetaManifest = Join-Path $fxRepo 'modules\fx-beta\manifest.json'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fxAlphaManifest) | Out-Null
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fxBetaManifest) | Out-Null
+    $fxPin = Join-Path $tmp3 'fx-pin.json'
+    Write-TextFile -Path $fxPin -Text '{"schema":1,"id":"fx-fixture"}'
+    Write-TextFile -Path $fxAlphaManifest -Text '{"name":"fx-alpha","version":"1.0.0","schema":1,"kind":"core","requires":[]}'
+    Write-TextFile -Path $fxBetaManifest -Text '{"name":"fx-beta","version":"1.0.0","schema":1,"kind":"core","requires":["fx-alpha@>=1.0"]}'
+
+    $p1 = Invoke-PdgBuildJson -Root $fxRepo -ConfigPath $fxPin -Stamp $fxStamp
+    $g1 = $p1.graph
+    Assert-True -Name 'D1 fixture probe ok (2 packages / 1 edge)' -Condition ($p1.ok -and (@($g1.packages).Count -eq 2) -and (@($g1.edges).Count -eq 1)) -Detail ("exit=$($p1.exitCode)")
+    Assert-Eq -Name 'D2 fixture bodySha256 matches pinned derivation literal' -Actual (Get-PdgGraphSha -Graph $g1) -Expected $fxDerivationLiteral
+
+    # Regression guard (#1358): manifest content changes must move the hash
+    # (content-sensitive derivation), so the literal pin above is meaningful.
+    Write-TextFile -Path $fxAlphaManifest -Text '{"name":"fx-alpha","version":"1.0.1","schema":1,"kind":"core","requires":[]}'
+    $p2 = Invoke-PdgBuildJson -Root $fxRepo -ConfigPath $fxPin -Stamp $fxStamp
+    $fxShaBumped = Get-PdgGraphSha -Graph $p2.graph
+    Assert-True -Name 'D3 version bump changes body hash (content-sensitive)' -Condition ($fxShaBumped -ne $fxDerivationLiteral -and $fxShaBumped -ne '') -Detail ("bumped='$fxShaBumped'")
+
+    Write-TextFile -Path $fxAlphaManifest -Text '{"name":"fx-alpha","version":"1.0.0","schema":1,"kind":"core","requires":[]}'
+    $p3 = Invoke-PdgBuildJson -Root $fxRepo -ConfigPath $fxPin -Stamp $fxStamp
+    Assert-Eq -Name 'D4 reverting the bump restores the pinned hash (deterministic)' -Actual (Get-PdgGraphSha -Graph $p3.graph) -Expected $fxDerivationLiteral
+}
+finally {
+    Remove-Item -LiteralPath $tmp3 -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ""

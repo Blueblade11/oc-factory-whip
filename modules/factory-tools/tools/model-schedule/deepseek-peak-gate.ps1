@@ -16,7 +16,7 @@
 
     Single source of truth (read at RUNTIME, nothing hard-coded here):
         tools/deepseek-gate/gate-config.json   (peakWindowsUtc, holidaysPath,
-                                                holidayExempt)
+                                                holidayExempt, exemptProviders)
         <holidaysPath resolved against the gate-config dir>   (CN holidays)
 
     Semantics mirror tools/deepseek-gate/gate.py and
@@ -38,8 +38,18 @@
     Dot-sourceable: the functions below are exported and the CLI block runs only
     when the script is executed directly.
 
+    Provider exemption (#998): vercel-routed DeepSeek (config-driven
+    `exemptProviders` in gate-config.json; shipped as ["vercel"], with NO
+    implicit default) is exempt from the peak gate because it bills through
+    Vercel AI Gateway, not the DeepSeek API peak window. Other DeepSeek routes
+    (commandcode, opencode-go, direct deepseek/*) remain subject to the peak
+    gate. Exempt-provider config is fail-closed: a missing or malformed
+    `exemptProviders` key => gate_error (blocked), never a silent default.
+
     Functions:
       Test-DeepSeekModelId           - is this provider/model id a DeepSeek model?
+      Get-DeepSeekModelProvider      - extract the provider segment (lowercased)
+      Test-DeepSeekProviderExempt    - is this DeepSeek model routed via an exempt provider?
       Resolve-DeepSeekGateConfigPath - locate gate-config.json in repo/install layouts
       Get-DeepSeekGateSchedule       - load + validate config/holidays (throws on any problem)
       Get-DeepSeekGateDecision       - evaluate a UTC instant against a schedule
@@ -73,9 +83,9 @@
     if ($LASTEXITCODE -ne 0) { throw 'DeepSeek is blocked during peak pricing hours' }
 
 .OUTPUTS
-    JSON decision on stdout. Exit codes: 0 = DeepSeek allowed (off-peak or
-    holiday exemption); 3 = DeepSeek blocked (peak window or fail-closed gate
-    error).
+    JSON decision on stdout. Exit codes: 0 = DeepSeek allowed (off-peak,
+    holiday exemption or provider_exempt); 3 = DeepSeek blocked (peak window or
+    fail-closed gate error).
 
 .NOTES
     Issue #304. The HTTP proxy remains the enforcement for direct
@@ -174,6 +184,39 @@ function Test-DeepSeekModelId {
     return ($ModelId -match $script:DeepSeekModelRe)
 }
 
+function Get-DeepSeekModelProvider {
+    <#
+        Return the provider segment (lowercased) for a provider/model id.
+        Examples:
+          vercel/deepseek/deepseek-v4.1-flash-1214 -> vercel
+          opencode-go/deepseek-v4.1-flash          -> opencode-go
+          deepseek/deepseek-chat                    -> deepseek
+          deepseek-v4.1-flash                       -> '' (no provider segment)
+    #>
+    param([string]$ModelId)
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return '' }
+    $trimmed = $ModelId.Trim()
+    $slash = $trimmed.IndexOf('/')
+    if ($slash -lt 1) { return '' }
+    return $trimmed.Substring(0, $slash).Trim().ToLowerInvariant()
+}
+
+function Test-DeepSeekProviderExempt {
+    <#
+        True when the model's provider is in the configured exempt-provider list.
+        Comparison is case-insensitive on the provider segment. Non-DeepSeek or
+        provider-less ids return $false (exemption is meaningless/unsafe there).
+    #>
+    param([string]$ModelId, [string[]]$ExemptProviders = @())
+    if (-not (Test-DeepSeekModelId $ModelId)) { return $false }
+    $provider = Get-DeepSeekModelProvider $ModelId
+    if ([string]::IsNullOrEmpty($provider)) { return $false }
+    foreach ($p in @($ExemptProviders)) {
+        if (-not [string]::IsNullOrWhiteSpace($p) -and $provider -eq $p.Trim().ToLowerInvariant()) { return $true }
+    }
+    return $false
+}
+
 # ------------------------------------------------------------- path discovery --
 
 function Resolve-DeepSeekGateConfigPath {
@@ -229,7 +272,7 @@ function Get-DeepSeekGateSchedule {
     }
 
     # Required keys consumed by this gate (fail closed on missing/wrong types).
-    foreach ($key in @('holidayExempt', 'peakWindowsUtc', 'holidaysPath')) {
+    foreach ($key in @('holidayExempt', 'peakWindowsUtc', 'holidaysPath', 'exemptProviders')) {
         if (-not $gateObj.PSObject.Properties[$key]) {
             throw "gate config missing required key '$key': $GateConfigPath"
         }
@@ -239,6 +282,19 @@ function Get-DeepSeekGateSchedule {
     $holidaysPathRaw = $gateObj.holidaysPath
     if ($holidaysPathRaw -isnot [string] -or -not $holidaysPathRaw.Trim()) {
         throw "gate config 'holidaysPath' must be a non-empty string"
+    }
+    $rawExemptProviders = $gateObj.exemptProviders
+    if ($rawExemptProviders -isnot [array]) { throw "gate config 'exemptProviders' must be an array of provider names" }
+    $exemptProviders = @()
+    foreach ($rawProvider in $rawExemptProviders) {
+        if ($rawProvider -isnot [string] -or -not $rawProvider.Trim()) {
+            throw "gate config 'exemptProviders' entries must be non-empty strings"
+        }
+        $normalizedProvider = $rawProvider.Trim().ToLowerInvariant()
+        if ($exemptProviders -contains $normalizedProvider) {
+            throw "gate config 'exemptProviders' contains duplicate provider '$normalizedProvider'"
+        }
+        $exemptProviders += $normalizedProvider
     }
     $rawWindows = $gateObj.peakWindowsUtc
     if ($rawWindows -isnot [array]) { throw "gate config 'peakWindowsUtc' must be an array" }
@@ -313,11 +369,12 @@ function Get-DeepSeekGateSchedule {
     }
 
     return [pscustomobject]@{
-        GateConfigPath = (Resolve-Path -LiteralPath $GateConfigPath).Path
-        HolidaysPath   = $holidaysPath
-        HolidayExempt  = $holidayExempt
-        Windows        = @($windows)
-        Holidays       = $holidays
+        GateConfigPath  = (Resolve-Path -LiteralPath $GateConfigPath).Path
+        HolidaysPath    = $holidaysPath
+        HolidayExempt   = $holidayExempt
+        ExemptProviders = @($exemptProviders)
+        Windows         = @($windows)
+        Holidays        = $holidays
     }
 }
 
@@ -332,16 +389,17 @@ function New-DeepSeekGateErrorDecision {
     )
     $moment = ConvertTo-UtcInstant $UtcInstant
     return [pscustomobject]@{
-        Allowed        = $false
-        ReasonCode     = 'gate_error'
-        Detail         = "DeepSeek peak gate cannot evaluate the schedule (fail-closed: DeepSeek blocked): $Message"
-        Weekday        = $null
-        DateUtc        = $moment.ToString('yyyy-MM-dd', $script:DeepSeekInvariant)
-        MatchedWindow  = $null
-        GateConfigPath = $GateConfigPath
-        HolidaysPath   = $null
-        HolidayExempt  = $null
-        EvaluatedAtUtc = $moment.ToString('yyyy-MM-ddTHH:mm:ssZ', $script:DeepSeekInvariant)
+        Allowed         = $false
+        ReasonCode      = 'gate_error'
+        Detail          = "DeepSeek peak gate cannot evaluate the schedule (fail-closed: DeepSeek blocked): $Message"
+        Weekday         = $null
+        DateUtc         = $moment.ToString('yyyy-MM-dd', $script:DeepSeekInvariant)
+        MatchedWindow   = $null
+        GateConfigPath  = $GateConfigPath
+        HolidaysPath    = $null
+        HolidayExempt   = $null
+        ExemptProviders = @()
+        EvaluatedAtUtc  = $moment.ToString('yyyy-MM-ddTHH:mm:ssZ', $script:DeepSeekInvariant)
     }
 }
 
@@ -359,12 +417,13 @@ function Get-DeepSeekGateDecision {
     $weekdayName = Get-WeekdayName $moment
     $clockSec = ($moment.Hour * 3600) + ($moment.Minute * 60) + $moment.Second
     $common = @{
-        Weekday        = $weekdayName
-        DateUtc        = $moment.ToString('yyyy-MM-dd', $script:DeepSeekInvariant)
-        GateConfigPath = $Schedule.GateConfigPath
-        HolidaysPath   = $Schedule.HolidaysPath
-        HolidayExempt  = $Schedule.HolidayExempt
-        EvaluatedAtUtc = $moment.ToString('yyyy-MM-ddTHH:mm:ssZ', $script:DeepSeekInvariant)
+        Weekday         = $weekdayName
+        DateUtc         = $moment.ToString('yyyy-MM-dd', $script:DeepSeekInvariant)
+        GateConfigPath  = $Schedule.GateConfigPath
+        HolidaysPath    = $Schedule.HolidaysPath
+        HolidayExempt   = $Schedule.HolidayExempt
+        ExemptProviders = @($Schedule.ExemptProviders)
+        EvaluatedAtUtc  = $moment.ToString('yyyy-MM-ddTHH:mm:ssZ', $script:DeepSeekInvariant)
     }
 
     if ($Schedule.HolidayExempt -and (Test-HolidayDate $Schedule.Holidays $moment)) {
@@ -456,22 +515,65 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
 
     # The gate governs DeepSeek only: non-DeepSeek models always pass.
+    # Provider exemption (#998): vercel-routed DeepSeek (config-driven
+    # exemptProviders, shipped as ["vercel"]) is exempt from the peak gate
+    # because it bills through Vercel AI Gateway, not DeepSeek API peak pricing.
+    # Fail-closed: exemptProviders is validated when loading the schedule; a bad
+    # config yields gate_error (blocked) before this point.
     $deepseekModels = @($Model | Where-Object { Test-DeepSeekModelId $_ })
+    $exemptProviders = @($decision.ExemptProviders)
+    $exemptDeepseekModels = @()
+    $nonExemptDeepseekModels = @()
+    foreach ($m in $deepseekModels) {
+        if (Test-DeepSeekProviderExempt -ModelId $m -ExemptProviders $exemptProviders) {
+            $exemptDeepseekModels += $m
+        } else {
+            $nonExemptDeepseekModels += $m
+        }
+    }
+
     $allowed = [bool]$decision.Allowed
-    if (@($Model).Count -gt 0 -and $deepseekModels.Count -eq 0) { $allowed = $true }
+    $reasonCode = $decision.ReasonCode
+    $reason = $decision.Detail
+    if (@($Model).Count -gt 0 -and $deepseekModels.Count -eq 0) {
+        # No DeepSeek models requested: gate does not apply.
+        $allowed = $true
+    }
+    elseif ($deepseekModels.Count -gt 0 -and $nonExemptDeepseekModels.Count -eq 0) {
+        # Every requested DeepSeek model is routed through an exempt provider.
+        # Exempt from peak pricing gate regardless of schedule window.
+        $allowed = $true
+        $reasonCode = 'provider_exempt'
+        $reason = "DeepSeek model(s) routed through exempt provider(s) ($(@($exemptProviders) -join ', ')); peak gate does not apply"
+    }
+    elseif ($deepseekModels.Count -gt 0 -and $exemptDeepseekModels.Count -gt 0 -and $nonExemptDeepseekModels.Count -gt 0) {
+        # Mixed: exempt + non-exempt DeepSeek. Non-exempt models are still
+        # subject to the schedule; block when the schedule blocks.
+        if (-not [bool]$decision.Allowed) {
+            $allowed = $false
+            $reasonCode = $decision.ReasonCode
+            $reason = "mixed DeepSeek models: exempt provider(s) allowed ($($exemptDeepseekModels -join ', ')) but non-exempt model(s) are blocked by schedule ($($nonExemptDeepseekModels -join ', ')): $($decision.Detail)"
+        } else {
+            $allowed = $true
+        }
+    }
+    # else: only non-exempt DeepSeek models requested -> follow schedule decision.
 
     $payload = [ordered]@{
-        allowed          = $allowed
-        reason_code      = $decision.ReasonCode
-        reason           = $decision.Detail
-        evaluated_at_utc = $decision.EvaluatedAtUtc
-        gate_config_path = $decision.GateConfigPath
-        holidays_path    = $decision.HolidaysPath
-        holiday_exempt   = $decision.HolidayExempt
-        weekday          = $decision.Weekday
-        matched_window   = $decision.MatchedWindow
-        requested_models = @($Model)
-        deepseek_models  = @($deepseekModels)
+        allowed                    = $allowed
+        reason_code                = $reasonCode
+        reason                     = $reason
+        evaluated_at_utc           = $decision.EvaluatedAtUtc
+        gate_config_path           = $decision.GateConfigPath
+        holidays_path              = $decision.HolidaysPath
+        holiday_exempt             = $decision.HolidayExempt
+        exempt_providers           = @($exemptProviders)
+        weekday                    = $decision.Weekday
+        matched_window             = $decision.MatchedWindow
+        requested_models           = @($Model)
+        deepseek_models            = @($deepseekModels)
+        exempt_deepseek_models     = @($exemptDeepseekModels)
+        non_exempt_deepseek_models = @($nonExemptDeepseekModels)
     }
     Write-Output ($payload | ConvertTo-Json -Depth 8)
     if ($allowed) { exit 0 }

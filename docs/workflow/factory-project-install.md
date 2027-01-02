@@ -10,6 +10,13 @@ vendored opt-in) and Q-4 (adapters global, project-overridable).
 Command: `factory.ps1` (`tools/factory.ps1` is the compatibility shim), source
 `modules/factory-tools/tools/factory.ps1`.
 
+## Prerequisites
+
+Machine prerequisites follow `INSTALLATION.md` §1.1 (canonical list, same status
+as `DEPENDENCIES.md`): OpenCode, git, PowerShell 7, Docker Desktop + WSL2
+backend required; `gh`, Node.js, Python/uvx/godot-ai optional as needed. A global
+Factory install must exist before `factory install` runs.
+
 ## Project layer layout
 
 ```

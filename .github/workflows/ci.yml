@@ -274,6 +274,36 @@ jobs:
           $sw.Stop()
           Write-Host ("min-tests-guard tests completed in {0:N1}s" -f $sw.Elapsed.TotalSeconds)
 
+      # T1008 (#979): deterministic 0-token anti-cheat lint (test-deletion,
+      # skip-injection, suppression-marker, protected-path, commit-convention).
+      # CI mode passes -AllowProtected: the workflow/guard files in the diff ARE
+      # the audited change; the strict local path runs via tools/check.ps1.
+      # Range derivation mirrors the Pre-push secret/PII diff scan step above.
+      - name: Anti-cheat lint (T1008/#979)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lint = Join-Path $env:GITHUB_WORKSPACE 'tools/anti-cheat-lint.ps1'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch --no-tags origin ${{ github.base_ref }}
+            & $lint -RepoRoot $env:GITHUB_WORKSPACE -BaseRef "origin/${{ github.base_ref }}...HEAD" -AllowProtected
+          } else {
+            $before = '${{ github.event.before }}'
+            if ($before -match '^0+$') {
+              & $lint -RepoRoot $env:GITHUB_WORKSPACE -CommitSha '${{ github.sha }}' -AllowProtected
+            } else {
+              & $lint -RepoRoot $env:GITHUB_WORKSPACE -BaseRef '${{ github.event.before }}' -AllowProtected
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Anti-cheat lint self-tests (T1008/#979)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/anti-cheat-lint-tests.ps1')
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Shell command preflight guard tests (T1141 / #1161)
         shell: pwsh
         run: |
