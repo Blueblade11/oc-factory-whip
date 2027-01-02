@@ -62,8 +62,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $fail = 0
 function Gate { param([string]$Name, [bool]$Ok, [string]$Detail)
-    if ($Ok) { Write-Host "PASS  $Name - $Detail" }
-    else { $script:fail++; Write-Host "FAIL  $Name - $Detail" -ForegroundColor Red }
+    if ($Ok) { Write-Output "PASS  $Name - $Detail" }
+    else { $script:fail++; Write-Output "FAIL  $Name - $Detail" }
 }
 
 # --- G7 changed-path whitelist helpers (T1084 / issue #1060) ---------------------------
@@ -193,7 +193,7 @@ if ($Project -and $AdmissionTask -and $AdmissionRef) {
     }
 }
 Gate 'Admission record' $admOk $admDetail
-if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+if ($fail -gt 0) { Write-Output ''; Write-Output "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 
 # --- Context budget gate (T312, issue #355) -------------------------------------------
 # Runs the read-only context-budget linter against the repo. Non-blocking when
@@ -214,7 +214,7 @@ function Resolve-ContextBudgetRoot { param([string]$StartDir)
     return $null
 }
 if ($SkipContextBudget) {
-    Write-Host 'SKIP  context budget - -SkipContextBudget given'
+    Write-Output 'SKIP  context budget - -SkipContextBudget given'
 }
 else {
     $lint = Join-Path $PSScriptRoot 'context-budget-lint.ps1'
@@ -233,11 +233,11 @@ else {
         if ($cbCode -eq 0) { Gate 'Context budget' $true "clean (root $cbRoot)" }
         else {
             Gate 'Context budget' $false "lint exit $cbCode - run context-budget-lint.ps1 -Root '$cbRoot' (compact .harness/DECISIONS.md with context-budget-compact.ps1 -Apply); pass -SkipContextBudget to tolerate"
-            Write-Host $cbOut
+            Write-Output $cbOut
         }
     }
 }
-if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+if ($fail -gt 0) { Write-Output ''; Write-Output "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 
 # --- Docs hygiene gate (T302, issue #346) --------------------------------------------
 # Runs the read-only docs-size / historical-narration linter against the repo.
@@ -246,7 +246,7 @@ if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(
 # records) are excluded by the linter and never modified. -SkipDocsLint tolerates
 # an unavailable repo path (or an older install without the linter).
 if ($SkipDocsLint) {
-    Write-Host 'SKIP  docs hygiene - -SkipDocsLint given'
+    Write-Output 'SKIP  docs hygiene - -SkipDocsLint given'
 }
 else {
     $docsLint = Join-Path $PSScriptRoot 'docs-linter.ps1'
@@ -266,11 +266,11 @@ else {
         if ($docsCode -eq 0) { Gate 'Docs hygiene' $true "clean (root $docsRootPath)" }
         else {
             Gate 'Docs hygiene' $false "lint exit $docsCode - run docs-linter.ps1 -Root '$docsRootPath'; pass -SkipDocsLint to tolerate"
-            Write-Host $docsOut
+            Write-Output $docsOut
         }
     }
 }
-if ($fail -gt 0) { Write-Host ''; Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+if ($fail -gt 0) { Write-Output ''; Write-Output "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 
 $query = @'
 query($owner:String!,$name:String!,$num:Int!){
@@ -308,14 +308,14 @@ query($owner:String!,$name:String!,$num:Int!){
 '@
 
 $json = & gh api graphql -f query=$query -F owner=$Owner -F name=$Repo -F num=$Pr 2>&1
-if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  query - gh api graphql failed: $json"; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Output "FAIL  query - gh api graphql failed: $json"; exit 1 }
 $prData = ($json | ConvertFrom-Json).data.repository.pullRequest
-if (-not $prData) { Write-Host "FAIL  query - PR #$Pr not found"; exit 1 }
+if (-not $prData) { Write-Output "FAIL  query - PR #$Pr not found"; exit 1 }
 
 # --- G5: base + mergeable/clean -------------------------------------------------------
 if (-not $ExpectedBase) {
     $ExpectedBase = 'main'
-    Write-Host 'WARN  G5 base - -ExpectedBase not given; defaulting to main (non-main targets must be explicit)'
+    Write-Output 'WARN  G5 base - -ExpectedBase not given; defaulting to main (non-main targets must be explicit)'
 }
 Gate 'G5 base' ($prData.baseRefName -eq $ExpectedBase) "base=$($prData.baseRefName) expected=$ExpectedBase"
 Gate 'G5 mergeable' ($prData.mergeable -eq 'MERGEABLE') "mergeable=$($prData.mergeable)"
@@ -464,7 +464,7 @@ if ($filesHasTotal) {
 # when totalCount is absent (older/partial responses), keep the T1084 heuristic that a
 # full first page of 100 nodes means the list may be truncated.
 $filesTruncated = ($filesTotal -gt $paths.Count) -or ((-not $filesHasTotal) -and ($paths.Count -ge 100))
-if ($filesTruncated) { Write-Host "WARN  G3/G7 - file list truncated ($($paths.Count)/$filesTotal)" }
+if ($filesTruncated) { Write-Output "WARN  G3/G7 - file list truncated ($($paths.Count)/$filesTotal)" }
 
 if ($ExpectedFiles) {
     $expected = @($ExpectedFiles -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -476,10 +476,10 @@ if ($ExpectedFiles) {
     else {
         Gate 'G3 scope' ($outside.Count -eq 0) "files=$($paths.Count) outside-scope=$($outside -join '; ')"
     }
-    if ($missing.Count) { Write-Host "INFO  expected-but-absent files: $($missing -join ', ')" }
+    if ($missing.Count) { Write-Output "INFO  expected-but-absent files: $($missing -join ', ')" }
 }
 else {
-    Write-Host "WARN  G3 - -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
+    Write-Output "WARN  G3 - -ExpectedFiles not given; skipped (PR touches $($paths.Count) files: $($paths -join ', '))"
 }
 
 # --- G7: changed-path whitelist + recorded approval (T1084 / issue #1060) ---------------
@@ -510,7 +510,7 @@ if ($g7PatternsOk) {
     }
 }
 
-Write-Host ''
-if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
-Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G8 are process gates - confirm per policy)'
+Write-Output ''
+if ($fail -gt 0) { Write-Output "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
+Write-Output 'merge-readiness: all mechanical gates PASS (G1/G2/G8 are process gates - confirm per policy)'
 exit 0
