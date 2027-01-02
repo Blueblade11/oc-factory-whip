@@ -148,6 +148,6 @@ pwsh tools/worker-model-select.ps1 -Escalation   # hard-engineering chain
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeModel opencode-go/beam-contributor
 pwsh tools/worker-model-select.ps1 -Depth 1 -ExcludeLocalModels
 pwsh tools/provider-health-probe.ps1             # cached parallel liveness probe
-pwsh tools/worker-model-allocation-tests.ps1     # 347 assertions, PowerShell 7
+pwsh tools/worker-model-allocation-tests.ps1     # 445 assertions, PowerShell 7
 pwsh modules/factory-tools/tools/model-schedule/deepseek-peak-gate-tests.ps1
 ```
