@@ -258,6 +258,7 @@ try {
     New-Item -ItemType Directory -Force -Path $h11 | Out-Null
     $now11 = '2026-01-01T05:00:00Z'
     $tasks11 = [ordered]@{
+        maxParallel = 20
         tasks = @(
             [ordered]@{ id = 'T900'; title = 'stuck'; status = 'Assigned'; paused = $false; agent = 'implementer'; assignedAgent = 'implementer'; agentSlot = 'S1'; claimedAt = '2026-01-01T00:00:00Z'; updatedAt = '2026-01-01T00:00:00Z'; workerPid = $null; deps = @(); files = @(); priority = 1 },
             [ordered]@{ id = 'T901'; title = 'ready'; status = 'Ready'; paused = $false; agent = 'implementer'; deps = @(); files = @(); priority = 2 }
@@ -302,7 +303,7 @@ try {
     $b11b = Join-Path $work 't11b'
     $h11b = Join-Path $b11b '.harness'
     New-Item -ItemType Directory -Force -Path $h11b | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $h11b 'tasks.json'), (@{ tasks = @([ordered]@{ id = 'R1'; title = 'ready'; status = 'Ready'; paused = $false; agent = 'implementer'; deps = @(); files = @(); priority = 1 }) } | ConvertTo-Json -Depth 12), $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $h11b 'tasks.json'), (@{ maxParallel = 20; tasks = @([ordered]@{ id = 'R1'; title = 'ready'; status = 'Ready'; paused = $false; agent = 'implementer'; deps = @(); files = @(); priority = 1 }) } | ConvertTo-Json -Depth 12), $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $h11b 'journal.jsonl'), ('{"at":"2026-01-01T04:55:00Z","cmd":"add","task":"R1"}' + "`n"), $utf8NoBom)
     $env:AGENT_BUDGET_STATE_PATH = $budgetFixture
     $plan11b = (Invoke-AD $b11b -Json -NowArg $now11 -SkipGate) | ConvertFrom-Json

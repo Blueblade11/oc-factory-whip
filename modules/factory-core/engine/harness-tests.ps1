@@ -35,6 +35,18 @@ function New-TestProject {
     param([string]$Name)
     $p = Join-Path $script:TmpRoot $Name
     New-Item -ItemType Directory -Force -Path $p | Out-Null
+    # T1396: budget state is suite-global; each fresh fixture board starts with
+    # no active slots so prior fixtures' un-released claims cannot exhaust the
+    # next board's maxParallel-scoped cap. Capacity config set by a test
+    # (maxTotal/maxLocal) is preserved.
+    if ($env:AGENT_BUDGET_STATE_PATH -and (Test-Path -LiteralPath $env:AGENT_BUDGET_STATE_PATH -PathType Leaf)) {
+        try {
+            $bsp = $env:AGENT_BUDGET_STATE_PATH
+            $bs = Get-Content -LiteralPath $bsp -Raw | ConvertFrom-Json
+            $bs.slots = @()
+            $bs | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $bsp -Encoding utf8
+        } catch { }
+    }
     return $p
 }
 
@@ -3688,7 +3700,7 @@ $budgetState2 = Join-Path $env:TEMP "harness-budget-cap-$PID.json"
 $env:AGENT_BUDGET_STATE_PATH = $budgetState2
 @{ version=1; maxTotal=1; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState2
 $p = New-TestProject 'proj-budget-cap'
-Run-H $p @('init')
+Run-H $p @('init', '-MaxParallel', '1')
 Run-H $p @('add', '-Title', 't1', '-Files', 'a.txt')
 Run-H $p @('add', '-Title', 't2', '-Files', 'b.txt')
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')
@@ -3717,12 +3729,12 @@ Run-H $p @('block', '-Id', 'T002', '-Reason', 'hold')
 $bs = Get-Content $budgetState -Raw | ConvertFrom-Json
 Assert-True 'B4b release on block' (@($bs.slots).Count -eq 0)
 
-# B5: next respects budget exhaustion (maxTotal=1 full)
+# B5: next respects budget exhaustion (board maxParallel=1 full)
 $budgetState3 = Join-Path $env:TEMP "harness-budget-next-$PID.json"
 $env:AGENT_BUDGET_STATE_PATH = $budgetState3
 @{ version=1; maxTotal=1; maxChildrenPerParent=2; slots=@() } | ConvertTo-Json | Set-Content $budgetState3
 $p = New-TestProject 'proj-budget-next'
-Run-H $p @('init')
+Run-H $p @('init', '-MaxParallel', '1')
 Run-H $p @('add', '-Title', 'n1', '-Files', 'a.txt')
 Run-H $p @('add', '-Title', 'n2', '-Files', 'b.txt')
 Run-H $p @('claim', '-Id', 'T001', '-Agent', 'implementer')

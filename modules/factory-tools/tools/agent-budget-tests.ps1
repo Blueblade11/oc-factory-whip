@@ -6,6 +6,12 @@ function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Hos
 $tool = Join-Path $PSScriptRoot 'agent-budget.ps1'
 function New-TempState { $p = Join-Path $env:TEMP "ab-$([guid]::NewGuid()).json"; return $p }
 
+# T1396 (#1408): hermetic board fixture so maxTotal and the board-scoped state
+# path never depend on the live board or the caller's cwd.
+$script:TestBoard = Join-Path ([System.IO.Path]::GetTempPath()) "ab-board-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path (Join-Path $script:TestBoard '.harness') -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $script:TestBoard '.harness\tasks.json') -Value '{"maxParallel":20}' -Encoding UTF8
+
 # Mock gate scripts (hermetic, no CIM). T446 / #540.
 function New-MockGate {
     param([string]$Verdict, [string]$Reason, [int]$ExitCode)
@@ -32,6 +38,9 @@ function Invoke-Budget {
     $hasGate = $false
     foreach ($a in $A) { if ($a -eq '-GateScriptPath') { $hasGate = $true; break } }
     if (-not $hasGate -and $GateScript) { $argList += @('-GateScriptPath', $GateScript) }
+    $hasBoardArg = $false
+    foreach ($argItem in $argList) { if ($argItem -eq '-Project' -or $argItem -eq '-OwnerStatePath') { $hasBoardArg = $true; break } }
+    if (-not $hasBoardArg) { $argList += @('-Project', $script:TestBoard) }
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
@@ -110,7 +119,7 @@ $procs = @()
 for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
     $psExe = 'pwsh'
-    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo,'-Project',$script:TestBoard)
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
 }
@@ -120,7 +129,7 @@ foreach ($pr in $procs) {
     if ($pr.ExitCode -eq 0) { $ok++ }
 }
 $bs = Invoke-Budget @('-Status','-StatePath',$sp)
-$active = ($bs.Out | ConvertFrom-Json).activeCount
+$active = (($bs.Out | Where-Object { $_ -notmatch '^WARNING:' }) | ConvertFrom-Json).activeCount
 Assert-True 'C1 concurrency success<=2' ($ok -le 2 -and $active -le 2)
 
 # C2: renew
@@ -163,60 +172,57 @@ Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','a','-TaskId','T','-Stat
 $r = Invoke-Budget @('-ReleaseAll','-StatePath',$sp)
 Assert-True 'C6 ReleaseAll without Force refused' ($r.Code -ne 0)
 
-# C7: default state path matches the engine resolution (T121 #239, #271)
-# Exercise the SHIPPED module path (modules/factory-tools/tools/agent-budget.ps1):
-# the dual-layout root detection must resolve the repo root, not the module dir.
-# -Status is a normal, non-destructive operation (it reaps expired leases); the
-# state/lock files are removed afterwards only if this test created them, so a
-# live budget state is never deleted.
+# C7: board-scoped default state path + board-derived maxTotal (T1396 / #1408).
+# Exercise the SHIPPED module path against a hermetic explicit -Project board so
+# neither the live board nor the caller cwd is touched.
 function Invoke-DefaultStatus {
-    param([string]$ScriptPath)
+    param([string]$ScriptPath, [string]$Project = '')
     $o = [System.IO.Path]::GetTempFileName()
     $e = [System.IO.Path]::GetTempFileName()
     $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
+    if ($Project) { $argList += @('-Project', $Project) }
     $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $statusPath = $null
-    try { $statusPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
+    $maxTotal = $null
+    try {
+        $raw = Get-Content $o -Raw
+        $jsonLines = @(($raw -split "`r?`n") | Where-Object { $_ -notmatch '^WARNING:' -and $_.Trim() -ne '' })
+        $parsed = ($jsonLines -join "`n") | ConvertFrom-Json
+        $statusPath = $parsed.statePath
+        $maxTotal = $parsed.maxTotal
+    } catch { }
     Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
-    return @{ Code = $proc.ExitCode; StatePath = $statusPath }
+    return @{ Code = $proc.ExitCode; StatePath = $statusPath; MaxTotal = $maxTotal }
 }
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'orchestration'))) {
-    # module source layout: <repo>/modules/factory-tools/tools -> <repo>
-    $repoRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
-}
-$expected = Join-Path $repoRoot 'orchestration\state\agent-budget.json'
-$lockPath = "$expected.lock"
-$stateDir = Split-Path -Parent $expected
-$stateExisted = Test-Path -LiteralPath $expected
-$lockExisted = Test-Path -LiteralPath $lockPath
-$dirExisted = Test-Path -LiteralPath $stateDir
+$c7Board = Join-Path ([System.IO.Path]::GetTempPath()) "ab-c7-board-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path (Join-Path $c7Board '.harness') -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $c7Board '.harness\tasks.json') -Value '{"maxParallel":7}' -Encoding UTF8
 try {
-    $r = Invoke-DefaultStatus $tool
-    Assert-True 'C7 default state path matches engine (shipped module path)' ($r.Code -eq 0 -and $r.StatePath -eq $expected)
+    $r = Invoke-DefaultStatus $tool $c7Board
+    $expected = Join-Path $c7Board 'orchestration\state\agent-budget.json'
+    Assert-True 'C7 board-scoped default state path (shipped module path)' ($r.Code -eq 0 -and $r.StatePath -eq $expected)
+    Assert-True 'C7 -Status maxTotal follows board maxParallel' ([int]$r.MaxTotal -eq 7)
 }
 finally {
-    if (-not $stateExisted) { Remove-Item -LiteralPath $expected -Force -ErrorAction SilentlyContinue }
-    if (-not $lockExisted) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
-    if (-not $dirExisted -and (Test-Path -LiteralPath $stateDir) -and
-        -not (Get-ChildItem -LiteralPath $stateDir -Force -ErrorAction SilentlyContinue)) {
-        Remove-Item -LiteralPath $stateDir -Force -ErrorAction SilentlyContinue
-    }
+    Remove-Item -LiteralPath $c7Board -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# C7b: legacy install layout (<root>\tools\agent-budget.ps1) still resolves <root>.
-# The orchestration/ marker is what distinguishes the two layouts.
+# C7b: legacy install layout (<root>\tools\agent-budget.ps1) with NO board
+# resolves <root> for state and falls back to maxTotal 20. The orchestration/
+# marker is what distinguishes the two layouts.
 $root = Join-Path ([System.IO.Path]::GetTempPath()) "ab-default-$([guid]::NewGuid())"
 $rootTools = Join-Path $root 'tools'
 New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root 'orchestration') -Force | Out-Null
 Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'board-max-parallel.ps1') -Destination (Join-Path $rootTools 'board-max-parallel.ps1')
 $r = Invoke-DefaultStatus (Join-Path $rootTools 'agent-budget.ps1')
 $expectedLegacy = Join-Path $root 'orchestration\state\agent-budget.json'
 Assert-True 'C7b default state path matches engine (legacy tools/ layout)' ($r.Code -eq 0 -and $r.StatePath -eq $expectedLegacy)
+Assert-True 'C7b no-board fallback maxTotal 20' ([int]$r.MaxTotal -eq 20)
 Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 
 # T446 / #540: dispatch gate enforcement at acquire/renew chokepoint
@@ -274,6 +280,7 @@ $rootTools = Join-Path $root 'tools'
 New-Item -ItemType Directory -Path $rootTools -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root 'orchestration') -Force | Out-Null
 Copy-Item -LiteralPath $tool -Destination (Join-Path $rootTools 'agent-budget.ps1')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'board-max-parallel.ps1') -Destination (Join-Path $rootTools 'board-max-parallel.ps1')
 # mock GO gate at the default-resolved location (<root>\tools\dispatch-gate.ps1)
 $goGate = @'
 param([switch]$Json,[switch]$NoRecord,[switch]$DispatchExempt)
@@ -546,7 +553,7 @@ $fn = @($ast.EndBlock.FindAll({ param($n) $n -is [System.Management.Automation.L
 if ($null -eq $fn) { exit 3 }
 $script:AgentBudgetScript = [string]$cfg.BudgetScript
 . ([scriptblock]::Create($fn.Extent.Text))
-$r = Invoke-AgentBudget -Arguments @('-Acquire','-Kind','top-level','-Owner','aq','-TaskId','T1126','-StatePath',[string]$cfg.StatePath,'-TaskJson',[string]$cfg.TaskJson,'-GateScriptPath',[string]$cfg.GatePath)
+$r = Invoke-AgentBudget -Arguments @('-Acquire','-Kind','top-level','-Owner','aq','-TaskId','T1126','-StatePath',[string]$cfg.StatePath,'-TaskJson',[string]$cfg.TaskJson,'-GateScriptPath',[string]$cfg.GatePath,'-Project',[string]$cfg.Project)
 [ordered]@{ ExitCode = $r.ExitCode; Output = @($r.Output | ForEach-Object { [string]$_ }) } | ConvertTo-Json -Compress | Set-Content -LiteralPath ([string]$cfg.ResultPath) -Encoding UTF8
 exit 0
 '@
@@ -555,7 +562,7 @@ $argTaskJson = '{"id":"T1126","desc":"(1) \"no cron/Task Scheduler\" false","tar
 $sp = New-TempState
 @{ HarnessSrc = (Join-Path $PSScriptRoot '..\..\factory-core\engine\harness.ps1')
    BudgetScript = (Join-Path $PSScriptRoot '..\..\..\tools\agent-budget.ps1')
-   StatePath = $sp; TaskJson = $argTaskJson; GatePath = $argGate; ResultPath = $argRes } | ConvertTo-Json | Set-Content -LiteralPath $argCfg -Encoding UTF8
+   StatePath = $sp; TaskJson = $argTaskJson; GatePath = $argGate; ResultPath = $argRes; Project = $script:TestBoard } | ConvertTo-Json | Set-Content -LiteralPath $argCfg -Encoding UTF8
 $argExe = 'pwsh'
 & $argExe -NoProfile -ExecutionPolicy Bypass -File $argDriver -ConfigPath $argCfg
 $argDriverExit = $LASTEXITCODE
@@ -628,8 +635,70 @@ Assert-True 'D249 -MaxLocal 3 allows three local acquires' $ok3
 $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','x3','-TaskId','TX3','-StatePath',$sp,'-Locality','local')
 Assert-True 'D249 persisted maxLocal=3 refuses fourth local acquire' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'local worker cap')
 
-# cleanup mock gates
+# T1396 (#1408): board .harness/tasks.json maxParallel is the single source of
+# truth for the global cap. Board X => status maxTotal X, state file mirrors X.
+$bX = Join-Path ([System.IO.Path]::GetTempPath()) "ab-board-x-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path (Join-Path $bX '.harness') -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $bX '.harness\tasks.json') -Value '{"maxParallel":9}' -Encoding UTF8
+try {
+    $sp = New-TempState
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bX)
+    $st = ((($r.Out | Where-Object { $_ -notmatch '^WARNING:' -and $_.Trim() -ne '' }) -join "`n") | ConvertFrom-Json)
+    Assert-True 'T1396 board maxParallel 9 => status maxTotal 9' ($r.Code -eq 0 -and [int]$st.maxTotal -eq 9)
+    Assert-True 'T1396 status state file mirrors board maxTotal 9' ([int](Get-Content -LiteralPath $sp -Raw | ConvertFrom-Json).maxTotal -eq 9)
+
+    # conflicting stored maxTotal => board wins and a warning is emitted
+    Set-Content -LiteralPath $sp -Value '{"version":1,"maxTotal":3,"maxChildrenPerParent":2,"slots":[]}' -Encoding UTF8
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bX)
+    $joined = ($r.Out -join "`n")
+    Assert-True 'T1396 conflicting stored maxTotal warns' ($joined -match 'WARNING: stored maxTotal 3 != board maxParallel 9; board wins')
+    $st = ((($r.Out | Where-Object { $_ -notmatch '^WARNING:' -and $_.Trim() -ne '' }) -join "`n") | ConvertFrom-Json)
+    Assert-True 'T1396 conflicting stored maxTotal: board wins in status + file' ([int]$st.maxTotal -eq 9 -and [int](Get-Content -LiteralPath $sp -Raw | ConvertFrom-Json).maxTotal -eq 9)
+
+    # explicit positive -MaxTotal is a non-persistent capacity override
+    $sp2 = New-TempState
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','ov1','-TaskId','TOV1','-StatePath',$sp2,'-Project',$bX,'-MaxTotal','1')
+    Assert-True 'T1396 explicit -MaxTotal 1 allows first acquire' ($r.Code -eq 0 -and ($r.Out -join ' ') -match 'slot-')
+    $r = Invoke-Budget @('-Acquire','-Kind','top-level','-Owner','ov2','-TaskId','TOV2','-StatePath',$sp2,'-Project',$bX,'-MaxTotal','1')
+    Assert-True 'T1396 explicit -MaxTotal 1 exhausts at 1 (override honoured for capacity)' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'capacity exhausted: global active-agent budget \(1\) full')
+    $stored = Get-Content -LiteralPath $sp2 -Raw | ConvertFrom-Json
+    Assert-True 'T1396 explicit -MaxTotal never persisted (state maxTotal mirrors board 9)' ([int]$stored.maxTotal -eq 9)
+}
+finally { Remove-Item -LiteralPath $bX -Recurse -Force -ErrorAction SilentlyContinue }
+
+# missing board file => documented fallback 20
+$bMissing = Join-Path ([System.IO.Path]::GetTempPath()) "ab-board-missing-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $bMissing -Force | Out-Null
+try {
+    $sp = New-TempState
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bMissing)
+    $st = ((($r.Out | Where-Object { $_ -notmatch '^WARNING:' -and $_.Trim() -ne '' }) -join "`n") | ConvertFrom-Json)
+    Assert-True 'T1396 missing board file => fallback maxTotal 20' ($r.Code -eq 0 -and [int]$st.maxTotal -eq 20)
+}
+finally { Remove-Item -LiteralPath $bMissing -Recurse -Force -ErrorAction SilentlyContinue }
+
+# garbled / missing maxParallel => fail closed (never silently falls back)
+$bGarbled = Join-Path ([System.IO.Path]::GetTempPath()) "ab-board-garbled-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path (Join-Path $bGarbled '.harness') -Force | Out-Null
+try {
+    Set-Content -LiteralPath (Join-Path $bGarbled '.harness\tasks.json') -Value '{"maxParallel":"abc"}' -Encoding UTF8
+    $sp = New-TempState
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bGarbled)
+    Assert-True 'T1396 garbled maxParallel fails closed' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'board maxParallel invalid')
+    Set-Content -LiteralPath (Join-Path $bGarbled '.harness\tasks.json') -Value '{"tasks":[]}' -Encoding UTF8
+    $sp = New-TempState
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bGarbled)
+    Assert-True 'T1396 missing maxParallel fails closed' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'board maxParallel invalid')
+    Set-Content -LiteralPath (Join-Path $bGarbled '.harness\tasks.json') -Value '{ broken' -Encoding UTF8
+    $sp = New-TempState
+    $r = Invoke-Budget @('-Status','-StatePath',$sp,'-Project',$bGarbled)
+    Assert-True 'T1396 garbled tasks.json fails closed' ($r.Code -ne 0 -and ($r.Out -join ' ') -match 'board maxParallel invalid')
+}
+finally { Remove-Item -LiteralPath $bGarbled -Recurse -Force -ErrorAction SilentlyContinue }
+
+# cleanup mock gates and board fixture
 Remove-Item -LiteralPath $script:MockGateGo,$script:MockGateHold -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $script:TestBoard -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "Results: $script:Pass passed, $script:Fail failed"

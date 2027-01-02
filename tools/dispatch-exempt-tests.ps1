@@ -74,7 +74,7 @@ try {
         Assert 'E4 policy true -> GO/0, no lease/state writes, D-238 label' (
             $r4.Verdict -eq 'GO' -and $r4.RecommendedDelaySec -eq 0 -and -not (Test-Path -LiteralPath $sp4) -and
             $r4.Reason -match 'D-238 deterministic-test exemption' -and $r4.Reason -match 'task-agnostic' -and
-            $r4.Reason -match 'cap 20 via agent-budget' -and $r4.Reason -notmatch 'D-236') "verdict=$($r4.Verdict) reason=$($r4.Reason)"
+            $r4.Reason -match 'cap from board maxParallel via agent-budget' -and $r4.Reason -notmatch 'D-236') "verdict=$($r4.Verdict) reason=$($r4.Reason)"
     }
     finally {
         if ($null -ne $orig) { [System.IO.File]::WriteAllText($pol,$orig,(New-Object System.Text.UTF8Encoding($false))) }
@@ -82,11 +82,12 @@ try {
 
     # T1109 / #1085: table-driven admission label paths (2026-12-27 policy:
     # light/remote free in parallel, local-heavy queued, D-238 deterministic-test
-    # task-agnostic exemption with agent-budget cap 20; no D-236 label drift).
+    # task-agnostic exemption with the cap from board maxParallel via
+    # agent-budget; no D-236 label drift).
     $lightW = [pscustomobject]@{ class = 'light'; predictedCpuThreads = 2; predictedRamMB = 128; gpuLocal = $false; localModel = $false; source = 'test:light' }
     $heavyW = [pscustomobject]@{ class = 'heavy'; predictedCpuThreads = 12; predictedRamMB = 2048; gpuLocal = $false; localModel = $false; source = 'test:heavy' }
     $labelCases = @(
-        @{ Name = 'exempt switch'; Weight = $null; Cpu = 99; Exempt = $true; Verdict = 'GO'; Must = @('D-238 deterministic-test exemption', 'task-agnostic', 'cap 20 via agent-budget', '2026-12-27 policy'); MustNot = @('D-236') },
+        @{ Name = 'exempt switch'; Weight = $null; Cpu = 99; Exempt = $true; Verdict = 'GO'; Must = @('D-238 deterministic-test exemption', 'task-agnostic', 'cap from board maxParallel via agent-budget', '2026-12-27 policy'); MustNot = @('D-236') },
         @{ Name = 'remote/light free in parallel'; Weight = $lightW; Cpu = 88; Exempt = $false; Verdict = 'GO'; Must = @('light/remote free in parallel', '2026-12-27 policy', 'light class'); MustNot = @('D-236') },
         @{ Name = 'local-heavy queued by headroom GO'; Weight = $heavyW; Cpu = 10; Exempt = $false; Verdict = 'GO'; Must = @('local-heavy queued by headroom', '2026-12-27 policy', 'heavy admission ok'); MustNot = @('D-236') },
         @{ Name = 'local-heavy queued on saturation HOLD'; Weight = $heavyW; Cpu = 80; Exempt = $false; Verdict = 'HOLD'; Must = @('CPU load 80%'); MustNot = @('D-236') }
@@ -112,7 +113,7 @@ try {
     $out = & $exe -NoProfile -ExecutionPolicy Bypass -File $GatePath -DispatchExempt -NoRecord -Json -CpuPercent 99 -WaveProcs 200 -WaveThreads 9000 -LogicalCpus 4 2>&1 | Out-String
     Assert 'E5 CLI -DispatchExempt -Json -> verdict GO and delay 0' ($out -match '"verdict"\s*:\s*"GO"' -and $out -match '"recommendedDelaySec"\s*:\s*0' -and $out -match '"taskAgnostic"\s*:\s*true') $out
     Assert 'E5b CLI exempt reason cites D-238 deterministic-test (not D-236)' (
-        $out -match 'D-238 deterministic-test exemption' -and $out -match 'cap 20 via agent-budget' -and $out -notmatch 'D-236') $out
+        $out -match 'D-238 deterministic-test exemption' -and $out -match 'cap from board maxParallel via agent-budget' -and $out -notmatch 'D-236') $out
 
     # E6: no queue/state mutation on exempt + -Dequeue / -CancelTicket (Defect A regression)
     $q6 = Join-Path $work 'queue-e6.json'

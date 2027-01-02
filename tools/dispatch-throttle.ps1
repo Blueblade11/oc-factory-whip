@@ -26,8 +26,9 @@
         ratio at/above the saturation threshold, holds a saturated-but-steady
         host instead of GO at the 75% edge.
 
-    Advisory only: nothing here kills processes, changes harness state or
-    raises/lowers the parallel cap (stays 20). The gate exits 2 on HOLD and 0
+    Advisory only: nothing here kills processes or changes harness state, and
+    the parallel cap stays the board maxParallel (shared resolver; T1396). The
+    gate exits 2 on HOLD and 0
     on GO; callers decide whether to honour the recommendation.
 
     Memory / sustained defaults are tuned from the 2026-12-23 live evidence
@@ -1180,7 +1181,7 @@ function Invoke-DispatchThrottleDecision {
             At                  = Format-DispatchTimestamp $nowT
             Verdict             = 'GO'
             RecommendedDelaySec = 0
-            Reason              = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap 20 via agent-budget; 2026-12-27 policy; host load ignored)'
+            Reason              = 'dispatch-exempt: D-238 deterministic-test exemption (task-agnostic; cap from board maxParallel via agent-budget; 2026-12-27 policy; host load ignored)'
             CpuPercent          = $CpuPercent
             WaveThreads         = $WaveThreads
             WaveProcs           = $WaveProcs

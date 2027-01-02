@@ -169,6 +169,7 @@ Write-Fixture $budgetCorrupt '{broken'
 $baseBoard = [ordered]@{
     version = 1
     project = 'swarm-fixture'
+    maxParallel = 3
     tasks   = @(
         [ordered]@{ id = 'T001'; title = 'task one'; status = 'Ready'; priority = 2; agent = 'worker'; files = @('tools/a.ps1'); deps = @(); issue = 101 },
         [ordered]@{ id = 'T002'; title = 'task two'; status = 'Ready'; priority = 3; agent = 'worker'; files = @('tools/b.ps1'); deps = @('T000'); issue = 102 },
@@ -192,6 +193,19 @@ $nextOk = [ordered]@{ inFlight = 1; maxParallel = 3; tasks = $nextTasks }
 function Set-Next {
     param($Object)
     Write-Fixture $nextFile $Object
+    # T1396 (#1408): keep the board tasks.json maxParallel in sync with the mock
+    # harness's reported maxParallel so the shared resolver is the single source.
+    $mp = $null
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains('maxParallel')) { $mp = $Object['maxParallel'] }
+    }
+    elseif ($null -ne $Object.PSObject -and $null -ne $Object.PSObject.Properties['maxParallel']) {
+        $mp = $Object.PSObject.Properties['maxParallel'].Value
+    }
+    if ($null -ne $mp -and [int]$mp -gt 0) {
+        $baseBoard['maxParallel'] = [int]$mp
+        Write-Fixture (Join-Path $harnessDir 'tasks.json') $baseBoard
+    }
 }
 
 function Common-Args {
@@ -315,11 +329,21 @@ try {
     $rBudgetCorrupt = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerOk -BudgetPath $budgetCorrupt) + @('-Once'))
     $jBudgetCorrupt = Read-Parsed $rBudgetCorrupt
     Assert 'E4 corrupt budget fail closed (slots=0, items=0, GO)' ($rBudgetCorrupt.Exit -eq 0 -and $jBudgetCorrupt.budget.corrupt -eq $true -and $jBudgetCorrupt.budget.slots -eq 0 -and @($jBudgetCorrupt.items).Count -eq 0)
+    # T1396 (#1408): stored budget maxTotal is never authoritative - board maxParallel (3) wins.
+    $budgetStoredDiff = Join-Path $work 'budget-stored-diff.json'
+    Write-Fixture $budgetStoredDiff ([ordered]@{ version = 1; maxTotal = 1; maxChildrenPerParent = 2; slots = @([ordered]@{ slot = 'only'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' }) })
+    $rBudgetDiff = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerOk -BudgetPath $budgetStoredDiff) + @('-Once'))
+    $jBudgetDiff = Read-Parsed $rBudgetDiff
+    Assert 'E5 stored maxTotal ignored (board 3 wins): active=1 slots=2 items=2' ($rBudgetDiff.Exit -eq 0 -and $jBudgetDiff.budget.maxTotal -eq 3 -and $jBudgetDiff.budget.slots -eq 2 -and @($jBudgetDiff.items).Count -eq 2) "exit=$($rBudgetDiff.Exit) budget=$($jBudgetDiff.budget | ConvertTo-Json -Compress)"
     $budgetFull = Join-Path $work 'budget-full.json'
-    Write-Fixture $budgetFull ([ordered]@{ version = 1; maxTotal = 1; maxChildrenPerParent = 2; slots = @([ordered]@{ slot = 'only'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' }) })
+    Write-Fixture $budgetFull ([ordered]@{ version = 1; maxTotal = 9; maxChildrenPerParent = 2; slots = @(
+        [ordered]@{ slot = 's1'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' },
+        [ordered]@{ slot = 's2'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' },
+        [ordered]@{ slot = 's3'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' }
+    ) })
     $rBudgetFull = Invoke-Swarm -SwarmArgs ((Common-Args -OwnerPath $ownerOk -BudgetPath $budgetFull) + @('-Once'))
     $jBudgetFull = Read-Parsed $rBudgetFull
-    Assert 'E5 full budget -> slots 0, items 0, deferred no-slot, exit 0' ($rBudgetFull.Exit -eq 0 -and $jBudgetFull.effective_slots -eq 0 -and @($jBudgetFull.items).Count -eq 0 -and @($jBudgetFull.deferred | Where-Object { $_.reason -eq 'no-slot' }).Count -eq 2) "exit=$($rBudgetFull.Exit) slots=$($jBudgetFull.effective_slots)"
+    Assert 'E6 full board budget (3 active of board cap 3) -> slots 0, items 0, deferred no-slot, exit 0' ($rBudgetFull.Exit -eq 0 -and $jBudgetFull.effective_slots -eq 0 -and @($jBudgetFull.items).Count -eq 0 -and @($jBudgetFull.deferred | Where-Object { $_.reason -eq 'no-slot' }).Count -eq 2) "exit=$($rBudgetFull.Exit) slots=$($jBudgetFull.effective_slots)"
 
     Write-Host 'F. Board validation: status, deps, file conflicts, maxParallel'
     Set-Next ([ordered]@{ inFlight = 3; maxParallel = 3; tasks = $nextFit1 })
@@ -341,6 +365,8 @@ try {
     Assert 'F4 unmet deps deferred' (@($jMixed.deferred | Where-Object { $_.id -eq 'T006' -and $_.reason -eq 'deps-unmet' }).Count -eq 1)
     Assert 'F5 selected T001 emitted once' (@($jMixed.items | Where-Object { $_.id -eq 'T001' }).Count -eq 1)
     Assert 'F6 second selection overlapping T001 deferred file-conflict' (@($jMixed.deferred | Where-Object { $_.id -eq 'T007' -and $_.reason -like 'file-conflict:selected:*' }).Count -eq 1) "items=$($jMixed.items | ConvertTo-Json -Compress) deferred=$($jMixed.deferred | ConvertTo-Json -Compress)"
+    # T1396 (#1408): board maxParallel change (5) is picked up by both board and budget caps.
+    Assert 'F7 board maxParallel 5 propagates to budget.maxTotal and effective slots' ($jMixed.board.maxParallel -eq 5 -and $jMixed.budget.maxTotal -eq 5 -and $jMixed.effective_slots -eq 4) "board=$($jMixed.board | ConvertTo-Json -Compress) budget=$($jMixed.budget | ConvertTo-Json -Compress) eff=$($jMixed.effective_slots)"
 
     Write-Host 'G. Pause, harness failure, gate missing'
     Set-Next ([ordered]@{ inFlight = 0; maxParallel = 0; paused = $true; note = 'GLOBAL PAUSE ACTIVE'; tasks = @() })

@@ -18,10 +18,25 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# T1396 (#1408): the concurrency cap is the board .harness/tasks.json maxParallel.
+# Load the ONE shared resolver (module tree or same-directory flat deployment);
+# required, fail closed when missing.
+$guardResolverCandidates = @(
+    (Join-Path $PSScriptRoot 'board-max-parallel.ps1'),
+    (Join-Path $PSScriptRoot '..\modules\factory-tools\tools\board-max-parallel.ps1')
+)
+$guardResolverPath = ''
+foreach ($cand in $guardResolverCandidates) {
+    if (Test-Path -LiteralPath $cand -PathType Leaf) { $guardResolverPath = $cand; break }
+}
+if (-not $guardResolverPath) { throw "duplicate-dispatch-guard: required shared resolver not found: $($guardResolverCandidates -join '; ')" }
+. $guardResolverPath
+
 # Single shared budget-state-path resolver (T579 / #513): the -Acquire and
 # -Release paths MUST use identical resolution. Precedence: explicit param,
 # recorded budgetStatePath on the in-flight entry, env override (matching
-# harness.ps1 Get-AgentBudgetStatePath), then per-state-dir default.
+# harness.ps1 Get-AgentBudgetStatePath), then per-state-dir default, then the
+# board-scoped state path from the shared resolver (T1396).
 function Resolve-GuardBudgetStatePath {
     param([string]$Explicit, [string]$StatePath, $InFlightEntry)
     if ($Explicit) { return $Explicit }
@@ -29,6 +44,8 @@ function Resolve-GuardBudgetStatePath {
     if ($env:AGENT_BUDGET_STATE_PATH -and -not $StatePath) { return $env:AGENT_BUDGET_STATE_PATH }
     $stateDir = Split-Path -Parent $StatePath
     if ($stateDir) { return (Join-Path $stateDir 'agent-budget.json') }
+    $boardRoot = Resolve-BoardRoot
+    if ($boardRoot) { return (Join-Path $boardRoot 'orchestration\state\agent-budget.json') }
     return (Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\agent-budget.json')
 }
 
