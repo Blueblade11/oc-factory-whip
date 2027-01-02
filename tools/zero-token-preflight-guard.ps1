@@ -81,7 +81,8 @@ $script:ZeroTokenKnownSteps = @(
     @{ Name = 'Context budget lint (always-loaded AGENTS.md / DECISIONS)'; Scripts = @('tools/context-budget-lint.ps1') },
     @{ Name = 'Rules token audit (dry-run, no report written)'; Scripts = @('tools/rules-token-audit.ps1') },
     @{ Name = 'README docs drift check (high/medium drift fails)'; Scripts = @('tools/docs-drift-check.ps1') },
-    @{ Name = 'Advisory ledger guard (check-only, side-effect-free)'; Scripts = @('tools/advisory-action-guard.ps1') }
+    @{ Name = 'Advisory ledger guard (check-only, side-effect-free)'; Scripts = @('tools/advisory-action-guard.ps1') },
+    @{ Name = 'Deny-path commit guard (T1163/#1305)'; Scripts = @('tools/deny-path-commit-guard.ps1') }
 )
 
 # Only this pinned checkout action may appear as a `uses:` step in preflight.
