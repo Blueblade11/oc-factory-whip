@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Covers:
-      A  real .github/workflows/ci.yml preflight audit: 22 steps classified
-         (1 pinned checkout + 21 deterministic scripts), 0 violations,         0 exceptions
+      A  real .github/workflows/ci.yml preflight audit: 23 steps classified
+         (1 pinned checkout + 22 deterministic scripts), 0 violations,         0 exceptions
       B  forbidden markers in a preflight step fail closed (inference
          endpoint, HTTP client, decision-gate.ps1 -Enabled, secrets access,
          inference CLI); comment-only markers and non-preflight jobs ignored
@@ -111,18 +111,18 @@ try {
     $block = Get-ZeroTokenPreflightBlock -Content $ciRaw
     Assert 'A1 preflight job found' ([bool]$block.Found)
     $rawSteps = @(Get-ZeroTokenRawSteps -BlockLines $block.Lines)
-    Assert 'A2 22 preflight steps parsed' ($rawSteps.Count -eq 22) ("parsed=" + $rawSteps.Count)
+    Assert 'A2 23 preflight steps parsed' ($rawSteps.Count -eq 23) ("parsed=" + $rawSteps.Count)
     $real = Test-ZeroTokenPreflight -Content $ciRaw -RepoRoot $repoRoot
     Assert 'A3 real preflight is clean (0 violations)' ([bool]$real.Ok -and @($real.Violations).Count -eq 0) ((Get-Rules -Result $real) -join '; ')
     Assert 'A4 real preflight records 0 exceptions' (@($real.Exceptions).Count -eq 0) ("exceptions=" + @($real.Exceptions).Count)
     $usesSteps = @($real.Steps | Where-Object { $_.Kind -eq 'uses' })
     $scriptSteps = @($real.Steps | Where-Object { $_.Kind -eq 'script' })
     Assert 'A5 one pinned checkout uses step' ($usesSteps.Count -eq 1 -and $usesSteps[0].Uses -match '^actions/checkout@[0-9a-f]{40}') ("uses=" + $usesSteps.Count)
-    Assert 'A6 twenty-one deterministic script steps' ($scriptSteps.Count -eq 21) ("scripts=" + $scriptSteps.Count)
+    Assert 'A6 twenty-two deterministic script steps' ($scriptSteps.Count -eq 22) ("scripts=" + $scriptSteps.Count)
     Assert 'A7 every script step runs under pwsh' (@($scriptSteps | Where-Object { $_.Shell -ne 'pwsh' }).Count -eq 0)
     $declaredCount = 0
     foreach ($s in $scriptSteps) { $declaredCount += @($s.Scripts).Count }
-    Assert 'A8 every script step declares its deterministic script' ($declaredCount -eq 21) ("declared=" + $declaredCount)    Assert 'A9 all steps passed' (@($real.Steps | Where-Object { $_.Status -ne 'pass' }).Count -eq 0)
+    Assert 'A8 every script step declares its deterministic script' ($declaredCount -eq 22) ("declared=" + $declaredCount)    Assert 'A9 all steps passed' (@($real.Steps | Where-Object { $_.Status -ne 'pass' }).Count -eq 0)
 
     Write-Host 'B. forbidden inference markers fail closed'
     $b1 = Add-RunLine -Content $ci -Anchor $advisoryAnchor -Line 'Invoke-RestMethod -Uri https://api.openai.com/v1/chat/completions'
@@ -297,11 +297,11 @@ try {
 
     Write-Host 'F. CLI contract'
     $f1 = Invoke-GuardCli -Arguments @()
-    Assert 'F1 CLI real repo exit 0' ($f1.Code -eq 0 -and $f1.Output -match '22 steps audited, 0 violations, 0 exceptions') ("code=" + $f1.Code + " out=" + $f1.Output)
+    Assert 'F1 CLI real repo exit 0' ($f1.Code -eq 0 -and $f1.Output -match '23 steps audited, 0 violations, 0 exceptions') ("code=" + $f1.Code + " out=" + $f1.Output)
     $f2 = Invoke-GuardCli -Arguments @('-Json')
     $parsed = $null
     try { $parsed = $f2.Output | ConvertFrom-Json } catch { }
-    Assert 'F2 CLI -Json exit 0 and ok=true' ($f2.Code -eq 0 -and $null -ne $parsed -and $parsed.ok -eq $true -and $parsed.step_count -eq 22 -and @($parsed.steps).Count -eq 22 -and @($parsed.violations).Count -eq 0) ("code=" + $f2.Code)
+    Assert 'F2 CLI -Json exit 0 and ok=true' ($f2.Code -eq 0 -and $null -ne $parsed -and $parsed.ok -eq $true -and $parsed.step_count -eq 23 -and @($parsed.steps).Count -eq 23 -and @($parsed.violations).Count -eq 0) ("code=" + $f2.Code)
     $badWf = Join-Path $work 'repo\.github\workflows\bad-ci.yml'
     [System.IO.File]::WriteAllText($badWf, "name: bad`njobs:`n  changes:`n    runs-on: windows-latest`n", $utf8)
     $f3 = Invoke-GuardCli -Arguments @('-RepoRoot', $tmpRepo, '-WorkflowPath', $badWf)
