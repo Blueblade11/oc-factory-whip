@@ -73,6 +73,7 @@ param(
     [string]$Status,
     [int]$Stage = 0,
     [string]$Result,        # pass | fail | skip
+    [switch]$PostCompactionCheck,
     [string]$Manifest,      # verify-batch: JSON manifest (file path or inline object) of stage verdicts
     [string]$Note,
     [string]$Reason,
@@ -5261,8 +5262,17 @@ function Release-TaskCompleteGuard {
     if ($env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) { $guardArgs += @('-GateVerdictFixture',$env:AGENT_BUDGET_GATE_VERDICT_FIXTURE) }
     $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell.exe' }
     $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
-    try { & $psExe @guardArgs 1> $o 2> $e | Out-Null } catch { }
-    finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
+    $exitCode = 1
+    try {
+        & $psExe @guardArgs 1> $o 2> $e
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            $errRaw = Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue
+            Write-Warning "Release-TaskCompleteGuard failed (exit $exitCode): $errRaw"
+        }
+    } catch {
+        Write-Warning "Release-TaskCompleteGuard threw: $($_.Exception.Message)"
+    } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
 }
 
 function Acquire-AgentBudgetSlot {
@@ -8874,162 +8884,7 @@ function Compress-Board {
     Write-Output "Compacted: archived $($victims.Count) completed task(s) to tasks-archive.json; the board keeps $KeepRecent recent completed record(s) plus stubs."
 }
 
-# ---------------------------------------------------------------- dispatcher
-
-# T980 (issue #945): fail closed BEFORE the lock dir is touched or any board
-# mutation runs when -Project resolves to a linked git worktree (its .harness
-# is a stale mirror that would silently split board state). Read-only verbs and
-# `owner -Action status` stay allowed; -AllowLinkedWorktree is the explicit escape.
-if (Test-HarnessBoardMutatingCommand -CommandName $Command -OwnerAction $Action -CheckMode:$Check -VerifyMirrorMode:$VerifyMirror) {
-    Assert-LinkedWorktreeWriteAllowed -ProjectPath $Project -Operation $Command
-}
-
-# D1 fix: serialise ALL writers through the single-writer lock (every command can
-# mutate state, including list/next/report via Sync-Statuses). Read of the lock
-# target dir happens first; init creates .harness if absent.
-$harnessDirLock = Resolve-HarnessDir $Project
-New-Item -ItemType Directory -Force -Path $harnessDirLock | Out-Null
-Enter-HarnessLock -HarnessDir $harnessDirLock
-Remove-OrphanTmpState -HarnessDir $harnessDirLock
-$unknownCommand = $false
-try {
-    # T325/#389: fail closed BEFORE any mutation when the SQLite mirror diverged
-    if ($Command -notin @('migrate', 'state-index', 'update')) {
-        Assert-StateMirrorGuard -HarnessDir $harnessDirLock
-    }
-    # T458 (#586): -Keep is the compact count; fail closed when passed to another verb
-    # (migrate/state-index preserve the temp db via -KeepTemp).
-    if ($Command -ne 'compact' -and $PSBoundParameters.ContainsKey('Keep')) {
-        throw "-Keep is only valid for 'compact' (recent Completed records to keep). migrate/state-index use -KeepTemp to keep the temp db."
-    }
-    switch ($Command) {
-        'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
-        'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
-        'add'        { Add-Task -ProjectPath $Project }
-        'sync'       {
-            # T1192/D4 (issue #1208): owner-lease guard - 'sync' mutates board
-            # state (Pending -> Ready promotions are journalled; -SyncIssues also
-            # creates/links tracker issues). Guard at the dispatcher so the read
-            # paths that call the sync helpers directly stay untouched.
-            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync'
-            if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
-            else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
-        }
-        'sync-from-github' {
-            # T1192/D4 (issue #1208): identity guard for the EXPLICIT board
-            # reconciliation verb. T1376 (#1376): board-GLOBAL verb - presence
-            # registration plus the cooperative cross-session lock (mutually
-            # exclusive; a second live session fails closed BOARD-GLOBAL-BUSY).
-            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync-from-github'
-            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'sync-from-github' -SessionID $script:CallerSessionID
-            try { Sync-FromGitHub -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
-        }
-        # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
-        # hashtable otherwise leaks into the success stream and corrupts `-Json` output
-        # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
-        'list'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
-        'next'       { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project -Locality $Locality -RequestedModel $RequestedModel -RequestedProvider $RequestedProvider }
-        'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
-        'start'      { Start-Task -ProjectPath $Project }
-        'impl-done'  { Complete-Impl -ProjectPath $Project }
-        'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
-        'verify'     { Record-Verify -ProjectPath $Project }
-        'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
-        'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
-        'complete'   { Complete-Task -ProjectPath $Project }
-        'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
-        'fail'       { Fail-Task -ProjectPath $Project }
-        'reopen'     { Reopen-Task -ProjectPath $Project }
-        'reassign'   { Reassign-Task -ProjectPath $Project }
-        'block'      { Block-Task -ProjectPath $Project }
-        'unblock'    { Unblock-Task -ProjectPath $Project }
-        'pause'      { Pause-Task -ProjectPath $Project }
-        'resume'     { Resume-Task -ProjectPath $Project }
-        'retitle'    { Retitle-Task -ProjectPath $Project -HasDesc $PSBoundParameters.ContainsKey('Desc') }
-        'link-issue' { Link-Issue -ProjectPath $Project }
-        'issue-comments' { Show-IssueComments -ProjectPath $Project }
-        'global-pause' { 
-            $gpPath = Get-GlobalPauseStatePath
-            Enter-GlobalPauseLock -Path $gpPath
-            try {
-                $st = Read-GlobalPauseState -Path $gpPath
-                if ($st.paused) {
-                    Write-Output "Already globally paused (since $($st.raw.pausedAt)). Idempotent: no state change."
-                    return
-                }
-                $obj = [ordered]@{ paused = $true; pausedAt = Get-UtcNowStamp }
-                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
-                Write-Output "Global pause ENABLED: $gpPath"
-            } finally { Release-GlobalPauseLock }
-        }
-        'global-play' { 
-            $gpPath = Get-GlobalPauseStatePath
-            $saPath = Get-StopAllStatePath
-            Enter-GlobalPauseLock -Path $gpPath
-            try {
-                $st = Read-GlobalPauseState -Path $gpPath
-                if (-not $st.paused) {
-                    Write-Output "Factory is not globally paused. No changes made."
-                    return
-                }
-                $obj = [ordered]@{ paused = $false; clearedAt = Get-UtcNowStamp }
-                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
-                Write-Output "Global pause CLEARED."
-            } finally { Release-GlobalPauseLock }
-            $sa = Read-StopAllState -Path $saPath
-            if ($sa.active) {
-                Write-Output "NOTE: STOP-ALL is still ACTIVE at $saPath (reason='$($sa.reason)', setAt='$($sa.set_at)'); dispatch remains blocked until clear-stop-all / tools/global-pause.ps1 -ClearStopAll."
-            }
-        }
-        'global-status' { 
-            $gpPath = Get-GlobalPauseStatePath
-            $saPath = Get-StopAllStatePath
-            Enter-GlobalPauseLock -Path $gpPath
-            try {
-                $st = Read-GlobalPauseState -Path $gpPath
-                $sa = Read-StopAllState -Path $saPath
-                Write-Output ("paused=$($st.paused) path=$gpPath")
-                Write-Output ("stop_all=$($sa.active) stop_all_fail_closed=$($sa.fail_closed) stop_all_path=$saPath stop_all_reason='$($sa.reason)' stop_all_set_at='$($sa.set_at)'")
-            } finally { Release-GlobalPauseLock }
-        }
-        'stop-all' {
-            Invoke-StopAll -ProjectPath $Project -ReasonText $Reason -OpenCodeBin $OpenCodeBin -Force:$Force -DryRun:$DryRun
-        }
-        'clear-stop-all' {
-            Invoke-ClearStopAll -ProjectPath $Project -ReasonText $Reason
-        }
-        'checkpoint' { Write-Checkpoint -ProjectPath $Project }
-        'event'      { Write-Event -ProjectPath $Project }
-        'receipt'    { Record-Receipt -ProjectPath $Project }
-        'merge-admission' {
-            # T1376 (#1376): board-GLOBAL verb - presence registration plus the
-            # cooperative cross-session lock (mutually exclusive).
-            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'merge-admission'
-            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'merge-admission' -SessionID $script:CallerSessionID
-            try { Invoke-MergeAdmission -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
-        }
-        'restore'    { Restore-TaskChanges -ProjectPath $Project }
-        'stats'      { Show-Stats -ProjectPath $Project }
-        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$KeepTemp -Json:$Json }
-        'migrate'    {
-            if ($VerifyMirror) {
-                Invoke-StateIndex -ProjectPath $Project -VerifyMirror -Json:$Json
-            }
-            elseif ($Check) {
-                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
-            }
-            else {
-                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
-            }
-        }
-        'digest'     { Show-Digest -ProjectPath $Project }
-        'issue-map' { Show-IssueMap -ProjectPath $Project }
-        'update'     { Invoke-EngineUpdate -ProjectPath $Project }
-        'reap'       { Reap-StaleTasks -ProjectPath $Project }
-        'report'     { Update-Report -ProjectPath $Project -KeepCompleted $KeepCompleted -KeepMilestones $KeepMilestones }
-        'compact'    { Compress-Board -ProjectPath $Project -KeepRecent $Keep }
-        default {
-            $unknownCommand = $true
+function Show-HarnessUsage {
             @"
 harness.ps1 - task board engine for the OpenCode execution harness (engine v$($script:EngineVersion), state schema v$($script:HarnessVersion))
 
@@ -9297,19 +9152,169 @@ linked-worktree mirror. Read-only verbs (list, next, report, stats, digest,
 issue-map, issue-comments, claims-check, help, owner -Action status,
 migrate -Check/-VerifyMirror) stay allowed.
 "@ | Write-Output
+}
+
+# ---------------------------------------------------------------- dispatcher
+
+# T980 (issue #945): fail closed BEFORE the lock dir is touched or any board
+# mutation runs when -Project resolves to a linked git worktree (its .harness
+# is a stale mirror that would silently split board state). Read-only verbs and
+# `owner -Action status` stay allowed; -AllowLinkedWorktree is the explicit escape.
+if (Test-HarnessBoardMutatingCommand -CommandName $Command -OwnerAction $Action -CheckMode:$Check -VerifyMirrorMode:$VerifyMirror) {
+    Assert-LinkedWorktreeWriteAllowed -ProjectPath $Project -Operation $Command
+}
+
+# D1 fix: serialise ALL writers through the single-writer lock (every command can
+# mutate state, including list/next/report via Sync-Statuses). Read of the lock
+# target dir happens first; init creates .harness if absent.
+$harnessDirLock = Resolve-HarnessDir $Project
+New-Item -ItemType Directory -Force -Path $harnessDirLock | Out-Null
+Enter-HarnessLock -HarnessDir $harnessDirLock
+Remove-OrphanTmpState -HarnessDir $harnessDirLock
+$unknownCommand = $false
+try {
+    # T325/#389: fail closed BEFORE any mutation when the SQLite mirror diverged
+    if ($Command -notin @('migrate', 'state-index', 'update')) {
+        Assert-StateMirrorGuard -HarnessDir $harnessDirLock
+    }
+    # T458 (#586): -Keep is the compact count; fail closed when passed to another verb
+    # (migrate/state-index preserve the temp db via -KeepTemp).
+    if ($Command -ne 'compact' -and $PSBoundParameters.ContainsKey('Keep')) {
+        throw "-Keep is only valid for 'compact' (recent Completed records to keep). migrate/state-index use -KeepTemp to keep the temp db."
+    }
+    switch ($Command) {
+        'init'       { Init-Harness -ProjectPath $Project -MaxParallel $MaxParallel }
+        'owner'      { Invoke-OwnerCommand -ProjectPath $Project }
+        'add'        { Add-Task -ProjectPath $Project }
+        'sync'       {
+            # T1192/D4 (issue #1208): owner-lease guard - 'sync' mutates board
+            # state (Pending -> Ready promotions are journalled; -SyncIssues also
+            # creates/links tracker issues). Guard at the dispatcher so the read
+            # paths that call the sync helpers directly stay untouched.
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync'
+            if ($SyncIssues) { Sync-Issues -ProjectPath $Project }
+            else { Sync-Only -ProjectPath $Project; Write-Output 'Statuses synced.' }
+        }
+        'sync-from-github' {
+            # T1192/D4 (issue #1208): identity guard for the EXPLICIT board
+            # reconciliation verb. T1376 (#1376): board-GLOBAL verb - presence
+            # registration plus the cooperative cross-session lock (mutually
+            # exclusive; a second live session fails closed BOARD-GLOBAL-BUSY).
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'sync-from-github'
+            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'sync-from-github' -SessionID $script:CallerSessionID
+            try { Sync-FromGitHub -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
+        }
+        # T595 (#799): discard the Sync-FromGitHub return value - its @{changes;divergences}
+        # hashtable otherwise leaks into the success stream and corrupts `-Json` output
+        # (and claim/next/file output) whenever HARNESS_GH_AUTHORITATIVE=1 / -SyncFromGitHub.
+        'list'       { if ($PostCompactionCheck) { & (Join-Path $PSScriptRoot '..\..\factory-tools\tools\post-compaction-state-reload.ps1') -ProjectRoot $Project }; if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; List-Tasks -ProjectPath $Project }
+        'next'       { if ($PostCompactionCheck) { & (Join-Path $PSScriptRoot '..\..\factory-tools\tools\post-compaction-state-reload.ps1') -ProjectRoot $Project }; if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Get-NextTasks -ProjectPath $Project -Locality $Locality -RequestedModel $RequestedModel -RequestedProvider $RequestedProvider }
+        'claim'      { if (Get-HarnessGhAuthoritative) { [void](Sync-FromGitHub -ProjectPath $Project -Quiet) }; Claim-Task -ProjectPath $Project }
+        'start'      { Start-Task -ProjectPath $Project }
+        'impl-done'  { Complete-Impl -ProjectPath $Project }
+        'doc-fix'    { Doc-Fix-Task -ProjectPath $Project }
+        'verify'     { Record-Verify -ProjectPath $Project }
+        'verify-batch' { Record-VerifyBatch -ProjectPath $Project }
+        'claims-check' { Invoke-ClaimsCheck -ProjectPath $Project }
+        'complete'   { Complete-Task -ProjectPath $Project }
+        'auto-dispatch' { Invoke-AutoDispatch -ProjectPath $Project }
+        'fail'       { Fail-Task -ProjectPath $Project }
+        'reopen'     { Reopen-Task -ProjectPath $Project }
+        'reassign'   { Reassign-Task -ProjectPath $Project }
+        'block'      { Block-Task -ProjectPath $Project }
+        'unblock'    { Unblock-Task -ProjectPath $Project }
+        'pause'      { Pause-Task -ProjectPath $Project }
+        'resume'     { Resume-Task -ProjectPath $Project }
+        'retitle'    { Retitle-Task -ProjectPath $Project -HasDesc $PSBoundParameters.ContainsKey('Desc') }
+        'link-issue' { Link-Issue -ProjectPath $Project }
+        'issue-comments' { Show-IssueComments -ProjectPath $Project }
+        'global-pause' { 
+            $gpPath = Get-GlobalPauseStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if ($st.paused) {
+                    Write-Output "Already globally paused (since $($st.raw.pausedAt)). Idempotent: no state change."
+                    break
+                }
+                $obj = [ordered]@{ paused = $true; pausedAt = Get-UtcNowStamp }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause ENABLED: $gpPath"
+            } finally { Release-GlobalPauseLock }
+        }
+        'global-play' { 
+            $gpPath = Get-GlobalPauseStatePath
+            $saPath = Get-StopAllStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                if (-not $st.paused) {
+                    Write-Output "Factory is not globally paused. No changes made."
+                    break
+                }
+                $obj = [ordered]@{ paused = $false; clearedAt = Get-UtcNowStamp }
+                Write-GlobalPauseStateAtomic -Path $gpPath -Obj $obj
+                Write-Output "Global pause CLEARED."
+            } finally { Release-GlobalPauseLock }
+            $sa = Read-StopAllState -Path $saPath
+            if ($sa.active) {
+                Write-Output "NOTE: STOP-ALL is still ACTIVE at $saPath (reason='$($sa.reason)', setAt='$($sa.set_at)'); dispatch remains blocked until clear-stop-all / tools/global-pause.ps1 -ClearStopAll."
+            }
+        }
+        'global-status' { 
+            $gpPath = Get-GlobalPauseStatePath
+            $saPath = Get-StopAllStatePath
+            Enter-GlobalPauseLock -Path $gpPath
+            try {
+                $st = Read-GlobalPauseState -Path $gpPath
+                $sa = Read-StopAllState -Path $saPath
+                Write-Output ("paused=$($st.paused) path=$gpPath")
+                Write-Output ("stop_all=$($sa.active) stop_all_fail_closed=$($sa.fail_closed) stop_all_path=$saPath stop_all_reason='$($sa.reason)' stop_all_set_at='$($sa.set_at)'")
+            } finally { Release-GlobalPauseLock }
+        }
+        'stop-all' {
+            Invoke-StopAll -ProjectPath $Project -ReasonText $Reason -OpenCodeBin $OpenCodeBin -Force:$Force -DryRun:$DryRun
+        }
+        'clear-stop-all' {
+            Invoke-ClearStopAll -ProjectPath $Project -ReasonText $Reason
+        }
+        'checkpoint' { Write-Checkpoint -ProjectPath $Project }
+        'event'      { Write-Event -ProjectPath $Project }
+        'receipt'    { Record-Receipt -ProjectPath $Project }
+        'merge-admission' {
+            # T1376 (#1376): board-GLOBAL verb - presence registration plus the
+            # cooperative cross-session lock (mutually exclusive).
+            Assert-HarnessOwnerForMutation -HarnessDir $harnessDirLock -Operation 'merge-admission'
+            $globalLock = Enter-BoardGlobalLock -HarnessDir $harnessDirLock -Operation 'merge-admission' -SessionID $script:CallerSessionID
+            try { Invoke-MergeAdmission -ProjectPath $Project } finally { Release-BoardGlobalLock -Stream $globalLock }
+        }
+        'restore'    { Restore-TaskChanges -ProjectPath $Project }
+        'stats'      { Show-Stats -ProjectPath $Project }
+        'state-index' { Invoke-StateIndex -ProjectPath $Project -Force:$Force -Keep:$KeepTemp -Json:$Json }
+        'migrate'    {
+            if ($VerifyMirror) {
+                Invoke-StateIndex -ProjectPath $Project -VerifyMirror -Json:$Json
+            }
+            elseif ($Check) {
+                Invoke-StateIndex -ProjectPath $Project -Check -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
+            }
+            else {
+                Invoke-StateIndex -ProjectPath $Project -Mirror -Force:$Force -Keep:$KeepTemp -Json:$Json
+            }
+        }
+        'digest'     { Show-Digest -ProjectPath $Project }
+        'issue-map' { Show-IssueMap -ProjectPath $Project }
+        'update'     { Invoke-EngineUpdate -ProjectPath $Project }
+        'reap'       { Reap-StaleTasks -ProjectPath $Project }
+        'report'     { Update-Report -ProjectPath $Project -KeepCompleted $KeepCompleted -KeepMilestones $KeepMilestones }
+        'compact'    { Compress-Board -ProjectPath $Project -KeepRecent $Keep }
+        'help'       { Show-HarnessUsage }
+        default {
+            $unknownCommand = $true
+            Show-HarnessUsage
         }
     }
 }
 finally { Release-HarnessLock }
 if ($unknownCommand) { exit 1 }
-
-
-
-
-
-
-
-
-
-
-
+exit 0

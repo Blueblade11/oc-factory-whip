@@ -15,8 +15,12 @@ if ($MyInvocation.InvocationName -eq '.') {
 }
 else {
     try {
+        $global:LASTEXITCODE = 0
         & $target @args
+        # T1199 (#1139): forward the engine's exit code (help/success 0, unknown
+        # verb 1) instead of leaking the last native command's exit code.
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        exit 0
     }
     catch {
         Write-Error -ErrorRecord $_

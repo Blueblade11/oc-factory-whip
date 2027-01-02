@@ -11,6 +11,8 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 
 $scriptPath = Join-Path $PSScriptRoot 'issue-close-sweep.ps1'
 $script:Pass = 0; $script:Fail = 0
@@ -114,8 +116,7 @@ function Invoke-SweepRun {
     $errF = Join-Path $work "sweep-$n.err"
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath,
              '-Project', $Proj, '-GhExe', $GhExe, '-MinCallGapSec', '0') + $SweepArgs
-    $quoted = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $quoted -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     [pscustomobject]@{
         Exit = $proc.ExitCode
         Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })

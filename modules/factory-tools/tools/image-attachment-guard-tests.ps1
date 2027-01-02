@@ -13,6 +13,8 @@ param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 
 $script:Pass = 0
 $script:Fail = 0
@@ -153,7 +155,7 @@ function Invoke-GuardCli {
     $e = [System.IO.Path]::GetTempFileName()
     try {
         $argList = @('-NoProfile', '-File', $script:ToolPath) + $Arguments
-        $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+        $proc = Start-QuotedProcess -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
         $out = (Get-Content -LiteralPath $o -Raw)
         $err = (Get-Content -LiteralPath $e -Raw)
         return [pscustomobject]@{

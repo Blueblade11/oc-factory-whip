@@ -114,6 +114,7 @@ param(
     [string]$RotationStatePath = $null,
     [string]$HostProfilePath = $null,      # forwarded to the selector preview (host chains/tiers)
     [string]$SelectScript = $null,
+    [string]$RecordExhaustionScript = $null,  # T1200 (#1129): daily free-quota exhaustion recorder (same cooldown state)
     [switch]$ExcludeLocalModels,
     [switch]$SkipDetection,
     [switch]$NoNextSelection,
@@ -219,6 +220,7 @@ if ($explicitCooldownStatePath) {
     }
 }
 if (-not $SelectScript) { $SelectScript = Join-Path $PSScriptRoot 'worker-model-select.ps1' }
+if (-not $RecordExhaustionScript) { $RecordExhaustionScript = Join-Path $PSScriptRoot 'worker-model-record-exhaustion.ps1' }
 # Default registry path so the scheduled task (which passes no -RegistryDir)
 # still discovers the eligible+free tier for timeout monitoring. Tests pass an
 # explicit hermetic fixture directory.
@@ -266,6 +268,12 @@ if (Test-Path -LiteralPath $CooldownStatePath) {
                             retry_after_clamped = $clamped
                             weekly_cap_reset_at = $weeklyResetAtVal
                         }
+                        # T1200 (#1129): preserve quota-exhaustion metadata when
+                        # re-saving state so a quota entry is never downgraded to
+                        # a generic cooldown record.
+                        if ($p.Value.PSObject.Properties['quota_reset_at']) { $models[$name].quota_reset_at = $p.Value.quota_reset_at }
+                        if ($p.Value.PSObject.Properties['blocks_selection']) { $models[$name].blocks_selection = [bool]$p.Value.blocks_selection }
+                        if ($p.Value.PSObject.Properties['quota_used']) { $models[$name].quota_used = $p.Value.quota_used }
                     }
                 }
             }
@@ -634,6 +642,8 @@ function Get-MessageId {
 $sessionsScanned = 0
 $rateLimitsDetected = 0
 $weeklyCapsDetected = 0
+$quotaExhaustionsDetected = 0   # T1200 (#1129): daily free-quota exhaustion wording detected
+$quotaExhaustionEvents = New-Object System.Collections.Generic.List[object]
 $timeoutsDetected = 0
 $stalledSessions = New-Object System.Collections.Generic.List[object]
 $scannedIds = New-Object System.Collections.Generic.List[string]
@@ -856,7 +866,13 @@ if (-not $SkipDetection) {
             }
 
             if (-not $err) { continue }
-            if (-not $swapClass) { continue }
+            # T1200 (#1129): daily free-quota exhaustion wording is not a generic
+            # 429; detect it before the swap error-class filter and record it via
+            # the canonical helper (after this script's own state save so the two
+            # writes never clobber each other).
+            $errMsgText = [string]$err.message
+            $isDailyQuotaExhaustion = ($errMsgText -match '(?i)\bused\s+all\s+\d+\s+free(?:\s+\S+)?\s+requests?\s+for\s+today\b')
+            if (-not $swapClass -and -not $isDailyQuotaExhaustion) { continue }
 
             $evtUtc = ConvertFrom-EpochMs $atMs
             if (-not $evtUtc) {
@@ -873,6 +889,18 @@ if (-not $SkipDetection) {
             if (-not $mid -or -not $pid2) { $notes.Add("swap-eligible error message without model in $sid"); continue }
 
             $modelKey = "$pid2/$mid"
+            if ($isDailyQuotaExhaustion) {
+                $quotaExhaustionsDetected++
+                $quotaExhaustionEvents.Add([ordered]@{
+                    session = $sid
+                    model = $modelKey
+                    message_id = (Get-MessageId $msg)
+                    message = $errMsgText
+                    at = (Iso $evtUtc)
+                })
+                $notes.Add("daily free-quota exhaustion detected for ${modelKey} in ${sid}; recorded via worker-model-record-exhaustion (T1200/#1129)")
+                continue
+            }
             $rawRetryMs = 0.0
             if ($err.retryAfterMs) { $rawRetryMs = [double]$err.retryAfterMs }
             elseif ($msg.retry -and $msg.retry.retryAfterMs) { $rawRetryMs = [double]$msg.retry.retryAfterMs }
@@ -1029,6 +1057,7 @@ $stateObj = [ordered]@{
         sessions_scanned = $sessionsScanned
         rate_limits_detected = $rateLimitsDetected
         weekly_caps_detected = $weeklyCapsDetected
+        quota_exhaustions_detected = $quotaExhaustionsDetected
         weekly_cap_fallback_minutes = $WeeklyCapFallbackMinutes
         timeouts_detected = $timeoutsDetected
         stalled_sessions = $stalledSessions.ToArray()
@@ -1048,6 +1077,39 @@ try {
     Move-Item -LiteralPath $tmp -Destination $CooldownStatePath -Force
 } catch {
     $notes.Add("could not persist cooldown state: $($_.Exception.Message)")
+}
+
+# T1200 (#1129): record detected daily free-quota exhaustions in the SAME
+# cooldown state via the canonical helper (helper owns exit-code contract, the
+# state merge, and the atomic write; other models/top-level fields are kept).
+$quotaExhaustionRecords = @()
+foreach ($qe in $quotaExhaustionEvents) {
+    $recOk = $false
+    $recDetail = $null
+    if (Test-Path -LiteralPath $RecordExhaustionScript -PathType Leaf) {
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $recOut = & $RecordExhaustionScript -Text $qe.message -Model $qe.model -StatePath $CooldownStatePath 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { $recOk = $true }
+            else { $recDetail = "exit=$LASTEXITCODE $($recOut.Trim())" }
+        } catch {
+            $recDetail = $_.Exception.Message
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+    } else {
+        $recDetail = "recorder not found: $RecordExhaustionScript"
+    }
+    if (-not $recOk) { $notes.Add("quota exhaustion not recorded for $($qe.model): $recDetail") }
+    $quotaExhaustionRecords += [ordered]@{
+        session = $qe.session
+        model = $qe.model
+        message_id = $qe.message_id
+        at = $qe.at
+        recorded = $recOk
+        error = $recDetail
+    }
 }
 
 # --- next-priority preview (selector, read-only: no rotation advance, no probe) ---
@@ -1302,6 +1364,9 @@ $result = [ordered]@{
     scanned_sessions = @($scannedIds)
     rate_limits_detected = $rateLimitsDetected
     weekly_caps_detected = $weeklyCapsDetected
+    quota_exhaustions_detected = $quotaExhaustionsDetected
+    quota_exhaustion_events = $quotaExhaustionEvents.ToArray()
+    quota_exhaustion_records = @($quotaExhaustionRecords)
     weekly_cap_fallback_minutes = $WeeklyCapFallbackMinutes
     timeouts_detected = $timeoutsDetected
     stalled_sessions = $stalledSessions.ToArray()

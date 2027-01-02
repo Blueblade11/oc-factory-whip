@@ -45,6 +45,19 @@ foreach ($k in $samples.Keys) {
 }
 Assert-T511 'N4 ordinary prose is not blanket-protected' (-not (@($rx | Where-Object { $_.Regex.IsMatch('the quick brown fox jumps over a lazy dog') }).Count))
 
+# Coverage: hard invariants / human-auth / publish gate / stop-all / G7 must be protected (hard-rules).
+$covSamples = @(
+    'Hard invariant: never weaken active safety overlays',
+    'human-auth ledger single-use target-bound grant required',
+    'publish gate: owner approval before public publish',
+    'stop-all: interrupt EVERY child sessionID, re-read .harness/tasks.json',
+    'G7 path .github/** owner-reviewed before merge'
+)
+foreach ($s in $covSamples) {
+    $matched = @($rx | Where-Object { $_.Regex.IsMatch($s) } | ForEach-Object { $_.Id })
+    Assert-T511 "N11-coverage $s" ($matched -contains 'hard-rules') "matched=$($matched -join ',')"
+}
+
 # Wrapper passes protected lines through untouched even outside head/tail.
 $filler = 1..50 | ForEach-Object { "ordinary filler line $_" }
 $bigLines = @($filler[0..9]) + @($samples['acceptance-criteria'], $samples['issue-board-mapping'], $samples['hard-rules']) + @($filler[10..49])

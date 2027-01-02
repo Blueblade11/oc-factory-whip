@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Stop'
 $script:Pass = 0; $script:Fail = 0; $script:Failures = @()
 function Assert-True { param($name,$cond) if ($cond) { $script:Pass++; Write-Host "PASS  $name" } else { $script:Fail++; $script:Failures += $name; Write-Host "FAIL  $name" } }
 $tool = Join-Path $PSScriptRoot 'agent-budget.ps1'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 function New-TempState { $p = Join-Path $env:TEMP "ab-$([guid]::NewGuid()).json"; return $p }
 
 # Mock gate scripts (hermetic, no CIM). T446 / #540.
@@ -32,8 +34,7 @@ function Invoke-Budget {
     $hasGate = $false
     foreach ($a in $A) { if ($a -eq '-GateScriptPath') { $hasGate = $true; break } }
     if (-not $hasGate -and $GateScript) { $argList += @('-GateScriptPath', $GateScript) }
-    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $proc = Start-QuotedProcess -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $out = (Get-Content $o -Raw) -split "`r?`n"
     $err = (Get-Content $e -Raw)
     if ($err) { $out = $out + ($err -split "`r?`n") }
@@ -111,8 +112,7 @@ for ($i=0;$i -lt 4;$i++) {
     $o=[System.IO.Path]::GetTempFileName()
     $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$tool,'-Acquire','-Kind','top-level','-Owner',"o$i",'-TaskId',"T$i",'-StatePath',$sp,'-MaxTotal','2','-GateScriptPath',$script:MockGateGo)
-    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    $procs += Start-Process -FilePath $psExe -ArgumentList $argString -PassThru -NoNewWindow -RedirectStandardOutput $o
+    $procs += Start-QuotedProcess -FilePath $psExe -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $o
 }
 $procs | Wait-Process
 $ok = 0
@@ -175,8 +175,7 @@ function Invoke-DefaultStatus {
     $e = [System.IO.Path]::GetTempFileName()
     $psExe = 'pwsh'
     $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath,'-Status')
-    $argString = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    $proc = Start-Process -FilePath $psExe -ArgumentList $argString -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    $proc = Start-QuotedProcess -FilePath $psExe -ArgumentList $argList -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
     $statusPath = $null
     try { $statusPath = (Get-Content $o -Raw | ConvertFrom-Json).statePath } catch { }
     Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
@@ -284,7 +283,7 @@ Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $goGa
 $psExe = 'pwsh'
 $spEngine = Join-Path $root 'state.json'
 $o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
-$proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$proc = Start-QuotedProcess -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine','-TaskId','T-ENG','-StatePath',$spEngine) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
 $outE = (Get-Content $o -Raw) -split "`r?`n"
 $errE = Get-Content $e -Raw
 Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
@@ -302,7 +301,7 @@ exit 2
 Set-Content -LiteralPath (Join-Path $rootTools 'dispatch-gate.ps1') -Value $holdGate -Encoding UTF8
 $spEngine2 = Join-Path $root 'state2.json'
 $o=[System.IO.Path]::GetTempFileName(); $e=[System.IO.Path]::GetTempFileName()
-$proc2 = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine2','-TaskId','T-ENG2','-StatePath',$spEngine2) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+$proc2 = Start-QuotedProcess -FilePath $psExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $rootTools 'agent-budget.ps1'),'-Acquire','-Kind','top-level','-Owner','engine2','-TaskId','T-ENG2','-StatePath',$spEngine2) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
 $outH = ((Get-Content $o -Raw) + "`n" + (Get-Content $e -Raw))
 Remove-Item $o,$e -Force -ErrorAction SilentlyContinue
 $stateAfter = $null

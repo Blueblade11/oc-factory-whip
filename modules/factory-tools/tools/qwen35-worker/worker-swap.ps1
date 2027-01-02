@@ -53,6 +53,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'process-quoting.ps1')
 
 # resolve repo root (script is at tools/qwen35-worker/)
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -220,7 +222,7 @@ function Start-Worker {
         '--jinja'
     )
     Write-Output "Starting llama-server: $LlamaServerPath $($argList -join ' ')"
-    $proc = Start-Process -FilePath $LlamaServerPath -ArgumentList $argList -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -PassThru -WindowStyle Hidden
+    $proc = Start-QuotedProcess -FilePath $LlamaServerPath -ArgumentList $argList -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -PassThru -WindowStyle Hidden
     $proc.Id | Set-Content -Path $PidFile -Encoding ascii
     Write-Output "Started llama-server PID=$($proc.Id)"
     return $proc

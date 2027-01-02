@@ -18,7 +18,7 @@
     {
       "src": "agents/implementer.md",
       "dest": "agents/implementer.md",
-      "sha256": "C0E57C39CE5FEDF20850B0679472A3E4C161FDF11BC7C157D48FED25D7976397"
+      "sha256": "C42A062CF991D6C5F04EACEF3D3E3488167643AF1FAD3EDD7E2230D23FD32FF1"
     },
     {
       "src": "agents/orchestrator.md",
@@ -38,7 +38,7 @@
     {
       "src": "agents/verifier.md",
       "dest": "agents/verifier.md",
-      "sha256": "9E4227FB2F4DD441EDC7CD7B649FBA19C076B84296E5CC8F5C27DC476864FDCB"
+      "sha256": "341ECA24024269B1153DF2607797C5D0EE12B1234900104E46163546AD438887"
     }
   ]
 }

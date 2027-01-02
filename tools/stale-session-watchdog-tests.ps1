@@ -32,6 +32,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $watchdog = Join-Path $scriptDir 'stale-session-watchdog.ps1'
 $realSelector = Join-Path $scriptDir 'worker-model-select.ps1'
@@ -59,8 +61,7 @@ function Invoke-Watchdog {
     $outF = Join-Path $work "out-$n.txt"
     $errF = Join-Path $work "err-$n.txt"
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchdog) + $WatchArgs
-    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath $hostExe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath $hostExe -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     return [pscustomobject]@{
         Exit = $proc.ExitCode
         Out  = $(if (Test-Path $outF) { Get-Content $outF -Raw } else { '' })

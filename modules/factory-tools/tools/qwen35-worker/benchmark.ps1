@@ -41,6 +41,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'process-quoting.ps1')
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Resolve the install root: live install = the dir holding orchestration/;
 # module source checkout = <repo>/modules/factory-tools/tools/qwen35-worker -> <repo>.
@@ -116,7 +118,7 @@ function Start-WorkerProc {
     "" | Set-Content -Path $OutLog -Encoding ascii
     "" | Set-Content -Path $ErrLog -Encoding ascii
     $argList = @('-m',$GgufPath,'--ctx-size',$CtxSize,'--parallel',$Parallel,'--n-gpu-layers',$GpuLayers,'--host',$WorkerHost,'--port',$WorkerPort,'--jinja')
-    $proc = Start-Process -FilePath $LlamaServerPath -ArgumentList $argList -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -PassThru -WindowStyle Hidden
+    $proc = Start-QuotedProcess -FilePath $LlamaServerPath -ArgumentList $argList -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog -PassThru -WindowStyle Hidden
     $proc.Id | Set-Content -Path $PidFile -Encoding ascii
     return $proc
 }

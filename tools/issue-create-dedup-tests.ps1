@@ -23,6 +23,8 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
+# T1005/#973: shared Start-Process quoting helper (spaced-path safe).
+. (Join-Path $PSScriptRoot 'process-quoting.ps1')
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dedup = Join-Path $scriptDir 'issue-create-dedup.ps1'
@@ -97,8 +99,7 @@ function Invoke-Dedup {
     $outF = Join-Path $work "dedup-$n.out"
     $errF = Join-Path $work "dedup-$n.err"
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $dedup) + $DedupArgs
-    $argList = @($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } })
-    $proc = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $proc = Start-QuotedProcess -FilePath $exe -ArgumentList $all -NoNewWindow -PassThru -Wait -RedirectStandardOutput $outF -RedirectStandardError $errF
     $out = ''
     if (Test-Path -LiteralPath $outF) { $out += (Get-Content -LiteralPath $outF -Raw -ErrorAction SilentlyContinue) }
     if (Test-Path -LiteralPath $errF) { $out += (Get-Content -LiteralPath $errF -Raw -ErrorAction SilentlyContinue) }

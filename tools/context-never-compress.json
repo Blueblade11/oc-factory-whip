@@ -34,7 +34,7 @@
       "id": "hard-rules",
       "reason": "Hard invariants and safety rules must never be compressed.",
       "patterns": [
-        "(?i)\\b(hard invariant|hard rule|never |do not |must never|fail closed|off-limits|stop-all|G[1-8]\\b|owner directive|owner-approved)\\b",
+        "(?i)\\b(hard invariant|hard rule|never |do not |must never|fail closed|off-limits|stop-all|G[1-8]\\b|owner directive|owner-approved|human-auth|publish gate|publish|G7)\\b",
         "(?i)^\\s*\\d+\\.\\s+\\*\\*(never|do not|fail closed|hard)"
       ]
     },
