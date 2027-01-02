@@ -158,7 +158,7 @@ function Save-LedgerModel {
 }
 
 function Get-NowIso {
-    return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    return [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')   # T1158: tz-immune UTC
 }
 
 function New-EntryId {

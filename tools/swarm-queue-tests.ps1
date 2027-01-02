@@ -141,8 +141,11 @@ $budgetExpired = Join-Path $work 'budget-expired.json'
 $budgetCorrupt = Join-Path $work 'budget-corrupt.json'
 $nowFixed = '2026-12-31T12:05:00.0000000Z'
 
-Write-Fixture $ownerOk ([ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:00:00.0000000Z' })
-Write-Fixture $ownerOther ([ordered]@{ sessionID = 'sess-other'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:00:00.0000000Z' })
+# T1208 (#1208): engine idle-TTL default is 3 min; the fixed clock is 12:05, so
+# "live" fixtures must sit within 3 min of it (12:03 = 2 min idle), while the
+# stale fixture (11:00 = 65 min idle) stays stale under any TTL.
+Write-Fixture $ownerOk ([ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:03:00.0000000Z' })
+Write-Fixture $ownerOther ([ordered]@{ sessionID = 'sess-other'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T12:00:00.0000000Z'; heartbeatAt = '2026-12-31T12:03:00.0000000Z' })
 Write-Fixture $ownerStale ([ordered]@{ sessionID = 'sess-owner'; host = 'test-host'; pid = 0; acquiredAt = '2026-12-31T11:00:00.0000000Z'; heartbeatAt = '2026-12-31T11:00:00.0000000Z' })
 Write-Fixture $ownerCorrupt '{not-json'
 Write-Fixture $budgetOne ([ordered]@{ version = 1; maxTotal = 3; maxChildrenPerParent = 2; slots = @([ordered]@{ slot = 'slot-1'; lease_expires_at = '2026-12-31T12:30:00.0000000Z' }) })

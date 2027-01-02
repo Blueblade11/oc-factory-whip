@@ -154,7 +154,7 @@ function Get-G7Approval {
             try { $exp = [DateTime]::Parse([string]$rec.expiresAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() }
             catch { $exp = $null }
         }
-        if ($null -eq $exp -or $exp -lt (Get-Date).ToUniversalTime()) {
+        if ($null -eq $exp -or $exp -lt [DateTime]::UtcNow) {   # T1158: tz-immune UTC comparison
             $res.Detail = "approval ref '$Ref' has expired or has no valid expiry (fail closed)"
             return $res
         }

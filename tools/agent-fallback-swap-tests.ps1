@@ -85,6 +85,28 @@ try {
     try { $o9 = & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" claim -Project $p9 -Id T999 -Agent implementer 2>&1 | Out-String }
     catch { $o9 = $_.Exception.Message }
     Assert 'S9 harness claim refuses duplicate session' ($o9 -match 'D-224 refusal' -and $o9 -match 'ses_active') $o9
+
+    # S10: explicit -Model override on swap skips chain walk (no silent route to quota-exhausted candidate)
+    $p10 = Join-Path $work 'proj-override'
+    New-Item -ItemType Directory -Path $p10 -Force | Out-Null
+    & $exe -NoProfile -ExecutionPolicy Bypass -File "$scriptDir\..\modules\factory-core\engine\harness.ps1" init -Project $p10 | Out-Null
+    $led10 = Join-Path $p10 '.harness\agent-fallback-ledger.json'
+    Invoke-Swap @{ Action='record'; TaskId='T010'; SessionId='ses_ovr'; Model='basalt/qwen4-local#low'; FallbackChain=@('basalt/qwen4-local#low','commandcode/stealth/glyph-cluster:free'); LedgerPath=$led10; Now='2026-12-31T00:00:00Z' } | Out-Null
+    $o10 = Invoke-Swap @{ Action='swap'; TaskId='T010'; Model='vercel/deepseek/deepseek-v4.1-flash-1214#none'; Agent='implementer'; Reason='owner cutover'; LedgerPath=$led10; Now='2026-12-31T00:01:00Z' }
+    $j10 = Get-Content $led10 -Raw | ConvertFrom-Json
+    Assert 'S10 swap -Model override wins over chain' ($j10.entries.T010.nextModel -eq 'vercel/deepseek/deepseek-v4.1-flash-1214#none' -and $o10 -match "sessionID='ses_ovr'" -and $o10 -match "agent='implementer'") $o10
+
+    # S11: -SessionId mismatch refused; force-swap requires -Model and -Reason
+    $o11a = ''
+    try { $o11a = Invoke-Swap @{ Action='force-swap'; TaskId='T010'; SessionId='ses_wrong'; Model='vercel/deepseek/deepseek-v4.1-flash-1214'; Reason='cutover'; LedgerPath=$led10; Now='2026-12-31T00:02:00Z' } 2>&1 | Out-String } catch { $o11a = $_.Exception.Message }
+    Assert 'S11a session mismatch refused' ($o11a -match 'D-224 refusal' -and $o11a -match 'ses_ovr') $o11a
+    $o11b = ''
+    try { $o11b = Invoke-Swap @{ Action='force-swap'; TaskId='T010'; LedgerPath=$led10; Now='2026-12-31T00:03:00Z' } 2>&1 | Out-String } catch { $o11b = $_.Exception.Message }
+    Assert 'S11b force-swap without -Model refused' ($o11b -match 'force-swap requires -Model') $o11b
+    $o12 = Invoke-Swap @{ Action='force-swap'; TaskId='T010'; SessionId='ses_ovr'; Model='vercel/deepseek/deepseek-v4.1-flash-1214#none'; Agent='verifier'; Reason='owner-directed cutover'; LedgerPath=$led10; Now='2026-12-31T00:04:00Z' }
+    $j12 = Get-Content $led10 -Raw | ConvertFrom-Json
+    $lastAction = [string]@($j12.entries.T010.swaps)[-1].action
+    Assert 'S12 force-swap records exact model + emits full resume line' ($j12.entries.T010.nextModel -eq 'vercel/deepseek/deepseek-v4.1-flash-1214#none' -and $o12 -match 'tools.opencode.session.interrupt' -and $o12 -match "agent='verifier'" -and $lastAction -eq 'force-swap') $o12
 }
 finally { $env:OPENCODE_SESSION_ID = $prevOpenCodeSessionId; Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output ''

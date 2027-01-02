@@ -90,10 +90,19 @@ $forbidden = @(
     '\{\{INFERENCE_BASE_URL\}\}',
     '\{\{API_KEY_FILE\}\}'
 )
+# Owner-pinned vendored opencode-d224-autoswap plugin URL (T1090 / #1066): the
+# only allowed host-path token in the shipped template. Strip only this exact
+# string before scanning; any other C:/Users/ path still fails.
+$allowedVendoredPluginUrl = 'file:///C:/Users/Blu/.config/opencode/orchestration/vendor/opencode-d224-autoswap'
+function Remove-AllowedVendoredPluginUrl {
+    param([string]$Text)
+    return [regex]::Replace($Text, [regex]::Escape($allowedVendoredPluginUrl), '')
+}
 function Test-ForbiddenText {
     param([string]$Text)
+    $scan = Remove-AllowedVendoredPluginUrl $Text
     foreach ($pat in $forbidden) {
-        if ($Text -match $pat) { return $pat }
+        if ($scan -match $pat) { return $pat }
     }
     return ''
 }

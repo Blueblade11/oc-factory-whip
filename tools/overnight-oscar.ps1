@@ -37,12 +37,24 @@ param(
     [string]$StatePath = '',
     [string]$HealthUrl = 'http://127.0.0.1:8090/v1/models',
     [string]$TurboScriptPath = '',
+    [string]$CooldownRegistryPath = '',
     [switch]$SkipHealthCheck
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfigPath) { $ConfigPath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json' }
 if (-not $StatePath) { $StatePath = Join-Path $env:USERPROFILE '.local\state\opencode\overnight-oscar.json' }
 if (-not $TurboScriptPath) { $TurboScriptPath = Join-Path $PSScriptRoot 'dispatch-turbo.ps1' }
+
+# --- cooldown gate (T1147 / #1274) ------------------------------------------
+# Dot-source the shared cooldown helper; a missing helper fails closed on the
+# -Enable write path (the writer cannot prove its target is cooldown-safe).
+$script:CooldownGateLoadError = ''
+try {
+    $cooldownHelperPath = Join-Path $PSScriptRoot '..\modules\factory-tools\tools\model-pin-cooldown.ps1'
+    if (-not (Test-Path -LiteralPath $cooldownHelperPath -PathType Leaf)) { throw "cooldown helper not found: $cooldownHelperPath" }
+    . $cooldownHelperPath
+}
+catch { $script:CooldownGateLoadError = $_.Exception.Message }
 
 function Read-JsonStrict {
     param([string]$Path)
@@ -111,10 +123,19 @@ if ($Enable) {
     if (-not $declared) {
         throw "target model '$Model' is not declared in opencode.json provider catalog; refusing switch"
     }
+    # Cooldown gate (T1147 / #1274): never switch Oscar onto a cooling/exhausted
+    # model. Skip = warn + exit 0 (deliberate no-op; config and state untouched).
+    if ($script:CooldownGateLoadError) { throw "cooldown gate unavailable: $($script:CooldownGateLoadError)" }
+    $enableGate = Invoke-PinCooldownGate -Model $Model -RegistryPath $CooldownRegistryPath -ToolName 'overnight-oscar'
+    if ($enableGate.Action -eq 'refuse') { throw $enableGate.Message }
+    if ($enableGate.Action -eq 'skip') {
+        Write-Warning "[overnight-oscar] WARN: $($enableGate.Message)"
+        exit 0
+    }
     # Backup-first before any mutation.
     $backupDir = Join-Path (Split-Path -Parent $ConfigPath) 'backups\overnight-oscar'
     if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
-    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
+    $stamp = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('yyyyMMdd-HHmmss')   # T1158: tz-immune UTC
     $backupPath = Join-Path $backupDir "opencode.json.$stamp.bak"
     Copy-Item -LiteralPath $ConfigPath -Destination $backupPath -Force
 
@@ -128,7 +149,7 @@ if ($Enable) {
         target_model                    = $Model
         previous_model                  = $prevTop
         previous_orchestrator_model     = $prevOrch
-        enabled_at                      = (Get-Date).ToUniversalTime().ToString('o')
+        enabled_at                      = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o')
         backup_path                     = $backupPath
     }
     Write-JsonAtomic -Path $StatePath -JsonText ($st | ConvertTo-Json -Depth 6)
@@ -145,10 +166,23 @@ if ($Restore) {
         Write-Output '[overnight-oscar] not active; no change'
         exit 0
     }
+    # Restore returns the PRE-takeover pins, so it proceeds even when those
+    # models are cooling (T1147/#1274 exemption): skipping it would strand the
+    # config in overnight mode. The dispatch-time pin guard fail-closes on
+    # cooled pins, so the 429-loop cannot recur via a restore; warn loudly.
+    if (-not $script:CooldownGateLoadError) {
+        foreach ($restoreModel in @([string]$state.previous_model, [string]$state.previous_orchestrator_model)) {
+            if ([string]::IsNullOrWhiteSpace($restoreModel)) { continue }
+            $restoreGate = Invoke-PinCooldownGate -Model $restoreModel -RegistryPath $CooldownRegistryPath -ToolName 'overnight-oscar'
+            if ($restoreGate.Action -eq 'skip') {
+                Write-Warning "[overnight-oscar] WARN: restore target is cooling/exhausted - restoring anyway to leave the pre-takeover state; the dispatch pin guard blocks cooled pins: $($restoreGate.Message)"
+            }
+        }
+    }
     $cfg.model = [string]$state.previous_model
     $cfg.agents.orchestrator.model = [string]$state.previous_orchestrator_model
     Write-JsonAtomic -Path $ConfigPath -JsonText ($cfg | ConvertTo-Json -Depth 40)
-    $st = [ordered]@{ active = $false; target_model = $null; previous_model = $state.previous_model; previous_orchestrator_model = $state.previous_orchestrator_model; restored_at = (Get-Date).ToUniversalTime().ToString('o') }
+    $st = [ordered]@{ active = $false; target_model = $null; previous_model = $state.previous_model; previous_orchestrator_model = $state.previous_orchestrator_model; restored_at = [DateTimeOffset]::UtcNow.UtcDateTime.ToString('o') }
     Write-JsonAtomic -Path $StatePath -JsonText ($st | ConvertTo-Json -Depth 6)
     if (Test-Path -LiteralPath $TurboScriptPath) { & $TurboScriptPath -Disable | Out-Null }
     Write-Output "[overnight-oscar] RESTORED top='$($cfg.model)' orchestrator='$($cfg.agents.orchestrator.model)'"

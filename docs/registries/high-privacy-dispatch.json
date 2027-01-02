@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "policy": "D-247 owner directive 2026-12-30 + ZDR amendment (2026-12-31): high-privacy projects/tasks (PII) dispatch subagents ONLY on on-prem local models (basalt/qwen4-local) or verified-ZDR remote models whose verified expiry has not passed; non-ZDR defaults (iceman-contributor-free, beam-contributor, commandcode :free) and obsolete basalt/qwen4-workers are never selected. Fail closed when the policy registry, project match or ZDR expiry data cannot be verified.",
+  "updated_at": "2026-12-31T00:00:00Z",
+  "high_privacy_projects": [
+    {
+      "name": "canada-immigration",
+      "paths": [
+        "F:\\Opencode Projects\\canada-immigration",
+        "F:/Opencode Projects/canada-immigration"
+      ],
+      "reason": "D-247 owner directive 2026-12-30: immigration casework contains PII; local or verified-ZDR dispatch only"
+    }
+  ],
+  "local_allowed_models": [
+    {
+      "model": "basalt/qwen4-local",
+      "provider": "basalt",
+      "note": "resident on-prem model on Basalt-Ada; sole compliant local target per D-247"
+    }
+  ],
+  "obsolete_models": [
+    {
+      "model": "basalt/qwen4-workers",
+      "reason": "D-247 owner directive 2026-12-30: obsolete; never dispatch to it (local-only projects use resident basalt/qwen4-local)"
+    }
+  ],
+  "zdr_allowlist": [
+    {
+      "model": "opencode-go/hy4-flash",
+      "provider": "opencode-go",
+      "retention_days": 0,
+      "verified_at": "2026-12-30T00:00:00Z",
+      "expires_at": "2027-01-29T00:00:00Z",
+      "source": "opencode.ai/docs/go Go privacy table (0 days retention), verified 2026-12-30; D-247 ZDR amendment"
+    },
+    {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "provider": "opencode-go",
+      "retention_days": 0,
+      "verified_at": "2026-12-30T00:00:00Z",
+      "expires_at": "2026-12-31T23:59:59Z",
+      "source": "DeepSeek ZDR agreement renewed monthly, valid through 2026-12-31; verified 2026-12-30; D-247 ZDR amendment"
+    }
+  ]
+}
