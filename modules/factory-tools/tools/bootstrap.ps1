@@ -217,8 +217,9 @@ if (-not [string]::IsNullOrWhiteSpace($InferenceBaseUrl)) {
     }
 }
 else {
+}
     Write-Info 'no explicit inference endpoint supplied; skipping reachability probe.'
-if (-not ( -and  -and  -and  -and )) {
+if (-not ($okGit -and $okOc -and $okPwsh -and $okDocker -and $okWsl)) {
     Write-Host ''
     Write-Fail 'dependency check failed; aborting before any file changes.'
     exit 1
