@@ -1,9 +1,9 @@
 {
-  "capturedAt": "2026-12-18T15:34:29Z",
+  "capturedAt": "2026-12-31T23:03:59Z",
   "hashAlgorithm": "SHA-256 over UTF-8 (no BOM) text with LF line endings",
   "profile": {
     "file": "config/profiles/legacy-basalt.json",
-    "sha256": "0EF2EE1EB5EDDCE30E4A95416EDED1F24BCD7D364B9E0B6258173E58D2E25227"
+    "sha256": "5ECCF3FEE9C26404AC491A73C468E80B1A46A7D730B01647E929880F865AF1B5"
   },
   "redactionRules": [
     {

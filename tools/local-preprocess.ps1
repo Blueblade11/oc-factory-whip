@@ -55,6 +55,11 @@ param(
     # T513 baseline/methodology). Only invoke when estimated prompt bytes exceed this.
     [int]$MinPromptBytes = 20000,
 
+    # T580 (#764): hard fail-closed input cap (bytes, LF-normalized). Inputs above
+    # the cap are rejected (exit 2) instead of being processed unbounded; callers
+    # should bound oversized output with tools/tool-output-artifact.ps1 first.
+    [int]$MaxInputBytes = 1048576,
+
     # Budget gates.
     [int]$MaxTokens = 1024,
     [int]$MaxCallsPerTask = 3,
@@ -212,7 +217,8 @@ end {
         $dir = Split-Path -Parent $Path
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         $obj = [ordered]@{ calls = $Calls; tokens = $Tokens; updatedAt = (Get-Date).ToUniversalTime().ToString('o') }
-        $tmp = "$Path.tmp.$PID"
+        # T580 (#764): PID + unique token so same-process concurrent writes cannot collide.
+        $tmp = "$Path.tmp.$PID.$([Guid]::NewGuid().ToString('N'))"
         [System.IO.File]::WriteAllText($tmp, (($obj | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
         Move-Item -LiteralPath $tmp -Destination $Path -Force
     }
@@ -323,6 +329,8 @@ end {
     $patterns = @(Load-NeverCompress $NeverCompressPath)
     $normalized = $payload -replace "`r`n", "`n"
     $sourceBytes = $Utf8NoBom.GetByteCount($normalized)
+    # T580 (#764): fail closed on oversized input (never process/summarize unbounded text).
+    if ($MaxInputBytes -gt 0 -and $sourceBytes -gt $MaxInputBytes) { [Console]::Error.WriteLine("input too large: $sourceBytes bytes exceeds -MaxInputBytes $MaxInputBytes; bound it with tools/tool-output-artifact.ps1"); exit 2 }
     $sourceHash = Get-Sha256Hex $normalized
     $sourceRef = if ($InFile) { Get-Rel $InFile $ProjectFull } else { '(inline)' }
     $sourceLines = @($normalized -split "`n")
@@ -421,7 +429,7 @@ end {
         }
         return @($out)
     }
-    function ConvertTo-NormalizedExtract([object]$Parsed, [string]$SourceRef, [string]$SourceHash, [object[]]$Patterns) {
+    function ConvertTo-NormalizedExtract([object]$Parsed, [string]$SourceRef, [string]$SourceHash) {
         # Require the documented keys (arrays). Fail closed if missing/wrong shape.
         $required = @('acceptance_criteria','hard_rules','issue_board_mapping','constraints')
         foreach ($k in $required) {
@@ -433,6 +441,9 @@ end {
         $hard = @(Normalize-ConstraintEntries -Value $Parsed.hard_rules -SourceRef $SourceRef -SourceHash $SourceHash -Category 'hard-rules')
         $issues = @(Normalize-ConstraintEntries -Value $Parsed.issue_board_mapping -SourceRef $SourceRef -SourceHash $SourceHash -Category 'issue-board-mapping')
         $constraints = @(Normalize-ConstraintEntries -Value $Parsed.constraints -SourceRef $SourceRef -SourceHash $SourceHash -Category 'constraint')
+        # T580 (#764): schema-valid but all-empty extraction carries no value - fail
+        # closed so a vacuous model response falls back to deterministic extraction.
+        if (($accept.Count + $hard.Count + $issues.Count + $constraints.Count) -eq 0) { return $null }
         return [ordered]@{
             schema              = 't512.constraints.v1'
             operation           = 'extract-constraints'
@@ -564,7 +575,7 @@ end {
                 $protectedVerbatim = @($protectedSource | ForEach-Object { [ordered]@{ category = $_.Category; text = $_.Line; source = $sourceRef; sha256 = $sourceHash } })
                 $normalizedResult = $null
                 switch ($Operation) {
-                    'extract-constraints' { $normalizedResult = ConvertTo-NormalizedExtract -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -Patterns $patterns }
+                    'extract-constraints' { $normalizedResult = ConvertTo-NormalizedExtract -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash }
                     'classify'            { $normalizedResult = ConvertTo-NormalizedClassify -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -SourceText $normalized -Patterns $patterns }
                     default               { $normalizedResult = ConvertTo-NormalizedSummary -Parsed $parsed -SourceRef $sourceRef -SourceHash $sourceHash -SourceText $normalized -FallbackText $fallbackText }
                 }

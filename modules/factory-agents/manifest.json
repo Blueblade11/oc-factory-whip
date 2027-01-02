@@ -31,6 +31,11 @@
       "sha256": "348B601502DD48BA400069A921F4845712522BAA53832F9E8735C666DF1908C9"
     },
     {
+      "src": "agents/supervisor.md",
+      "dest": "agents/supervisor.md",
+      "sha256": "9594ED0F6DE426713F1B09040EAB0CA873387F049F423167E6634AA93CBE6CDA"
+    },
+    {
       "src": "agents/verifier.md",
       "dest": "agents/verifier.md",
       "sha256": "9E4227FB2F4DD441EDC7CD7B649FBA19C076B84296E5CC8F5C27DC476864FDCB"

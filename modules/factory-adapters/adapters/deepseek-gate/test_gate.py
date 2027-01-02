@@ -389,9 +389,34 @@ class TestConfigValidation(unittest.TestCase):
                          {"days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
                           "startUtc": "01:00", "endUtc": "04:00"})
 
+    def test_shipped_default_config_loads(self):
+        # Regression (#1003): shipped gate-config.json carries the additive
+        # exemptProviders key; the Python proxy must start with it.
+        config = gate.load_config(DEFAULT_CONFIG)
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.exempt_providers, ("vercel",))
+
+    def test_exempt_providers_optional_loads(self):
+        cfg = default_test_config(exemptProviders=["Vercel", "custom"])
+        config = self.load(cfg)
+        self.assertEqual(config.exempt_providers, ("vercel", "custom"))
+        self.assertEqual(self.load(default_test_config()).exempt_providers, ())
+
+    def test_exempt_providers_malformed_refused(self):
+        for bad in ("vercel", [""], ["vercel", "VERCEL"], [42]):
+            with self.subTest(bad=bad):
+                cfg = default_test_config(exemptProviders=bad)
+                with self.assertRaises(gate.GateConfigError):
+                    self.load(cfg)
+
     def test_unknown_key_refused(self):
         cfg = default_test_config()
         cfg["surprise"] = True
+        with self.assertRaises(gate.GateConfigError) as ctx:
+            self.load(cfg)
+        self.assertIn("unknown key", str(ctx.exception))
+        cfg = default_test_config(exemptProviders=["vercel"])
+        cfg["another_surprise"] = True
         with self.assertRaises(gate.GateConfigError) as ctx:
             self.load(cfg)
         self.assertIn("unknown key", str(ctx.exception))

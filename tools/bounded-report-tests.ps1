@@ -120,4 +120,32 @@ $tasksD = [System.IO.File]::ReadAllText((Join-Path $hDir 'TASKS.md'), [System.Te
 $stateD = [System.IO.File]::ReadAllText((Join-Path $hDir 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
 Assert-T511 'R25 module colon-form caps reach engine' ($rd.Exit -eq 0 -and -not $tasksD.Contains('## T023 ') -and $stateD.Contains('25 older completed milestones omitted')) $rd.Out
 
+# 8. T580 (#764): standalone Invoke-T511BoundedReport aligns the omission pointer
+# with the kept window (derive the function from the module AST + archive stubs so
+# the engine CLI never runs; board completed count 5 != live milestone lines 8).
+$bTmp = New-T511TempDir 't580-bounded'
+$bH = Join-Path $bTmp '.harness'
+New-Item -ItemType Directory -Force -Path $bH | Out-Null
+$bBoard = @{ tasks = @(1..5 | ForEach-Object { [ordered]@{ id = ('T{0:D3}' -f $_); status = 'Completed'; title = "Done $_" } }) } | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText((Join-Path $bH 'tasks.json'), $bBoard, $utf8)
+$bLines = @('# Project State - t580', '', '## Completed milestones', '')
+for ($i = 1; $i -le 8; $i++) { $bLines += ('- **T{0:D3}** Done {1}' -f $i, $i) }
+[System.IO.File]::WriteAllText((Join-Path $bH 'PROJECT_STATE.md'), (($bLines -join "`n") + "`n"), $utf8)
+$bAst = [System.Management.Automation.Language.Parser]::ParseFile($module, [ref]$null, [ref]$null)
+$bFn = $bAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-T511BoundedReport' }, $true)
+Invoke-Expression $bFn.Extent.Text
+function Read-ArchiveIndex { param([string]$HarnessDir) return @{} }
+function Write-ArchiveIndex { param([string]$HarnessDir, [hashtable]$Index) }
+function Invoke-ArchiveRotation { param([string]$HarnessDir, [string]$BaseName, [string[]]$Blocks, [hashtable]$Index) return $false }
+$bulk = Get-Command Invoke-T511BoundedReport -CommandType Function -ErrorAction SilentlyContinue
+Assert-T511 'T580a standalone bounded report function extracted from module' ($null -ne $bulk)
+Invoke-T511BoundedReport -ProjectPath $bTmp -KeepCompleted 20 -KeepMilestones 3
+$bState1 = [System.IO.File]::ReadAllText((Join-Path $bH 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+$bKept1 = @($bState1 -split "`n" | Where-Object { $_ -match '^- \*\*T\d+\*\*' }).Count
+Assert-T511 'T580b omission pointer aligns with kept window (5 omitted of 8, 3 kept)' ($bState1.Contains('> 5 older completed milestones omitted (of 8);') -and $bKept1 -eq 3) ("kept=$bKept1 state=$bState1")
+Invoke-T511BoundedReport -ProjectPath $bTmp -KeepCompleted 20 -KeepMilestones 3
+$bState2 = [System.IO.File]::ReadAllText((Join-Path $bH 'PROJECT_STATE.md'), [System.Text.Encoding]::UTF8)
+Assert-T511 'T580c repeat standalone bounded pass is byte-stable' ($bState1 -eq $bState2) $bState2
+Remove-Item -LiteralPath $bTmp -Recurse -Force -ErrorAction SilentlyContinue
+
 Finish-T511Suite

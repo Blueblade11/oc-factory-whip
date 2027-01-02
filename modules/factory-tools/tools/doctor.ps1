@@ -232,7 +232,7 @@ else {
 # --- 3. Agent files -------------------------------------------------------------
 
 Write-Info '=== agent files ==='
-$requiredAgents = @('orchestrator', 'implementer', 'verifier', 'documenter')
+$requiredAgents = @('orchestrator', 'implementer', 'verifier', 'documenter', 'supervisor')
 foreach ($a in $requiredAgents) {
     $f = Join-Path (Join-Path $LiveDir 'agents') "$a.md"
     if (Test-Path -LiteralPath $f) { Write-Ok "agents/$a.md" }
