@@ -14,6 +14,11 @@
       -DryRun  : emits the exact Code Mode tools.automation.create payloads
                  for the operator to run in that machine's OpenCode session,
                  plus the planned Unregister-ScheduledTask commands. No writes.
+                 Only portable shell entries are rendered (relative .ps1
+                 launcher); absolute-path shells, prompt/no-shell crons and
+                 non-.ps1 launchers (e.g. python ...) are excluded from the
+                 snippet and printed as "# skipped: <name> - <reason>" lines
+                 (T1162 / #1304).
       -Apply   : requires -CronInventory <path> (JSON exported from
                  tools.automation.list on that machine). Confirms every
                  replacement cron exists and is active BEFORE unregistering
@@ -142,23 +147,46 @@ if ($Apply) {
     }
 }
 
-# Build Code Mode creation payloads for all registry crons (root-rebased)
+# Build Code Mode creation payloads for the registry crons (root-rebased).
+# Only portable entries are rendered; everything else would produce a malformed
+# payload (empty script / dangling args), so it is skipped with a named reason:
+#   - prompt crons / entries without a shell command (action:prompt, shell:null)
+#   - absolute-path shells (drive-letter / UNC / rooted): not portable across machines
+#   - launchers that are not a relative .ps1 script (e.g. python ...): the snippet
+#     renders every entry as `pwsh -NoProfile -File "$root\<script>"`
 $codeLines = [System.Collections.Generic.List[string]]::new()
 $codeLines.Add('const root = ' + ($Root | ConvertTo-Json -Compress) + ';')
 $codeLines.Add('const specs = [')
 $specEntries = [System.Collections.Generic.List[string]]::new()
+$snippetSkipped = [System.Collections.Generic.List[string]]::new()
 foreach ($c in $reg.crons) {
+    $name = [string]$c.name
+    $action = if ($c.PSObject.Properties['action']) { [string]$c.action } else { '' }
     $shell = [string]$c.shell
+    if ([string]::IsNullOrWhiteSpace($shell) -or $action -eq 'prompt') {
+        $snippetSkipped.Add("$name - prompt/no-shell cron (shell payload would be empty); create it manually as a prompt cron")
+        continue
+    }
     $parts = $shell -split '\s+', 2
-    $relPath = ($parts[0] -replace '/', '\')
+    $launcher = $parts[0]
+    if (($launcher -match '^[A-Za-z]:[\\/]') -or ($launcher -match '^[\\/]')) {
+        $snippetSkipped.Add("$name - not portable (absolute shell path: $launcher)")
+        continue
+    }
+    if ($launcher -notmatch '(?i)\.ps1$') {
+        $snippetSkipped.Add("$name - not portable (shell launcher is not a relative .ps1 script: '$launcher')")
+        continue
+    }
+    $relPath = ($launcher -replace '/', '\')
     $extraArgs = if ($parts.Count -gt 1) { ' ' + $parts[1].Trim() } else { '' }
     $code = "pwsh -NoProfile -File `"`$root\\$relPath`"$extraArgs"
-    $specEntries.Add('  { name: ' + ($c.name | ConvertTo-Json -Compress) + ', cron: ' + ($c.cron | ConvertTo-Json -Compress) + ', command: ' + ($code.Replace('$root', '${root}') | ConvertTo-Json -Compress) + ' }')
+    $specEntries.Add('  { name: ' + ($name | ConvertTo-Json -Compress) + ', cron: ' + ($c.cron | ConvertTo-Json -Compress) + ', command: ' + ($code.Replace('$root', '${root}') | ConvertTo-Json -Compress) + ' }')
 }
 $codeLines.Add(($specEntries -join ",`n"))
 $codeLines.Add('];')
 $codeLines.Add('for (const s of specs) { await tools.automation.create({ name: s.name, trigger: { type: "cron", cron: s.cron, tz: "UTC" }, action: { type: "shell", command: s.command }, timeout: "5 minutes" }); }')
 $createSnippet = $codeLines -join "`n"
+$result['snippetSkipped'] = @($snippetSkipped.ToArray())
 
 foreach ($name in $matched) {
     $c = $map[$name]
@@ -178,6 +206,9 @@ foreach ($name in $missing) { $result.skipped += "legacy task '$name' not regist
 $result | ConvertTo-Json -Depth 8
 if ($DryRun) {
     Write-Output "`n# Code Mode script to run in this machine's OpenCode session (creates/reconciles crons):"
+    foreach ($s in @($snippetSkipped)) {
+        Write-Output ("# skipped: {0}" -f $s)
+    }
     Write-Output $createSnippet
 }
 if ($result.errors.Count -gt 0) { exit 1 }
