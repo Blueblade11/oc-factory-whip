@@ -1,13 +1,17 @@
 ﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
-    Hermetic tests for T500/#645 owner-lease + dispatch-gate OWNER-CONFLICT.
+    Hermetic tests for T500/#645 + T1376/#1376 owner presence + dispatch-gate overlap.
 .DESCRIPTION
-    Covers: second-session claim refusal, stale-owner expiry/takeover, owner
-    release, OWNER-CONFLICT gate verdict including exempt path, NO-OWNER gate
-    verdict for a missing/stale lease (T569/#748 default-on lease), engine
-    auto-acquire/heartbeat from the env session identity, and zero state
-    mutation on refusal. PS7-only.
+    T1376 (#1376) task-scoped concurrency model: owner.json is a multi-session
+    PRESENCE registry (liveness only, never a whole-board exclusion). Covers:
+    cross-session concurrent claims of non-conflicting Ready tasks, per-task
+    in-flight claim refusal + file-overlap refusal, owner command lifecycle,
+    stale presence expiry/pruning + takeover refusal while live, dispatch-gate
+    GO when presence is absent/stale/different and HOLD (exit 2, OVERLAP) only
+    on a genuine in-flight file overlap (including the exempt path), engine
+    presence registration/heartbeat from the env session identity, and
+    fail-closed refusal when no session identity resolves. PS7-only.
 #>
 [CmdletBinding()]
 param()
@@ -99,34 +103,48 @@ try {
     $rel2 = Invoke-Harness -HarnessArgs @('owner','-Project',$p,'-Action','release','-SessionID','ses-A')
     Assert 'A8 release is idempotent when no owner' ($rel2.Text -match 'idempotent')
 
-    Write-Host 'B. second-session claim refusal + zero state mutation'
-    $p = New-TestProject 'claimrefuse'
+    Write-Host 'B. concurrent cross-session claims + per-task in-flight refusal (T1376)'
+    $p = New-TestProject 'claimconcurrent'
     Invoke-Harness -HarnessArgs @('owner','-Project',$p,'-Action','acquire','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
     Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Task one','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','a.txt','-Verify','1,6','-Id','T001','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
-    $before = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
-    $claim = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T001','-Agent','worker-a','-SessionID','ses-other','-OwnerHost','host-b') -AllowFail
-    Assert 'B1 different live session claim refused' ($claim.Exit -ne 0 -and $claim.Text -match 'OWNER-CONFLICT' -and $claim.Text -match 'ses-owner')
-    $after = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
-    Assert 'B2 tasks.json unchanged on refusal' ($before -eq $after)
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Task two','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','b.txt','-Verify','1,6','-Id','T002','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
+    $claimA = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T001','-Agent','worker-a','-SessionID','ses-owner','-OwnerHost','host-a')
+    Assert 'B1 ses-owner claims T001' ($claimA.Text -match 'T001 -> Assigned')
+    $claimB = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T002','-Agent','worker-b','-SessionID','ses-other','-OwnerHost','host-b')
+    Assert 'B2 ses-other concurrently claims non-conflicting T002 (different live session)' ($claimB.Text -match 'T002 -> Assigned')
     $state = Read-Tasks $p
-    $t = Get-Task $state 'T001'
-    Assert 'B3 task still Ready / unclaimed' ($t.status -eq 'Ready' -and $null -eq $t.assignedAgent)
+    $tB1 = Get-Task $state 'T001'; $tB2 = Get-Task $state 'T002'
+    Assert 'B3 both tasks in-flight under their claiming sessions' ($tB1.status -eq 'Assigned' -and $tB1.sessionID -eq 'ses-owner' -and $tB1.host -eq 'host-a' -and $tB2.status -eq 'Assigned' -and $tB2.sessionID -eq 'ses-other' -and $tB2.host -eq 'host-b')
+    $ownB = Read-Owner $p
+    Assert 'B4 owner.json v2 presence lists both live sessions (mirror = latest)' ($ownB.version -eq 2 -and $null -ne $ownB.sessions.'ses-owner' -and $null -ne $ownB.sessions.'ses-other' -and $ownB.sessionID -eq 'ses-other')
+    $before = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
+    $claimRefuse = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T001','-Agent','worker-c','-SessionID','ses-other','-OwnerHost','host-b') -AllowFail
+    Assert 'B5 claim of in-flight task under different live session refused' ($claimRefuse.Exit -ne 0 -and $claimRefuse.Text -match "Cannot claim task 'T001'" -and $claimRefuse.Text -match "different live sessionID 'ses-owner'" -and $claimRefuse.Text -match 'ses-other')
+    $after = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
+    Assert 'B6 tasks.json unchanged on in-flight claim refusal' ($before -eq $after)
+    $tB1b = Get-Task (Read-Tasks $p) 'T001'
+    Assert 'B7 T001 still Assigned to ses-owner / worker-a' ($tB1b.status -eq 'Assigned' -and $tB1b.sessionID -eq 'ses-owner' -and $tB1b.assignedAgent -eq 'worker-a')
 
-    Write-Host 'C. owning session can claim and session identity is recorded'
-    $claim2 = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T001','-Agent','worker-a','-SessionID','ses-owner','-OwnerHost','host-a')
-    Assert 'C1 owner session claim succeeds' ($claim2.Text -match 'T001 -> Assigned')
+    Write-Host 'C. claim records identity + cross-session file-overlap refusal (T1376)'
     $state = Read-Tasks $p; $t = Get-Task $state 'T001'
-    Assert 'C2 task records sessionID and host' ($t.sessionID -eq 'ses-owner' -and $t.host -eq 'host-a' -and $t.assignedAgent -eq 'worker-a')
+    Assert 'C1 task records sessionID and host' ($t.sessionID -eq 'ses-owner' -and $t.host -eq 'host-a' -and $t.assignedAgent -eq 'worker-a')
     $journal = Get-Content -LiteralPath (Join-Path $p '.harness\journal.jsonl') -Raw
-    Assert 'C3 claim journal records sessionID/host' ($journal -match "cmd.*claim" -and $journal -match "sessionID='ses-owner'" -and $journal -match "host='host-a'")
+    Assert 'C2 claim journal records sessionID/host' ($journal -match "cmd.*claim" -and $journal -match "sessionID='ses-owner'" -and $journal -match "host='host-a'")
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Overlap one','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','a.txt','-Verify','1,6','-Id','T003','-SessionID','ses-other','-OwnerHost','host-b') | Out-Null
+    $ov = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T003','-Agent','worker-c','-SessionID','ses-other','-OwnerHost','host-b') -AllowFail
+    Assert 'C3 overlapping file claim refused (cross-session)' ($ov.Exit -ne 0 -and $ov.Text -match 'File-ownership conflict' -and $ov.Text -match 'T001:a\.txt')
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','Overlap nested','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','a.txt\sub.txt','-Verify','1,6','-Id','T004','-SessionID','ses-other','-OwnerHost','host-b') | Out-Null
+    $ov2 = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T004','-Agent','worker-c','-SessionID','ses-owner','-OwnerHost','host-a') -AllowFail
+    Assert 'C4 nested path overlap refused (one path inside the other)' ($ov2.Exit -ne 0 -and $ov2.Text -match 'File-ownership conflict' -and $ov2.Text -match 'T001:a\.txt')
 
-    Write-Host 'D. mutating commands refuse for different live owner'
+    Write-Host 'D. concurrent board mutations for different live sessions (T1376)'
     $p = New-TestProject 'mutate'
     Invoke-Harness -HarnessArgs @('owner','-Project',$p,'-Action','acquire','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
     $add = Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','X','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','x.txt','-Verify','1,6','-Id','T010','-SessionID','ses-other') -AllowFail
-    Assert 'D1 add refused for different live session' ($add.Exit -ne 0 -and $add.Text -match 'OWNER-CONFLICT')
+    Assert 'D1 add succeeds for a different live session (presence is not exclusion)' ($add.Exit -eq 0 -and $add.Text -match 'T010 ->')
     $state = Read-Tasks $p
-    Assert 'D2 no task added on refusal' (-not (@($state.tasks | Where-Object { $_.id -eq 'T010' }).Count))
+    $ownD = Read-Owner $p
+    Assert 'D2 task added and both sessions present in owner.json' ((@($state.tasks | Where-Object { $_.id -eq 'T010' }).Count) -eq 1 -and $null -ne $ownD.sessions.'ses-owner' -and $null -ne $ownD.sessions.'ses-other')
 
     Write-Host 'E. stale owner expiry + takeover requires reason'
     $p = New-TestProject 'stale'
@@ -136,6 +154,10 @@ try {
     $own = Get-Content -LiteralPath $ownerPath -Raw | ConvertFrom-Json
     $own.pid = 999999
     $own.heartbeatAt = '2000-01-01T00:00:00.0000000+00:00'
+    foreach ($sp in @($own.sessions.PSObject.Properties)) {
+        $sp.Value.pid = 999999
+        $sp.Value.heartbeatAt = '2000-01-01T00:00:00.0000000+00:00'
+    }
     $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownerPath -Encoding UTF8
     $st = Invoke-Harness -HarnessArgs @('owner','-Project',$p,'-Action','status','-OwnerTtlMinutes','15')
     Assert 'E1 stale owner reported not live' ($st.Text -match 'owner.live=False' -and $st.Text -match 'stale')
@@ -151,81 +173,106 @@ try {
     $ownerPath2 = Join-Path $p2 '.harness\owner.json'
     $own = Get-Content -LiteralPath $ownerPath2 -Raw | ConvertFrom-Json
     $own.pid = 999999; $own.heartbeatAt = '2000-01-01T00:00:00.0000000+00:00'
+    foreach ($sp in @($own.sessions.PSObject.Properties)) {
+        $sp.Value.pid = 999999
+        $sp.Value.heartbeatAt = '2000-01-01T00:00:00.0000000+00:00'
+    }
     $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownerPath2 -Encoding UTF8
     $acq = Invoke-Harness -HarnessArgs @('owner','-Project',$p2,'-Action','acquire','-SessionID','ses-fresh','-OwnerHost','host-c')
     Assert 'E5 stale owner can be acquired over by new session' ($acq.Text -match 'OWNER-ACQUIRED' -and $acq.Text -match 'ses-fresh')
 
-    Write-Host 'F. dispatch-gate OWNER-CONFLICT + NO-OWNER (including exempt path)'
+    Write-Host 'F. dispatch-gate: presence never refuses; HOLD only on genuine overlap (T1376)'
     $p = New-TestProject 'gate'
-    # no owner => NO-OWNER verdict (T569 default-on lease: HOLD by design)
-    $go = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $ownerPath = Join-Path $p '.harness\owner.json'
+    $guardPath = Join-Path $env:TEMP 'no-such-guard.ps1'
+    # F1: no owner.json + no in-flight overlap => GO (no NO-OWNER refusal)
+    $go = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $goCode = $LASTEXITCODE
     $goObj = $null; try { $goObj = ($go -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F1 no owner => NO-OWNER verdict (T569 default-on lease)' ($goCode -eq 2 -and $null -ne $goObj -and $goObj.verdict -eq 'NO-OWNER') "code=$goCode verdict=$($goObj.verdict)"
-    Assert 'F1b NO-OWNER reason names the missing lease path' (($goObj.reason -match 'NO-OWNER') -and ($goObj.reason -match 'owner\.json'))
-    # T1192/D7 (#1208): sub-1 OwnerTtlMinutes is clamped to 1 with a warning
-    # (a zero/negative staleness window would make every holder look instantly
-    # stale), not silently accepted.
-    $clamp = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath (Join-Path $p '.harness\owner.json') -OwnerTtlMinutes 0 -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    Assert 'F1 missing owner.json => GO (presence is not required)' ($goCode -eq 0 -and $null -ne $goObj -and $goObj.verdict -eq 'GO') "code=$goCode verdict=$($goObj.verdict)"
+    # T1192/D7 (#1208): sub-1 OwnerTtlMinutes is clamped to 1 with a warning.
+    $clamp = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -OwnerTtlMinutes 0 -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $clampText = $clamp -join "`n"
-    Assert 'F1c sub-1 OwnerTtlMinutes clamped to 1 with warning (T1192/D7)' (($clampText -match 'clamped to 1 minute') -and ($clampText -match 'NO-OWNER'))
+    $clampObj = $null
+    $clampOpen = $clampText.IndexOf('{'); $clampClose = $clampText.LastIndexOf('}')
+    if ($clampOpen -ge 0 -and $clampClose -gt $clampOpen) {
+        try { $clampObj = $clampText.Substring($clampOpen, $clampClose - $clampOpen + 1) | ConvertFrom-Json } catch {}
+    }
+    Assert 'F1c sub-1 OwnerTtlMinutes clamped to 1 with warning (T1192/D7)' (($clampText -match 'clamped to 1 minute') -and ($null -ne $clampObj) -and ($clampObj.verdict -eq 'GO')) "clamp=$clampText"
 
-    # live owner, different caller => OWNER-CONFLICT
+    # live presence of another session => GO (no whole-board OWNER-CONFLICT)
     $now = (Get-Date).ToUniversalTime().ToString('o')
     $ownerObj = [ordered]@{ sessionID='ses-owner'; host='host-a'; pid=$PID; acquiredAt=$now; heartbeatAt=$now }
-    $ownerPath = Join-Path $p '.harness\owner.json'
     $ownerObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownerPath -Encoding UTF8
-    $conf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $conf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $confCode = $LASTEXITCODE
     $confObj = $null; try { $confObj = ($conf -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F2 different session => OWNER-CONFLICT verdict' ($confCode -eq 2 -and $null -ne $confObj -and $confObj.verdict -eq 'OWNER-CONFLICT')
-    Assert 'F3 conflict reason names owner session/host' (($confObj.reason -match 'ses-owner') -and ($confObj.reason -match 'host-a'))
-    # T1028 / #991 + T1192/D5 (#1208): the stand-down verdict must carry the
-    # zero-token-idle rule AND the idle-TTL semantics: an idle holder's lease
-    # auto-expires (no release announcement required); a LIVE lease is never
-    # force-handed off (D-248).
-    Assert 'F3b conflict reason carries stand-down zero-token-idle + idle-TTL wording' (($confObj.reason -match 'zero-token idle') -and ($confObj.reason -match 'idle TTL') -and ($confObj.reason -match 'auto-expires') -and ($confObj.reason -match 'D-248'))
+    Assert 'F2 different live session present => GO (no OWNER-CONFLICT)' ($confCode -eq 0 -and $null -ne $confObj -and $confObj.verdict -eq 'GO') "code=$confCode verdict=$($confObj.verdict)"
 
     # same session => GO
-    $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $same = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-owner' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $sameCode = $LASTEXITCODE
     $sameObj = $null; try { $sameObj = ($same -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F4 same session => GO' ($sameCode -eq 0 -and $null -ne $sameObj -and $sameObj.verdict -eq 'GO')
+    Assert 'F3 same session present => GO' ($sameCode -eq 0 -and $null -ne $sameObj -and $sameObj.verdict -eq 'GO')
 
-    # T569: env OPENCODE_SESSION_ID is forwarded as the -SessionID default
+    # env OPENCODE_SESSION_ID resolver: matching or different presence both GO
     $env:OPENCODE_SESSION_ID = 'ses-owner'
     try {
-        $envGo = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+        $envGo = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
         $envCode = $LASTEXITCODE
         $envObj = $null; try { $envObj = ($envGo -join "`n") | ConvertFrom-Json } catch {}
         Assert 'F4b env OPENCODE_SESSION_ID matches owner => GO (no explicit -SessionID)' ($envCode -eq 0 -and $null -ne $envObj -and $envObj.verdict -eq 'GO')
         $env:OPENCODE_SESSION_ID = 'ses-intruder'
-        $envConf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+        $envConf = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
         $envConfObj = $null; try { $envConfObj = ($envConf -join "`n") | ConvertFrom-Json } catch {}
-        Assert 'F4c env OPENCODE_SESSION_ID different from owner => OWNER-CONFLICT' ($LASTEXITCODE -eq 2 -and $null -ne $envConfObj -and $envConfObj.verdict -eq 'OWNER-CONFLICT')
+        Assert 'F4c env OPENCODE_SESSION_ID different from presence => GO (no whole-board exclusion)' ($LASTEXITCODE -eq 0 -and $null -ne $envConfObj -and $envConfObj.verdict -eq 'GO')
     }
     finally { $env:OPENCODE_SESSION_ID = 'owner-lease-tests-suite' }
 
-    # exempt wrapper also honours OWNER-CONFLICT
-    $conf2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    # exempt wrapper: another live session is not refused
+    $conf2 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $conf2Code = $LASTEXITCODE
     $conf2Obj = $null; try { $conf2Obj = ($conf2 -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F5 dispatch-gate-exempt honours OWNER-CONFLICT' ($conf2Code -eq 2 -and $null -ne $conf2Obj -and $conf2Obj.verdict -eq 'OWNER-CONFLICT')
+    Assert 'F5 dispatch-gate-exempt GO when presence is another live session' ($conf2Code -eq 0 -and $null -ne $conf2Obj -and $conf2Obj.verdict -eq 'GO')
 
-    # stale owner in gate => NO-OWNER (T569: stale lease no longer silently GO)
+    # stale presence in gate => GO (stale entry is not a refusal)
     $staleOwner = [ordered]@{ sessionID='ses-dead'; host='host-a'; pid=999999; acquiredAt='2000-01-01T00:00:00.0000000+00:00'; heartbeatAt='2000-01-01T00:00:00.0000000+00:00' }
     $stalePath = Join-Path $work 'stale-owner.json'
     $staleOwner | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $stalePath -Encoding UTF8
-    $stale = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    $stale = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $staleCode = $LASTEXITCODE
     $staleObj = $null; try { $staleObj = ($stale -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F6 stale owner => NO-OWNER verdict (T569)' ($staleCode -eq 2 -and $null -ne $staleObj -and $staleObj.verdict -eq 'NO-OWNER')
-    Assert 'F6b NO-OWNER stale reason mentions staleness' ($staleObj.reason -match 'stale')
-
-    # exempt wrapper forwards NO-OWNER too (fail closed, never bypassed)
-    $noOwnerExempt = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath (Join-Path $env:TEMP 'no-such-guard.ps1') 2>&1 | ForEach-Object { $_.ToString() }
+    Assert 'F6 stale presence => GO (no NO-OWNER refusal)' ($staleCode -eq 0 -and $null -ne $staleObj -and $staleObj.verdict -eq 'GO')
+    $noOwnerExempt = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $stalePath -SessionID 'ses-other' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
     $noOwnerExemptObj = $null; try { $noOwnerExemptObj = ($noOwnerExempt -join "`n") | ConvertFrom-Json } catch {}
-    Assert 'F7 dispatch-gate-exempt honours NO-OWNER' ($LASTEXITCODE -eq 2 -and $null -ne $noOwnerExemptObj -and $noOwnerExemptObj.verdict -eq 'NO-OWNER')
+    Assert 'F7 dispatch-gate-exempt forwards stale-presence GO (no NO-OWNER)' ($LASTEXITCODE -eq 0 -and $null -ne $noOwnerExemptObj -and $noOwnerExemptObj.verdict -eq 'GO')
+
+    # Genuine overlap: dispatch file claims overlap an in-flight board task
+    Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','In-flight one','-Desc','d','-Outcome','o','-Accept','a','-Agent','implementer','-Priority','1','-Files','src/app.ps1','-Verify','1,6','-Id','T100','-SessionID','ses-owner','-OwnerHost','host-a','-NoIssueCheck') | Out-Null
+    Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T100','-Agent','worker-a','-SessionID','ses-owner','-OwnerHost','host-a') | Out-Null
+    $ovGate = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -Files 'src/app.ps1' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
+    $ovGateCode = $LASTEXITCODE
+    $ovGateObj = $null; try { $ovGateObj = ($ovGate -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F8 overlapping -Files => HOLD exit 2 with overlaps' ($ovGateCode -eq 2 -and $null -ne $ovGateObj -and $ovGateObj.verdict -eq 'HOLD' -and (@($ovGateObj.overlaps) -contains 'T100:src/app.ps1')) "code=$ovGateCode verdict=$($ovGateObj.verdict) overlaps=$($ovGateObj.overlaps -join ',')"
+    Assert 'F8b HOLD reason names overlap + D-248 live claim never stolen' (($ovGateObj.reason -match '^OVERLAP:') -and ($ovGateObj.reason -match 'file-claim overlap with in-flight task\(s\)') -and ($ovGateObj.reason -match 'T100:src/app\.ps1') -and ($ovGateObj.reason -match 'D-248'))
+    $ovNested = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -Files 'src/app.ps1/sub.txt' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
+    $ovNestedCode = $LASTEXITCODE
+    $ovNestedObj = $null; try { $ovNestedObj = ($ovNested -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F9 nested path overlap => HOLD' ($ovNestedCode -eq 2 -and $null -ne $ovNestedObj -and $ovNestedObj.verdict -eq 'HOLD' -and (@($ovNestedObj.overlaps) -contains 'T100:src/app.ps1'))
+    $taskJsonPath = Join-Path $work 'task-overlap.json'
+    [ordered]@{ id='T999'; files=@('src/app.ps1') } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $taskJsonPath -Encoding UTF8
+    $ovTj = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -TaskJson $taskJsonPath -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
+    $ovTjCode = $LASTEXITCODE
+    $ovTjObj = $null; try { $ovTjObj = ($ovTj -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F10 -TaskJson file overlap => HOLD' ($ovTjCode -eq 2 -and $null -ne $ovTjObj -and $ovTjObj.verdict -eq 'HOLD' -and (@($ovTjObj.overlaps) -contains 'T100:src/app.ps1'))
+    $goNo = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gate -DispatchExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -Files 'docs/readme.md' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
+    $goNoCode = $LASTEXITCODE
+    $goNoObj = $null; try { $goNoObj = ($goNo -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F11 non-overlapping files => GO' ($goNoCode -eq 0 -and $null -ne $goNoObj -and $goNoObj.verdict -eq 'GO')
+    $ovEx = & pwsh -NoProfile -ExecutionPolicy Bypass -File $gateExempt -Json -OwnerStatePath $ownerPath -SessionID 'ses-other' -Files 'src/app.ps1' -ModelDriftGuardPath $guardPath 2>&1 | ForEach-Object { $_.ToString() }
+    $ovExCode = $LASTEXITCODE
+    $ovExObj = $null; try { $ovExObj = ($ovEx -join "`n") | ConvertFrom-Json } catch {}
+    Assert 'F12 dispatch-gate-exempt honours OVERLAP HOLD' ($ovExCode -eq 2 -and $null -ne $ovExObj -and $ovExObj.verdict -eq 'HOLD' -and (@($ovExObj.overlaps) -contains 'T100:src/app.ps1'))
 
     Write-Host 'G. live owner takeover refused'
     $p = New-TestProject 'takelive'
@@ -252,11 +299,12 @@ try {
     $hb2 = Get-OwnerInstant $own2.heartbeatAt
     $a2 = Get-OwnerInstant $own2.acquiredAt
     Assert 'H3 same-session mutation heartbeats lease (acquiredAt preserved)' ($own2.sessionID -eq 'owner-lease-tests-suite' -and $hb2 -gt $hb1 -and $a2 -eq $a1)
-    # H4: live different owner refused before state change
+    # H4: in-flight task claim by a different live session refused before state change
+    Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T002','-Agent','worker-a','-OwnerHost','host-a') | Out-Null
     $beforeH4 = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
     $claim = Invoke-Harness -HarnessArgs @('claim','-Project',$p,'-Id','T002','-Agent','worker-x','-SessionID','ses-intruder') -AllowFail
     $afterH4 = Get-Content -LiteralPath (Join-Path $p '.harness\tasks.json') -Raw
-    Assert 'H4 live different owner refused OWNER-CONFLICT before state change' ($claim.Exit -ne 0 -and $claim.Text -match 'OWNER-CONFLICT' -and $beforeH4 -eq $afterH4)
+    Assert 'H4 cross-session claim of in-flight task refused before state change' ($claim.Exit -ne 0 -and $claim.Text -match 'different live sessionID' -and $claim.Text -match 'owner-lease-tests-suite' -and $beforeH4 -eq $afterH4)
     # H5: unresolvable identity fails closed with an actionable message
     $savedSid = $env:OPENCODE_SESSION_ID
     Remove-Item Env:\OPENCODE_SESSION_ID -ErrorAction SilentlyContinue
@@ -265,15 +313,18 @@ try {
         Assert 'H5 no identity fails closed (OWNER-LEASE REQUIRED)' ($anon.Exit -ne 0 -and $anon.Text -match 'OWNER-LEASE REQUIRED' -and $anon.Text -match 'OPENCODE_SESSION_ID')
     }
     finally { $env:OPENCODE_SESSION_ID = $savedSid }
-    # H6: stale lease auto-taken-over by the next mutation
+    # H6: stale presence entries expire/prune; next mutation registers the new session
     $ownPathH6 = Join-Path $p '.harness\owner.json'
     $ownH6 = Get-Content -LiteralPath $ownPathH6 -Raw | ConvertFrom-Json
     $ownH6.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+    foreach ($sp in @($ownH6.sessions.PSObject.Properties)) {
+        $sp.Value.heartbeatAt = '2020-01-01T00:00:00.0000000+00:00'
+    }
     $ownH6 | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ownPathH6 -Encoding UTF8
     Invoke-Harness -HarnessArgs @('add','-Project',$p,'-Title','H6','-Files','h6.txt','-NoIssueCheck','-Id','T003','-SessionID','ses-new') | Out-Null
     $ownH6b = Read-Owner $p
     $hbH6 = Get-OwnerInstant $ownH6b.heartbeatAt
-    Assert 'H6 stale lease auto-taken-over by next mutation' ($ownH6b.sessionID -eq 'ses-new' -and $hbH6.Year -gt 2020)
+    Assert 'H6 stale presence expired/pruned; next mutation registers ses-new' ($ownH6b.sessionID -eq 'ses-new' -and $hbH6.Year -gt 2020)
 
     Write-Host ''
     Write-Host ("RESULT: {0} passed, {1} failed" -f $pass, $fail)

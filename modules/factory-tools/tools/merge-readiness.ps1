@@ -28,7 +28,17 @@
     unless -G7ApprovalRef names a recorded Approved human-auth ledger grant bound
     to this PR (missing/unreadable list, missing/invalid grant, or a truncated
     changed-file list all FAIL closed). Exits 0 when all checked gates pass, 1 on
-    any FAIL. Read-only: never merges, never mutates.
+    any FAIL. Read-only: never merges, never mutates (T1376 exception: the
+    cooperative .harness\board-global.lock metadata file, see below).
+
+    Board-global mutex (T1376, issue #1376): merge-readiness is a board-GLOBAL
+    verb and is mutually exclusive across sessions with harness.ps1
+    merge-admission, sync-from-github and any other merge-readiness run. The
+    lock file <Project>\.harness\board-global.lock is held open with
+    FileShare.None for the run's duration (same semantics as the engine's
+    Enter-BoardGlobalLock); a second session fails closed BOARD-GLOBAL-BUSY.
+    The lock is taken only when <Project>\.harness exists, and is released on
+    every exit path (success, FAIL, terminating error).
 
 .EXAMPLE
     pwsh tools/merge-readiness.ps1 -Pr 33 -ExpectedBase main -ExpectedFiles "a.md,b.ps1" `
@@ -164,6 +174,42 @@ function Get-G7Approval {
     $res.Detail = "approved ref=$Ref by=$by"
     return $res
 }
+
+# --- T1376 (#1376): board-global cooperative cross-session lock -------------------------
+# merge-readiness is a board-GLOBAL verb: mutually exclusive across sessions with
+# harness.ps1 merge-admission, sync-from-github and other merge-readiness runs.
+# Same lock file and semantics as the engine's Enter-BoardGlobalLock: the file is
+# held open with FileShare.None for the run's duration; a second session fails
+# closed BOARD-GLOBAL-BUSY while a live holder keeps it open. A crashed holder's
+# OS handle is released automatically (the leftover metadata file is overwritten
+# on next open). Locking only happens when the project's .harness dir exists, so
+# arbitrary/absent project paths stay untouched (read-only).
+function Enter-MergeReadinessLock {
+    param([string]$ProjectRoot, [string]$Operation = 'merge-readiness')
+    if ([string]::IsNullOrWhiteSpace($ProjectRoot)) { return $null }
+    $harnessDir = Join-Path $ProjectRoot '.harness'
+    if (-not (Test-Path -LiteralPath $harnessDir -PathType Container)) { return $null }
+    $lockPath = Join-Path $harnessDir 'board-global.lock'
+    try {
+        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    }
+    catch [System.IO.IOException] {
+        throw "BOARD-GLOBAL-BUSY: cannot ${Operation}: another session holds the board-global lock ($lockPath). merge-admission, merge-readiness and sync-from-github are mutually exclusive across sessions; retry after the holder finishes. Caller sessionID='$($env:OPENCODE_SESSION_ID)'."
+    }
+    $stamp = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ', [System.Globalization.CultureInfo]::InvariantCulture)   # T1158: true UTC, 'Z'-suffixed
+    $meta = [ordered]@{ operation = $Operation; sessionID = [string]$env:OPENCODE_SESSION_ID; pid = $PID; acquiredAt = $stamp } | ConvertTo-Json -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($meta)
+    $stream.SetLength(0)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    return $stream
+}
+function Exit-MergeReadinessLock {
+    param($Stream)
+    if ($null -ne $Stream) { try { $Stream.Dispose() } catch { } }
+}
+$boardLockStream = Enter-MergeReadinessLock -ProjectRoot $Project
+try {
 
 # --- Admission record gate (I85C, issue #85 work order 2) - REQUIRED, fail closed.
 # A persisted `harness.ps1 merge-admission` record with verdict ACCEPT must exist
@@ -514,3 +560,7 @@ Write-Host ''
 if ($fail -gt 0) { Write-Host "merge-readiness: FAIL ($fail gate(s)) - do NOT merge"; exit 1 }
 Write-Host 'merge-readiness: all mechanical gates PASS (G1/G2/G8 are process gates - confirm per policy)'
 exit 0
+}
+finally {
+    Exit-MergeReadinessLock -Stream $boardLockStream
+}
