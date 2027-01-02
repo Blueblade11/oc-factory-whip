@@ -210,7 +210,7 @@ param(
     [switch]$HighPrivacy,                            # force high-privacy dispatch policy (on-prem local / verified-ZDR only)
     [string]$Project = '',                           # project path or id; matched against the high-privacy project allowlist
     [string]$HighPrivacyPolicyPath = '',             # default <repo>/docs/registries/high-privacy-dispatch.json
-    [string]$Role = '',                              # optional role ('verifier'|'explorer'); restrict chain to role-model-pool membership
+    [string]$Role = '',                              # optional role ('verifier'|'explorer'); restrict chain to role-model-pool allowed_candidates (cooldown-aware; T1236/#1366 D5 - same view as tools/dispatch-gate.ps1)
     [string]$RolePoolPath = '',                      # default <repo>/docs/registries/role-model-pool.json
     [string]$RolePoolScriptPath = ''                 # default <repo>/tools/role-model-pool.ps1
 )
@@ -607,7 +607,7 @@ if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
 $rolePoolInfo = [ordered]@{
     active = $false; role = $Role; invoked = $false; script_path = $null; pool_path = $null
     exit_code = $null; selected_model = $null; allowed_candidates = @(); chain_bases = @()
-    escalate = $null; error = $null
+    escalate = $null; error = $null; cooldown_state_path = $null
 }
 $rolePoolActive = $false
 $rolePoolError = ''
@@ -623,9 +623,16 @@ if (-not [string]::IsNullOrWhiteSpace($Role)) {
     $rolePoolInfo.pool_path = $rpPool
     try {
         if (-not ((@('verifier', 'explorer')) -contains $Role)) { throw "unknown role '$Role' (expected verifier|explorer)" }
+        # T1236 (#1366 D5): resolve the cooldown-state default BEFORE the
+        # invocation below and forward it, so role-model-pool's
+        # allowed_candidates are cooldown-aware and match the dispatch gate's
+        # view (tools/dispatch-gate.ps1 -RolePoolCooldownStatePath). The chain
+        # filters read the same state further down (rate-limit cooldown section).
+        if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
+        $rolePoolInfo.cooldown_state_path = $CooldownStatePath
         if (-not (Test-Path -LiteralPath $rpScript -PathType Leaf)) { throw "role-model-pool script not found: $rpScript" }
         $rolePoolInfo.invoked = $true
-        $rpOut = & $rpScript -Role $Role -PoolPath $rpPool -Now $checkedAt -Json 2>&1 | Out-String
+        $rpOut = & $rpScript -Role $Role -PoolPath $rpPool -CooldownStatePath $CooldownStatePath -Now $checkedAt -Json 2>&1 | Out-String
         $rpCode = $LASTEXITCODE
         $rolePoolInfo.exit_code = $rpCode
         $rpObj = $null
@@ -635,7 +642,14 @@ if (-not [string]::IsNullOrWhiteSpace($Role)) {
         $rolePoolInfo.allowed_candidates = @($rpObj.allowed_candidates)
         $rolePoolInfo.escalate = [bool]$rpObj.escalate
         $rpBases = New-Object System.Collections.Generic.List[string]
-        foreach ($c in @($rpObj.fallback_chain)) {
+        # T1236 (#1366 D5): align with tools/dispatch-gate.ps1 - membership is
+        # derived from allowed_candidates (cooldown/exclusion-aware), NOT the
+        # full pool fallback_chain, so selector and gate enforce the same
+        # role-pool view. Fall back to the full chain only when the pool tool
+        # predates the allowed_candidates field (empty list stays empty: an
+        # exhausted pool must fail closed, not resurrect the chain).
+        $rpCandidateSource = if ($null -ne $rpObj.PSObject.Properties['allowed_candidates']) { @($rpObj.allowed_candidates) } else { @($rpObj.fallback_chain) }
+        foreach ($c in @($rpCandidateSource)) {
             $cStr = [string]$c
             $cb = if ($cStr -match '^(.*)#[^#]+$') { $Matches[1] } else { $cStr }
             if ($cb -and -not $rpBases.Contains($cb)) { $rpBases.Add($cb) }
@@ -1252,6 +1266,9 @@ if ($circuitsDirty) {
 }
 
 # --- rate-limit cooldown state (advisory; corrupt/unreadable is ignored without blocking dispatch) ---
+# T1236 (#1366 D5): with -Role set, the default path is already resolved (and
+# forwarded to role-model-pool) in the role-pool section above; this line is the
+# no-role fallback and keeps both consumers on the same state file.
 if (-not $CooldownStatePath) { $CooldownStatePath = Join-Path $repoRoot 'orchestration\state\worker-model-cooldown.json' }
 $cooling = @{}
 $softCooling = @{}

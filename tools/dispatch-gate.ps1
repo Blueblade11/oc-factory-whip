@@ -56,6 +56,40 @@
     model (-SelectedModel / -RequestedModel) is advisory only (agentPinAdvisory
     in -Json, non-blocking). Read-only: the gate never edits the config.
 
+    Config-driven high-privacy / role-pool enforcement (T1236 / #1366, D-247
+    verifier notes D1-D5): enforcement is NOT opt-in per call. The project
+    subject to the high-privacy (PII) policy is resolved in this order:
+    -Project, then env DISPATCH_GATE_PROJECT, then the current working
+    directory (the caller's project context). Any listed project activates
+    D-247 admission automatically - callers wire it once via
+    DISPATCH_GATE_PROJECT (or by running the gate from the project directory)
+    instead of passing -HighPrivacy/-Project per call. A role-pool admission
+    (-Role verifier|explorer or -Agent verifier|explorer) with no
+    -RequestedModel/-SelectedModel fails closed (exit 3), matching the
+    high-privacy no-model rule. Role-pool admission consults the cooldown
+    state (-RolePoolCooldownStatePath, default
+    orchestration/state/worker-model-cooldown.json) so allowed_candidates
+    match tools/worker-model-select.ps1 (selector and gate stay equivalent
+    under cooldown/exclusion). high_privacy and role_pool reports are
+    included in the GO JSON as well as BLOCK output (observability).
+
+.PARAMETER HighPrivacy / Project
+    T1108/T1236: high-privacy (D-247) admission. -HighPrivacy forces the
+    policy; -Project names the project (path, name or leaf) to match against
+    docs/registries/high-privacy-dispatch.json high_privacy_projects. When
+    neither is passed the project is resolved from env DISPATCH_GATE_PROJECT
+    and then the current working directory, so enforcement activates by
+    project/config rather than per-call flags (T1236/#1366 D2).
+
+.PARAMETER Role / RolePoolPath / RolePoolScriptPath / RolePoolCooldownStatePath
+    T1108/T1236: role-pool admission for verifier/explorer roles. The gate
+    invokes role-model-pool.ps1 and requires the requested model to be an
+    allowed candidate; a role dispatch with no -RequestedModel/-SelectedModel
+    fails closed (D1). -RolePoolCooldownStatePath (default
+    orchestration/state/worker-model-cooldown.json) is forwarded to
+    role-model-pool so the gate's allowed_candidates are cooldown-aware,
+    matching the selector's role-pool view (D5).
+
 .PARAMETER CaptureBaseline
     Record current process PIDs as host baseline (writes dispatch-baseline.json).
 
@@ -330,7 +364,11 @@ param(
     [string]$HighPrivacyPolicyPath = '',
     [string]$Role = '',
     [string]$RolePoolPath = '',
-    [string]$RolePoolScriptPath = ''
+    [string]$RolePoolScriptPath = '',
+    # ---- T1236 / #1366 (D5): cooldown state consulted for role-pool admission ----
+    # Forwarded to role-model-pool.ps1 so the gate's allowed_candidates match the
+    # selector's cooldown-aware view (default: orchestration/state/worker-model-cooldown.json).
+    [string]$RolePoolCooldownStatePath = ''
 )
 $ErrorActionPreference = 'Stop'
 # T1192/D7 (#1208): clamp the idle-TTL window to >= 1 minute (the engine clamps
@@ -424,6 +462,10 @@ function Write-AgentPinAdvisory {
         else { Write-Host "[WARN] $script:agentPinAdvisory" -ForegroundColor Yellow }
     }
 }
+# T1236 (#1366 D4): shift-left ZDR expiry advisory (non-blocking; stale registry
+# entries fail closed at dispatch time - this surfaces them the moment the
+# registry loads so they can be re-verified/renewed before any dispatch blocks).
+$script:highPrivacyZdrWarn = ''
 
 function Import-DispatchHighPrivacyHelper {
     # T1108 (#1084): load the high-privacy policy helper WITHOUT clobbering this
@@ -774,6 +816,10 @@ if ($agentPinBlockReason -ne '') {
 # compliance is a safety invariant, never bypassed by exempt/turbo. Fail closed
 # on a missing/unreadable policy, a high-privacy request with no model, an
 # expired or non-ZDR model, or a role-pool error/exhaustion/non-member.
+# T1236 (#1366 D2): enforcement is config-driven, not opt-in per call - the
+# project subject is resolved from -Project, then env DISPATCH_GATE_PROJECT,
+# then the current working directory, so a listed project activates D-247
+# admission without any caller flag.
 # =========================================================================
 $hpGateNowRaw = $Clock
 if ([string]::IsNullOrWhiteSpace($hpGateNowRaw)) { $hpGateNowRaw = $Now }
@@ -788,19 +834,31 @@ if (-not [string]::IsNullOrWhiteSpace($hpGateNowRaw)) {
 }
 $hpGatePolicyPath = $HighPrivacyPolicyPath
 if ([string]::IsNullOrWhiteSpace($hpGatePolicyPath)) { $hpGatePolicyPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\high-privacy-dispatch.json' }
+# T1236 (#1366 D2): project resolution order - explicit parameter, then the
+# DISPATCH_GATE_PROJECT env wiring channel, then the caller's working directory.
+$hpGateProjectInput = $Project
+$hpGateProjectSource = 'param'
+if ([string]::IsNullOrWhiteSpace($hpGateProjectInput)) {
+    $hpGateProjectInput = [string]$env:DISPATCH_GATE_PROJECT
+    $hpGateProjectSource = 'env'
+}
+if ([string]::IsNullOrWhiteSpace($hpGateProjectInput)) {
+    $hpGateProjectInput = (Get-Location).Path
+    $hpGateProjectSource = 'cwd'
+}
 $hpGatePolicy = $null
 $hpGateError = ''
 $hpGateProjectListed = $null
 $hpGateActive = $false
-$hpGateReport = [ordered]@{ active = $false; project = $Project; project_listed = $null; policy_path = $hpGatePolicyPath; checked_at = $hpGateInstant.ToUniversalTime().ToString('o'); error = $null; verdicts = @() }
-if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
+$hpGateReport = [ordered]@{ active = $false; project = $hpGateProjectInput; project_source = $hpGateProjectSource; project_listed = $null; policy_path = $hpGatePolicyPath; checked_at = $hpGateInstant.ToUniversalTime().ToString('o'); error = $null; verdicts = @() }
+if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($hpGateProjectInput)) {
     try {
         if ($hpGateNowError) { throw $hpGateNowError }
         $hpGateHelper = Join-Path $PSScriptRoot 'high-privacy-policy.ps1'
         if (-not (Import-DispatchHighPrivacyHelper -Path $hpGateHelper)) { throw "high-privacy policy helper not found or unloadable: $hpGateHelper" }
         $hpGatePolicy = Get-HighPrivacyPolicy -Path $hpGatePolicyPath
-        if (-not [string]::IsNullOrWhiteSpace($Project)) {
-            $hpGateProjectListed = [bool](Test-HighPrivacyProject -Policy $hpGatePolicy -ProjectInput $Project)
+        if (-not [string]::IsNullOrWhiteSpace($hpGateProjectInput)) {
+            $hpGateProjectListed = [bool](Test-HighPrivacyProject -Policy $hpGatePolicy -ProjectInput $hpGateProjectInput)
         }
         $hpGateActive = [bool]$HighPrivacy -or ($hpGateProjectListed -eq $true)
     } catch {
@@ -859,6 +917,52 @@ if ($HighPrivacy -or -not [string]::IsNullOrWhiteSpace($Project)) {
         }
     }
 }
+# T1236 (#1366 D4): shift-left ZDR expiry check. Stale allowlist entries fail
+# closed at dispatch time (by design - see Get-HighPrivacyModelVerdict); this
+# surfaces them the moment the registry loads, BEFORE any dispatch can block on
+# them, so the operator can re-verify/renew docs/registries/high-privacy-dispatch.json.
+# Non-blocking advisory: never changes any verdict. Entries expired, missing an
+# expiry, carrying an unparseable expiry, or expiring within 7 days are flagged.
+$hpGateZdrStale = @()
+if ($null -ne $hpGatePolicy) {
+    $zdrProp = $hpGatePolicy.PSObject.Properties['zdr_allowlist']
+    if ($zdrProp -and $null -ne $zdrProp.Value) {
+        foreach ($zdrEntry in @($zdrProp.Value)) {
+            if ($null -eq $zdrEntry) { continue }
+            $zdrModel = ''
+            $zmp = $zdrEntry.PSObject.Properties['model']
+            if ($zmp -and $null -ne $zmp.Value) { $zdrModel = ([string]$zmp.Value).Trim() }
+            $zep = $zdrEntry.PSObject.Properties['expires_at']
+            $zdrExpiry = $null
+            if ($zep -and $null -ne $zep.Value) { $zdrExpiry = ConvertTo-HighPrivacyUtc -Value $zep.Value }
+            if (-not $zep -or $null -eq $zep.Value -or $null -eq $zdrExpiry) {
+                $zdrState = 'expiry-missing-or-unparseable'
+            } elseif ($zdrExpiry -lt $hpGateInstant) {
+                $zdrState = 'expired'
+            } elseif (($zdrExpiry - $hpGateInstant).TotalDays -le 7) {
+                $zdrState = 'expiring-soon'
+            } else {
+                continue
+            }
+            $hpGateZdrStale += [ordered]@{ model = $zdrModel; expires_at = $(if ($zdrExpiry) { $zdrExpiry.ToString('o') } else { $null }); state = $zdrState }
+        }
+    }
+}
+$hpGateReport.zdr_stale = $hpGateZdrStale
+if ($hpGateZdrStale.Count -gt 0) {
+    $zdrWarnItems = @()
+    foreach ($zs in $hpGateZdrStale) {
+        $zsExpTxt = if ($zs.expires_at) { "expires $($zs.expires_at)" } else { 'expiry missing/unparseable' }
+        $zdrWarnItems += "$($zs.model) [$($zs.state); $zsExpTxt]"
+    }
+    $zdrWord = if ($hpGateZdrStale.Count -eq 1) { 'entry' } else { 'entries' }
+    $script:highPrivacyZdrWarn = "HIGH-PRIVACY-WARN: stale ZDR allowlist $zdrWord - $($zdrWarnItems -join '; ') - re-verify/renew docs/registries/high-privacy-dispatch.json (expired entries fail closed at dispatch)"
+    # T1236 (#1366 D4): in -Json mode the advisory rides the structured
+    # high_privacy.zdr_stale report carried by every JSON verdict (final result,
+    # exempt/turbo GO and BLOCK outputs); a separate stderr line would pollute
+    # callers that capture 2>&1 before ConvertFrom-Json. Human mode prints it.
+    if (-not $Json) { Write-Host "[WARN] $script:highPrivacyZdrWarn" -ForegroundColor Yellow }
+}
 $gateRole = $Role
 if ([string]::IsNullOrWhiteSpace($gateRole) -and -not [string]::IsNullOrWhiteSpace($Agent)) {
     $gateRoleAgent = $Agent.Trim().ToLowerInvariant()
@@ -871,16 +975,29 @@ if (-not [string]::IsNullOrWhiteSpace($gateRole)) {
     if ([string]::IsNullOrWhiteSpace($rpGateScript)) { $rpGateScript = Join-Path $PSScriptRoot 'role-model-pool.ps1' }
     $rpGatePool = $RolePoolPath
     if ([string]::IsNullOrWhiteSpace($rpGatePool)) { $rpGatePool = Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\registries\role-model-pool.json' }
-    $gateRoleReport = [ordered]@{ role = $gateRole; invoked = $false; script_path = $rpGateScript; pool_path = $rpGatePool; exit_code = $null; selected_model = $null; allowed_candidates = @(); escalate = $null; error = $null }
+    $gateRoleReport = [ordered]@{ role = $gateRole; invoked = $false; script_path = $rpGateScript; pool_path = $rpGatePool; cooldown_state_path = $null; exit_code = $null; selected_model = $null; allowed_candidates = @(); escalate = $null; error = $null }
+    # T1236 (#1366 D5): consult the cooldown state so the gate's allowed_candidates
+    # match tools/worker-model-select.ps1's cooldown-aware role-pool view.
+    $rpGateCooldown = $RolePoolCooldownStatePath
+    if ([string]::IsNullOrWhiteSpace($rpGateCooldown)) {
+        $rpGateCooldown = Join-Path (Split-Path -Parent $PSScriptRoot) 'orchestration\state\worker-model-cooldown.json'
+    }
+    $gateRoleReport.cooldown_state_path = $rpGateCooldown
     $rpGateReason = ''
     if (-not ((@('verifier', 'explorer')) -contains $gateRole)) {
         $rpGateReason = "role-pool admission failed closed: unknown role '$gateRole' (expected verifier|explorer)"
+        $gateRoleReport.error = $rpGateReason
+    } elseif ([string]::IsNullOrWhiteSpace($residencyModel) -and [string]::IsNullOrWhiteSpace($SelectedModel)) {
+        # T1236 (#1366 D1): a role dispatch with NO requested model fails closed
+        # (mirrors the high-privacy no-model rule above): with an empty model list
+        # the membership check vacuously passes and an unbounded dispatch would go.
+        $rpGateReason = "role-pool admission failed closed: no -RequestedModel/-SelectedModel for role '$gateRole' (pass the model to dispatch)"
         $gateRoleReport.error = $rpGateReason
     } else {
         try {
             if (-not (Test-Path -LiteralPath $rpGateScript -PathType Leaf)) { throw "role-model-pool script not found: $rpGateScript" }
             $gateRoleReport.invoked = $true
-            $rpGateOut = & $rpGateScript -Role $gateRole -PoolPath $rpGatePool -Now $hpGateInstant.ToUniversalTime().ToString('o') -Json 2>&1 | Out-String
+            $rpGateOut = & $rpGateScript -Role $gateRole -PoolPath $rpGatePool -CooldownStatePath $rpGateCooldown -Now $hpGateInstant.ToUniversalTime().ToString('o') -Json 2>&1 | Out-String
             $rpGateCode = $LASTEXITCODE
             $gateRoleReport.exit_code = $rpGateCode
             $rpGateObj = $null
@@ -923,6 +1040,7 @@ if (-not [string]::IsNullOrWhiteSpace($gateRole)) {
                 requestedModel       = $residencyModel
                 requestedProvider    = $residencyProvider
                 role_pool            = $gateRoleReport
+                high_privacy         = $hpGateReport
                 cpuPercent           = 0
                 waveThreads          = 0
                 waveProcessTrees     = 0
@@ -1086,6 +1204,9 @@ if ($DispatchExempt -or $exemptPolicyOn) {
             cooldownRemainingSec = 0
             taskAgnostic        = $true
             modelDriftWarn      = $script:modelDriftWarn
+            # T1236 (#1366 D2): enforcement reports surface on GO paths too.
+            high_privacy          = $hpGateReport
+            role_pool             = $gateRoleReport
         } | ConvertTo-Json -Depth 5
     } else {
         "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
@@ -1129,6 +1250,9 @@ if ($turboPolicyOn) {
             cooldownRemainingSec = 0
             taskAgnostic        = $true
             modelDriftWarn      = $script:modelDriftWarn
+            # T1236 (#1366 D2): enforcement reports surface on GO paths too.
+            high_privacy          = $hpGateReport
+            role_pool             = $gateRoleReport
         } | ConvertTo-Json -Depth 5
     } else {
         Write-Warning '[TURBO] dispatch gate OFF - host load HOLDs bypassed; disable with tools/dispatch-turbo.ps1 -Disable'
@@ -1678,6 +1802,10 @@ $result = [ordered]@{
     modelDriftWarn        = $script:modelDriftWarn
     agentPinStatus        = $(if ($script:agentPinAdvisory) { 'ADVISORY' } else { 'PASS' })
     agentPinAdvisory      = $script:agentPinAdvisory
+    # T1236 (#1366 D2): enforcement observability - reports surface on the GO
+    # path too, not only on BLOCK, so callers can see which policy was active.
+    high_privacy          = $hpGateReport
+    role_pool             = $gateRoleReport
     topWave               = @($topWave)
 }
 
