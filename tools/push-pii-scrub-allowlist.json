@@ -191,5 +191,12 @@
       "contains":  "laptop-handoff",
       "reason":  "T1177 portability audit quotes the documented 'laptop-handoff' project-path token verbatim (case-insensitively matches the LAPTOP-* hostname pattern); frozen audit evidence, token kept verbatim per audit scope; not a machine identifier"
     }
+    ,
+    {
+      "rule":  "email",
+      "path":  "tools/deny-path-commit-guard-tests.ps1",
+      "contains":  "deny-path-test@example.invalid",
+      "reason":  "test fixture email"
+    }
   ]
 }
