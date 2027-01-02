@@ -1,7 +1,7 @@
 ﻿# oc-factory-whip
 
 A local OpenCode v2 execution harness: one orchestrator agent (Oscar) coordinates specialised
-subagents over a deterministic PowerShell 7+ task-board engine (`EngineVersion` 2.2.9), with git
+subagents over a deterministic PowerShell 7+ task-board engine (`EngineVersion` 2.3.0), with git
 worktree isolation for file-modifying subagents.
 
 - Protocol: [`modules/factory-core/engine/README.md`](modules/factory-core/engine/README.md) · Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)

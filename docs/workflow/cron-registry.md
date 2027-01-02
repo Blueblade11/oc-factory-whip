@@ -5,7 +5,7 @@ Owner directive 2026-12-24: harness periodic work runs as **OpenCode crons**
 original scheduled tasks were registered on a different machine; this registry
 is the authoritative inventory for this machine (Basalt-Ada).
 
-Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.json).
+Machine-readable form: [`config/cron-registry.json`](../../config/cron-registry.json). Linux port: [`linux-cron-port.md`](linux-cron-port.md).
 
 ## Registered crons (UTC)
 
@@ -58,6 +58,12 @@ Inspect live state with `tools.automation.list` (Code Mode) or
 - `token-spend-alert` (T918 / #835) is registered as OpenCode shell cron
   `aut_2b4f4abb4001qhcmGaXZvuvfrr` (daily 06:00 UTC); see
   [`token-efficiency.md`](token-efficiency.md).
+- `worker-rate-limit-check` keeps `legacyTaskName` `OpenCode Worker
+  Rate-Limit Check` (T1119 / #1118). The mapping feeds the other-machine
+  migration inventory (`tools/migrate-scheduled-tasks-to-crons.ps1 -Audit`
+  reports it as `legacyTaskCount = 7`), so registry reconciliation (T1099 /
+  #1075) must preserve it. `tools/cron-registry-legacy-mapping-tests.ps1`
+  guards the mapping and the count.
 - `hung-worker-scan-report` (T408 / #500) is a zero-token report-only
   hung-worker scan every 15 minutes that appends JSON evidence under
   `.harness/evidence/hung-worker-scan/`; no destructive actions. Pending

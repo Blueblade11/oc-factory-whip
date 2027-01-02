@@ -1,0 +1,5 @@
+T1187 benchmark: 1 failing suite + 10 slow suites (0.7s each, 11 suites)
+default    exit=1 elapsed_ms=49466 summary=check: 10 passed, 1 failed, 0 skipped (11 suites)
+-FailFast  exit=1 elapsed_ms=9814 summary=check: 0 passed, 1 failed, 0 skipped (11 suites)
+failfast notice: check: FAILFAST - stopping after first failing suite; 10 suite(s) not run | check: FAILFAST inconclusive remainder: 10 suite(s) not run
+elapsed_ms_saved=39652

@@ -12,7 +12,7 @@
   "packages": [
     { "name": "factory-config", "kind": "module", "layer": 0, "path": "modules/factory-config", "manifest": "modules/factory-config/manifest.json", "version": "1.0.0", "layerOverride": true },
     { "name": "factory-themes", "kind": "module", "layer": 0, "path": "modules/factory-themes", "manifest": "modules/factory-themes/manifest.json", "version": "1.0.0", "layerOverride": true },
-    { "name": "factory-core", "kind": "module", "layer": 1, "path": "modules/factory-core", "manifest": "modules/factory-core/manifest.json", "version": "2.2.9", "layerOverride": true },
+    { "name": "factory-core", "kind": "module", "layer": 1, "path": "modules/factory-core", "manifest": "modules/factory-core/manifest.json", "version": "2.3.0", "layerOverride": true },
     { "name": "factory-adapters", "kind": "module", "layer": 1, "path": "modules/factory-adapters", "manifest": "modules/factory-adapters/manifest.json", "version": "0.1.0", "layerOverride": true },
     { "name": "factory-agents", "kind": "module", "layer": 2, "path": "modules/factory-agents", "manifest": "modules/factory-agents/manifest.json", "version": "1.0.0", "layerOverride": true },
     { "name": "factory-tools", "kind": "module", "layer": 3, "path": "modules/factory-tools", "manifest": "modules/factory-tools/manifest.json", "version": "1.0.0", "layerOverride": true },

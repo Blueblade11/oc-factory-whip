@@ -35,7 +35,7 @@ If the task is issue-backed and `gh` is unavailable, fails, or the issue linkage
 For issue-backed tasks (unless `-LocalOnlyClaim`), harness propagates status before local mutation for:
 - `start` -> `InProgress` (`harness:in-progress`)
 - `verify` (stage verdicts) -> `AwaitingVerification` / `Verified` / `Failed`
-- `complete` -> `Completed` label/comment **only** (NEVER auto-closes the GitHub issue; closure remains with orchestrator strict merge proof)
+- `complete` -> `Completed` label/comment, then closes the linked issue fail-soft (see "Issue close on completion" below)
 - `fail` -> `Failed`
 - `reopen` -> `Ready` (or `Blocked` on escalation)
 - `block` -> `Blocked`
@@ -61,6 +61,22 @@ journal rebuild) so the completion carries explicit no-PR provenance.
 
 This prevents "Completed with open PR" drift (drift class #586/#858): `Completed`
 no longer implies "on main". Tasks without a linked issue/PR are unaffected.
+
+## Issue close on completion (T1193 / #1349)
+
+After a successful `complete` of an issue-backed task, harness closes the linked
+GitHub issue fail-soft: a close comment citing task id/status/verification
+evidence is posted, then `gh issue close --reason completed`. The close runs
+AFTER the local mutation, so any gh failure (missing gh, auth, API error) only
+warns - local completion stands and is never blocked. `-LocalOnlyClaim` skips
+the close with a warning; already-closed issues are a no-op, not an error.
+
+`tools/issue-close-sweep.ps1` is the batch/backfill safety net: it closes open
+tracker issues whose EVERY linked board task is Completed/Verified (`-DryRun`,
+`-Json`; paced + rate-limit retried; idempotent; exit 0 clean / 1 unexpected
+problem). Issue listing is capped at 1000 open issues per run (`gh issue list
+--limit 1000`); with a larger backlog the sweep warns and the remainder is
+picked up by subsequent runs - rerun until clean.
 
 ## Stale open-PR watchdog (T925 / #847)
 

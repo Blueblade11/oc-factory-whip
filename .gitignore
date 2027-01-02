@@ -34,6 +34,9 @@ opencode.db-shm
 opencode.db-wal
 tools/deepseek-gate/logs/
 vendor/
+# Vendored OpenCode plugin source is a shipped deliverable, not a throwaway
+# dependency cache (T1090 / #1066); keep the bare vendor/ ignore for the rest.
+!orchestration/vendor/
 models/
 *.basalt
 *.gguf

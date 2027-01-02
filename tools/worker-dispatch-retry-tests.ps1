@@ -283,6 +283,7 @@ $pr = Get-Content -LiteralPath $ParamPath -Raw | ConvertFrom-Json
 $ht = @{}
 foreach ($x in $pr.PSObject.Properties) { $ht[$x.Name] = $x.Value }
 & '__RETRY_SCRIPT__' @ht | Out-Null
+exit $LASTEXITCODE
 '@
 [System.IO.File]::WriteAllText($invoker, ($invokerBody -replace '__RETRY_SCRIPT__', $retryScript))
 

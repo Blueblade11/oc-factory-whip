@@ -63,10 +63,14 @@ $psExe = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershel
 $gArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$guardScript,'-TaskId',$TaskId,'-Owner','worker-dispatch-retry','-StatePath',$guardState,'-Release')
 if ($GateVerdictFixture) { $gArgs += @('-GateVerdictFixture',$GateVerdictFixture) }
 $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+$exitCode = 1
+$out = $null
 try {
-    $p = Start-Process -FilePath $psExe -ArgumentList $gArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e
+    # Splat argv directly so paths containing spaces stay quoted correctly.
+    & $psExe @gArgs 1> $o 2> $e
+    $exitCode = $LASTEXITCODE
     $out = (Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)
 } finally { Remove-Item -LiteralPath $o,$e -Force -ErrorAction SilentlyContinue }
-if ($p.ExitCode -ne 0) { Write-Error "guard release failed for $TaskId (exit $($p.ExitCode))"; exit $p.ExitCode }
+if ($exitCode -ne 0) { Write-Error "guard release failed for $TaskId (exit $exitCode)"; exit $exitCode }
 if ($out) { Write-Output ([string]$out).Trim() }
 exit 0
