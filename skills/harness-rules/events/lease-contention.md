@@ -1,4 +1,4 @@
-# Lease contention (full chain)
+﻿# Lease contention (full chain)
 
 While another session holds the board lease, this session goes **zero-token idle** — the wake-up
 signals are the lease holder's explicit release announcement OR the lease's idle expiry (owner
@@ -23,6 +23,8 @@ On `OWNER-CONFLICT` (dispatch-gate verdict, exit 2) or a board mutation refused 
 
 Full protocol: `docs/workflow/harness-owner-lease.md`; gate: `tools/dispatch-gate.ps1`
 (`OWNER-CONFLICT`, exit 2, never bypassed - including `tools/dispatch-gate-exempt.ps1`).
+
+**Scope (#1387):** dispatch-gate / merge-admission / board-global gate the *board being mutated* only; cross-repo/workspace dispatch is not gated by another board's lease. Pass `-Project <board-root>` (or `-OwnerStatePath`) to scope the gate.
 
 Resident invariant: `AGENTS.md` invariant 8 (lease contention - zero-token idle until wake-up:
 release announcement or idle expiry).

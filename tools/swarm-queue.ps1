@@ -502,7 +502,8 @@ function Invoke-SwarmGateProbe {
         [string]$GateScriptPath,
         [string]$NowArg,
         [string]$CallerSessionID,
-        [string]$OwnerStatePathResolved
+        [string]$OwnerStatePathResolved,
+        [string]$ProjectPath = ''
     )
     $r = [ordered]@{
         verdict = 'ERROR'
@@ -517,6 +518,8 @@ function Invoke-SwarmGateProbe {
     $gateArgs = @('-Json', '-NoRecord')
     if (-not [string]::IsNullOrWhiteSpace($NowArg)) { $gateArgs += @('-Now', $NowArg) }
     if (-not [string]::IsNullOrWhiteSpace($CallerSessionID)) { $gateArgs += @('-SessionID', $CallerSessionID) }
+    # T1393/#1387: scope gate to the board being mutated (explicit -Project takes precedence).
+    if (-not [string]::IsNullOrWhiteSpace($ProjectPath)) { $gateArgs += @('-Project', $ProjectPath) }
     if (-not [string]::IsNullOrWhiteSpace($OwnerStatePathResolved)) { $gateArgs += @('-OwnerStatePath', $OwnerStatePathResolved) }
     $run = Invoke-SwarmProcess -ScriptPath $GateScriptPath -ScriptArgs $gateArgs
     $r.exitCode = $run.exitCode
@@ -661,7 +664,7 @@ function Invoke-SwarmQueuePass {
     $out.board = [ordered]@{ inFlight = $inFlight; maxParallel = $boardMax; slots = $flightSlots }
     $out.effective_slots = $slots
 
-    $gate = Invoke-SwarmGateProbe -GateScriptPath $GateScriptPath -NowArg $NowArg -CallerSessionID $CallerSessionID -OwnerStatePathResolved $OwnerStatePathResolved
+    $gate = Invoke-SwarmGateProbe -GateScriptPath $GateScriptPath -NowArg $NowArg -CallerSessionID $CallerSessionID -OwnerStatePathResolved $OwnerStatePathResolved -ProjectPath $ProjectPath
     $out.gate_verdict = $gate.verdict
     $out.gate_reason = $gate.reason
     if ($gate.verdict -ne 'GO') {

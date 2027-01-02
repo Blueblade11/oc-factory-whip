@@ -80,6 +80,11 @@
     neither is passed the project is resolved from env DISPATCH_GATE_PROJECT
     and then the current working directory, so enforcement activates by
     project/config rather than per-call flags (T1236/#1366 D2).
+    T1393/#1387 (board scope): -Project ALSO scopes the owner-lease/overlap
+    check to that project's board (the board being mutated). Precedence for
+    board scope: explicit -Project -> -OwnerStatePath -> $env:HARNESS_OWNER_STATE_PATH
+    -> cwd .harness/owner.json. Cross-project dispatches MUST pass -Project so
+    the gate does not silently evaluate the caller's cwd board.
 
 .PARAMETER Role / RolePoolPath / RolePoolScriptPath / RolePoolCooldownStatePath
     T1108/T1236: role-pool admission for verifier/explorer roles. The gate
@@ -1078,17 +1083,45 @@ function Test-GatePathOverlap {
     if ($b.StartsWith("$a\")) { return $true }
     return $false
 }
-$ownerStateResolved = $OwnerStatePath
-if ([string]::IsNullOrWhiteSpace($ownerStateResolved) -and -not [string]::IsNullOrWhiteSpace($env:HARNESS_OWNER_STATE_PATH)) {
+# Board-scope resolution (T1393 / #1387): the gate gates the BOARD BEING MUTATED.
+# Precedence: explicit -Project -> -OwnerStatePath -> $env:HARNESS_OWNER_STATE_PATH -> cwd .harness\owner.json.
+# Cross-project dispatches MUST pass -Project (or -OwnerStatePath) so the gate
+# evaluates the target board, not the caller's/cwd board.
+$ownerStateResolved = ''
+$gateBoardScopeSource = ''
+$gateBoardScopeWarning = $null
+$gateProjectExplicit = -not [string]::IsNullOrWhiteSpace([string]$Project)
+if ($gateProjectExplicit) {
+    $pRaw = [string]$Project
+    if ($pRaw.ToLowerInvariant().EndsWith('owner.json')) {
+        $ownerStateResolved = $pRaw
+    } elseif (Test-Path -LiteralPath (Join-Path $pRaw '.harness\owner.json') -PathType Leaf) {
+        $ownerStateResolved = Join-Path $pRaw '.harness\owner.json'
+    } elseif (Test-Path -LiteralPath $pRaw -PathType Container) {
+        $ownerStateResolved = Join-Path $pRaw '.harness\owner.json'
+    } else {
+        # Treat as a project path/name hint; resolve deterministically to <path>/.harness/owner.json.
+        $ownerStateResolved = Join-Path $pRaw '.harness\owner.json'
+    }
+    $gateBoardScopeSource = 'project'
+} elseif (-not [string]::IsNullOrWhiteSpace($OwnerStatePath)) {
+    $ownerStateResolved = $OwnerStatePath
+    $gateBoardScopeSource = 'owner-state-path'
+} elseif (-not [string]::IsNullOrWhiteSpace($env:HARNESS_OWNER_STATE_PATH)) {
     # Engine-internal probes (claim -> agent-budget -> gate) run with a CWD that
     # is NOT the probed project; the engine points this env at the project's
     # owner.json so the overlap check targets the right board.
     $ownerStateResolved = $env:HARNESS_OWNER_STATE_PATH
-}
-if ([string]::IsNullOrWhiteSpace($ownerStateResolved)) {
+    $gateBoardScopeSource = 'env'
+} else {
     $ownerStateResolved = Join-Path (Get-Location).Path '.harness\owner.json'
+    $gateBoardScopeSource = 'cwd'
+    # No explicit project context: warn so cross-project dispatches cannot silently
+    # gate the wrong (cwd) board. This is the T1393/#1387 scope foot-gun guard.
+    $gateBoardScopeWarning = "BOARD-SCOPE WARNING: dispatch-gate board scope inferred from cwd ('$((Get-Location).Path)'); pass -Project <board-root> (or -OwnerStatePath / HARNESS_OWNER_STATE_PATH) to scope the gate to the board being mutated. Cross-project dispatches MUST NOT rely on cwd discovery (issue #1387)."
+    [Console]::Error.WriteLine($gateBoardScopeWarning)
 }
-$gateOverlapReason = $null
+$gateBoardScopePath = $ownerStateResolved
 $gateOverlaps = @()
 try {
     $gateClaimFiles = @()
@@ -1159,10 +1192,13 @@ if ($null -ne $gateOverlapReason) {
             cooldownRemainingSec = 0
             taskAgnostic         = $false
             ownerStatePath       = $ownerStateResolved
+            boardScopePath       = $gateBoardScopePath
+            boardScopeSource     = $gateBoardScopeSource
+            boardScopeWarning    = $gateBoardScopeWarning
             modelDriftWarn       = $script:modelDriftWarn
         } | ConvertTo-Json -Depth 5
     } else {
-        "[HOLD] $ownerReason"
+        "[HOLD] $ownerReason [board-scope=$gateBoardScopeSource path=$ownerStateResolved]"
     }
     Write-ModelDriftWarn
     Write-AgentPinAdvisory
@@ -1198,13 +1234,16 @@ if ($DispatchExempt -or $exemptPolicyOn) {
             waveProcesses       = @()
             cooldownRemainingSec = 0
             taskAgnostic        = $true
+            boardScopePath      = $gateBoardScopePath
+            boardScopeSource    = $gateBoardScopeSource
+            boardScopeWarning   = $gateBoardScopeWarning
             modelDriftWarn      = $script:modelDriftWarn
             # T1236 (#1366 D2): enforcement reports surface on GO paths too.
             high_privacy          = $hpGateReport
             role_pool             = $gateRoleReport
         } | ConvertTo-Json -Depth 5
     } else {
-        "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason"
+        "[GO] cpu=0% cores=0 waveTrees=0 waveThreads=0 baseline=0 child= delay=0s cooldown=0s - $exemptReason [board-scope=$gateBoardScopeSource]"
     }
     Write-ModelDriftWarn
     Write-AgentPinAdvisory
@@ -1740,6 +1779,9 @@ $topWave = @($waveActive | Select-Object -First 5 | ForEach-Object {
 $result = [ordered]@{
     at                    = $decision.At
     verdict               = $decision.Verdict
+    boardScopePath        = $gateBoardScopePath
+    boardScopeSource      = $gateBoardScopeSource
+    boardScopeWarning     = $gateBoardScopeWarning
     cpuPercent            = $decision.CpuPercent
     logicalCpus           = $decision.LogicalCpus
     baselinePids          = @($baseline.Pids).Count

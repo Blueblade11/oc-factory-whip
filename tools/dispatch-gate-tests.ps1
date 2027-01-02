@@ -1070,6 +1070,42 @@ try {
     $out = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -OwnerStatePath $ownerFixture -StatePath (New-StatePath 't1376-legacy') -Files 'src/dispatch.txt' -SessionID 'dispatch-gate-tests-suite' 2>&1 | Out-String
     $code = $LASTEXITCODE; $j = $out | ConvertFrom-Json
     Assert 'T1376-6 legacy single-owner owner.json readable -> GO' ($code -eq 0 -and $j.verdict -eq 'GO') "exit=$code verdict=$($j.verdict) reason=$($j.reason)"
+
+    $t1393A = Join-Path $work 't1393-a'
+    $t1393B = Join-Path $work 't1393-b'
+    New-Item -ItemType Directory -Force -Path (Join-Path $t1393A '.harness'), (Join-Path $t1393B '.harness') | Out-Null
+    # Board A: in-flight task claims shared.txt
+    @{ version=1; tasks=@(@{ id='TA1'; status='InProgress'; files=@('shared.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393A '.harness\tasks.json') -Encoding UTF8
+    @{ version=1; sessionID='ses-a'; host='h'; pid=1; acquiredAt='2026-01-01T00:00:00Z'; heartbeatAt='2099-01-01T00:00:00Z' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $t1393A '.harness\owner.json') -Encoding UTF8
+    # Board B: no overlap
+    @{ version=1; tasks=@(@{ id='TB1'; status='InProgress'; files=@('other.txt') }) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $t1393B '.harness\tasks.json') -Encoding UTF8
+    $taskOverlap = Join-Path $work 't1393-overlap.json'
+    @{ id='TX1'; files=@('shared.txt') } | ConvertTo-Json | Set-Content -LiteralPath $taskOverlap -Encoding UTF8
+
+    $outA = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -Project $t1393A -TaskJson $taskOverlap -StatePath (New-StatePath 't1393-a') 2>&1 | Out-String
+    $codeA = $LASTEXITCODE; $jA = $outA | ConvertFrom-Json
+    Assert 'T1393-1 -Project scopes to target board (A) and overlap HOLDs fail-closed' ($codeA -eq 2 -and $jA.verdict -eq 'HOLD' -and $jA.boardScopeSource -eq 'project' -and $jA.boardScopePath -eq (Join-Path $t1393A '.harness\owner.json')) "exit=$codeA verdict=$($jA.verdict) scope=$($jA.boardScopeSource) path=$($jA.boardScopePath)"
+
+    $outB = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -Project $t1393B -TaskJson $taskOverlap -StatePath (New-StatePath 't1393-b') 2>&1 | Out-String
+    $codeB = $LASTEXITCODE; $jB = $outB | ConvertFrom-Json
+    Assert 'T1393-2 cross-project dispatch scoped to board B does NOT HOLD on board A overlap' ($codeB -ne 2 -and $jB.verdict -ne 'HOLD' -and $jB.boardScopeSource -eq 'project' -and $jB.boardScopePath -eq (Join-Path $t1393B '.harness\owner.json')) "exit=$codeB verdict=$($jB.verdict) reason=$($jB.reason) scope=$($jB.boardScopeSource)"
+
+    # No-context invocation warns (cwd fallback) when no -Project/-OwnerStatePath/env
+    $empty = Join-Path $work 't1393-empty'
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    $prev = Get-Location
+    $prevOwner = $env:HARNESS_OWNER_STATE_PATH
+    try {
+        Remove-Item Env:\HARNESS_OWNER_STATE_PATH -ErrorAction SilentlyContinue
+        Set-Location -LiteralPath $empty
+        $outN = & $hostExe -NoProfile -ExecutionPolicy Bypass -File $gate @gCommon -TaskJson $taskOverlap -StatePath (New-StatePath 't1393-n') 2>&1 | Out-String
+        $codeN = $LASTEXITCODE
+    } finally {
+        Set-Location -LiteralPath $prev.Path
+        if ($null -ne $prevOwner) { $env:HARNESS_OWNER_STATE_PATH = $prevOwner } else { Remove-Item Env:\HARNESS_OWNER_STATE_PATH -ErrorAction SilentlyContinue }
+    }
+    $jN = $null; try { $start = $outN.IndexOf('{'); $end = $outN.LastIndexOf('}'); if ($start -ge 0 -and $end -gt $start) { $jN = $outN.Substring($start, $end - $start + 1) | ConvertFrom-Json } } catch {}
+    Assert 'T1393-3 no-context invocation warns and reports cwd scope' ($outN -match 'BOARD-SCOPE WARNING' -and $null -ne $jN -and $jN.boardScopeSource -eq 'cwd') "exit=$codeN scope=$($jN.boardScopeSource) out=$outN"
 }
 finally {
     $env:HARNESS_OWNER_STATE_PATH = $prevOwnerStatePath

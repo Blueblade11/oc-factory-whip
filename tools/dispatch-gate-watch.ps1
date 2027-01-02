@@ -57,7 +57,9 @@ param(
     [switch]$Once,
     [string]$OnGoScript = '',
     [string]$StatePath = '',
-    [string]$GateArgs = ''
+    [string]$GateArgs = '',
+    # T1393/#1387: board scope for the gate (the board being mutated). Forwarded to dispatch-gate.ps1.
+    [string]$Project = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -104,7 +106,11 @@ while ($true) {
     $line = ''
     $verdict = 'HOLD'
     try {
-        $out = & pwsh -NoProfile -Command ("& '" + $GatePath + "' " + $GateArgs)
+        $gateInvokeArgs = $GateArgs
+        if (-not [string]::IsNullOrWhiteSpace($Project)) {
+            $gateInvokeArgs = ("-Project '" + ($Project -replace "'", "''") + "' " + $gateInvokeArgs).Trim()
+        }
+        $out = & pwsh -NoProfile -Command ("& '" + $GatePath + "' " + $gateInvokeArgs)
         $exit = $LASTEXITCODE
         $line = [string](@($out) | Select-Object -First 1)
         $verdict = if ($exit -eq 0) { 'GO' } else { 'HOLD' }

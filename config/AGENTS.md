@@ -1,4 +1,4 @@
-# OpenCode - project AGENTS guide (shipped default)
+﻿# OpenCode - project AGENTS guide (shipped default)
 
 Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operational rules come from the installed profile or live config, never this portable default.
 
@@ -12,7 +12,7 @@ Persona: `orchestrator` -> **Oscar** (ID unchanged). Host identity and operation
 7. **Owner presence (T1376/#1376):** every board mutation/dispatch resolves your session identity (`OPENCODE_SESSION_ID` or `-SessionID`); the engine registers/heartbeats your session entry in `.harness/owner.json` (multi-session presence, liveness only). Check `owner -Action status`: sessions work **concurrently** on non-conflicting tasks; in-flight task ownership and file-overlap checks refuse real conflicts; `merge-admission`/`merge-readiness`/`sync-from-github` are mutually exclusive (`BOARD-GLOBAL-BUSY`). A refused conflict is never bypassed.
 8. **Conflict contention (D-248):** go zero-token idle (no polling, no dispatches, no turns) ONLY on a genuine collision: an in-flight task claim or file overlap held by another live session, or a live board-global lock. Wake-up is the holder's explicit release announcement OR idle expiry (each session's presence entry expires `OwnerTtlMinutes` after its LAST harness write; guarded board mutations renew it, journal/internal writes do not). Never re-acquire a live claim/lease the holder has not released - a live entry is never force-handed off (D-248).
 
-**Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate; independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
+**Loop:** read `.harness/tasks.json` after interruption/compaction; issue FIRST (cross-link issue <-> board); dispatch via host model selector + gate (gate scopes the board being mutated; cross-repo/workspace dispatch is not gated by another board's lease, #1387); independent `verifier` records stages before `complete`/merge (no self-verify/bypass); integrate in dependency order, re-verify, `harness.ps1 report`.
 
 **Triggers (when X -> load Y; HR = `harness-rules` skill):**
 - dispatch/429 -> HR - Model routing; worker-model-allocation.md
