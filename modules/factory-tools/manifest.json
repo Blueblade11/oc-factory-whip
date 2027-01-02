@@ -554,7 +554,7 @@
     {
       "src": "tools/worker-model-allocation-tests.ps1",
       "dest": "tools/worker-model-allocation-tests.ps1",
-      "sha256": "B5A8AC62373DFFF77D0C2CE0F58A6D242DB5CBBBE14005D40235F42B87097406"
+      "sha256": "E85F8B4F9117558FB4D0CAD389B1026AFB8B0F6D6FD7AE3539CA3EDCE9FC72C8"
     },
     {
       "src": "tools/worker-model-audit.ps1",

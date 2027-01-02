@@ -7,7 +7,7 @@ cost-priority policy (T075, issue #161).
 
 - `infinite-quota-registry.json` — eligibility registry for infinite/unlimited-quota models (`opencode-go` free + 4 `commandcode` `:free` models; T584/#775).
 - `cheaper-models-audit.json` — periodic cheaper-model audit (top 3).
-- `model-category-buckets.json` — FREE / CHEAP / LOCAL category buckets and provider allowlist (`free.providers`: `opencode-go`, `commandcode`); temporary depth-1 lead `basalt/qwen4-local#low` (T953/#890, remove `lead` to restore free-first); LOCAL entries: `basalt/qwen4-local` + GPU-local opt-in `llama-local/qwen3.5-4b`/`llama-local/qwen3.5-9b`; paid fallback is `commandcode/deepseek/deepseek-v4.1-flash`, 180k-capped.
+- `model-category-buckets.json` - FREE / CHEAP / LOCAL category buckets and provider allowlist (`free.providers`: `opencode-go`, `commandcode`); depth-1 selection follows bucket order free -> local -> cheap (no lead override); LOCAL entries: `basalt/qwen4-local` + GPU-local opt-in `llama-local/qwen3.5-4b`/`llama-local/qwen3.5-9b`; paid fallback is `commandcode/deepseek/deepseek-v4.1-flash`, 180k-capped.
 - `snapshots/` — immutable historical snapshots (one pair per audit run, plus `*-commandcode-models.json` / `*-commandcode-free-diff.json` from the daily Command Code diff).
 
 ## Freshness
