@@ -1,7 +1,9 @@
 ﻿# doctor.ps1  -  health check for the opencode execution harness install.
 #
 # Always runs:
-#   * tool presence/version: opencode (required), git (required), gh (optional, info only)
+#   * tool presence/version: opencode (required), git (required), docker (required,
+#     Docker Desktop + WSL2 backend), wsl (required, WSL2), gh (optional, info
+#     only), node (optional, dashboard builder / JS smoke tests)
 #   * ~/.config/opencode/opencode.json parses and carries the required keys:
 #       model, plugins (with an opencode-worktrees entry), experimental.subagent_depth
 #   * required agent files exist in the live agents/ dir
@@ -152,6 +154,21 @@ if ($gitVer) { Write-Ok "git $gitVer" } else { Write-Fail 'git not found on PATH
 
 $ghVer = Get-ToolVersion 'gh'
 if ($ghVer) { Write-Ok "gh $ghVer (optional)" } else { Write-Warn2 'gh (GitHub CLI) not found  -  optional, not required by the harness.' }
+
+# Docker Desktop + WSL2 backend: required prerequisites (container-isolation
+# tier and factory updates on the laptop; see INSTALLATION.md 1.1).
+$dockerVer = Get-ToolVersion 'docker'
+if ($dockerVer) { Write-Ok "docker $dockerVer (Docker Desktop + WSL2 backend)" }
+else { Write-Fail 'docker (Docker Desktop + WSL2 backend) not found - required for the container-isolation tier and factory updates. Install Docker Desktop with the WSL2 backend: https://docs.docker.com/desktop/install/windows-install/' }
+
+$wslVer = Get-ToolVersion 'wsl'
+if ($wslVer) { Write-Ok "wsl $wslVer (WSL2)" }
+else { Write-Fail 'wsl (WSL2) not found - required for the Docker Desktop backend. Install: wsl --install (https://learn.microsoft.com/windows/wsl/install)' }
+
+# Node.js: optional - only for the dashboard builder / JS smoke tests.
+$nodeVer = Get-ToolVersion 'node'
+if ($nodeVer) { Write-Ok "node $nodeVer (optional)" }
+else { Write-Warn2 'node (Node.js) not found - optional; needed only for the dashboard builder / JS smoke tests. Install: https://nodejs.org/' }
 
 # --- 1b. Modules (source layout + manifests) -------------------------------------
 # T068 (epic #151): modules/** is the source of truth. Verify manifests with the

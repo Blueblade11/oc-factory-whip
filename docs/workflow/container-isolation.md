@@ -94,6 +94,9 @@ install works; arbitrary outbound blocked; documented exceptions.
 
 ### Phase 4 — Container tier (Option 1, scoped) — high-risk tasks only
 
+Prerequisite: Docker Desktop + WSL2 backend (a required factory prerequisite; see
+`INSTALLATION.md` §1.1 and `DEPENDENCIES.md`). Admin-gated, owner-approved.
+
 Install WSL2 distro + Docker Desktop (admin-gated, owner-approved). Build a
 pinned, minimal image from a repo Dockerfile, bind-mount only the target
 worktree + a secret file, no socket/privileged/GPU, resource caps, disposable
